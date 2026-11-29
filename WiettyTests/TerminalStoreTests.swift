@@ -62,6 +62,16 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
         return handle
     }
 
+    /// Whether each open that reached this service asked for its terminal to be
+    /// shown, in order. Recorded before the open itself, so a refused one counts.
+    var openShows: [Bool] = []
+
+    func open(folder: URL, existingWindowId: String?, command: String?,
+              show: Bool) async throws -> TerminalHandle {
+        openShows.append(show)
+        return try await open(folder: folder, existingWindowId: existingWindowId, command: command)
+    }
+
     func probe(sessionId: String) async throws -> FocusResult {
         if let error = errorToThrow { throw error }
         focusCalls.append(sessionId)
