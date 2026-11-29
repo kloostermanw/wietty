@@ -362,11 +362,35 @@ private final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     @Test func activateOfARowRemovedMeanwhileIsNotFound() async throws {
         let (dispatcher, store, fake) = make()
         let row = try idleRow(in: store)
+        fake.handles = [TerminalHandle(sessionId: "sess-orphan", windowId: "win-1")]
         fake.openGate = { store.removeTerminal(row, in: store.projects[0]) }
         let result = await dispatcher.handle(method: ControlMethod.terminalActivate,
                                              params: try params(TerminalParams(terminal: row.id)))
 
         #expect(error(of: result)?.code == "not-found")
+        // The shell that was opening is not left behind.
+        #expect(fake.closeCalls == ["sess-orphan"])
+        #expect(store.lastError == sentinel)
+    }
+
+    /// Two clients start one idle row at once. Both are answered the row's one
+    /// session, and the shell the slower one opened is closed.
+    @Test func twoActivatesOfOneIdleRowAnswerTheSameSession() async throws {
+        let (dispatcher, store, fake) = make()
+        let row = try params(TerminalParams(terminal: try idleRow(in: store).id))
+        let second = Answer()
+        fake.openGate = {
+            fake.openGate = nil
+            second.value = await dispatcher.handle(method: ControlMethod.terminalActivate, params: row)
+        }
+        let first = await dispatcher.handle(method: ControlMethod.terminalActivate, params: row)
+
+        let session = store.projects[0].terminals[0].sessionId
+        #expect(try value(SessionResult.self, of: first).session == session)
+        #expect(try value(SessionResult.self, of: #require(second.value)).session == session)
+        #expect(fake.openCalls.count == 2)
+        #expect(fake.closeCalls.count == 1)
+        #expect(fake.closeCalls != [session])
         #expect(store.lastError == sentinel)
     }
 
