@@ -234,8 +234,9 @@ private func oneMoreTurn() async {
     /// Every field of the part, changed alone through the store, is seen. A field
     /// whose source were not observable would report nothing here.
     @Test(arguments: [
-        "name", "order", "terminals", "session", "label", "live label", "running and job name",
-        "exited", "needs attention", "attention cleared", "git", "git gone",
+        "name", "order", "row removed", "row added", "session", "label", "prefix", "fixed naming", "slot",
+        "live label", "running and job name", "exited", "needs attention", "attention cleared", "git",
+        "git gone",
     ])
     func aChangeToOneFieldIsReported(field: String) async throws {
         let (store, git) = makeStore([
@@ -247,6 +248,8 @@ private func oneMoreTurn() async {
         ])
         let path = store.projects[0].url.standardizedFileURL.path
         if field == "attention cleared" { store.handle(.bell(sessionId: "sess-T")) }
+        // With a live title, so that fixed naming has something to stop showing.
+        if field == "fixed naming" { store.handle(.title(sessionId: "sess-A", name: "running tests")) }
         if field == "git gone" {
             git.results[path] = GitInfo(branch: "develop", behind: 0, ahead: 0, hasUpstream: true)
             await store.refreshAllGitInfo()
@@ -260,8 +263,14 @@ private func oneMoreTurn() async {
         switch field {
         case "name": store.renameWorkspace(alpha, to: "gamma")
         case "order": store.moveToEnd(id: alpha.id)
-        case "terminals": store.removeTerminal(alpha.terminals[1], in: alpha)
-        case "session": try await store.openSessionThrowing(for: alpha, kind: .terminal)
+        case "row removed": store.removeTerminal(alpha.terminals[1], in: alpha)
+        case "row added": try await store.openSessionThrowing(for: alpha, kind: .terminal)
+        case "session": try await store.restart(sessionId: "sess-T")
+        case "prefix", "fixed naming", "slot":
+            let agent = alpha.terminals[0]
+            #expect(store.updateConfigRow(
+                agent.id, slot: field == "slot" ? "Agent 9" : agent.slot, type: ConfigReconcile.defaultAgentType,
+                prefix: field == "prefix" ? "[x]" : "", fixedNaming: field == "fixed naming", for: alpha.id))
         case "label": store.rename(alpha.terminals[1], in: alpha, to: "Build")
         case "live label": store.handle(.title(sessionId: "sess-A", name: "running tests"))
         case "running and job name": store.handle(.job(sessionId: "sess-T", jobName: "vim"))
@@ -281,6 +290,65 @@ private func oneMoreTurn() async {
         let after = try decoded(source)
         #expect(after != before)
         #expect(after == ControlStateEncoder.workspaces(from: store))
+        // That the field meant is the one that changed, where another could have.
+        switch field {
+        case "session":
+            #expect(after[0].terminals.map(\.id) == before[0].terminals.map(\.id))
+            #expect(after[0].terminals[1].session != "sess-T")
+            #expect(!after[0].terminals[1].session.isEmpty)
+        case "prefix": #expect(after[0].terminals[0].label == "[x] Claude 1")
+        case "fixed naming":
+            #expect(before[0].terminals[0].label == "running tests")
+            #expect(after[0].terminals[0].label == "Claude 1")
+        case "slot": #expect(after[0].terminals[0].label == "Agent 9")
+        default: break
+        }
+    }
+
+    /// Two subscribers that each remove the other on being told: whichever is told
+    /// first, the other is not told in that notification, nor later.
+    @Test func aSubscriberRemovedByAnotherDuringANotificationIsNotCalled() async {
+        let (store, _) = makeSmallStore()
+        let source = ControlStateSource(store: store)
+        let marker = Heard()
+        var ids: [UUID] = []
+        var calls = [0, 0]
+        ids.append(source.subscribe { calls[0] += 1; source.unsubscribe(ids[1]) })
+        ids.append(source.subscribe { calls[1] += 1; source.unsubscribe(ids[0]) })
+        _ = source.subscribe { marker.call() }
+
+        store.handle(.title(sessionId: "sess-A", name: "one"))
+        await marker.next()
+        #expect(calls.sorted() == [0, 1])
+
+        store.handle(.title(sessionId: "sess-A", name: "two"))
+        await marker.next()
+        #expect(calls.sorted() == [0, 2])
+    }
+
+    @Test func aSubscriberAddedInsideACallbackIsFirstCalledOnTheNextChange() async {
+        let (store, _) = makeSmallStore()
+        let source = ControlStateSource(store: store)
+        let outer = Heard()
+        let inner = Heard()
+        var added = false
+        _ = source.subscribe {
+            if !added {
+                added = true
+                _ = source.subscribe { inner.call() }
+            }
+            outer.call()
+        }
+
+        store.handle(.title(sessionId: "sess-A", name: "one"))
+        await outer.next()
+        // A second report of this change would have been queued before the next one's.
+        store.handle(.title(sessionId: "sess-A", name: "two"))
+        await outer.next()
+        await inner.next()
+
+        #expect(outer.count == 2)
+        #expect(inner.count == 1)
     }
 
     @Test func tenChangesInOneTurnAreReportedOnce() async {
@@ -428,26 +496,63 @@ private func oneMoreTurn() async {
 
     // MARK: A part too large
 
-    @Test func aPartOverTheLimitIsNotOffered() throws {
+    private func message(_ part: Data) -> ControlMessage {
+        .state(part: ControlPart.workspaces, value: part)
+    }
+
+    /// The limit is on the message the codec writes, so the part may have that less
+    /// what the codec puts around it.
+    @Test func aPartIsOfferedWhenItsMessageFits() throws {
         let (store, _) = makeSmallStore()
-        let size = try #require(ControlStateSource(store: store).parts()[ControlPart.workspaces]).count
+        let part = try #require(ControlStateSource(store: store).parts()[ControlPart.workspaces])
+        let messageSize = ControlCodec.text(for: message(part)).utf8.count
+        #expect(ControlStateSource.largestPart(named: ControlPart.workspaces, inMessageOf: messageSize)
+            == part.count)
 
-        let exact = ControlStateSource(store: store, maxPartSize: size)
-        #expect(exact.parts()[ControlPart.workspaces]?.count == size)
+        let exact = ControlStateSource(store: store, maxMessageSize: messageSize)
+        #expect(exact.parts()[ControlPart.workspaces] == part)
 
-        let tooSmall = ControlStateSource(store: store, maxPartSize: size - 1)
+        // A limit the part alone is under, and its message is not.
+        let tooSmall = ControlStateSource(store: store, maxMessageSize: messageSize - 1)
+        #expect(part.count < messageSize - 1)
         #expect(tooSmall.parts().isEmpty)
+    }
+
+    /// At the protocol's own size: the largest part whose message is exactly
+    /// `maxMessageSize` is offered and the socket's framing takes it, and one byte
+    /// more is not offered, which the framing would have refused.
+    @Test func theBoundaryIsTheProtocolsMessageSize() throws {
+        let (store, _) = makeSmallStore()
+        let source = ControlStateSource(store: store)
+        store.handle(.title(sessionId: "sess-A", name: "x"))
+        let withOne = try #require(source.parts()[ControlPart.workspaces]).count
+        let limit = ControlStateSource.largestPart(named: ControlPart.workspaces,
+                                                   inMessageOf: ControlProtocol.maxMessageSize)
+        let title = String(repeating: "x", count: limit - withOne + 1)
+
+        store.handle(.title(sessionId: "sess-A", name: title))
+        let largest = try #require(source.parts()[ControlPart.workspaces])
+        #expect(largest.count == limit)
+        #expect(ControlCodec.text(for: message(largest)).utf8.count == ControlProtocol.maxMessageSize)
+        #expect(throws: Never.self) { try ControlCodec.socketFrame(for: message(largest)) }
+
+        store.handle(.title(sessionId: "sess-A", name: title + "x"))
+        #expect(source.parts().isEmpty)
+        let oneMore = try ControlJSON.encode(ControlStateEncoder.workspaces(from: store))
+        #expect(oneMore.count == limit + 1)
+        #expect(throws: ControlFrameError.self) { try ControlCodec.socketFrame(for: message(oneMore)) }
     }
 
     @Test func aPartThatFitsAgainIsOfferedAgain() throws {
         let (store, _) = makeSmallStore()
-        let size = try #require(ControlStateSource(store: store).parts()[ControlPart.workspaces]).count
-        let source = ControlStateSource(store: store, maxPartSize: size)
+        let part = try #require(ControlStateSource(store: store).parts()[ControlPart.workspaces])
+        let source = ControlStateSource(store: store,
+                                        maxMessageSize: ControlCodec.text(for: message(part)).utf8.count)
 
         store.handle(.title(sessionId: "sess-A", name: String(repeating: "x", count: 200)))
         #expect(source.parts().isEmpty)
 
         store.handle(.title(sessionId: "sess-A", name: "Claude 1"))
-        #expect(source.parts()[ControlPart.workspaces]?.count == size)
+        #expect(source.parts()[ControlPart.workspaces] == part)
     }
 }
