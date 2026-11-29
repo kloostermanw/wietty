@@ -19,7 +19,7 @@ struct RightTerminalView: View {
     /// For resolving a selected remote session to the connection that serves it.
     /// Observed rather than read once: removing a connection has to take its
     /// terminal off the screen.
-    @ObservedObject var remoteConnections: RemoteConnectionsStore
+    let remoteConnections: RemoteConnectionsStore
     /// Only for `SettingsView`, which edits the connection list and has to make the
     /// controller resync when it does.
     @ObservedObject var remoteWorkspaces: RemoteWorkspacesController
