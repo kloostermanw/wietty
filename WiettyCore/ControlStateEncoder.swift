@@ -1,0 +1,208 @@
+import Foundation
+import Observation
+import os
+import WiettyShared
+
+/// Logging for the serving side of the control channel.
+package enum ControlLog {
+    package static let state = Logger(subsystem: "eu.kloosterman.wietty", category: "control")
+}
+
+/// The state parts of the control channel as the package's model values, read from
+/// the store.
+///
+/// Separate from `WorkspaceSerializer`, which keeps MCP's JSON. The two differ on
+/// purpose: a row here has no `project_id` and no `project_name`, it says `running`
+/// and `exited` apart, and git carries every field that is not optional whatever its
+/// value.
+@MainActor
+package enum ControlStateEncoder {
+    /// The `workspaces` part as model values, in sidebar order.
+    ///
+    /// Everything it reads is a stored property of the `@Observable` store
+    /// (`projects`, `liveLabels`, `jobNames`, `attention`, `gitInfo`), which is what
+    /// lets `ControlStateSource` watch it by running it inside observation tracking.
+    /// Whatever is added here has to be observable too, or a change to it alone is
+    /// never sent.
+    package static func workspaces(from store: ProjectStore) -> [Workspace] {
+        store.projects.map { project in
+            Workspace(id: project.id, name: project.name,
+                      terminals: project.terminals.map { row($0, in: store) },
+                      git: store.gitInfo[project.id].map(git))
+        }
+    }
+
+    /// One row. `running` and `exited` are two questions and not each other's
+    /// opposite: a row no job is known for is neither.
+    package static func row(_ ref: TerminalRef, in store: ProjectStore) -> TerminalRow {
+        TerminalRow(id: ref.id, session: ref.sessionId, label: store.displayName(for: ref),
+                    kind: ref.kind.rawValue, running: store.isSessionRunning(ref),
+                    exited: store.runState(for: ref) == .exited,
+                    needsAttention: store.attention.contains(ref.id),
+                    jobName: store.jobNames[ref.id])
+    }
+
+    /// A workspace's git state. Unlike `WorkspaceSerializer.git`, nothing is left out
+    /// for being zero or false, and the refs the ahead and behind counts are against
+    /// are sent.
+    package static func git(_ info: GitInfo) -> GitState {
+        GitState(branch: info.branch, ahead: info.ahead, behind: info.behind,
+                 hasUpstream: info.hasUpstream, upstreamRef: info.upstreamRef,
+                 hasBase: info.hasBase, baseRef: info.baseRef,
+                 baseAhead: info.hasBase ? info.baseAhead : 0,
+                 baseBehind: info.hasBase ? info.baseBehind : 0,
+                 uncommitted: info.uncommitted,
+                 issueNumber: info.issueNumber, issueURLString: info.issueURL?.absoluteString,
+                 prNumber: info.prNumber, prURLString: info.prURL?.absoluteString,
+                 checks: info.checks.map {
+                     GitChecks(passing: $0.passing, failing: $0.failing, cancelled: $0.cancelled,
+                               skipped: $0.skipped, pending: $0.pending, summary: $0.summaryText)
+                 })
+    }
+}
+
+/// Encodes every part inside observation tracking and says when one may have changed.
+///
+/// One per server, shared by every `ControlSession`: a part is encoded once per
+/// change and each session compares the bytes with what its connection was last sent.
+///
+/// **What is watched is what was read.** An encode runs inside
+/// `withObservationTracking`, so the next change to any property the encoders read
+/// marks the encoding stale. A registration fires once, so every encode makes a new
+/// one. Between an encode and the first change after it there is exactly one live
+/// registration, and after that change there is none until the next encode.
+///
+/// **Stale at once, told a turn later.** The mark is set inside the registration's
+/// `onChange`, so a `parts()` later in the same main actor turn encodes again. That is
+/// what lets a session take the state an action produced before it writes the
+/// action's response. Subscribers are told on the next turn, once, however many
+/// properties changed and however often `parts()` encoded in between.
+///
+/// **A subscriber is told that something read has changed, not that the bytes
+/// differ.** A change to `projects` that no field of a part carries (a card being
+/// collapsed) gives the same bytes and still calls the subscribers. Comparing here
+/// would need one baseline for subscribers that each last saw something else, and a
+/// session compares per connection anyway.
+///
+/// **Nobody listening, nothing encoded.** With no subscriber a change only leaves the
+/// mark. Nothing is encoded and no registration is made until someone calls `parts()`
+/// or subscribes.
+///
+/// **A part too large is not offered.** A part whose encoding is over `maxPartSize`
+/// is a fault (spec section 5.3): it is logged and left out of what `parts()`
+/// returns, so no transport can send it. A session finds no value for the part and
+/// sends nothing, and its client keeps what it last had.
+@MainActor
+package final class ControlStateSource {
+    /// What `onChange` writes, which Observation may call from any thread and calls
+    /// before the property has its new value.
+    private struct Marks {
+        /// Something read has changed since the cached encoding was made, or there is none.
+        var stale = true
+        /// A turn that tells the subscribers is already on its way.
+        var turnScheduled = false
+    }
+
+    private let store: ProjectStore
+    private let maxPartSize: Int
+    private let marks = OSAllocatedUnfairLock(initialState: Marks())
+    private var cached: [String: Data] = [:]
+    private var subscribers: [UUID: @MainActor () -> Void] = [:]
+    /// The parts whose last encoding was too large, so that the fault is logged when
+    /// it starts and not on every change while it lasts.
+    private var oversized: Set<String> = []
+
+    /// How often the parts were encoded. For tests and measurements.
+    package private(set) var encodeCount = 0
+
+    /// - Parameter maxPartSize: the most bytes a part may have. A test passes a small one.
+    package init(store: ProjectStore, maxPartSize: Int = ControlProtocol.maxMessageSize) {
+        self.store = store
+        self.maxPartSize = maxPartSize
+    }
+
+    /// The current encoding of every part, by part name. Encoded at most once per main
+    /// actor turn unless something read changed after the encode. A part that is too
+    /// large has no entry.
+    package func parts() -> [String: Data] {
+        let stale = marks.withLock { marks in
+            defer { marks.stale = false }
+            return marks.stale
+        }
+        guard stale else { return cached }
+        encodeCount += 1
+        cached = withObservationTracking {
+            encodeAll()
+        } onChange: { [weak self] in
+            self?.readValueWillChange()
+        }
+        return cached
+    }
+
+    /// Called on the main actor, at most once per turn, after something an encoder
+    /// read has changed. The bytes may be the same as before.
+    package func subscribe(_ onChange: @escaping @MainActor () -> Void) -> UUID {
+        let id = UUID()
+        subscribers[id] = onChange
+        // A subscriber that never asks for the parts is still told of a change, which
+        // takes a live registration.
+        _ = parts()
+        return id
+    }
+
+    package func unsubscribe(_ id: UUID) {
+        subscribers[id] = nil
+    }
+
+    private func encodeAll() -> [String: Data] {
+        var result: [String: Data] = [:]
+        offer(ControlPart.workspaces, ControlStateEncoder.workspaces(from: store), in: &result)
+        return result
+    }
+
+    private func offer<Value: Encodable>(_ part: String, _ value: Value, in result: inout [String: Data]) {
+        let data: Data
+        do {
+            data = try ControlJSON.encode(value)
+        } catch {
+            ControlLog.state.fault("""
+                state part \(part, privacy: .public) could not be encoded: \
+                \(String(describing: error), privacy: .public)
+                """)
+            return
+        }
+        guard data.count <= maxPartSize else {
+            if oversized.insert(part).inserted {
+                ControlLog.state.fault("""
+                    state part \(part, privacy: .public) is \(data.count, privacy: .public) bytes, over the \
+                    \(self.maxPartSize, privacy: .public) a message may have, and is not sent
+                    """)
+            }
+            return
+        }
+        oversized.remove(part)
+        result[part] = data
+    }
+
+    /// Observation's `onChange`: on whatever thread the change is made, and before it.
+    private nonisolated func readValueWillChange() {
+        let schedule = marks.withLock { marks in
+            marks.stale = true
+            defer { marks.turnScheduled = true }
+            return !marks.turnScheduled
+        }
+        guard schedule else { return }
+        Task { @MainActor [weak self] in self?.tellSubscribers() }
+    }
+
+    private func tellSubscribers() {
+        marks.withLock { $0.turnScheduled = false }
+        // With nobody listening the mark stays and nothing is encoded.
+        guard !subscribers.isEmpty else { return }
+        // Encoded before anyone is told, so there is a live registration again even
+        // when no subscriber asks for the parts.
+        _ = parts()
+        // By id, so a subscriber another one removes on being told is not called.
+        for id in Array(subscribers.keys) { subscribers[id]?() }
+    }
+}
