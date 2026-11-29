@@ -6,7 +6,7 @@ struct SettingsView: View {
     @Bindable var store: ProjectStore
     /// This Mac's own view of the settings. See `UIPreferences`.
     @Bindable var preferences: UIPreferences
-    @ObservedObject var remoteConnections: RemoteConnectionsStore
+    let remoteConnections: RemoteConnectionsStore
     @ObservedObject var remoteWorkspaces: RemoteWorkspacesController
     /// The app's own notifier, not one built here: the permission the Notifications
     /// tab reports has to be the permission the bells are subject to.
@@ -65,7 +65,7 @@ struct SettingsView: View {
          tab: SettingsTab = .default) {
         _store = Bindable(wrappedValue: store)
         _preferences = Bindable(wrappedValue: preferences)
-        _remoteConnections = ObservedObject(wrappedValue: remoteConnections)
+        self.remoteConnections = remoteConnections
         _remoteWorkspaces = ObservedObject(wrappedValue: remoteWorkspaces)
         self.bells = bells
         self.desktopNotifications = desktopNotifications

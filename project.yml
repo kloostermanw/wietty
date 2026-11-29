@@ -19,9 +19,13 @@ packages:
   # the codec (`StreamFrameReader.failure`, `StreamCodec.checkedSocketFrame`).
   # 1.2.0 adds the stop route's client (`RemoteEndpoints.stop(sessionId:)`,
   # `RemoteWorkspaceStore.stopSession(sessionId:)`).
+  # 2.0.0-beta.1 adds the control channel (`ControlMessage`, `ControlCodec`, the
+  # models of the `workspaces` part, `WorkspaceStore` over a `ControlLink`), which
+  # this app serves from `ControlStateEncoder` on. It keeps the old control types
+  # until 2.0.0 removes them, and makes `RemoteConnectionsStore` `@Observable`.
   WiettyShared:
     url: https://github.com/kloostermanw/wietty-shared
-    exactVersion: "1.2.0"
+    exactVersion: "2.0.0-beta.1"
   # The libghostty embedding API is explicitly unstable: pin exactly, never a range.
   #
   # Unconditional on the app target on purpose, even though it is the largest

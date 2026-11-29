@@ -19,7 +19,7 @@ struct WiettyApp: App {
     @State private var selection: TerminalSelection
     @State private var runtime = ServerRuntime()
     @State private var updates = UpdateService()
-    @StateObject private var remoteConnections: RemoteConnectionsStore
+    @State private var remoteConnections: RemoteConnectionsStore
     @StateObject private var remoteWorkspaces: RemoteWorkspacesController
     /// Built here rather than in `ContentView` because of what tapping a
     /// notification does when the app is not running: the system delivers that tap as
@@ -78,7 +78,7 @@ struct WiettyApp: App {
             launch: projects.launch,
             writer: projects.settingsWriter,
             knownGroupIds: { [weak projects] in Set(projects?.groups.map(\.id) ?? []) }))
-        _remoteConnections = StateObject(wrappedValue: connections)
+        _remoteConnections = State(wrappedValue: connections)
         _remoteWorkspaces = StateObject(wrappedValue: RemoteWorkspacesController(connections: connections))
     }
 

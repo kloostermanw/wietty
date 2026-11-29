@@ -14,7 +14,7 @@ struct ContentView: View {
     /// group, and the notification sound. See `UIPreferences`.
     let preferences: UIPreferences
     let terminals: TerminalStack
-    @ObservedObject var remoteConnections: RemoteConnectionsStore
+    let remoteConnections: RemoteConnectionsStore
     @ObservedObject var remoteWorkspaces: RemoteWorkspacesController
     let bells: BellNotifier
     /// What is covering the local terminal in the pane, and the rules that uncover
