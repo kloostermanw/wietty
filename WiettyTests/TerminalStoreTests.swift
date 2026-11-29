@@ -953,6 +953,59 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
         #expect(fake.discardAndOpenOrder == ["open", "discard", "open"])
     }
 
+    /// A row removed while its shell is opening leaves a shell nothing points at.
+    /// The activation closes it, as a restart closes its replacement.
+    @Test func activatingARowRemovedMeanwhileClosesTheShellJustOpened() async throws {
+        let fake = FakeTerminalService()
+        fake.handles = [TerminalHandle(sessionId: "sess-orphan", windowId: "win-1")]
+        let store = ProjectStore(defaults: makeDefaults(), service: fake)
+        store.addProject(url: makeTempFolder(named: "proj"))
+        #expect(store.addTerminalRow(slot: "spare", for: store.projects[0].id))
+        let row = store.projects[0].terminals[0]
+        fake.openGate = { store.removeTerminal(row, in: store.projects[0]) }
+
+        try await store.activateThrowing(row, in: store.projects[0])
+        #expect(fake.openCalls.count == 1)
+        #expect(fake.closeCalls == ["sess-orphan"])
+        #expect(store.projects[0].terminals.isEmpty)
+    }
+
+    /// Two activations of one row that has no session, the second arriving while the
+    /// first one's shell is opening. The row gets one session and the other shell is
+    /// closed, where it used to be left running with nothing naming it.
+    @Test func twoActivationsOfOneIdleRowLeaveOneSession() async throws {
+        let fake = FakeTerminalService()
+        let store = ProjectStore(defaults: makeDefaults(), service: fake)
+        store.addProject(url: makeTempFolder(named: "proj"))
+        #expect(store.addTerminalRow(slot: "spare", for: store.projects[0].id))
+        let row = store.projects[0].terminals[0]
+        // Inside the first open, and only there: the second activation runs whole.
+        fake.openGate = {
+            fake.openGate = nil
+            try? await store.activateThrowing(row, in: store.projects[0])
+        }
+
+        try await store.activateThrowing(row, in: store.projects[0])
+        #expect(fake.openCalls.count == 2)
+        // The second activation was handed the first handle and wrote it on the row.
+        #expect(store.projects[0].terminals[0].sessionId == "sess-1")
+        #expect(fake.closeCalls == ["sess-2"])
+    }
+
+    /// The ordinary reopen is not mistaken for that: the row's session is the one the
+    /// activation set out to replace, and the new shell is kept.
+    @Test func reopeningARowKeepsTheShellJustOpened() async throws {
+        let fake = FakeTerminalService()
+        let store = ProjectStore(defaults: makeDefaults(), service: fake)
+        store.addProject(url: makeTempFolder(named: "proj"))
+        await store.openTerminal(for: store.projects[0])
+        fake.focusResult = FocusResult(found: false, jobName: nil)
+
+        try await store.activateThrowing(store.projects[0].terminals[0], in: store.projects[0])
+        #expect(store.projects[0].terminals[0].sessionId == "sess-2")
+        #expect(fake.closeCalls.isEmpty)
+    }
+
     /// A Claude row is a shell with `claude` typed into it, not a shell REPLACED by
     /// claude, and the difference is two bugs.
     ///

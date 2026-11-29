@@ -1042,7 +1042,25 @@ package final class ProjectStore: SettingsPairSource {
                 let handle = try await openShell(folder: folder, existingWindowId: existingWindowId,
                                                   kind: kind, command: command, show: show)
                 guard let pIndex = projects.firstIndex(where: { $0.id == project.id }),
-                      let tIndex = projects[pIndex].terminals.firstIndex(where: { $0.id == ref.id }) else { return }
+                      let tIndex = projects[pIndex].terminals.firstIndex(where: { $0.id == ref.id }) else {
+                    // The row went away while its shell was opening, so nothing will
+                    // ever point at that shell. Closed here rather than left running
+                    // where no one can reach it, as `restart` does for its replacement.
+                    // Best effort, and still no error: the row is gone, which is what
+                    // whoever removed it asked for.
+                    try? await service.close(sessionId: handle.sessionId)
+                    return
+                }
+                let current = projects[pIndex].terminals[tIndex].sessionId
+                if current != sessionId, !current.isEmpty {
+                    // Somebody else started this row while this shell was opening: two
+                    // activations of one row, each of which found it without a session.
+                    // The row has one session, the first to arrive, and both callers
+                    // read it off the row. This shell would be a second one nothing
+                    // points at, so it goes.
+                    try? await service.close(sessionId: handle.sessionId)
+                    return
+                }
                 // The pane id is recorded either way: a rename moves a session's
                 // name, never its panes, so the row's new pane is real under
                 // whatever the session is called now.
