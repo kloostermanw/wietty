@@ -843,10 +843,14 @@ package final class ProjectStore: SettingsPairSource {
     ///
     /// - Parameter command: the row's stored line (`TerminalRef.command`), or nil for
     ///   a row that runs whatever its kind runs.
+    /// - Parameter show: whether the open asks a frontend to show the new terminal.
+    ///   Every caller passes what it was given, so the one decision is made where
+    ///   the request came in.
     private func openShell(folder: URL, existingWindowId: String?,
-                           kind: TerminalKind, command: String? = nil) async throws -> TerminalHandle {
+                           kind: TerminalKind, command: String? = nil,
+                           show: Bool) async throws -> TerminalHandle {
         let handle = try await service.open(folder: folder, existingWindowId: existingWindowId,
-                                            command: nil)
+                                            command: nil, show: show)
         if let line = command ?? Self.command(for: kind) {
             try await service.send(sessionId: handle.sessionId, text: line + "\n")
         }
@@ -888,9 +892,13 @@ package final class ProjectStore: SettingsPairSource {
     /// - Parameter agent: the entry from the agent list this row is for, if it came
     ///   from one: its name, which the label is built from, and the line it types.
     ///   Nil for a plain terminal and for the hardcoded Claude row.
+    /// - Parameter show: whether the open asks a frontend to show the new terminal.
+    ///   True for the window and for MCP, whose open moves the pane. The control
+    ///   channel's dispatcher passes false: its client shows the terminal itself.
     @discardableResult
     package func openSessionThrowing(for project: Project, kind: TerminalKind,
-                             agent: (name: String, line: String)? = nil) async throws -> TerminalRef {
+                             agent: (name: String, line: String)? = nil,
+                             show: Bool = true) async throws -> TerminalRef {
         guard let preIndex = projects.firstIndex(where: { $0.id == project.id }) else {
             throw StoreError.unknownProject
         }
@@ -899,7 +907,7 @@ package final class ProjectStore: SettingsPairSource {
         let handle: TerminalHandle
         do {
             handle = try await openShell(folder: folder, existingWindowId: existingWindowId,
-                                          kind: kind, command: agent?.line)
+                                          kind: kind, command: agent?.line, show: show)
         } catch {
             throw StoreError.terminal((error as? TerminalError)?.errorDescription ?? error.localizedDescription)
         }
@@ -980,7 +988,12 @@ package final class ProjectStore: SettingsPairSource {
         }
     }
 
-    package func activateThrowing(_ ref: TerminalRef, in project: Project) async throws {
+    /// - Parameter show: whether activating asks a frontend to show the terminal:
+    ///   `StoreEvent.showTerminal` for a row that is alive, and the open's own request
+    ///   for one that is started. False does everything else the same. The control
+    ///   channel's dispatcher passes false.
+    package func activateThrowing(_ ref: TerminalRef, in project: Project,
+                                  show: Bool = true) async throws {
         guard let prePIndex = projects.firstIndex(where: { $0.id == project.id }),
               let preTIndex = projects[prePIndex].terminals.firstIndex(where: { $0.id == ref.id }) else { return }
         let sessionId = projects[prePIndex].terminals[preTIndex].sessionId
@@ -1006,7 +1019,7 @@ package final class ProjectStore: SettingsPairSource {
                 // The row is alive, so this is the whole of activating it: show it.
                 // The reopen branch below does not need its own request, because
                 // opening a terminal raises one for the session it just minted.
-                events.emit(.showTerminal(sessionId: sessionId))
+                if show { events.emit(.showTerminal(sessionId: sessionId)) }
                 // Live session: if it's a Claude row but claude is no longer
                 // the foreground job (shell prompt / None jobName), re-run it.
                 // `jobKnown` gates this: an unanswered job query is not evidence
@@ -1027,7 +1040,7 @@ package final class ProjectStore: SettingsPairSource {
                 // NSView on every revival.
                 if !sessionId.isEmpty { await service.discard(sessionId: sessionId) }
                 let handle = try await openShell(folder: folder, existingWindowId: existingWindowId,
-                                                  kind: kind, command: command)
+                                                  kind: kind, command: command, show: show)
                 guard let pIndex = projects.firstIndex(where: { $0.id == project.id }),
                       let tIndex = projects[pIndex].terminals.firstIndex(where: { $0.id == ref.id }) else { return }
                 // The pane id is recorded either way: a rename moves a session's
@@ -1559,29 +1572,47 @@ package final class ProjectStore: SettingsPairSource {
         }
     }
 
+    /// The window's entry point to closing a row, reporting rather than throwing: a
+    /// click has nobody to answer, so a refusal goes into `lastError`.
     package func closeTerminal(_ ref: TerminalRef, in project: Project) async {
+        do {
+            try await closeTerminalThrowing(ref, in: project)
+        } catch {
+            lastError = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        }
+    }
+
+    /// Closes a row's terminal and removes the row, also a row that has no session.
+    ///
+    /// Throws `StoreError.terminal` with the service's words when the terminal could
+    /// not be closed, and the row then stays. A row that is not there is nothing to
+    /// close and no error, as it is for `closeTerminal`.
+    ///
+    /// By row, where `closeSession(sessionId:)` is by session and so cannot name a
+    /// row that was never opened. The control channel's dispatcher uses this one.
+    package func closeTerminalThrowing(_ ref: TerminalRef, in project: Project) async throws {
         guard let prePIndex = projects.firstIndex(where: { $0.id == project.id }),
               let preTIndex = projects[prePIndex].terminals.firstIndex(where: { $0.id == ref.id }) else { return }
         let sessionId = projects[prePIndex].terminals[preTIndex].sessionId
-        do {
-            // Nothing to close for a row that was never opened; drop it anyway.
-            if !sessionId.isEmpty {
+        // Nothing to close for a row that was never opened; drop it anyway.
+        if !sessionId.isEmpty {
+            do {
                 try await service.close(sessionId: sessionId)
+            } catch {
+                throw StoreError.terminal((error as? TerminalError)?.errorDescription ?? error.localizedDescription)
             }
-            guard let pIndex = projects.firstIndex(where: { $0.id == project.id }) else { return }
-            projects[pIndex].terminals.removeAll { $0.id == ref.id }
-            // The whole side table, not just `localOnlyTerminals`, which is what this
-            // cleared before. Every other path that drops a row calls this
-            // (`removeTerminal`, `dropTerminal`, removing a workspace), and the flags
-            // left behind here were invisible only because the row they belonged to was
-            // gone: a closed row's attention flag kept its bell notification in
-            // Notification Center with nothing left to withdraw it.
-            forgetTerminal(ref.id)
-            save()
-            emitConfig(for: project.id)
-        } catch {
-            lastError = (error as? TerminalError)?.errorDescription ?? error.localizedDescription
         }
+        guard let pIndex = projects.firstIndex(where: { $0.id == project.id }) else { return }
+        projects[pIndex].terminals.removeAll { $0.id == ref.id }
+        // The whole side table, not just `localOnlyTerminals`, which is what this
+        // cleared before. Every other path that drops a row calls this
+        // (`removeTerminal`, `dropTerminal`, removing a workspace), and the flags
+        // left behind here were invisible only because the row they belonged to was
+        // gone: a closed row's attention flag kept its bell notification in
+        // Notification Center with nothing left to withdraw it.
+        forgetTerminal(ref.id)
+        save()
+        emitConfig(for: project.id)
     }
 
     /// Stops a row's running session without removing the row. Unlike
@@ -1631,8 +1662,12 @@ package final class ProjectStore: SettingsPairSource {
     /// one, else `claude` for an agent row and nothing for a terminal). The terminal
     /// ref keeps its id, label, kind, and line; its `sessionId` is updated to the new
     /// session. Returns the updated ref.
+    ///
+    /// - Parameter show: whether the replacement's open asks a frontend to show it,
+    ///   as every open does by default. False for the control channel's dispatcher.
+    ///   The close of the old session is not affected by it.
     @discardableResult
-    package func restart(sessionId: String) async throws -> TerminalRef {
+    package func restart(sessionId: String, show: Bool = true) async throws -> TerminalRef {
         guard let (p, t) = indexOfSession(sessionId) else { throw StoreError.unknownSession }
         let kind = projects[p].terminals[t].kind
         let command = Self.command(for: projects[p].terminals[t])
@@ -1645,7 +1680,7 @@ package final class ProjectStore: SettingsPairSource {
             // its write access to the folder and nothing left referencing it.
             try await service.close(sessionId: sessionId)
             let handle = try await openShell(folder: folder, existingWindowId: existingWindowId,
-                                              kind: kind, command: command)
+                                              kind: kind, command: command, show: show)
             guard let (np, nt) = indexOfSession(sessionId) else {
                 // The row went away while the replacement was opening, so nothing will
                 // ever point at the shell just opened. Closed here rather than left

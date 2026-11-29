@@ -221,8 +221,9 @@ package final class GhosttyService: TerminalService {
     ///
     /// A request, not an instruction: a frontend may honour it, and with no frontend
     /// attached there is nobody to, which is the whole point of phase 5. Raised when a
-    /// terminal is opened, when the displayed one is closed and another remains, and
-    /// when everything is torn down.
+    /// terminal is opened (unless the open said not to, see `open(folder:existingWindowId:command:show:)`),
+    /// when the displayed one is closed and another remains, and when everything is
+    /// torn down.
     private let onDisplayRequest: @MainActor (String?) -> Void
 
     /// The registry as `PaneStreamHub` sees it, off the main actor.
@@ -321,6 +322,18 @@ package final class GhosttyService: TerminalService {
     /// before `createSurface` returns, and an attach for a session the census does not
     /// hold is answered `ended`. A failed `createSurface` takes it out again.
     package func open(folder: URL, existingWindowId: String?, command: String?) async throws -> TerminalHandle {
+        try await open(folder: folder, existingWindowId: existingWindowId, command: command, show: true)
+    }
+
+    /// The open above, with the choice of whether it asks for the terminal to be
+    /// shown.
+    ///
+    /// - Parameter show: false leaves the display request out and changes nothing
+    ///   else: the terminal is opened, has its surface, and is read after the same
+    ///   wait. The control channel's open passes false, because the client that asked
+    ///   shows the terminal in its own pane and must not move the pane of this Mac.
+    package func open(folder: URL, existingWindowId: String?, command: String?,
+                      show: Bool) async throws -> TerminalHandle {
         let session = Self.sessionPrefix + UUID().uuidString.lowercased()
         // Before the pty, so a model that cannot be built leaves nothing to clean
         // up. At the grid the pty is about to be spawned with, which is the only
@@ -414,7 +427,7 @@ package final class GhosttyService: TerminalService {
                 """)
             start()
         }
-        onDisplayRequest(session)
+        if show { onDisplayRequest(session) }
 
         // `windowId` is echoed back rather than minted. Nothing here is a window,
         // and `ProjectStore.recordWorkspaceId` writes whatever comes back onto

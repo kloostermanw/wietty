@@ -63,6 +63,17 @@ package struct FocusResult: Equatable, Sendable {
 
 package protocol TerminalService: Sendable {
     func open(folder: URL, existingWindowId: String?, command: String?) async throws -> TerminalHandle
+    /// The same open, saying whether it asks a frontend to show the new terminal.
+    ///
+    /// `show: true` is the open above. `show: false` opens the terminal and asks
+    /// nobody to put it on screen: the control channel's open, whose client shows
+    /// it in its own pane and must not move anybody else's.
+    ///
+    /// Defaulted to the open above, for a service that never asks for a terminal to
+    /// be shown and so has nothing to leave out. A service that does ask has to
+    /// implement this one, as `GhosttyService` does.
+    func open(folder: URL, existingWindowId: String?, command: String?,
+              show: Bool) async throws -> TerminalHandle
     /// Answers whether a session is alive and what it is running.
     ///
     /// A question, not an instruction. It was called `focus` and showed the session in
@@ -102,6 +113,10 @@ package protocol TerminalService: Sendable {
 }
 
 package extension TerminalService {
+    package func open(folder: URL, existingWindowId: String?, command: String?,
+                      show: Bool) async throws -> TerminalHandle {
+        try await open(folder: folder, existingWindowId: existingWindowId, command: command)
+    }
     package func discard(sessionId: String) async {}
     package func stop(sessionId: String) async {}
 }
