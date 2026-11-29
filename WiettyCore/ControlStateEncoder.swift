@@ -88,10 +88,14 @@ package enum ControlStateEncoder {
 /// mark. Nothing is encoded and no registration is made until someone calls `parts()`
 /// or subscribes.
 ///
-/// **A part too large is not offered.** A part whose encoding is over `maxPartSize`
-/// is a fault (spec section 5.3): it is logged and left out of what `parts()`
-/// returns, so no transport can send it. A session finds no value for the part and
-/// sends nothing, and its client keeps what it last had.
+/// **A part too large is not offered.** The limit is on the message, not on the part:
+/// a part is offered when the `state` message `ControlCodec` writes around it is at
+/// most `maxMessageSize` bytes, so the most a part may have is that less the
+/// message's own bytes for a part of its name (`largestPart(named:inMessageOf:)`).
+/// One over that is a fault (spec section 5.3): it is logged when it starts and left
+/// out of what `parts()` returns, so no transport can send it. A session finds no
+/// value for the part and sends nothing, and its client keeps what it last had. A
+/// part that cannot be encoded at all is treated the same way.
 @MainActor
 package final class ControlStateSource {
     /// What `onChange` writes, which Observation may call from any thread and calls
@@ -104,21 +108,34 @@ package final class ControlStateSource {
     }
 
     private let store: ProjectStore
-    private let maxPartSize: Int
+    private let maxMessageSize: Int
     private let marks = OSAllocatedUnfairLock(initialState: Marks())
     private var cached: [String: Data] = [:]
     private var subscribers: [UUID: @MainActor () -> Void] = [:]
     /// The parts whose last encoding was too large, so that the fault is logged when
     /// it starts and not on every change while it lasts.
     private var oversized: Set<String> = []
+    /// The parts whose last encoding failed, for the same reason.
+    private var unencodable: Set<String> = []
 
     /// How often the parts were encoded. For tests and measurements.
     package private(set) var encodeCount = 0
 
-    /// - Parameter maxPartSize: the most bytes a part may have. A test passes a small one.
-    package init(store: ProjectStore, maxPartSize: Int = ControlProtocol.maxMessageSize) {
+    /// - Parameter maxMessageSize: the most bytes the `state` message of a part may
+    ///   have. A test passes a small one.
+    package init(store: ProjectStore, maxMessageSize: Int = ControlProtocol.maxMessageSize) {
         self.store = store
-        self.maxPartSize = maxPartSize
+        self.maxMessageSize = maxMessageSize
+    }
+
+    /// The most bytes a part of this name may have for its `state` message to be at
+    /// most `messageSize` bytes. Taken from the codec, by writing the message of a
+    /// four byte value and taking those four off, so it follows whatever the codec
+    /// puts around a value.
+    package static func largestPart(named part: String, inMessageOf messageSize: Int) -> Int {
+        let probe = Data("null".utf8)
+        let envelope = ControlCodec.text(for: .state(part: part, value: probe)).utf8.count - probe.count
+        return messageSize - envelope
     }
 
     /// The current encoding of every part, by part name. Encoded at most once per main
@@ -165,17 +182,22 @@ package final class ControlStateSource {
         do {
             data = try ControlJSON.encode(value)
         } catch {
-            ControlLog.state.fault("""
-                state part \(part, privacy: .public) could not be encoded: \
-                \(String(describing: error), privacy: .public)
-                """)
+            // The error's type and not its description, which may quote the value.
+            if unencodable.insert(part).inserted {
+                ControlLog.state.fault("""
+                    state part \(part, privacy: .public) could not be encoded \
+                    (\(String(describing: type(of: error)), privacy: .public)) and is not sent
+                    """)
+            }
             return
         }
-        guard data.count <= maxPartSize else {
+        unencodable.remove(part)
+        let limit = Self.largestPart(named: part, inMessageOf: maxMessageSize)
+        guard data.count <= limit else {
             if oversized.insert(part).inserted {
                 ControlLog.state.fault("""
                     state part \(part, privacy: .public) is \(data.count, privacy: .public) bytes, over the \
-                    \(self.maxPartSize, privacy: .public) a message may have, and is not sent
+                    \(limit, privacy: .public) that fit in a message, and is not sent
                     """)
             }
             return
@@ -202,7 +224,8 @@ package final class ControlStateSource {
         // Encoded before anyone is told, so there is a live registration again even
         // when no subscriber asks for the parts.
         _ = parts()
-        // By id, so a subscriber another one removes on being told is not called.
+        // By id over the ones there are now: a subscriber another one removes on being
+        // told is not called, and one added on being told waits for the next change.
         for id in Array(subscribers.keys) { subscribers[id]?() }
     }
 }
