@@ -19,6 +19,18 @@ import WiettyCore
         #expect(try LocalSocketPaths.bridge(3, pid: 42, in: "/tmp/x/") == "/tmp/x/wty-42-3.sock")
     }
 
+    @Test func controlNameCarriesThePid() throws {
+        #expect(try LocalSocketPaths.control(pid: 42, in: "/tmp/x/") == "/tmp/x/wty-42-ctl.sock")
+        #expect(try LocalSocketPaths.control() == NSTemporaryDirectory() + "wty-\(getpid())-ctl.sock")
+    }
+
+    @Test func aControlPathThatDoesNotFitSunPathThrows() {
+        let directory = "/" + String(repeating: "d", count: 95) + "/"
+        #expect(throws: LocalSocketError.self) {
+            _ = try LocalSocketPaths.control(pid: 1234, in: directory)
+        }
+    }
+
     @Test func aDirectoryWithoutItsSlashStillGetsOne() throws {
         #expect(try LocalSocketPaths.server(pid: 7, in: "/tmp/x") == "/tmp/x/wty-7.sock")
     }
@@ -116,6 +128,42 @@ import WiettyCore
 
         #expect(removed.isEmpty)
         for path in [own, ownBridge, foreign] { #expect(exists(path)) }
+    }
+
+    @Test func sweepRemovesTheControlSocketOfAProcessThatIsGone() throws {
+        let directory = try makeDirectory()
+        defer { removeDirectory(directory) }
+        let control = try LocalSocketPaths.control(pid: Self.freePid, in: directory)
+        try makeSocketFile(control)
+
+        #expect(LocalSocketPaths.sweep(in: directory) == [control])
+        #expect(!exists(control))
+    }
+
+    @Test func sweepKeepsTheControlSocketOfALiveProcess() throws {
+        let directory = try makeDirectory()
+        defer { removeDirectory(directory) }
+        let own = try LocalSocketPaths.control(in: directory)
+        // launchd: alive, and another user's.
+        let foreign = try LocalSocketPaths.control(pid: 1, in: directory)
+        for path in [own, foreign] { try makeSocketFile(path) }
+
+        #expect(LocalSocketPaths.sweep(in: directory).isEmpty)
+        for path in [own, foreign] { #expect(exists(path)) }
+    }
+
+    /// Only `ctl` stands where a sequence may: nothing else with letters is a name
+    /// of ours.
+    @Test func sweepKeepsNamesThatOnlyLookLikeAControlSocket() throws {
+        let directory = try makeDirectory()
+        defer { removeDirectory(directory) }
+        let names = ["wty-\(Self.freePid)-ctlx.sock", "wty-\(Self.freePid)-CTL.sock",
+                     "wty-\(Self.freePid)-ctl-1.sock", "wty-ctl-\(Self.freePid).sock",
+                     "wty-\(Self.freePid)-ct.sock", "wty-ctl.sock"]
+        for name in names { try makeSocketFile(directory + name) }
+
+        #expect(LocalSocketPaths.sweep(in: directory).isEmpty)
+        for name in names { #expect(exists(directory + name)) }
     }
 
     @Test func sweepKeepsWhatItDoesNotOwn() throws {
