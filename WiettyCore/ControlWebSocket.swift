@@ -224,8 +224,13 @@ final class ControlWebSocketConnection {
 /// same channel, which writes whole frames in the order they reach its event loop,
 /// so a frame is never cut by another. A ping or a pong may land between two
 /// frames of one message here, which the WebSocket protocol allows for control
-/// frames. The close this type asks for goes out through the library, after the
-/// last promise, so the library's own account of the closing stays right.
+/// frames. So may a close frame of the library, when the client closes or the
+/// reading side refuses a message that is too large while the writer is in the
+/// middle of a part, and one more frame of that part may then be queued behind
+/// the close. A client ignores data after a close, and the connection is ending.
+/// The close this type asks for itself, after the session's `close`, goes out
+/// through the library after the last promise, so the library's own account of
+/// the closing stays right.
 ///
 /// ## Reading
 ///
@@ -387,8 +392,8 @@ enum ControlWebSocket {
         }
     }
 
-    /// Reads until the socket ends. True when it ended on a message in several
-    /// frames above the limit, which is still to be answered with a close.
+    /// Reads until the socket ends. True when it ended on a frame or a message
+    /// above the limit, which is still to be answered with a close.
     private static func read(_ inbound: WebSocketInboundStream,
                              into connection: ControlWebSocketConnection) async -> Bool {
         var messages = SocketMessages(inbound, maxFrame: RemoteServer.maxInboundFrame,
@@ -406,9 +411,11 @@ enum ControlWebSocket {
                     parsed = .unparsed(requestId: ControlCodec.requestId(inText: text))
                 }
                 await connection.take(parsed)
-            case .messageTooLarge:
+            case .messageTooLarge, .frameTooLarge:
+                // A frame that is too large is refused by the socket's decoder
+                // before it gets here, as long as the two limits are one number.
                 return true
-            case .frameTooLarge, .end:
+            case .end:
                 return false
             }
         }
