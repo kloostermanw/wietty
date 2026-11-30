@@ -1,0 +1,319 @@
+import Foundation
+import os
+import WiettyShared
+
+package extension ControlLog {
+    static let session = Logger(subsystem: "eu.kloosterman.wietty", category: "control")
+}
+
+/// One client's side of the channel on the server, whatever the transport.
+///
+/// A transport makes one per connection, hands it what the client sent
+/// (`receive`, `receiveUnparsed`), says when its write queue has drained
+/// (`writable`) and says when the connection is over (`end`). The session hands the
+/// transport messages to send (`write`) and, in three cases, asks it to drop the
+/// connection (`close`). It knows no socket and times nothing: the rule that a
+/// write with no progress for five seconds ends a connection is the transport's.
+///
+/// **Handshake.** The first message has to be `hello`, and it is answered with
+/// `hello` and this server's version. With the client's version equal, every state
+/// part follows and the session subscribes to the source. With another version the
+/// answer is the last thing written and `close` is called. Anything else first (a
+/// request, a message that could not be read) calls `close` with no answer.
+///
+/// **State.** Per part the session keeps the bytes it last handed to `write`, and
+/// it sends a part whose bytes in the source differ from those. A part the source
+/// does not offer (too large, or not encodable) is not sent and what was last sent
+/// stays the baseline, so the client keeps what it has.
+///
+/// **A client that reads slowly.** After the session has written a state message,
+/// state is *in flight* until the transport calls `writable()`, and no further
+/// state message is written until then. That is one flag for the connection and
+/// not one per part, because `writable()` names no part: the transport says its
+/// queue is empty, which is true of every part at once. While state is in flight a
+/// change writes nothing. The value that waits is not copied into the session at
+/// all: on `writable()` the session asks the source, which holds the one current
+/// encoding for every session, and writes the parts that differ from what this
+/// connection was last sent. So a newer value replaces an older one that waited by
+/// construction, a value that went back to what the client has is not sent, and
+/// the most state a connection has outstanding is one message per part in the
+/// transport's queue and nothing here.
+///
+/// **A response follows the state its action produced.** After a handler returns
+/// the session writes the parts that changed and then the response. When state is
+/// in flight and a part has changed, it does not write that part past the flag:
+/// it holds the response until `writable()`, which then writes the parts and the
+/// response behind them in one go. Requests are handled one at a time, so at most
+/// one response is held, and the request behind it waits. A response whose action
+/// changed nothing this connection has not been sent already is written at once,
+/// in flight or not.
+///
+/// **Requests one at a time, in arrival order.** `receive` may be called again
+/// before an earlier call has returned, so the session queues. At most
+/// `maxWaitingRequests` wait behind the one being handled. One more calls `close`
+/// instead of being answered `failed`: the bound has to hold against a client that
+/// sends and does not read, and for that client an answer is only one more message
+/// in the transport's queue. A client whose connection is closed sees every
+/// request it had out fail as a lost connection, which it has to handle anyway.
+///
+/// **Sizes.** The session checks no size of what it sends: the source offers no
+/// part whose message is over the limit, and a response is a few hundred bytes.
+/// What arrives is sized by the transport, which hands a message that is too
+/// large to `receiveUnparsed`.
+///
+/// **Ownership.** The session holds the two closures until it is over and drops
+/// them then, so a transport whose closures hold the connection that holds the
+/// session has no cycle left after `end()`. The source holds the session weakly.
+/// A transport calls `end()` for every session it made: without it the source
+/// keeps an entry for a session that is gone, and a caller of `receive` that was
+/// waiting is never resumed.
+@MainActor
+package final class ControlSession {
+    /// How many requests may wait behind the one being handled.
+    package static let maxWaitingRequests = 64
+
+    private enum Phase {
+        case awaitingHello, live, over
+    }
+
+    private struct Work {
+        enum Kind {
+            case request(method: String, params: Data)
+            /// A message with an id that could not be read: answered `invalid`.
+            case unparsed
+        }
+
+        var id: Int
+        var kind: Kind
+        /// The key of the `receive` call that waits for this, when one does.
+        var caller: Int?
+    }
+
+    private struct Held {
+        var response: ControlMessage
+        var written: CheckedContinuation<Void, Never>
+    }
+
+    private let dispatcher: ControlDispatcher
+    private let source: ControlStateSource
+    private var write: (@MainActor (ControlMessage) -> Void)?
+    private var close: (@MainActor () -> Void)?
+
+    private var phase = Phase.awaitingHello
+    private var subscription: UUID?
+    /// Per part, the bytes last handed to `write`.
+    private var written: [String: Data] = [:]
+    /// A state message was written and the transport has not said `writable()` since.
+    private var stateInFlight = false
+    private var waiting: [Work] = []
+    private var draining = false
+    private var held: Held?
+    private var callers: [Int: CheckedContinuation<Void, Never>] = [:]
+    private var nextCaller = 0
+
+    /// How many requests wait behind the one being handled. For tests and logs.
+    package var waitingRequests: Int { waiting.count }
+    /// Whether a response waits for `writable()`. For tests and logs.
+    package var holdsResponse: Bool { held != nil }
+
+    /// `write` hands one message to the transport, in order. It must not block the main actor.
+    package init(dispatcher: ControlDispatcher, source: ControlStateSource,
+                 write: @escaping @MainActor (ControlMessage) -> Void,
+                 close: @escaping @MainActor () -> Void) {
+        self.dispatcher = dispatcher
+        self.source = source
+        self.write = write
+        self.close = close
+    }
+
+    /// One message of the client. For a request it returns when the response has
+    /// been written or the session is over, so a transport that awaits it reads no
+    /// faster than the session answers. A transport that does not await it is
+    /// served in the order of its calls all the same.
+    package func receive(_ message: ControlMessage) async {
+        switch phase {
+        case .over:
+            return
+        case .awaitingHello:
+            guard case let .hello(version) = message else {
+                ControlLog.session.error("the first message was not hello, closing")
+                closeConnection()
+                return
+            }
+            write?(.hello(protocolVersion: ControlProtocol.version))
+            guard version == ControlProtocol.version else {
+                ControlLog.session.error("""
+                    a client of protocol \(version, privacy: .public) was answered \
+                    \(ControlProtocol.version, privacy: .public) and closed
+                    """)
+                closeConnection()
+                return
+            }
+            // The transport may have ended the session from inside `write`.
+            guard phase == .awaitingHello else { return }
+            phase = .live
+            writeChangedParts()
+            guard phase == .live else { return }
+            subscription = source.subscribe { [weak self] in self?.writeChangedParts() }
+        case .live:
+            switch message {
+            case let .request(id, method, params):
+                guard hasRoom() else { return }
+                await withCheckedContinuation { continuation in
+                    nextCaller += 1
+                    callers[nextCaller] = continuation
+                    enqueue(Work(id: id, kind: .request(method: method, params: params), caller: nextCaller))
+                }
+            case .hello:
+                // A second one is ignored (spec section 14).
+                break
+            case .response, .state:
+                ControlLog.session.info("a message only a server sends was ignored")
+            }
+        }
+    }
+
+    /// A frame of the client that is no message. `requestId` is the id the transport
+    /// could still read from it, if any.
+    package func receiveUnparsed(requestId: Int?) {
+        switch phase {
+        case .over:
+            return
+        case .awaitingHello:
+            ControlLog.session.error("the first message could not be read, closing")
+            closeConnection()
+        case .live:
+            guard let requestId else {
+                ControlLog.session.info("a message that could not be read was ignored")
+                return
+            }
+            // Through the queue, so its answer keeps its place among the others.
+            guard hasRoom() else { return }
+            enqueue(Work(id: requestId, kind: .unparsed, caller: nil))
+        }
+    }
+
+    /// The transport calls this when its write queue has room again, so the session can send what is pending.
+    package func writable() {
+        guard phase == .live else { return }
+        stateInFlight = false
+        writeChangedParts()
+        guard let held else { return }
+        self.held = nil
+        write?(held.response)
+        held.written.resume()
+    }
+
+    /// The connection is over. Nothing is written after this, not the response of a
+    /// request whose handler is still running either. A second call does nothing.
+    package func end() {
+        finish()
+        close = nil
+    }
+
+    // MARK: - State
+
+    /// Writes every part whose bytes differ from what this connection was last
+    /// sent, unless state is in flight.
+    private func writeChangedParts() {
+        guard phase == .live, !stateInFlight else { return }
+        let parts = source.parts()
+        for name in parts.keys.sorted() {
+            // Looked at per part and not once before the loop: a transport may call
+            // `writable()` or `end()` from inside `write`.
+            guard phase == .live, let value = parts[name], written[name] != value else { continue }
+            // Both before the write, for the same reason.
+            stateInFlight = true
+            written[name] = value
+            write?(.state(part: name, value: value))
+        }
+    }
+
+    private var hasUnwrittenState: Bool {
+        source.parts().contains { written[$0.key] != $0.value }
+    }
+
+    // MARK: - Requests
+
+    /// Whether one more may wait. When not, the connection is closed.
+    private func hasRoom() -> Bool {
+        guard waiting.count < Self.maxWaitingRequests else {
+            ControlLog.session.error("""
+                more than \(Self.maxWaitingRequests, privacy: .public) requests were waiting, closing
+                """)
+            closeConnection()
+            return false
+        }
+        return true
+    }
+
+    private func enqueue(_ work: Work) {
+        waiting.append(work)
+        guard !draining else { return }
+        draining = true
+        // The session is not held across a handler: one that ended while a handler
+        // runs is released, and the handler's answer finds nobody.
+        Task { @MainActor [weak self, dispatcher] in
+            while let work = self?.nextWork() {
+                let outcome: Result<Data, ControlError>
+                switch work.kind {
+                case let .request(method, params):
+                    outcome = await dispatcher.handle(method: method, params: params)
+                case .unparsed:
+                    outcome = .failure(ControlError(code: ControlErrorCode.invalid,
+                                                    message: "The message could not be read."))
+                }
+                await self?.answer(work, with: outcome)
+            }
+        }
+    }
+
+    private func nextWork() -> Work? {
+        guard phase == .live, !waiting.isEmpty else {
+            draining = false
+            return nil
+        }
+        return waiting.removeFirst()
+    }
+
+    /// Writes the state the action produced and then its response, or holds the
+    /// response until `writable()` when that state may not be written yet.
+    private func answer(_ work: Work, with outcome: Result<Data, ControlError>) async {
+        guard phase == .live else { return }
+        let response = ControlMessage.response(id: work.id, outcome: outcome)
+        if stateInFlight, hasUnwrittenState {
+            // Resumed by `writable()`, which has written both by then, or by `finish()`.
+            await withCheckedContinuation { held = Held(response: response, written: $0) }
+        } else {
+            writeChangedParts()
+            write?(response)
+        }
+        if let caller = work.caller { callers.removeValue(forKey: caller)?.resume() }
+    }
+
+    // MARK: - The end
+
+    private func closeConnection() {
+        finish()
+        let close = self.close
+        self.close = nil
+        close?()
+    }
+
+    private func finish() {
+        guard phase != .over else { return }
+        phase = .over
+        if let subscription { source.unsubscribe(subscription) }
+        subscription = nil
+        write = nil
+        written = [:]
+        waiting = []
+        let resumed = Array(callers.values)
+        callers = [:]
+        resumed.forEach { $0.resume() }
+        if let held {
+            self.held = nil
+            held.written.resume()
+        }
+    }
+}

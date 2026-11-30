@@ -190,11 +190,6 @@ package final class ControlDispatcher {
     private static let noWorkspace = ControlError(code: Code.notFound, message: "No workspace has that id.")
     private static let noRow = ControlError(code: Code.notFound, message: "No terminal has that id.")
 
-    /// The codes a server answers with, as `ControlError` documents them.
-    private enum Code {
-        static let notFound = "not-found"
-        static let invalid = "invalid"
-        static let failed = "failed"
-        static let unknownMethod = "unknown-method"
-    }
+    /// The codes a server answers with, shared with `ControlSession`.
+    private typealias Code = ControlErrorCode
 }
