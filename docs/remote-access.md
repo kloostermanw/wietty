@@ -47,8 +47,11 @@ port.
 ### Architecture
 
 Terminals and Claude sessions are pseudo-terminals Wietty spawned itself and
-libghostty renders; see `docs/terminal.md`. `WS /control` and the REST routes kept
-their shapes across the substrates this app used to ship. `WS /attach` did not: it
+libghostty renders; see `docs/terminal.md`. `WS /control` with no `protocol` in its
+query and the REST routes kept their shapes across the substrates this app used to
+ship, and are removed at the end of phase 4 step 1: `WS /control?protocol=1` is the
+control channel that replaces them (see "The control channel"). `WS /attach` did not
+keep its shape: it
 speaks version 2 of the terminal stream protocol, described below, and a client
 that does not ask for it is told to update. A session id on the wire is whatever
 the serving Mac calls a terminal, and is opaque to every client.
@@ -77,8 +80,9 @@ The path from the browser back to the terminal, in order:
 - **`RemoteServer.swift`.** A Hummingbird HTTP plus WebSocket server bound to
   `0.0.0.0` on the remote port (7434 by default), separate from the loopback
   MCP server. It serves the web client, the token gated session and workspace
-  listings, the token gated per session socket, and the control socket
-  described below.
+  listings, the token gated per session socket, the control channel
+  (`ControlWebSocket`, see "The control channel"), and the old control socket
+  described under "Controlling side".
 - **`ScreenStreaming`.** The protocol `RemoteServer` and `LocalStreamServer`
   are built against. It declares only `attach`, `attachLocal`, `detach`, `send`,
   `resync`, `claim` and `stop`, so neither server knows what is behind it, which
@@ -318,7 +322,10 @@ accept messages up to `StreamProtocol.maxMessageSize` (64 MiB).
 1 MiB (`RemoteServer.maxInboundMessage`); the WebSocket library's default of
 16 KiB per frame used to close the socket on any paste larger than that. A
 message larger than 1 MiB makes the server close the socket with 1009 (message
-too big). **A client sends input in `data` messages of at most 64 KiB of
+too big). The socket's own frame limit is the control channel's, 8 MiB
+(`RemoteServer.maxInboundFrame`), because the library has one limit for every
+route, so this route holds its megabyte itself and refuses a larger frame with the
+same close. **A client sends input in `data` messages of at most 64 KiB of
 payload**, splitting a larger paste into several in order; the browser page and
 `TerminalStreamConnection` both do.
 
@@ -433,6 +440,278 @@ can be, and for the 34 MB measured with densely coloured output one of about
 much history it keeps per terminal and so how much it sends, while a client accepts
 messages of at most 64 MiB (`StreamProtocol.maxMessageSize`): a larger snapshot
 fails at the client, which sees a lost connection.
+
+## The control channel
+
+The workspace list, its terminal rows, its git state and the terminal actions travel
+over one channel of messages: requests, their responses and state on one connection,
+the same messages whether the client is on this Mac or on another. Its version is
+`ControlProtocol.version`, 1, and is separate from the terminal stream's. The
+messages, the codec and the models are in `wietty-shared` (`ControlMessage`,
+`ControlCodec`, `ControlModels`), and so is the client (`WorkspaceStore` over a
+`ControlLink`). The serving side is in `WiettyCore`: `ControlStateSource` encodes the
+state, `ControlDispatcher` answers the requests, and one `ControlSession` per
+connection holds the rules below, whatever carries the connection.
+
+During phase 4 step 1 the channel is served and no view of this app uses it yet. The
+sidebar still draws from the old control socket and the REST routes, described under
+"Controlling side" below and removed at the end of this step.
+
+### Messages
+
+Every message is one JSON object with a `type`. Keys are snake case.
+
+| Type | Direction | Fields |
+|---|---|---|
+| `hello` | both | `protocol` (integer) |
+| `request` | client to server | `id` (integer, chosen by the client, unique per connection), `method`, `params` (object, may be absent) |
+| `response` | server to client | `id`, and either `result` (object) or `error` (`code`, `message`) |
+| `state` | server to client | `part` (name), `value` (the whole part) |
+
+On the wire:
+
+```json
+{"type":"hello","protocol":1}
+{"type":"request","id":7,"method":"terminal.open","params":{"workspace":"...","kind":"terminal"}}
+{"type":"response","id":7,"result":{"terminal":"...","session":"gt:..."}}
+{"type":"response","id":7,"error":{"code":"not-found","message":"No terminal has that id."}}
+{"type":"state","part":"workspaces","value":[]}
+```
+
+A receiver ignores a `type` it does not know (`event` is reserved for a later step)
+and a member it does not know.
+
+### Handshake
+
+The client's first message is `hello` with its version. The server answers `hello`
+with its own.
+
+- **The versions agree.** The server sends every state part once, and the connection
+  is live.
+- **They differ.** The server's `hello` is the last thing it sends, and it closes the
+  connection after it. The client reports the server as incompatible and names both
+  versions (`WorkspaceStoreState.incompatible(server:client:)`), and does not retry.
+- **The first message is anything else** (a request, a frame that is no message). The
+  server closes with no answer.
+
+A second `hello` on a live connection is ignored.
+
+The server sets no deadline on the handshake. The client does: a link that has not
+brought the store to connected within its request timeout (15 seconds) is dropped,
+and the store goes the way of any drop (see "Limits").
+
+### Transports
+
+| | Remote | Local |
+|---|---|---|
+| Carrier | `WS /control?token=...&protocol=1`, text messages | a Unix socket, `wty-<pid>-ctl.sock` in the user's temporary directory |
+| Admission | the token at the upgrade | the socket's permissions (mode 0600, and a peer of another user is closed before a byte is read), no token |
+| Framing | one message per WebSocket text message | four bytes of big endian length (the type byte plus the JSON), the type byte `0x01`, the JSON |
+| Runs | while remote access is on | always |
+| Server | the `control` route of `RemoteServer` (`ControlWebSocket`) | `LocalControlServer` |
+| Client | `WebSocketControlLink`, in the package | `LocalControlLink`, written and in the test target for now, in the app from the step that puts the local section on the channel |
+
+Both transports are handed the same `ControlStateSource` and `ControlDispatcher`,
+which `ServerRuntime` makes once, so a change is encoded once for every client of
+both.
+
+**The WebSocket route.** What `protocol` in the query says decides what the route is.
+
+- `protocol=1`: the control channel.
+- Any other value (another number, or no number at all): the server completes the
+  upgrade and sends its `hello` before any message. The close is then left to the
+  client, which closes when it reads a `hello` of another version. A client that has
+  not closed after ten seconds is sent a close frame. The server never resets the
+  connection here: a client that sees only a drop takes the server for unreachable
+  and tries again.
+- No `protocol` at all: the old snapshot push (removed at the end of this step).
+
+A server sends a text above 32 KiB as one message in several frames (continuation
+frames) of 32 KiB. A client's WebSocket library puts them together, so a client sees
+one message. A binary frame is not part of the channel, and both sides ignore one.
+
+`GET /api/hello?token=...` answers `{"protocol":1}` to a good token and 401 to a
+wrong or missing one. A client asks it after a link dropped, to tell a wrong token
+from a host it cannot reach: a refused upgrade answers 405 for both. A server that
+has the route but was made with no control channel answers 404 to a good token, as a
+server from before the channel does.
+
+**The Unix socket.** The path is `LocalSocketPaths.control()`. It names the process,
+so a second Wietty has its own, and the launch sweep removes the socket of a process
+that is gone. At most 256 connections are served at once, and one more is closed at
+its accept with nothing sent. A frame with another type byte, or with no JSON, is
+treated as a frame that is no message.
+
+### State
+
+State is divided into named parts, and step 1 has one, `workspaces`. A part is
+always sent whole, and a client replaces what it holds. There are no diffs.
+
+- The server sends a part to a connection when its encoding differs from what that
+  connection was last sent. A client that connects again therefore gets everything.
+- The encoding runs inside observation tracking on the main actor, so whatever the
+  encoder reads is what is watched, a live title included. However many properties
+  change in one turn of the main actor, the part is encoded once, on the next turn,
+  and compared per connection. There is no fixed delay.
+- While a state message is still on its way to a client, no further state is written
+  for that client. When it has gone out, the client is sent the parts as they are
+  then, so at most one value per part waits per connection and a newer value
+  replaces an older one that waited.
+- **Order.** After a request's handler returns, the server writes the parts that
+  changed and then the response. A client that has a response has already received
+  the state its action produced.
+- A part whose message would be above 4 MiB is a fault. It is logged and not sent,
+  and the client keeps what it had.
+
+### Methods
+
+Every method names a row by the row's id (a UUID), never by a session id: a row keeps
+its id through a restart, and a row that was never opened has no session to name.
+
+| Method | Params | Result | Notes |
+|---|---|---|---|
+| `terminal.open` | `workspace` (UUID), `kind` (`terminal` or `claude`) | `terminal` (the new row's id), `session` | |
+| `terminal.activate` | `terminal` | `session` | Starts the terminal when the row has no running session. Attach to the session it answers. |
+| `terminal.restart` | `terminal` | `session` (the new one) | A row with no session is started. |
+| `terminal.stop` | `terminal` | `{}` | The row stays. A row that is not running answers success. |
+| `terminal.close` | `terminal` | `{}` | Stops and removes the row, also one with no session. |
+| `git.refresh` | none | `{}` | Refreshes the git state of every workspace, and answers when that is done. |
+
+No method moves the pane of the Mac that serves to a terminal it was not showing.
+The client that asked shows the terminal in its own pane.
+
+Requests of one connection are handled one at a time, in the order they arrived.
+Two clients acting on one row are served in the order their requests reach the main
+actor, and the second may be answered `not-found` or `failed`.
+
+A stop is answered when the child has been told to end. The row's `exited` follows
+in a later `workspaces` part, once the serving Mac has seen the child go.
+
+### The `workspaces` part
+
+A list of workspaces, in sidebar order. A field that is not marked optional is always
+there, and one that is missing fails the decode of the whole part: both sides are one
+version. An optional field is left out when it has no value, never written as `null`.
+
+**Workspace**
+
+| Field | Type | |
+|---|---|---|
+| `id` | UUID | |
+| `name` | string | |
+| `terminals` | list of terminal rows | in the order of the card |
+| `git` | git state, optional | absent until the serving Mac knows it |
+
+**Terminal row**
+
+| Field | Type | |
+|---|---|---|
+| `id` | UUID | what every method names the row by |
+| `session` | string | the session to attach to with `WS /attach`. Empty when the row has none. |
+| `label` | string | the resolved display name, with the live title |
+| `kind` | string | `terminal` or `claude`. A string and not a closed set: a kind a client does not know is still a row. |
+| `running` | bool | a job is known to run in the row. Drives the green glyph. |
+| `exited` | bool | the row's program has ended. Drives the stopped look. Not the opposite of `running`: a row no job is known for is neither. |
+| `needs_attention` | bool | the row rang its bell and nobody has looked |
+| `job_name` | string, optional | absent when unknown |
+
+**Git state**
+
+| Field | Type | |
+|---|---|---|
+| `branch` | string | |
+| `ahead`, `behind` | integer | against the upstream |
+| `has_upstream` | bool | |
+| `upstream_ref` | string, optional | the name of the upstream branch |
+| `has_base` | bool | |
+| `base_ref` | string, optional | the name of the base branch |
+| `base_ahead`, `base_behind` | integer | against the base. 0 when `has_base` is false. |
+| `uncommitted` | integer | the number of files with changes |
+| `issue_number` | integer, optional | |
+| `issue_url` | string, optional | a string, so that one a client cannot read as a URL costs the link and not the part |
+| `pr_number` | integer, optional | |
+| `pr_url` | string, optional | as `issue_url` |
+| `checks` | object, optional | `passing`, `failing`, `cancelled`, `skipped`, `pending` (integers) and `summary` (a line worded by the serving Mac, shown as it is) |
+
+### Errors
+
+An `error` has a `code` and a `message`. The message is a sentence a person can read
+and safe to show.
+
+| Code | From | Meaning |
+|---|---|---|
+| `not-found` | server | no workspace or row has that id |
+| `invalid` | server | params that are missing or malformed, a kind this Mac cannot open, or a message that could not be read (also one that is too large) |
+| `failed` | server | the store refused. The message is the store's own, the words a local failure shows. |
+| `unknown-method` | server | |
+| `timeout` | client | no response within the request timeout |
+| `connection-lost` | client | the link closed before the response, or there is none |
+| `invalid` | client | a request too large to send, or an answer that could not be read |
+
+A failure goes back to the client that asked and nowhere else. It does not reach the
+alert of the Mac that serves. A `failed` answer is also logged there, under the
+`control` category.
+
+A version mismatch is not an error response but the handshake above.
+
+### Messages that are no message
+
+A frame the server cannot read as a message does not close a live connection. With a
+request id that can still be read from it, it is answered `invalid`. Without one it is
+logged and ignored. Before `hello` any such frame closes the connection.
+
+A message above 4 MiB is no message:
+
+- **On the WebSocket** a text above 4 MiB and up to 8 MiB is treated like any other
+  text that is no message: answered `invalid` when its id can be read, which costs a
+  parse of the whole text off the main actor. A frame or a message above 8 MiB
+  (`RemoteServer.maxInboundFrame`) makes the server close the socket with 1009.
+- **On the Unix socket** a frame whose JSON is above 4 MiB is skipped unread, so no
+  id is read from it, and it is ignored. A frame above 64 MiB ends the connection:
+  no client writes one, so it is taken for a lost frame boundary.
+
+### Limits
+
+| Limit | Value | What happens beyond it |
+|---|---|---|
+| A message | 4 MiB (`ControlProtocol.maxMessageSize`) | From a client: see above. From the server: never sent. The package's links do not send a larger one, and `WorkspaceStore` throws `invalid` for a request that large before it sends. |
+| A frame on the Unix socket | 64 MiB | the connection is ended |
+| A frame on the WebSocket | 8 MiB | the socket is closed with 1009 |
+| Requests waiting behind a handler that suspends | 64 per connection, the one being handled not counted | the connection is closed, with no answer to any of them |
+| Messages waiting to be written | 1024 per connection (`LocalControlServer.maxMessagesWaiting`, on both transports) | the connection is ended. This is what becomes of a client that asks fast and reads no answer. |
+| A write that makes no progress | 5 seconds | the connection is ended. Responses are not dropped before that. |
+| A request with no response | 15 seconds, on the client | the request throws `timeout`, and the client drops the link, because a link has no ping and a peer that vanished is only noticed this way |
+| The handshake | 15 seconds, on the client | the client drops the link |
+| Connections on the Unix socket | 256 | one more is closed at its accept |
+
+"No progress" is measured where the transport can see it. On the Unix socket it is
+the socket's send timeout: no byte accepted for five seconds. On the WebSocket it is
+one frame of at most 32 KiB that could not be handed to the connection for five
+seconds, which means the client took less than 32 to 64 KiB in that time while more
+was waiting. A client that reads slowly but steadily keeps its connection on the
+Unix socket, and on the WebSocket as long as it takes about 13 KiB a second.
+Neither transport times what the layer below has already taken (the kernel's buffer
+of a Unix socket, at most about 96 KiB of a WebSocket connection): that is looked at
+again when something more is written.
+
+After the server ends a connection for one of these, the client sees a lost
+connection: every request it had out fails with `connection-lost`, and the store
+connects again.
+
+**What a client does after a drop.** `WorkspaceStore` keeps the workspaces it had,
+fails the requests in flight and asks `GET /api/hello` why.
+
+| Answer | The store is | Retry |
+|---|---|---|
+| 401 | unauthorized | no, until the token is corrected |
+| 404 | incompatible, with server version 0: a server from before the channel | no |
+| anything else, or none | unreachable | after 2 seconds, for as long as it takes |
+
+A local store has no probe: it is unreachable at once and tries again.
+
+The token is in the URL of the WebSocket and of the probe and nowhere else. No log
+line and no error text of either side carries it. CFNetwork itself logs the URL of a
+handshake that failed, as it does for the old socket.
 
 ## Controlling side: connecting to another instance
 
@@ -565,7 +844,11 @@ itself has ended), and it answers "running" whenever no job has been heard of,
 which is the case for a row that was never opened and for every row of an
 instance that has been relaunched.
 
-### Live state: the control channel
+### Live state: the old control socket
+
+Removed at the end of this step: `WS /control` with no `protocol` in its query,
+which is what this section describes, and with it `RemoteWorkspaceStore`. Its
+replacement is the control channel above.
 
 Each `RemoteWorkspaceStore` opens one `WS /control` connection to its
 instance and keeps it open for as long as the connection exists in Settings.
@@ -592,15 +875,19 @@ real 401 appears.
 
 ### The control REST API
 
-The server (`RemoteServer.swift`) exposes, all token gated:
+The server (`RemoteServer.swift`) exposes, all token gated. `GET /api/workspaces`,
+the six `POST` routes and `WS /control` with no `protocol` are removed at the end of
+this step. The control channel's methods replace them.
 
-- `GET /api/workspaces`: the full workspace list as JSON
+- `GET /api/hello`: `{"protocol":1}`, the control channel's version. The probe of a
+  client of that channel (see "The control channel", "Transports").
+- `GET /api/workspaces` (removed at the end of this step): the full workspace list as JSON
   (`{"workspaces":[...]}`), the same shape pushed over `WS /control`.
-- `POST /api/workspaces/{id}/terminal`: opens a new terminal in the workspace
+- `POST /api/workspaces/{id}/terminal` (removed at the end of this step): opens a new terminal in the workspace
   with that id.
-- `POST /api/workspaces/{id}/claude`: opens a new claude session in the
+- `POST /api/workspaces/{id}/claude` (removed at the end of this step): opens a new claude session in the
   workspace with that id.
-- `POST /api/terminals/{ref_id}/activate`: gives the row with that id a live
+- `POST /api/terminals/{ref_id}/activate` (removed at the end of this step): gives the row with that id a live
   session, opening one when it has none, and answers with the row's terminal
   JSON. Keyed by the row's id rather than by a session id, unlike its two
   neighbours below, because the rows that need it are exactly the rows whose
@@ -611,7 +898,7 @@ The server (`RemoteServer.swift`) exposes, all token gated:
   bodies carry the reason as `{"error": "..."}`, worded for a person and safe to
   show; a client that reads only the status is unaffected. The reason is also
   logged on the serving instance under the `remote` category.
-- `POST /api/sessions/{sid}/stop`: stops the tracked session with that session
+- `POST /api/sessions/{sid}/stop` (removed at the end of this step): stops the tracked session with that session
   id and keeps its row. The child is terminated, the terminal's last screen is
   kept, the row's bell and finished status are cleared, and every viewer of the
   session gets `ended` on its stream. This is the work the stop button of a row
@@ -628,11 +915,13 @@ The server (`RemoteServer.swift`) exposes, all token gated:
   `RemoteEndpoints.stop(sessionId:)` is the client side; an older serving
   instance has no such route and answers `404` too, so a client cannot tell
   "too old" from "no such session" by the status.
-- `POST /api/sessions/{sid}/restart`: restarts the tracked session with that
+- `POST /api/sessions/{sid}/restart` (removed at the end of this step): restarts the tracked session with that
   session id.
-- `POST /api/sessions/{sid}/close`: closes the tracked session with that
+- `POST /api/sessions/{sid}/close` (removed at the end of this step): closes the tracked session with that
   session id.
-- `WS /control`: the push channel described above.
+- `WS /control` with no `protocol` (removed at the end of this step): the push
+  channel described above.
+- `WS /control?protocol=1`: the control channel.
 - `WS /attach`: the live terminal stream, protocol version 2 (see "The
   terminal stream (protocol version 2)" above), also consumed by the native
   client, described next.
@@ -763,6 +1052,11 @@ and workspace state travel unencrypted, and the token can be observed by an
 on path attacker. Use these features only on networks you trust; the
 Settings UI states this. TLS and internet (WAN) access are future work, as
 is Bonjour discovery.
+
+The control channel's Unix socket takes no token either, and is guarded the same
+way as the local socket of the terminal stream described next: every process this
+user runs can connect to it, list the workspaces and open, stop or close a terminal.
+MCP on loopback already gives the same user as much.
 
 The serving Mac's own panes use the local socket, which takes no token. It is
 reachable only by this user: its file has mode 0600 and the server closes any

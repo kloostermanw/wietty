@@ -17,8 +17,10 @@ Which side of the remote protocol lives where decides which repo a bug belongs i
 
 - **Served side, only here.** `RemoteServer`, `LocalStreamServer`, `WorkspaceSerializer`,
   `RemoteAccessToken`, the control channel (`ControlDispatcher`, `ControlStateSource`,
-  `ControlSession`, and `LocalControlServer`, which serves it on a Unix socket of its own whether
-  or not remote access is on), and the terminal itself: `GhosttyService`, `RawPTY`, `TerminalRelay` (which
+  `ControlSession`, and its two transports, which share one source and one dispatcher:
+  `LocalControlServer`, which serves it on a Unix socket of its own whether or not remote access
+  is on, and `ControlWebSocket`, which serves it on `RemoteServer`'s `WS /control?protocol=1`,
+  with `GET /api/hello` as its client's probe), and the terminal itself: `GhosttyService`, `RawPTY`, `TerminalRelay` (which
   only reads the pty; input reaches the pty through the writer the service registers),
   `PaneStreamHub`, the server's own screen model (`TerminalScreenModel`, `GhosttyVtTerminal`),
   `GhosttySurfaceHost` with the pane's bridge, and the bundled `wietty-pty` helper. All of those
@@ -37,7 +39,16 @@ Which side of the remote protocol lives where decides which repo a bug belongs i
   `TerminalStreamConnection`, `RemoteSnapshotDecoder`, `RemoteConnection`, `SecretStore`. This app
   consumes them, the stream connection through `RemoteSocketLink`; `RemoteProjectAdapter` maps the
   package's `RemoteWorkspace` onto the local `Project` type and is deliberately not in the package.
-  The package's `RemoteTerminalConnection` is the iPad's, and this app no longer uses it.
+  The package's `RemoteTerminalConnection` is the iPad's, and this app no longer uses it. The
+  control channel's client is in the package too (`WorkspaceStore` over a `ControlLink`, with
+  `WebSocketControlLink` for another Mac). No view of this app uses it yet: until phase 4 step 1
+  moves the sidebar onto it, only `ControlChannelEndToEndTests` runs it, against both transports.
+  The link for the Unix socket, `LocalControlLink`, is in the test target until then.
+
+- **The control channel's messages, in `wietty-shared` for both sides.** `ControlMessage`,
+  `ControlCodec` and the models of the `workspaces` part (`Workspace`, `TerminalRow`, `GitState`)
+  are what the served side encodes with and the client decodes with, so a change to the wire is
+  made once, there. `docs/remote-access.md`, "The control channel", is its reference.
 
 - **The stream's messages, in `wietty-shared` for both sides.** `StreamMessage` is the one type
   both ends of a terminal stream speak, so the served side uses the package too: `WiettyCore`
