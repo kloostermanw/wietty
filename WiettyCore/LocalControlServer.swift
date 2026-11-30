@@ -32,8 +32,17 @@ package extension ControlLog {
 /// and hands it to the main actor, which calls `receive` and does not wait for it to
 /// return. The session queues requests behind a handler that is still running (up
 /// to 64, and closes the connection beyond), so the reading thread is never parked
-/// in a handler and sees the peer close while one runs. What bounds a client that
-/// sends without reading is therefore the session's queue, not the kernel's buffer.
+/// in a handler and sees the peer close while one runs. The kernel's buffer
+/// therefore holds no client back, and two counts do instead. While a handler is
+/// suspended it is the session's queue. When handlers answer at once, nothing
+/// waits there, and what a client that sends without reading piles up is answers:
+/// that is bounded by `maxMessagesWaiting` (see "Writing" below).
+///
+/// **What a client may do.** At most 64 requests may wait behind a handler that
+/// suspends, and a client that pipelines more is disconnected with no answer to
+/// any of them. Requests whose handlers return at once can be pipelined by the
+/// hundred, as long as the client reads the answers.
+///
 /// Frames on their way to the main actor are bounded too (`maxFramesInHand`, and
 /// `ControlProtocol.maxMessageSize` bytes unless nothing else is in hand): the
 /// reading thread waits beyond that, for the main actor's next turn and never for a
@@ -45,20 +54,27 @@ package extension ControlLog {
 /// number of the message it has written, and `writable()` is called only when that
 /// is the number of the last message handed to `write`: every message so far has
 /// left the queue, and once per such moment (the contract `ControlSession` states).
+/// The same two numbers bound the queue: a connection with more than
+/// `maxMessagesWaiting` (1024) messages handed to `write` and not yet written is
+/// ended, which is what becomes of a client that sends fast requests and reads no
+/// answer before the write deadline has anything to time.
 ///
 /// ## Frames
 ///
 /// - A frame of type `0x01` whose JSON is a message goes to `receive`.
-/// - Any other frame goes to `receiveUnparsed`, with the request id when the JSON
-///   still shows one: JSON that is no message, a type byte other than `0x01`, a
-///   length of zero (no type byte) or one (no JSON). Before `hello` the session
+/// - Any other frame goes to `receiveUnparsed`: JSON that is no message, with the
+///   request id when it still shows one, and with no id a type byte other than
+///   `0x01` (its bytes are skipped unread), a length of zero (no type byte) or one
+///   (no JSON). Before `hello` the session
 ///   closes on any of them, after it they are answered `invalid` or ignored.
 /// - A frame whose JSON would be above `ControlProtocol.maxMessageSize` is read and
 ///   discarded 64 KiB at a time and handed on as unparsed with no id, since reading
 ///   its id would mean holding it. The connection stays.
-/// - A frame above `maxSkippedFrame` (64 MiB) ends the connection instead: no client
-///   of this protocol writes one, so the likelier cause is a lost frame boundary,
-///   and skipping up to 4 GiB of what follows would swallow good frames in silence.
+/// - A frame above `maxSkippedFrame` (64 MiB) ends the connection instead. This is
+///   a deliberate deviation from the spec, which has every message that is too
+///   large and shows no id "dropped": no client of this protocol writes one, so the
+///   likelier cause is a lost frame boundary, and skipping up to 4 GiB of what
+///   follows would swallow good frames in silence.
 ///
 /// ## The write deadline
 ///
@@ -96,6 +112,9 @@ package final class LocalControlServer {
     package nonisolated static let maxConnections = 256
     /// How many frames may be on their way from a reading thread to the main actor.
     nonisolated static let maxFramesInHand = 16
+    /// The most messages a connection may have handed to `write` and not yet
+    /// written. One more ends it. The WebSocket transport uses the same number.
+    package nonisolated static let maxMessagesWaiting = 1024
     /// The largest frame that is skipped. A larger one ends the connection.
     package nonisolated static let maxSkippedFrame = 64 << 20
     /// The type byte of a frame that carries JSON, as the stream's socket has it.
@@ -107,6 +126,7 @@ package final class LocalControlServer {
     private let dispatcher: ControlDispatcher
     private let writeDeadline: TimeInterval
     private let connectionLimit: Int
+    private let waitingLimit: Int
     private let tally = ControlConnectionTally()
     private var run: ControlListener?
 
@@ -114,14 +134,18 @@ package final class LocalControlServer {
     /// - Parameter writeDeadline: the write deadline above. A test passes a short one.
     /// - Parameter maxConnections: the cap, `LocalControlServer.maxConnections`
     ///   unless a test lowers it.
+    /// - Parameter maxMessagesWaiting: the bound on a connection's write queue,
+    ///   `LocalControlServer.maxMessagesWaiting` unless a test lowers it.
     package init(path: String, source: ControlStateSource, dispatcher: ControlDispatcher,
                  writeDeadline: TimeInterval = 5,
-                 maxConnections: Int = LocalControlServer.maxConnections) {
+                 maxConnections: Int = LocalControlServer.maxConnections,
+                 maxMessagesWaiting: Int = LocalControlServer.maxMessagesWaiting) {
         self.path = path
         self.source = source
         self.dispatcher = dispatcher
         self.writeDeadline = writeDeadline
         self.connectionLimit = maxConnections
+        self.waitingLimit = maxMessagesWaiting
     }
 
     package var isRunning: Bool { run != nil }
@@ -139,7 +163,7 @@ package final class LocalControlServer {
         guard run == nil else { return }
         run = try ControlListener(path: path, source: source, dispatcher: dispatcher,
                                   tally: tally, writeDeadline: writeDeadline,
-                                  connectionLimit: connectionLimit)
+                                  connectionLimit: connectionLimit, waitingLimit: waitingLimit)
     }
 
     /// Stops accepting, ends every session and connection, and unlinks the socket.
@@ -171,6 +195,7 @@ private final class ControlListener: @unchecked Sendable {
     private let tally: ControlConnectionTally
     private let writeDeadline: TimeInterval
     private let connectionLimit: Int
+    private let waitingLimit: Int
     private let queue = DispatchQueue(label: "eu.kloosterman.wietty.local-control")
     private let boundFile: PrivateSocket.Identity
     /// Closes the listening descriptor in its cancel handler, and nothing else does.
@@ -181,13 +206,15 @@ private final class ControlListener: @unchecked Sendable {
     private var halted = false
 
     init(path: String, source: ControlStateSource, dispatcher: ControlDispatcher,
-         tally: ControlConnectionTally, writeDeadline: TimeInterval, connectionLimit: Int) throws {
+         tally: ControlConnectionTally, writeDeadline: TimeInterval, connectionLimit: Int,
+         waitingLimit: Int) throws {
         self.path = path
         self.source = source
         self.dispatcher = dispatcher
         self.tally = tally
         self.writeDeadline = writeDeadline
         self.connectionLimit = connectionLimit
+        self.waitingLimit = waitingLimit
         let (fd, identity) = try PrivateSocket.listen(at: path, backlog: 64)
         boundFile = identity
         listenSource = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
@@ -222,7 +249,8 @@ private final class ControlListener: @unchecked Sendable {
                 close(fd)
                 continue
             }
-            let connection = ControlConnection(fd: fd, writeDeadline: writeDeadline)
+            let connection = ControlConnection(fd: fd, writeDeadline: writeDeadline,
+                                               waitingLimit: waitingLimit)
             lock.lock()
             let admitted = !halted && connections.count < connectionLimit
             if admitted { connections[ObjectIdentifier(connection)] = connection }
@@ -294,6 +322,7 @@ private final class ControlConnection: @unchecked Sendable {
 
     private let fd: Int32
     private let writeDeadline: TimeInterval
+    private let waitingLimit: Int
     private let writeQueue = DispatchQueue(label: "eu.kloosterman.wietty.local-control.write")
 
     /// Guards the four below it, and wakes a reading thread that waits for room.
@@ -317,10 +346,13 @@ private final class ControlConnection: @unchecked Sendable {
     @MainActor private var over = false
     /// How many messages were handed to `write`.
     @MainActor private var handed = 0
+    /// The number of the last message the write queue said it has written.
+    @MainActor private var writtenThrough = 0
 
-    init(fd: Int32, writeDeadline: TimeInterval) {
+    init(fd: Int32, writeDeadline: TimeInterval, waitingLimit: Int) {
         self.fd = fd
         self.writeDeadline = writeDeadline
+        self.waitingLimit = waitingLimit
     }
 
     // MARK: The main actor's side
@@ -377,6 +409,14 @@ private final class ControlConnection: @unchecked Sendable {
             finish()
             return
         }
+        guard handed - writtenThrough < waitingLimit else {
+            // A client that asks and does not read. Ended as a write that failed is.
+            ControlLog.local.error("""
+                more than \(self.waitingLimit, privacy: .public) messages were waiting to be written, closing
+                """)
+            finish()
+            return
+        }
         handed += 1
         let number = handed
         writeQueue.async { [self] in
@@ -388,6 +428,7 @@ private final class ControlConnection: @unchecked Sendable {
     /// The write queue has written every message up to `number`.
     @MainActor
     private func wrote(through number: Int) {
+        writtenThrough = max(writtenThrough, number)
         // A later message is still queued: its own hop tells.
         guard number == handed else { return }
         session?.writable()
@@ -470,15 +511,20 @@ private final class ControlConnection: @unchecked Sendable {
                       hand(.unparsed(requestId: nil), bytes: 0) else { return }
                 continue
             }
-            guard let body = read(length, using: &scratch) else { return }
-            guard hand(Self.inbound(body), bytes: body.count) else { return }
+            guard let type = read(1, using: &scratch)?.first else { return }
+            // Nothing of it is looked at, so nothing of it is held.
+            guard type == LocalControlServer.jsonType else {
+                guard skip(length - 1, using: &scratch),
+                      hand(.unparsed(requestId: nil), bytes: 0) else { return }
+                continue
+            }
+            guard let payload = read(length - 1, using: &scratch) else { return }
+            guard hand(Self.inbound(payload), bytes: payload.count) else { return }
         }
     }
 
-    /// What the bytes after a frame's length are: the type byte and the JSON.
-    static func inbound(_ body: [UInt8]) -> Inbound {
-        guard body.first == LocalControlServer.jsonType else { return .unparsed(requestId: nil) }
-        let payload = Array(body.dropFirst())
+    /// What the JSON of a frame is to the session.
+    static func inbound(_ payload: [UInt8]) -> Inbound {
         if let message = ControlCodec.message(fromSocketPayload: payload) { return .message(message) }
         let text = String(bytes: payload, encoding: .utf8)
         return .unparsed(requestId: text.flatMap(ControlCodec.requestId(inText:)))

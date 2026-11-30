@@ -7,7 +7,8 @@ import WiettyShared
 
 /// The control channel's part of the runtime. `start` itself is not run here: it
 /// also binds the MCP port and installs the quit observer, in a process that is the
-/// app and has done both already.
+/// app and has done both already. That the app's own `start` serves the socket is
+/// seen on the host's socket instead.
 @Suite struct ServerRuntimeTests {
     private func isSocket(_ path: String) -> Bool {
         var info = stat()
@@ -46,6 +47,22 @@ import WiettyShared
         #expect(!isSocket(path))
         #expect(await runtime.localControlServer == nil)
         #expect(await runtime.controlSource?.subscriberCount == 0)
+    }
+
+    /// The test host is the app, and the app's `start` runs at its launch: its own
+    /// control socket, named by this process's pid, answers a `hello`. The socket is
+    /// the host's own and what it serves is the host's sandboxed store.
+    @Test func theAppsOwnStartServesItsControlSocket() async throws {
+        let path = try LocalSocketPaths.control()
+        // The launch may still be under way when the first test runs.
+        await controlUntil("the host's control socket") { isSocket(path) }
+        let client = try ControlSocketClient(path: path)
+        client.send(.hello(protocolVersion: ControlProtocol.version))
+        #expect(client.next() == .hello(protocolVersion: ControlProtocol.version))
+        guard case .state(ControlPart.workspaces, _) = client.next() else {
+            Issue.record("no workspaces part came")
+            return
+        }
     }
 
     /// One source and one dispatcher for the runtime's life: a second start, and a

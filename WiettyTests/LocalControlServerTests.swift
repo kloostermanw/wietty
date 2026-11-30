@@ -163,7 +163,8 @@ final class ControlServerFixture {
     /// - Parameter rows: declared rows with long names, to make the `workspaces`
     ///   part larger than a socket's buffers.
     init(writeDeadline: TimeInterval = 5, rows: Int = 0,
-         maxConnections: Int = LocalControlServer.maxConnections) throws {
+         maxConnections: Int = LocalControlServer.maxConnections,
+         maxMessagesWaiting: Int = LocalControlServer.maxMessagesWaiting) throws {
         let folder = TestScratch.root.appendingPathComponent(UUID().uuidString).appendingPathComponent("proj")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         store = ProjectStore(defaults: UserDefaults(suiteName: "test.\(UUID().uuidString)")!,
@@ -177,7 +178,8 @@ final class ControlServerFixture {
         // Short: `sun_path` is 104 bytes, and the temp directory spends about half.
         path = NSTemporaryDirectory() + "lcs-\(UUID().uuidString.prefix(8)).sock"
         server = LocalControlServer(path: path, source: source, dispatcher: dispatcher,
-                                    writeDeadline: writeDeadline, maxConnections: maxConnections)
+                                    writeDeadline: writeDeadline, maxConnections: maxConnections,
+                                    maxMessagesWaiting: maxMessagesWaiting)
         try server.start()
     }
 
@@ -504,7 +506,8 @@ func controlUntil(_ what: String, sourceLocation: SourceLocation = #_sourceLocat
     /// than the socket holds, so its write is under way when the session closes
     /// (too many requests waiting), and the client reads it whole afterwards.
     @Test func aCloseTheSessionAsksForComesAfterWhatWasWritten() async throws {
-        let fixture = try await ControlServerFixture(rows: 40)
+        // A deadline no wait of this test can reach: the write is held on purpose.
+        let fixture = try await ControlServerFixture(writeDeadline: 120, rows: 40)
         let state = try #require(await fixture.workspaces)
         let gate = await ControlOpenGate()
         await MainActor.run { fixture.fake.openGate = { await gate.passThrough() } }
@@ -535,10 +538,17 @@ func controlUntil(_ what: String, sourceLocation: SourceLocation = #_sourceLocat
         let part = try #require(await fixture.source.parts()[ControlPart.workspaces])
         #expect(part.count > 64 << 10)
 
+        // Taken first: nothing may stand between a client's reads while the server
+        // waits on it with this deadline, least of all a wait for the main actor.
+        let state = ControlMessage.state(part: ControlPart.workspaces, value: part)
+
         let stopped = try ControlSocketClient(path: fixture.path)
         stopped.send(hello())
         // The other one reads the same part whole, and is answered meanwhile.
-        let reading = try await connected(to: fixture)
+        let reading = try ControlSocketClient(path: fixture.path)
+        reading.send(hello())
+        #expect(reading.next() == hello())
+        #expect(reading.next() == state)
         reading.send(stopOfNothing(id: 1))
         #expect(reading.next() == answerToNothing(id: 1))
 
@@ -595,6 +605,43 @@ func controlUntil(_ what: String, sourceLocation: SourceLocation = #_sourceLocat
         third.send(stopOfNothing(id: 1))
         #expect(third.next() == answerToNothing(id: 1))
         await fixture.server.stop()
+    }
+
+    /// Answers nobody reads pile up in the write queue, and the count of them ends
+    /// the connection. The deadline is out of reach here, so only the count can.
+    @Test func aClientThatAsksFastAndReadsNothingIsDroppedAtTheLimit() async throws {
+        let fixture = try await ControlServerFixture(writeDeadline: 120, maxMessagesWaiting: 32)
+        let client = try await connected(to: fixture)
+        var bytes: [UInt8] = []
+        for id in 1...4000 { bytes += try ControlCodec.socketFrame(for: stopOfNothing(id: id)) }
+        // Fails part way once the server has dropped the connection.
+        client.sendRaw(bytes)
+        await controlUntil("the connection ending") {
+            fixture.everySessionEnded && fixture.server.connectionCount == 0
+        }
+        // Whole answers, fewer than were asked for, and then the end.
+        var answered = 0
+        while client.next() == answerToNothing(id: answered + 1) { answered += 1 }
+        #expect(answered < 4000)
+        #expect(client.readToEnd().ended)
+        await fixture.server.stop()
+    }
+
+    /// With the same small limit, a client that reads each answer keeps its
+    /// connection however many it asks for.
+    @Test func aClientThatReadsItsAnswersIsNotDroppedAtTheLimit() async throws {
+        let fixture = try await ControlServerFixture(maxMessagesWaiting: 32)
+        let client = try await connected(to: fixture)
+        for id in 1...300 {
+            client.send(stopOfNothing(id: id))
+            #expect(client.next() == answerToNothing(id: id))
+        }
+        #expect(await fixture.server.sessionsEnded == 0)
+        await fixture.server.stop()
+    }
+
+    @Test func theLimitOnWaitingMessagesIsTheOneTheTransportsShare() {
+        #expect(LocalControlServer.maxMessagesWaiting == 1024)
     }
 
     // MARK: Stopping
