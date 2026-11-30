@@ -1,8 +1,18 @@
 import Foundation
 
-package enum SurfaceHostError: Error, Equatable {
+package enum SurfaceHostError: LocalizedError, Equatable {
     case initFailed(String)
     case surfaceFailed
+
+    /// Words a person can read, because this reaches one: a terminal that could not
+    /// be opened answers with it, in the alert and to a client of the control
+    /// channel. Without it Foundation words the error as a type name and a number.
+    package var errorDescription: String? {
+        switch self {
+        case let .initFailed(message): message
+        case .surfaceFailed: "The terminal's surface could not be created."
+        }
+    }
 }
 
 /// The libghostty surface operations the rest of the app needs.

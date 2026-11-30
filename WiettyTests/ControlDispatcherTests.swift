@@ -377,6 +377,8 @@ private final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     /// session, and the shell the slower one opened is closed.
     @Test func twoActivatesOfOneIdleRowAnswerTheSameSession() async throws {
         let (dispatcher, store, fake) = make()
+        let shown = Shown()
+        shown.listen(to: store)
         let row = try params(TerminalParams(terminal: try idleRow(in: store).id))
         let second = Answer()
         fake.openGate = {
@@ -391,6 +393,7 @@ private final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         #expect(fake.openCalls.count == 2)
         #expect(fake.closeCalls.count == 1)
         #expect(fake.closeCalls != [session])
+        #expect(shown.events.isEmpty)
         #expect(store.lastError == sentinel)
     }
 
@@ -726,10 +729,10 @@ private final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     /// A store on the real service with two terminals, A and B, opened the way the
     /// window opens them, and a frontend that does what `TerminalSelection` does:
     /// honours every request and tells the service what is on screen.
-    private func makeDisplayed(second: Bool) async throws
+    private func makeDisplayed(second: Bool, host: FakeSurfaceHost = FakeSurfaceHost()) async throws
         -> (dispatcher: ControlDispatcher, store: ProjectStore, stack: GhosttyStack,
             service: GhosttyService, shown: Shown, a: TerminalRef, b: TerminalRef?) {
-        let stack = GhosttyStack.testing(host: FakeSurfaceHost())
+        let stack = GhosttyStack.testing(host: host)
         let service = try #require(stack.ghosttyService)
         let store = makeStore(service: stack.service)
         let a = try await openRow(in: store)
@@ -834,5 +837,65 @@ private final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
             method: ControlMethod.terminalRestart, params: row)).session
         #expect(isEmptyObject(await dispatcher.handle(method: ControlMethod.terminalClose, params: row)))
         #expect(shown.requests == [session, try #require(b).sessionId])
+    }
+
+    // MARK: - A replacement that cannot be opened
+
+    private let noSurface = ControlError(code: "failed", message: "The terminal's surface could not be created.")
+
+    /// The restart closed A and could not open its replacement. The pane is not left
+    /// on a terminal that is gone: the request the close held back is raised, for
+    /// the other terminal, or to empty the pane when there is none.
+    @Test(arguments: [true, false])
+    func aFailedRestartOfTheDisplayedTerminalAsksForAnother(second: Bool) async throws {
+        let host = FakeSurfaceHost()
+        let (dispatcher, store, stack, service, shown, a, b) = try await makeDisplayed(second: second, host: host)
+        defer { stack.shutDown() }
+        service.displayedSessionChanged(from: nil, to: a.sessionId)
+        host.failNextCreate = true
+
+        let result = await dispatcher.handle(method: ControlMethod.terminalRestart,
+                                             params: try params(TerminalParams(terminal: a.id)))
+        #expect(error(of: result) == noSurface)
+        #expect(shown.requests == [b?.sessionId])
+        #expect(store.lastError == sentinel)
+    }
+
+    @Test func aFailedRevivalOfTheDisplayedTerminalAsksForAnother() async throws {
+        let host = FakeSurfaceHost()
+        let (dispatcher, store, stack, service, shown, a, b) = try await makeDisplayed(second: true, host: host)
+        defer { stack.shutDown() }
+        service.displayedSessionChanged(from: nil, to: a.sessionId)
+        let row = try params(TerminalParams(terminal: a.id))
+        #expect(isEmptyObject(await dispatcher.handle(method: ControlMethod.terminalStop, params: row)))
+        host.failNextCreate = true
+
+        let result = await dispatcher.handle(method: ControlMethod.terminalActivate, params: row)
+        #expect(error(of: result) == noSurface)
+        #expect(shown.requests == [try #require(b).sessionId])
+        #expect(store.lastError == sentinel)
+    }
+
+    /// Nothing of the failed replacement is left behind: the next close of the
+    /// terminal on screen asks as any close does.
+    @Test func afterAFailedReplacementAnOrdinaryCloseStillAsks() async throws {
+        let host = FakeSurfaceHost()
+        let (dispatcher, store, stack, service, shown, a, b) = try await makeDisplayed(second: true, host: host)
+        defer { stack.shutDown() }
+        let third = try await store.openSessionThrowing(for: store.projects[0], kind: .terminal, show: false)
+        service.displayedSessionChanged(from: nil, to: a.sessionId)
+        host.failNextCreate = true
+        _ = await dispatcher.handle(method: ControlMethod.terminalRestart,
+                                    params: try params(TerminalParams(terminal: a.id)))
+        // The pane went to one of the two that are left, and the frontend said so.
+        let onScreen = try #require(shown.requests.last ?? nil)
+        let rows = [try #require(b), third]
+        let displayed = try #require(rows.first { $0.sessionId == onScreen })
+        let other = try #require(rows.first { $0.sessionId != onScreen })
+        #expect(shown.requests == [onScreen])
+
+        #expect(isEmptyObject(await dispatcher.handle(
+            method: ControlMethod.terminalClose, params: try params(TerminalParams(terminal: displayed.id)))))
+        #expect(shown.requests == [onScreen, other.sessionId])
     }
 }

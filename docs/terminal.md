@@ -1752,8 +1752,9 @@ answers. Showing a terminal is a request: the service raises one when a terminal
 opened, when the displayed one is closed and another remains, and when everything is
 torn down, and `ProjectStore` raises `StoreEvent.showTerminal` when a row is asked for.
 An open and an activation can leave the request out: `TerminalService.open` takes `show`
-(its one requirement, with a three argument form in an extension that passes true), and `ProjectStore.openSessionThrowing`, `activateThrowing` and
-`restart(sessionId:)` take `show` too, true by default. The window, MCP and the routes of
+(its one requirement, with a three argument form in an extension that passes true), and
+`ProjectStore.openSessionThrowing`, `activateThrowing` and `restart(sessionId:)` take
+`show` too, true by default. The window, MCP and the routes of
 `RemoteServer` use the default. `ControlDispatcher`, which carries out the control
 channel's methods, passes false, because its client shows the terminal in its own pane and
 must not move the pane of the Mac that serves to a terminal it was not showing. Two things
@@ -1764,6 +1765,16 @@ it as `replacing` in the open, and the service then raises one request, for the 
 session, in place of the one for another terminal, so the pane stays on its row (if that
 open fails, the request for another terminal is raised after all). And a close of the
 displayed terminal is not covered by `show`: the service asks for another to be shown.
+
+The kept place lasts one turn of the main queue. Nothing suspends between the store's
+`keepPlace`, its close or discard and its open, and `keepPlace` queues an expiry behind
+that turn, so a place nobody took cannot swallow the request of a later close, and one
+that was vacated with no replacement raises the request it held back. The replacement is
+shown only if the pane is still on the session that went: if the user selected another
+terminal meanwhile, nothing is asked. Known and accepted for now: the replacement is an
+ordinary request to show a terminal, so it clears a pane override on the serving Mac (a
+user in Settings, in a log or in a remote pane is brought back to the terminal). The kept
+place as a whole is interim, until the window selects by row.
 `TerminalSelection`, owned by `WiettyApp` and wired by `TerminalSelectionWiring`,
 honours them synchronously, so with a window open the pane moves exactly when it did
 before. The service is still told which terminal is displayed, through

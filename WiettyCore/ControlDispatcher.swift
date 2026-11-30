@@ -23,6 +23,14 @@ package extension ControlLog {
 /// new session, so the pane stays on its row. And a close of the terminal on screen
 /// makes the service ask for another to be shown, as every close does today.
 ///
+/// Known and accepted for now: that replacement is an ordinary request to show a
+/// terminal, so on the Mac that serves it also clears a pane override. A user who
+/// is looking at Settings, a log or a remote pane while the terminal behind it is
+/// restarted by a client is brought back to the terminal. The kept place
+/// (`TerminalService.keepPlace(of:)`) is interim as a whole: once the window
+/// selects by row, a row whose session changes stays selected and nothing has to
+/// be asked.
+///
 /// A failure goes back to the client that asked and nowhere else: this type never
 /// writes `store.lastError`, which is the alert of the Mac that serves, and calls
 /// only the store's throwing variants.

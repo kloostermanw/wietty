@@ -1072,6 +1072,10 @@ package final class ProjectStore: SettingsPairSource {
                     // read it off the row. This shell would be a second one nothing
                     // points at, so it goes.
                     try? await service.close(sessionId: handle.sessionId)
+                    // The open asked for the shell that just went to be shown, and
+                    // closing it sent the pane to whatever terminal the service
+                    // picked. The caller asked for this row, so the pane ends on it.
+                    if show { events.emit(.showTerminal(sessionId: current)) }
                     return
                 }
                 // The pane id is recorded either way: a rename moves a session's
