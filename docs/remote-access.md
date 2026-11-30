@@ -196,7 +196,7 @@ WS /attach?session=<id>&token=<t>&protocol=2&resize=repaint
 ```
 
 - `token` is checked at the upgrade, as on every route. A wrong or missing one is
-  not upgraded (Hummingbird answers 405, see "Live state" below).
+  not upgraded (the answer on the wire is 400 Bad Request, see "Live state" below).
 - `protocol` missing: the client is an old one, recognised at the upgrade with no
   timer. The upgrade succeeds, and the server sends exactly two version 1 text
   frames: `{"type":"data","vt":"<text>"}`, then `{"type":"ended"}`, each with its
@@ -319,13 +319,16 @@ and 6 to 12 MB at the ceiling of 100,000 for ordinary output, 34 MB measured for
 of the serving Mac, see `docs/terminal.md`, "Snapshot sizes"), and a client should
 accept messages up to `StreamProtocol.maxMessageSize` (64 MiB).
 `TerminalStreamConnection` does. Inbound, a frame and a message may each be up to
-1 MiB (`RemoteServer.maxInboundMessage`); the WebSocket library's default of
-16 KiB per frame used to close the socket on any paste larger than that. A
-message larger than 1 MiB makes the server close the socket with 1009 (message
-too big). The socket's own frame limit is the control channel's, 8 MiB
-(`RemoteServer.maxInboundFrame`), because the library has one limit for every
-route, so this route holds its megabyte itself and refuses a larger frame with the
-same close. **A client sends input in `data` messages of at most 64 KiB of
+1 MiB (`RemoteServer.maxInboundMessage`), counted in bytes as they come over the
+socket; the WebSocket library's default of 16 KiB per frame used to close the socket
+on any paste larger than that. A frame larger than 1 MiB makes the server close the
+socket with 1009 (message too big). A message in several frames that comes to more
+ends the socket too, with an ordinary close (1000). The socket's own frame limit is
+the control channel's, 8 MiB (`RemoteServer.maxInboundFrame`), because the library
+has one limit for every route, so this route holds its megabyte itself
+(`SocketMessages`). One thing differs from when the socket's limit was the
+megabyte: a frame above it, the first frame of an unfinished message included, is
+taken in whole, up to 8 MiB, before it is refused. **A client sends input in `data` messages of at most 64 KiB of
 payload**, splitting a larger paste into several in order; the browser page and
 `TerminalStreamConnection` both do.
 
@@ -532,7 +535,7 @@ one message. A binary frame is not part of the channel, and both sides ignore on
 
 `GET /api/hello?token=...` answers `{"protocol":1}` to a good token and 401 to a
 wrong or missing one. A client asks it after a link dropped, to tell a wrong token
-from a host it cannot reach: a refused upgrade answers 405 for both. A server that
+from a host it cannot reach: a refused upgrade answers 400 Bad Request, never 401. A server that
 has the route but was made with no control channel answers 404 to a good token, as a
 server from before the channel does.
 
@@ -680,19 +683,20 @@ A message above 4 MiB is no message:
 | Requests waiting behind a handler that suspends | 64 per connection, the one being handled not counted | the connection is closed, with no answer to any of them |
 | Messages waiting to be written | 1024 per connection (`LocalControlServer.maxMessagesWaiting`, on both transports) | the connection is ended. This is what becomes of a client that asks fast and reads no answer. |
 | A write that makes no progress | 5 seconds | the connection is ended. Responses are not dropped before that. |
+| A ping with no answer, on the WebSocket | the server pings every 30 seconds | a client that has not answered one ping when the next is due is closed with 1001 |
 | A request with no response | 15 seconds, on the client | the request throws `timeout`, and the client drops the link, because a link has no ping and a peer that vanished is only noticed this way |
 | The handshake | 15 seconds, on the client | the client drops the link |
 | Connections on the Unix socket | 256 | one more is closed at its accept |
 
 "No progress" is measured where the transport can see it. On the Unix socket it is
-the socket's send timeout: no byte accepted for five seconds. On the WebSocket it is
-one frame of at most 32 KiB that could not be handed to the connection for five
-seconds, which means the client took less than 32 to 64 KiB in that time while more
-was waiting. A client that reads slowly but steadily keeps its connection on the
-Unix socket, and on the WebSocket as long as it takes about 13 KiB a second.
-Neither transport times what the layer below has already taken (the kernel's buffer
-of a Unix socket, at most about 96 KiB of a WebSocket connection): that is looked at
-again when something more is written.
+the socket's send timeout: no byte accepted for five seconds. On the WebSocket the
+server writes one frame of at most 32 KiB at a time and the next only when the
+kernel has taken the one before, and a frame the kernel has not taken whole within
+five seconds ends the connection. A client that reads slowly but steadily keeps its
+connection on the Unix socket, and on the WebSocket as long as it takes about 6 KiB
+a second. This holds for a client that is sent one part and nothing after it as
+well. On both transports "written" means taken by the kernel, and what the kernel
+has taken is not timed.
 
 After the server ends a connection for one of these, the client sees a lost
 connection: every request it had out fails with `connection-lost`, and the store
@@ -868,9 +872,9 @@ retrying, since a retry cannot succeed until the token is corrected in Settings.
 Any other answer, including none at all, is treated as a transient drop: the
 connection is marked `.unreachable` and retried after a short backoff.
 
-The refused WebSocket upgrade itself cannot be used for this. Hummingbird answers
-a `.dontUpgrade` with 405 Method Not Allowed, not 401, so a bad token and a
-broken route look identical on the socket. The REST route is the only place a
+The refused WebSocket upgrade itself cannot be used for this. A `.dontUpgrade`
+reaches the client as 400 Bad Request, not 401, so a bad
+token and a broken route look identical on the socket. The REST route is the only place a
 real 401 appears.
 
 ### The control REST API
