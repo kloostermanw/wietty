@@ -220,11 +220,26 @@ package final class GhosttyService: TerminalService {
     /// The displayed session whose place on screen is kept for its replacement, and
     /// whether it has been torn down since.
     ///
-    /// Set by `keepPlace(of:)`, only for the session on screen. `tearDown` then
-    /// marks it vacated instead of asking for another terminal, and the open that
-    /// names it as `replacing` takes it and asks for the new terminal to be shown.
-    /// Nil nearly always: it lives from a replacement's close to its open.
-    private var keptPlace: (session: String, vacated: Bool)?
+    /// It lives from `keepPlace(of:)`, which sets it only for the session on screen,
+    /// to the open that names that session as `replacing`. In between, `tearDown`
+    /// marks it vacated instead of asking for another terminal, and the open then
+    /// asks for the new terminal to be shown, if the pane is still on the old one.
+    ///
+    /// The invariant it rests on: nothing suspends between the store's `keepPlace`,
+    /// its close or discard, and its open. All three are calls from the main actor
+    /// into this main actor type, so they run in one turn of the main queue. That is
+    /// also what bounds it. `keepPlace` queues `expireKeptPlace` behind the turn it
+    /// is called in, so a place nobody took by then is given up: a kept place can
+    /// never swallow the request of a later, ordinary close, and one that was
+    /// vacated with no replacement following raises the request it held back.
+    /// Should a suspension ever come between the three calls, the expiry runs
+    /// first and the pane is sent to another terminal, as it was before any of
+    /// this, rather than left on a terminal that is gone.
+    ///
+    /// Interim: once the window selects by row there is no session to keep a place
+    /// for, and this goes.
+    private var keptPlace: (session: String, vacated: Bool, token: UInt64)?
+    private var lastKeptPlaceToken: UInt64 = 0
 
     /// The service would like a terminal shown, or the pane emptied.
     ///
@@ -345,7 +360,10 @@ package final class GhosttyService: TerminalService {
         var takesPlace = false
         if let replacing, let kept = keptPlace, kept.session == replacing {
             keptPlace = nil
-            takesPlace = kept.vacated
+            // Only while the pane is still on the terminal that went. If the user
+            // has put another one on screen meanwhile, that choice stands and the
+            // replacement is opened like any other that asks for no show.
+            takesPlace = kept.vacated && displayedSession == replacing
         }
         let handle: TerminalHandle
         do {
@@ -362,7 +380,32 @@ package final class GhosttyService: TerminalService {
 
     package func keepPlace(of sessionId: String) async {
         guard displayedSession == sessionId else { return }
-        keptPlace = (session: sessionId, vacated: false)
+        // Kept already: left as it is, so a place that has been vacated stays
+        // vacated and its replacement is still shown.
+        guard keptPlace?.session != sessionId else { return }
+        // Another session's place, which cannot be on screen any more.
+        expireKeptPlace()
+        lastKeptPlaceToken += 1
+        let token = lastKeptPlaceToken
+        keptPlace = (session: sessionId, vacated: false, token: token)
+        // Behind the turn this is called in, and the main queue is FIFO: the
+        // replacement's close and open, which follow without a suspension, come
+        // first. See `keptPlace`.
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.keptPlace?.token == token else { return }
+                self.expireKeptPlace()
+            }
+        }
+    }
+
+    /// Gives up a kept place nobody took. If the session was torn down meanwhile
+    /// and the pane is still on it, the request that teardown held back is raised
+    /// now, so the pane is not left on a terminal that is gone.
+    private func expireKeptPlace() {
+        guard let kept = keptPlace else { return }
+        keptPlace = nil
+        if kept.vacated, displayedSession == kept.session { onDisplayRequest(terminals.keys.first) }
     }
 
     /// Everything an open does but the display request.
@@ -719,6 +762,8 @@ package final class GhosttyService: TerminalService {
             // the teardown a test performs while a viewer is attached.
             onStreamEnded(session)
         }
+        // Nothing is left to take a place, and the request below empties the pane.
+        keptPlace = nil
         terminals = [:]
         shared.note(live: [])
         onDisplayRequest(nil)

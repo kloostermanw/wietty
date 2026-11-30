@@ -983,6 +983,10 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
         store.addProject(url: makeTempFolder(named: "proj"))
         #expect(store.addTerminalRow(slot: "spare", for: store.projects[0].id))
         let row = store.projects[0].terminals[0]
+        var shown: [String] = []
+        store.events.subscribe { event in
+            if case let .showTerminal(sessionId) = event { shown.append(sessionId) }
+        }
         // Inside the first open, and only there: the second activation runs whole.
         fake.openGate = {
             fake.openGate = nil
@@ -994,6 +998,10 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
         // The second activation was handed the first handle and wrote it on the row.
         #expect(store.projects[0].terminals[0].sessionId == "sess-1")
         #expect(fake.closeCalls == ["sess-2"])
+        // The activation that lost asked for a show, and its shell is gone: the pane
+        // is asked onto the row's session instead of being left wherever the close
+        // of that shell sent it.
+        #expect(shown == ["sess-1"])
     }
 
     /// The ordinary reopen is not mistaken for that: the row's session is the one the
