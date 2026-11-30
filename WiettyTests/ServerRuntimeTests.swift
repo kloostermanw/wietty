@@ -15,8 +15,8 @@ import WiettyShared
         return lstat(path, &info) == 0 && info.st_mode & S_IFMT == S_IFSOCK
     }
 
-    /// The defaults suites one test made, removed when the test ends, so no run
-    /// leaves a file in `~/Library/Preferences`.
+    /// The defaults suites one test made, emptied when the test ends, so no run
+    /// leaves a token or a setting in `~/Library/Preferences` (an empty file stays).
     private final class Suites: @unchecked Sendable {
         private let lock = NSLock()
         private var names: [String] = []
