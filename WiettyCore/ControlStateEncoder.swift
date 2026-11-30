@@ -120,6 +120,9 @@ package final class ControlStateSource {
 
     /// How often the parts were encoded. For tests and measurements.
     package private(set) var encodeCount = 0
+    /// How many subscriptions are live: one per session that is past its `hello`
+    /// and not over. For tests and logs.
+    package var subscriberCount: Int { subscribers.count }
 
     /// - Parameter maxMessageSize: the most bytes the `state` message of a part may
     ///   have. A test passes a small one.

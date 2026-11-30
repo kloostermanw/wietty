@@ -16,7 +16,9 @@ in `wietty-shared`, so a protocol change must not be applied twice.
 Which side of the remote protocol lives where decides which repo a bug belongs in:
 
 - **Served side, only here.** `RemoteServer`, `LocalStreamServer`, `WorkspaceSerializer`,
-  `RemoteAccessToken`, and the terminal itself: `GhosttyService`, `RawPTY`, `TerminalRelay` (which
+  `RemoteAccessToken`, the control channel (`ControlDispatcher`, `ControlStateSource`,
+  `ControlSession`, and `LocalControlServer`, which serves it on a Unix socket of its own whether
+  or not remote access is on), and the terminal itself: `GhosttyService`, `RawPTY`, `TerminalRelay` (which
   only reads the pty; input reaches the pty through the writer the service registers),
   `PaneStreamHub`, the server's own screen model (`TerminalScreenModel`, `GhosttyVtTerminal`),
   `GhosttySurfaceHost` with the pane's bridge, and the bundled `wietty-pty` helper. All of those

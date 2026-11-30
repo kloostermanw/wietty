@@ -1423,6 +1423,14 @@ Two kinds of Unix socket carry a terminal to its pane, both in the per user temp
   (`LocalSocketPaths.bridge(_:)`, with a sequence number per process) and accepts one client, the
   surface's helper, with raw bytes and no framing. A second client is closed.
 
+A third socket sits beside them and carries no terminal: `LocalControlServer` listens at
+`wty-<pid>-ctl.sock` (`LocalSocketPaths.control()`) for the control channel, the workspace list and
+the terminal actions, in the same framing with JSON frames only. `ServerRuntime` starts it at launch,
+whether or not remote access is on, and stops it at quit. It is bound privately and checks every
+peer as the stream's server does, it is swept by the same rule, and each of its connections costs
+the app one descriptor and one thread. A write to a client that reads nothing for 5 seconds ends
+that client's connection, and never holds the main actor, which only queues what it writes.
+
 **`sockaddr_un.sun_path` is 104 bytes including the terminator**, and the per user temp directory
 spends roughly half of it. The names are short for that reason. A path that does not fit, or is not
 absolute, fails loudly rather than binding a truncated one, which would leave a client connecting to
@@ -1453,11 +1461,13 @@ and one holding a connection could read a terminal.
 **The sweep at launch.** Because the names carry the owner's pid, `LocalSocketPaths.sweep`, which
 `TerminalStack` runs at launch, removes exactly the `wty-` sockets whose process is gone (`kill(pid,
 0)` fails with `ESRCH`), and never those of a second Wietty running alongside. It removes only a
-socket whose name is exactly one of the two forms, and follows no symbolic link. It also removes a
+socket whose name is exactly one of the three forms (the server's, a bridge's, the control
+channel's), and follows no symbolic link. It also removes a
 `.wty-` bind directory a crash left behind, when it is older than an hour and holds nothing but at
 most its socket, and the `ipx-` sockets of older builds, which carry no pid and are swept by age (one
-hour, `LocalSocketPaths.staleAge`). At quit `TerminalQuitTeardown` closes every terminal, which stops
-every bridge, and stops the server, so a clean quit leaves nothing to sweep.
+hour, `LocalSocketPaths.staleAge`). At quit `TerminalQuitTeardown` stops the control channel's
+server first, then closes every terminal, which stops every bridge, and stops the stream's server,
+so a clean quit leaves nothing to sweep.
 
 **Each live local terminal costs the app four descriptors**: its pty's master, the socket its bridge
 accepted from the helper, its link's socket and the server's end of it, plus what libghostty's surface

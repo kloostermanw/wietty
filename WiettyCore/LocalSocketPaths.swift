@@ -1,7 +1,8 @@
 import Foundation
 import Darwin
 
-/// The names of the local stream sockets, and the sweep of the ones a dead run left.
+/// The names of the local sockets (the terminal stream's, each pane bridge's and the
+/// control channel's), and the sweep of the ones a dead run left.
 ///
 /// Unlike the `ipx-` sockets older builds gave each terminal's relay, these names
 /// carry the pid of the process that owns them, so the sweep can tell a socket of a
@@ -29,6 +30,16 @@ package enum LocalSocketPaths {
         try fitted(slashed(directory) + "wty-\(pid)-\(sequence).sock")
     }
 
+    /// `<tmp>/wty-<pid>-ctl.sock`, for the control channel's local socket
+    /// (`LocalControlServer`), beside the stream's.
+    package static func control(pid: pid_t = getpid(),
+                                in directory: String = NSTemporaryDirectory()) throws -> String {
+        try fitted(slashed(directory) + "wty-\(pid)-\(controlSuffix).sock")
+    }
+
+    /// What stands where a bridge's name has its sequence.
+    private static let controlSuffix = "ctl"
+
     /// Unlinks every `wty-<pid>...sock` whose process no longer exists, and every
     /// `ipx-*.sock` of the old scheme older than an hour. Returns what it removed.
     ///
@@ -37,7 +48,7 @@ package enum LocalSocketPaths {
     /// most its socket.
     ///
     /// Only a socket is removed under a `wty-` name, and only one whose name is
-    /// exactly one of the two forms above: a file of another kind, a directory and
+    /// exactly one of the three forms above: a file of another kind, a directory and
     /// a symbolic link are left alone (a link is never followed, so nothing outside
     /// `directory` can be reached through one). "No longer exists" is `kill(pid, 0)`
     /// failing with `ESRCH`; a process of another user answers `EPERM` and is alive.
@@ -105,16 +116,20 @@ package enum LocalSocketPaths {
         return rmdir(path) == 0
     }
 
-    /// The pid in `wty-<digits>.sock` or `wty-<digits>-<digits>.sock`, nil for any
-    /// other name.
+    /// The pid in `wty-<digits>.sock`, `wty-<digits>-<digits>.sock` or
+    /// `wty-<digits>-ctl.sock`, nil for any other name.
     static func ownerPid(ofName name: String) -> pid_t? {
         guard name.hasPrefix("wty-"), name.hasSuffix(".sock") else { return nil }
         let middle = name.dropFirst(4).dropLast(5)
         let parts = middle.split(separator: "-", omittingEmptySubsequences: false)
-        guard parts.count == 1 || parts.count == 2,
-              parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy { $0.isASCII && $0.isNumber } }),
+        func isDigits(_ part: Substring) -> Bool {
+            !part.isEmpty && part.allSatisfy { $0.isASCII && $0.isNumber }
+        }
+        guard parts.count == 1 || parts.count == 2, isDigits(parts[0]),
               let pid = pid_t(parts[0]), pid > 0 else { return nil }
-        if parts.count == 2, Int(parts[1]) == nil { return nil }
+        if parts.count == 2, parts[1] != controlSuffix {
+            guard isDigits(parts[1]), Int(parts[1]) != nil else { return nil }
+        }
         return pid
     }
 

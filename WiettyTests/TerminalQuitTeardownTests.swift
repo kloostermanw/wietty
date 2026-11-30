@@ -14,4 +14,14 @@ import Testing
                                  shutDownStack: { calls.append("stack") })
         #expect(calls == ["remotePanes", "stack"])
     }
+
+    /// The control channel's server stops first: no client asks anything of
+    /// terminals that are being closed.
+    @Test func theControlServerStopsBeforeAnythingIsClosed() {
+        var calls: [String] = []
+        TerminalQuitTeardown.run(stopControl: { calls.append("control") },
+                                 closeRemotePanes: { calls.append("remotePanes") },
+                                 shutDownStack: { calls.append("stack") })
+        #expect(calls == ["control", "remotePanes", "stack"])
+    }
 }

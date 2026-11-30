@@ -1,4 +1,5 @@
 import Foundation
+import os
 import WiettyCore
 
 /// The servers the app runs, and the teardown that closes its terminals at quit.
@@ -18,6 +19,14 @@ import WiettyCore
 final class ServerRuntime {
     private var mcpHost: MCPServerHost?
     private var remoteServer: RemoteServer?
+    /// The state of the control channel, encoded once for every client of both
+    /// transports. Made with the dispatcher at the first start, and kept.
+    private(set) var controlSource: ControlStateSource?
+    /// What answers the control channel's requests, for both transports.
+    private(set) var controlDispatcher: ControlDispatcher?
+    /// The control channel on its Unix socket. It runs whatever the remote access
+    /// setting says: this Mac's own window is a client of it.
+    private(set) var localControlServer: LocalControlServer?
     /// Closes every terminal when the app quits. Held here so it lives as long as
     /// the servers do, which is as long as the app does.
     private var quitTeardown: TerminalQuitTeardown?
@@ -28,9 +37,13 @@ final class ServerRuntime {
     /// or a Restart restarts this one rather than building another, so only one
     /// server ever reports into `store.mcpStatus`.
     func start(store: ProjectStore, terminals: TerminalStack) async {
-        if quitTeardown == nil, terminals.ghostty.ghosttyService != nil {
-            quitTeardown = TerminalQuitTeardown(stack: terminals.ghostty,
-                                                remotePanes: terminals.remotePanes)
+        startControl(store: store)
+        if quitTeardown == nil {
+            // A stack that failed to build has no terminal to close, and still a
+            // control socket to unlink.
+            let stack = terminals.ghostty.ghosttyService != nil ? terminals.ghostty : nil
+            quitTeardown = TerminalQuitTeardown(stack: stack, remotePanes: terminals.remotePanes,
+                                                stopControl: { [weak self] in self?.stopControl() })
         }
         if mcpHost == nil {
             let host = MCPServerHost(router: MCPToolRouter(store: store, port: store.mcpPort),
@@ -40,6 +53,42 @@ final class ServerRuntime {
             await host.start()
         }
         await syncRemote(store: store, terminals: terminals)
+    }
+
+    /// Builds the control channel's one state source and one dispatcher, and starts
+    /// its local server. Not a matter of `store.remoteEnabled`: that setting is about
+    /// the LAN. Does nothing when the server is there already.
+    ///
+    /// A socket that cannot be bound is logged and leaves the server nil. Nothing
+    /// connects to it yet, and its client will show an unreachable local section.
+    ///
+    /// - Parameter path: where the socket is. Nil on the real launch:
+    ///   `LocalSocketPaths.control()`, a path that names this process. A test passes
+    ///   one of its own.
+    func startControl(store: ProjectStore, path: String? = nil) {
+        guard localControlServer == nil else { return }
+        let source = controlSource ?? ControlStateSource(store: store)
+        let dispatcher = controlDispatcher ?? ControlDispatcher(store: store)
+        controlSource = source
+        controlDispatcher = dispatcher
+        do {
+            let server = LocalControlServer(path: try path ?? LocalSocketPaths.control(),
+                                            source: source, dispatcher: dispatcher)
+            try server.start()
+            localControlServer = server
+        } catch {
+            // The error names a path or an errno, nothing a client sent.
+            ControlLog.local.error("""
+                the local control socket could not be bound: \(String(describing: error), privacy: .public)
+                """)
+        }
+    }
+
+    /// Stops the control channel's local server, which ends its clients and unlinks
+    /// its socket. The quit teardown calls it. The source and the dispatcher stay.
+    func stopControl() {
+        localControlServer?.stop()
+        localControlServer = nil
     }
 
     /// Starts or stops `RemoteServer` to match `store.remoteEnabled`. When the port
