@@ -161,8 +161,8 @@ final class ControlServerFixture {
     let path: String
     private let suite = "test.\(UUID().uuidString)"
 
-    /// The store's defaults are a suite of this fixture's own, removed with it, so
-    /// no run leaves a file in `~/Library/Preferences`.
+    /// The store's defaults are a suite of this fixture's own, emptied with it, so
+    /// no run leaves a setting in `~/Library/Preferences` (an empty file stays).
     deinit {
         UserDefaults().removePersistentDomain(forName: suite)
     }
