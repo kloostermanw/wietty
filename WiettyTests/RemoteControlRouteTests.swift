@@ -88,8 +88,12 @@ final class ControlWebSocketClient: @unchecked Sendable {
 final class UnreadingWebSocketClient: @unchecked Sendable {
     private let fd: Int32
     private var open = true
+    /// The status of the answer to the upgrade, 101 when it was upgraded.
+    private(set) var status = -1
 
-    init(port: Int, pathAndQuery: String) throws {
+    /// - Parameter upgraded: whether an answer other than 101 is thrown. A test of
+    ///   a refusal passes false and reads `status`.
+    init(port: Int, pathAndQuery: String, upgraded: Bool = true) throws {
         fd = socket(AF_INET, SOCK_STREAM, 0)
         var suppress: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &suppress, socklen_t(MemoryLayout<Int32>.size))
@@ -129,9 +133,9 @@ final class UnreadingWebSocketClient: @unchecked Sendable {
             guard Darwin.read(fd, &byte, 1) == 1 else { throw LocalSocketError.socketFailed(ECONNRESET) }
             head.append(byte)
         }
-        guard String(decoding: head, as: UTF8.self).hasPrefix("HTTP/1.1 101") else {
-            throw LocalSocketError.socketFailed(ECONNREFUSED)
-        }
+        // "HTTP/1.1 101 Switching Protocols"
+        status = Int(String(decoding: head, as: UTF8.self).split(separator: " ").dropFirst().first ?? "") ?? -1
+        guard status == 101 || !upgraded else { throw LocalSocketError.socketFailed(ECONNREFUSED) }
     }
 
     deinit { close() }
@@ -156,19 +160,74 @@ final class UnreadingWebSocketClient: @unchecked Sendable {
         }
     }
 
-    /// One masked text frame, as a client has to send it.
-    static func frame(_ text: String) -> [UInt8] {
-        let payload = Array(text.utf8)
-        var frame: [UInt8] = [0x81]
+    static let text: UInt8 = 0x1
+    static let continuation: UInt8 = 0x0
+    static let closeFrame: UInt8 = 0x8
+    static let ping: UInt8 = 0x9
+    static let pong: UInt8 = 0xA
+
+    /// One masked frame, as a client has to send it. The mask is zeros, which is a
+    /// mask like any other and leaves a large payload as it is.
+    static func frame(opcode: UInt8 = text, fin: Bool = true, _ payload: [UInt8]) -> [UInt8] {
+        var frame: [UInt8] = [(fin ? 0x80 : 0) | opcode]
         if payload.count < 126 {
             frame.append(0x80 | UInt8(payload.count))
-        } else {
+        } else if payload.count < 1 << 16 {
             frame += [0x80 | 126, UInt8(payload.count >> 8), UInt8(payload.count & 0xFF)]
+        } else {
+            frame.append(0x80 | 127)
+            frame += (0..<8).reversed().map { UInt8((payload.count >> ($0 * 8)) & 0xFF) }
         }
-        let mask: [UInt8] = [0x12, 0x34, 0x56, 0x78]
-        frame += mask
-        frame += payload.enumerated().map { $1 ^ mask[$0 % 4] }
-        return frame
+        return frame + [0, 0, 0, 0] + payload
+    }
+
+    static func frame(_ text: String) -> [UInt8] {
+        frame(Array(text.utf8))
+    }
+
+    @discardableResult
+    func send(frame: [UInt8]) -> Bool {
+        sendRaw(frame)
+    }
+
+    /// Exactly `count` bytes, or nil when the socket ends or `deadline` passes first.
+    private func read(_ count: Int, until deadline: Date) -> [UInt8]? {
+        var bytes = [UInt8](repeating: 0, count: count)
+        var filled = 0
+        while filled < count {
+            guard Date() < deadline else { return nil }
+            var readable = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            guard poll(&readable, 1, 200) > 0 else { continue }
+            let got = bytes.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress! + filled, count - filled) }
+            if got < 0, errno == EINTR { continue }
+            guard got > 0 else { return nil }
+            filled += got
+        }
+        return bytes
+    }
+
+    /// The next frame of the server, whatever its kind, or nil when the socket ends
+    /// or nothing comes in time.
+    func readFrame(within seconds: Double = 10) -> (opcode: UInt8, payload: [UInt8])? {
+        let deadline = Date().addingTimeInterval(seconds)
+        guard let head = read(2, until: deadline) else { return nil }
+        var length = Int(head[1] & 0x7F)
+        if length == 126 {
+            guard let more = read(2, until: deadline) else { return nil }
+            length = more.reduce(0) { $0 << 8 | Int($1) }
+        } else if length == 127 {
+            guard let more = read(8, until: deadline) else { return nil }
+            length = more.reduce(0) { $0 << 8 | Int($1) }
+        }
+        guard let payload = read(length, until: deadline) else { return nil }
+        return (head[0] & 0x0F, payload)
+    }
+
+    /// The code of the next frame when it is a close frame.
+    func readCloseCode(within seconds: Double = 10) -> Int? {
+        guard let frame = readFrame(within: seconds), frame.opcode == Self.closeFrame,
+              frame.payload.count >= 2 else { return nil }
+        return Int(frame.payload[0]) << 8 | Int(frame.payload[1])
     }
 
     @discardableResult
@@ -343,7 +402,9 @@ final class RemoteControlFixture {
         let query = token.map { "?token=\($0)" } ?? ""
         var request = URLRequest(url: try #require(URL(string: "http://127.0.0.1:\(port)/\(path)\(query)")))
         request.timeoutInterval = 10
-        let (data, response) = try await URLSession(configuration: .ephemeral).data(for: request)
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.finishTasksAndInvalidate() }
+        let (data, response) = try await session.data(for: request)
         return ((response as? HTTPURLResponse)?.statusCode ?? -1, String(decoding: data, as: UTF8.self))
     }
 
@@ -380,20 +441,24 @@ final class RemoteControlFixture {
     }
 
     /// The close is left to the client, as the package's client closes when it
-    /// reads the `hello`: a receive still waiting after half a second, with a
-    /// grace of a minute, means the server has sent no close.
+    /// reads the `hello`. With a grace of a minute, the frame after the `hello` is
+    /// the pong that answers the client's ping: a close the server had sent on its
+    /// own would have come before it.
     @Test func afterTheHelloOfAnotherVersionTheCloseIsLeftToTheClient() async throws {
         let fixture = try await RemoteControlFixture(closeGrace: .seconds(60))
         defer { fixture.shutDown() }
-        let client = ControlWebSocketClient(url: fixture.controlURL("&protocol=2"))
-
-        #expect(try await client.next() == hello)
-        let task = client.task
-        let pending = Task { (try? await task.receive()) != nil }
-        try await Task.sleep(for: .milliseconds(500))
-        #expect(task.closeCode == .invalid)
-        client.close()
-        #expect(await pending.value == false)
+        let client = try UnreadingWebSocketClient(port: fixture.port,
+                                                  pathAndQuery: "/control?token=\(fixture.token.value)&protocol=2")
+        let frames = await Task.detached { () -> [UInt8?] in
+            let first = client.readFrame()
+            client.send(frame: UnreadingWebSocketClient.frame(opcode: UnreadingWebSocketClient.ping, [7]))
+            let second = client.readFrame()
+            // The client closes, and the server answers its close.
+            client.send(frame: UnreadingWebSocketClient.frame(opcode: UnreadingWebSocketClient.closeFrame, [0x03, 0xE8]))
+            return [first?.opcode, second?.opcode, client.readFrame()?.opcode]
+        }.value
+        #expect(frames == [UnreadingWebSocketClient.text, UnreadingWebSocketClient.pong,
+                           UnreadingWebSocketClient.closeFrame])
     }
 
     /// Another version in the client's `hello`: the session answers and closes, and
@@ -589,6 +654,45 @@ final class RemoteControlFixture {
         #expect(code == .messageTooBig)
     }
 
+    /// A message in several frames, each within the socket's limit, that comes to
+    /// more than it: closed with 1009 too, which the library leaves to the route.
+    @Test func aMessageInSeveralFramesAboveTheLimitIsClosedAsTooBig() async throws {
+        let fixture = try await RemoteControlFixture()
+        defer { fixture.shutDown() }
+        let client = try UnreadingWebSocketClient(port: fixture.port,
+                                                  pathAndQuery: "/control?token=\(fixture.token.value)&protocol=1")
+        let code = await Task.detached { () -> Int? in
+            let half = [UInt8](repeating: UInt8(ascii: "x"), count: RemoteServer.maxInboundFrame / 2 + 1)
+            client.send(frame: UnreadingWebSocketClient.frame(fin: false, half))
+            client.send(frame: UnreadingWebSocketClient.frame(opcode: UnreadingWebSocketClient.continuation, half))
+            return client.readCloseCode()
+        }.value
+        #expect(code == 1009)
+        await controlUntil("the session ending") { fixture.sessionsMade == 1 && fixture.everySessionEnded }
+    }
+
+    /// `/attach` counts the bytes of a text frame, not the characters made of them:
+    /// 400 KiB of bytes that are no UTF-8 are within its megabyte, though the text
+    /// made of them is three times that. The pong after it says no close came first.
+    @Test func theAttachRouteMeasuresATextFrameInBytes() async throws {
+        let fixture = try await RemoteControlFixture()
+        defer { fixture.shutDown() }
+        let client = try UnreadingWebSocketClient(
+            port: fixture.port,
+            pathAndQuery: "/attach?token=\(fixture.token.value)&session=gt:none&protocol=\(StreamProtocol.version)")
+        let after = await Task.detached { () -> UInt8? in
+            client.send(frame: UnreadingWebSocketClient.frame([UInt8](repeating: 0xFF, count: 400 << 10)))
+            client.send(frame: UnreadingWebSocketClient.frame(opcode: UnreadingWebSocketClient.ping, [7]))
+            // Whatever the stream had for this viewer comes first, as data frames.
+            for _ in 0..<8 {
+                guard let frame = client.readFrame() else { return nil }
+                if frame.opcode != UnreadingWebSocketClient.text, frame.opcode != 0x2 { return frame.opcode }
+            }
+            return nil
+        }.value
+        #expect(after == UnreadingWebSocketClient.pong)
+    }
+
     // MARK: The old route, and a server with no channel
 
     /// With no `protocol` in the query the route is the old snapshot push.
@@ -622,6 +726,26 @@ final class RemoteControlFixture {
             #expect(await client.ends())
         }
         #expect(fixture.sessionsMade == 0)
+    }
+
+    /// What a refused upgrade is on the wire: 400, for a wrong token on either
+    /// socket route and for a server with no channel. Not 401, so a client cannot
+    /// read a wrong token off it, which is what `GET /api/hello` is for.
+    @Test func aRefusedUpgradeAnswersBadRequest() async throws {
+        let fixture = try await RemoteControlFixture()
+        defer { fixture.shutDown() }
+        let bare = try await RemoteControlFixture(served: false)
+        defer { bare.shutDown() }
+        let statuses = try await Task.detached { [port = fixture.port, barePort = bare.port, token = bare.token.value] in
+            [try UnreadingWebSocketClient(port: port, pathAndQuery: "/control?token=wrong&protocol=1",
+                                          upgraded: false).status,
+             try UnreadingWebSocketClient(port: port, pathAndQuery: "/control?token=wrong", upgraded: false).status,
+             try UnreadingWebSocketClient(port: port, pathAndQuery: "/attach?token=wrong&session=gt:1&protocol=2",
+                                          upgraded: false).status,
+             try UnreadingWebSocketClient(port: barePort, pathAndQuery: "/control?token=\(token)&protocol=1",
+                                          upgraded: false).status]
+        }.value
+        #expect(statuses == [400, 400, 400, 400])
     }
 
     /// A server made with no control channel refuses the upgrade, good token or not.
@@ -687,6 +811,23 @@ final class RemoteControlFixture {
 
         try await reading.send(stopOfNothing(id: 2))
         #expect(try await reading.next() == answerToNothing(id: 2))
+    }
+
+    /// The same client is sent the one part and nothing after it, and nobody else
+    /// is connected: the deadline runs for the part's own frames, and needs no later
+    /// write to notice.
+    @Test func aClientThatReadsNothingOfItsOnePartIsDroppedAtTheDeadline() async throws {
+        let fixture = try await RemoteControlFixture(rows: 6, writeDeadline: .milliseconds(300))
+        defer { fixture.shutDown() }
+        let part = try #require(fixture.source.parts()[ControlPart.workspaces])
+        let stopped = try UnreadingWebSocketClient(port: fixture.port,
+                                                   pathAndQuery: "/control?token=\(fixture.token.value)&protocol=1")
+        stopped.send([hello])
+
+        await controlUntil("the client being dropped") { fixture.sessionsMade == 1 && fixture.everySessionEnded }
+        let end = await Task.detached { stopped.readToEnd() }.value
+        #expect(end.ended)
+        #expect(end.bytes < part.count)
     }
 
     /// Answers nobody reads pile up behind a part that is not read, and the count
@@ -791,7 +932,7 @@ final class RemoteControlFixture {
         #expect(await two.ends())
         #expect(await silent.ends())
         // The handlers return after the stop and end nothing a second time.
-        try await Task.sleep(for: .milliseconds(200))
+        await controlUntil("the handlers returning") { fixture.server.controlConnections.handlersReturned == 3 }
         #expect(fixture.sessionsEnded == 3)
     }
 

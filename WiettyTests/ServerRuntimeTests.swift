@@ -101,4 +101,50 @@ import WiettyShared
             #expect(runtime.controlDispatcher != nil)
         }
     }
+
+    /// The remote server is handed the runtime's own source and dispatcher, at its
+    /// first start and at the restart a port change makes. On 127.0.0.1 and a port
+    /// the system chooses, with the token of a store on a suite of its own.
+    @Test @MainActor func theRemoteServerServesTheRuntimesControlChannel() async throws {
+        let runtime = ServerRuntime(remoteHost: "127.0.0.1", remotePort: 0)
+        let store = makeStore()
+        let stack = TerminalStack(ghosttyHost: FakeSurfaceHost(), helperPath: nil)
+        defer { stack.ghostty.shutDown() }
+        store.remoteEnabled = true
+        var clients: [ControlWebSocketClient] = []
+        defer { clients.forEach { $0.close() } }
+
+        for restart in [false, true] {
+            await runtime.syncRemote(store: store, terminals: stack, forceRestart: restart)
+            // The restart ended the session of the client before it.
+            #expect(runtime.controlSource?.subscriberCount == 0)
+            await controlUntil("the remote server listening") { runtime.remoteBoundPort != nil }
+            let port = try #require(runtime.remoteBoundPort)
+            let token = store.remoteToken.value
+
+            var request = URLRequest(url: try #require(URL(string: "http://127.0.0.1:\(port)/api/hello?token=\(token)")))
+            request.timeoutInterval = 10
+            let session = URLSession(configuration: .ephemeral)
+            defer { session.finishTasksAndInvalidate() }
+            let (body, response) = try await session.data(for: request)
+            #expect((response as? HTTPURLResponse)?.statusCode == 200)
+            #expect(String(decoding: body, as: UTF8.self) == #"{"protocol":1}"#)
+
+            let url = try #require(URL(string: "ws://127.0.0.1:\(port)/control?token=\(token)&protocol=1"))
+            let client = ControlWebSocketClient(url: url)
+            clients.append(client)
+            try await client.send(.hello(protocolVersion: ControlProtocol.version))
+            #expect(try await client.next() == .hello(protocolVersion: ControlProtocol.version))
+            let state = runtime.controlSource?.parts()[ControlPart.workspaces]
+            #expect(try await client.next() == .state(part: ControlPart.workspaces, value: try #require(state)))
+            await controlUntil("the session subscribing to the runtime's source") {
+                runtime.controlSource?.subscriberCount == 1
+            }
+        }
+
+        store.remoteEnabled = false
+        await runtime.syncRemote(store: store, terminals: stack)
+        #expect(runtime.remoteBoundPort == nil)
+        #expect(runtime.controlSource?.subscriberCount == 0)
+    }
 }
