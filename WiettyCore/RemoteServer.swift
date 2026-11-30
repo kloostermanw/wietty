@@ -17,10 +17,27 @@ package enum RemoteLog {
     package static let server = os.Logger(subsystem: "eu.kloosterman.wietty", category: "remote")
 }
 
+/// The request context of the WebSocket routes: the library's basic one, and the
+/// connection's channel beside it. The control channel closes that channel to end
+/// a client that does not read, for whom the library's close frame would wait as
+/// every other write does (see `ControlWebSocket`).
+struct RemoteSocketContext: RequestContext, WebSocketRequestContext {
+    var coreContext: CoreRequestContextStorage
+    let webSocket: WebSocketHandlerReference<Self>
+    let channel: any Channel
+
+    init(source: Source) {
+        coreContext = .init(source: source)
+        webSocket = .init()
+        channel = source.channel
+    }
+}
+
 /// LAN-facing HTTP + WebSocket server. Serves the web client, a token-gated
-/// session list, and a token-gated per-session terminal socket bridged to a
-/// `ScreenStreaming` implementation. Opt-in and best-effort: startup failures
-/// are recorded, never fatal.
+/// session list, a token-gated per-session terminal socket bridged to a
+/// `ScreenStreaming` implementation, and the control channel on `WS /control`
+/// (`ControlWebSocket`). Opt-in and best-effort: startup failures are recorded,
+/// never fatal.
 @MainActor
 package final class RemoteServer {
     package static let defaultPort = 7434
@@ -31,6 +48,10 @@ package final class RemoteServer {
     private let host: String
     private let port: Int
     private let closeGrace: Duration
+    private let control: RemoteControlChannel?
+    /// The control channel's connections of this server. For tests and logs, and
+    /// for `stop()`.
+    package let controlConnections = ControlWebSocketConnections()
     private let onStartupError: (@MainActor @Sendable (String) -> Void)?
     private var runTask: Task<Void, Never>?
 
@@ -46,9 +67,13 @@ package final class RemoteServer {
     ///   - closeGrace: how long the server waits for a client to close after the
     ///     last frame (the notice to an old client, `ended` to a version 2 viewer)
     ///     before it closes itself. Shorter only in a test.
+    ///   - control: what serves the control channel, the source and the dispatcher
+    ///     the local control server has too. Nil for a server with no control
+    ///     channel (see `RemoteControlChannel`), which only a test makes.
     package init(store: ProjectStore, streamer: any ScreenStreaming,
          token: RemoteAccessToken, host: String = "0.0.0.0", port: Int = RemoteServer.defaultPort,
          closeGrace: Duration = RemoteServer.defaultCloseGrace,
+         control: RemoteControlChannel? = nil,
          onStartupError: (@MainActor @Sendable (String) -> Void)? = nil) {
         self.store = store
         self.streamer = streamer
@@ -56,6 +81,7 @@ package final class RemoteServer {
         self.host = host
         self.port = port
         self.closeGrace = closeGrace
+        self.control = control
         self.onStartupError = onStartupError
     }
 
@@ -66,6 +92,9 @@ package final class RemoteServer {
         let store = self.store
         let streamer = self.streamer
         let closeGrace = self.closeGrace
+        let control = self.control
+        let controlConnections = self.controlConnections
+        controlConnections.start()
 
         // HTTP routes.
         let router = Router()
@@ -91,6 +120,14 @@ package final class RemoteServer {
             return Response(status: .ok,
                             headers: [.contentType: "application/json"],
                             body: ResponseBody(byteBuffer: ByteBuffer(data: data)))
+        }
+        // What a client of the control channel asks after a link dropped, to tell a
+        // wrong token (401) from a host it cannot reach, and a server with no
+        // control channel (404) from one that has it.
+        router.get("api/hello") { request, _ -> Response in
+            guard Self.tokenOK(request, expected: expected) else { return Response(status: .unauthorized) }
+            guard let control else { return Response(status: .notFound) }
+            return Self.jsonResponse(#"{"protocol":\#(control.version)}"#)
         }
         router.get("api/workspaces") { request, _ -> Response in
             guard Self.tokenOK(request, expected: expected) else { return Response(status: .unauthorized) }
@@ -125,7 +162,7 @@ package final class RemoteServer {
 
         // WebSocket route, token checked at upgrade time. Protocol version 2; see
         // `docs/remote-access.md`, "The terminal stream (protocol version 2)".
-        let wsRouter = Router(context: BasicWebSocketRequestContext.self)
+        let wsRouter = Router(context: RemoteSocketContext.self)
         wsRouter.ws("attach",
             shouldUpgrade: { request, _ in
                 Self.tokenOK(request, expected: expected) ? .upgrade([:]) : .dontUpgrade
@@ -135,7 +172,7 @@ package final class RemoteServer {
                 // The version first: an old client is recognised by its missing
                 // `protocol` parameter and is told to update, not attached.
                 guard let version = Self.query(request, "protocol") else {
-                    await Self.exchange(on: inbound, grace: closeGrace, write: {
+                    await Self.exchange(on: inbound, outbound: outbound, grace: closeGrace, write: {
                         do {
                             for text in Self.oldClientNotice { try await outbound.write(.text(text)) }
                         } catch { return false }
@@ -163,11 +200,37 @@ package final class RemoteServer {
                                  inbound: inbound, outbound: outbound, grace: closeGrace)
             })
 
+        // The control channel when the query names a `protocol`, see
+        // `docs/remote-access.md`, "The control channel". With none it is the old
+        // snapshot push below, which goes at the end of phase 4 step 1.
         wsRouter.ws("control",
             shouldUpgrade: { request, _ in
-                Self.tokenOK(request, expected: expected) ? .upgrade([:]) : .dontUpgrade
+                guard Self.tokenOK(request, expected: expected) else { return .dontUpgrade }
+                // A server with no control channel is asked for it: refused, as a
+                // route that does not exist would be.
+                if control == nil, Self.query(request, "protocol") != nil { return .dontUpgrade }
+                return .upgrade([:])
             },
-            onUpgrade: { inbound, outbound, _ in
+            onUpgrade: { inbound, outbound, context in
+                if let control, let version = Self.query(context.request, "protocol") {
+                    guard version == String(control.version) else {
+                        // Answered before any message, and through `exchange`: the
+                        // client closes when it reads the `hello`, and only one that
+                        // has not after the grace is sent the close frame. A close
+                        // sent with the `hello` can cost a URLSession client the
+                        // `hello` (see `exchange`), and a client that sees only a
+                        // drop takes the server for unreachable and tries again.
+                        let hello = ControlCodec.text(for: .hello(protocolVersion: control.version))
+                        await Self.exchange(on: inbound, outbound: outbound, grace: closeGrace, write: {
+                            (try? await outbound.write(.text(hello))) != nil
+                        }, read: { _ in })
+                        return
+                    }
+                    await ControlWebSocket.serve(inbound: inbound, outbound: outbound,
+                                                 channel: context.requestContext.channel,
+                                                 control: control, connections: controlConnections)
+                    return
+                }
                 let (subId, changes) = await MainActor.run { store.workspaceChanges() }
                 func snapshotJSON() async -> String {
                     await MainActor.run {
@@ -203,7 +266,7 @@ package final class RemoteServer {
             server: .http1WebSocketUpgrade(
                 webSocketRouter: wsRouter,
                 configuration: .init(ws: WebSocketServerConfiguration(
-                    maxFrameSize: Self.maxInboundMessage,
+                    maxFrameSize: Self.maxInboundFrame,
                     // Documented in docs/remote-access.md, so pinned rather than left to
                     // the library's default (the same today): a viewer that has not
                     // answered one ping when the next is due is closed with 1001.
@@ -231,6 +294,9 @@ package final class RemoteServer {
     }
 
     package func stop() {
+        // Before anything else: every session of the control channel is ended by
+        // the time this returns, so nothing is written for this server after it.
+        controlConnections.stop()
         runTask?.cancel()
         runTask = nil
         boundPort = nil
@@ -239,10 +305,19 @@ package final class RemoteServer {
     // MARK: - The attach route
 
     /// The largest frame, and the largest message, a viewer may send: input, so a
-    /// paste. One mebibyte; a larger one makes the library close the socket with
-    /// 1009 (message too big). Outbound has no limit: a frame is written whole,
-    /// whatever its size, which a snapshot of a full history needs.
+    /// paste. One mebibyte; a larger one is refused with a close of 1009 (message
+    /// too big), by `exchange` for one frame and by the library for a message in
+    /// several. Outbound has no limit: a frame is written whole, whatever its size,
+    /// which a snapshot of a full history needs.
     package nonisolated static let maxInboundMessage = 1 << 20
+
+    /// The largest frame the socket itself accepts, on every WebSocket route: the
+    /// library has one limit for the server, and the control channel needs it above
+    /// `ControlProtocol.maxMessageSize`, so that a message of that size arrives and
+    /// one somewhat above it can still be answered `invalid` by its id. Twice the
+    /// control channel's limit, 8 MiB; a larger frame makes the library close the
+    /// socket with 1009. `/attach` holds its own, smaller limit in `exchange`.
+    package nonisolated static let maxInboundFrame = 2 * ControlProtocol.maxMessageSize
 
     /// What a client with no `protocol` parameter is sent: version 1 text frames,
     /// built by hand because version 1 has no type left in the code. A version 1
@@ -290,7 +365,13 @@ package final class RemoteServer {
     /// at once. The package's client sends nothing before the `hello`, so there is no
     /// send to fail, and the browser's `WebSocket` hands over every message before it
     /// reports the close.
-    private nonisolated static func exchange(on inbound: WebSocketInboundStream, grace: Duration,
+    ///
+    /// A frame above `maxInboundMessage` ends the exchange with a close of 1009,
+    /// whether or not the last frame is written. The socket's own limit used to be
+    /// that number and is the control channel's now (`maxInboundFrame`), so the
+    /// limit of this route is held here.
+    private nonisolated static func exchange(on inbound: WebSocketInboundStream,
+                                             outbound: WebSocketOutboundWriter, grace: Duration,
                                              write: @escaping @Sendable () async -> Bool,
                                              read: @escaping @Sendable (WebSocketMessage) -> Void) async {
         let lastWritten = OSAllocatedUnfairLock(initialState: false)
@@ -302,9 +383,12 @@ package final class RemoteServer {
             }
             group.addTask {
                 do {
-                    for try await frame in inbound.messages(maxSize: maxInboundMessage)
-                    where !lastWritten.withLock({ $0 }) {
-                        read(frame)
+                    for try await frame in inbound.messages(maxSize: maxInboundMessage) {
+                        guard frame.byteCount <= maxInboundMessage else {
+                            try? await outbound.close(.messageTooLarge, reason: nil)
+                            return
+                        }
+                        if !lastWritten.withLock({ $0 }) { read(frame) }
                     }
                 } catch {}
             }
@@ -333,7 +417,7 @@ package final class RemoteServer {
         let viewer = AttachedViewer(
             streamer: streamer, session: session, resize: resize,
             greeting: .hello(protocolVersion: StreamProtocol.version, session: nil, resize: nil))
-        await exchange(on: inbound, grace: grace, write: {
+        await exchange(on: inbound, outbound: outbound, grace: grace, write: {
             while let message = await viewer.queue.next() {
                 do { try await write(message, to: outbound) } catch { return false }
                 if message == .ended { return true }
@@ -617,5 +701,15 @@ package final class RemoteServer {
                                      runState: store.runState(for: ref),
                                      needsAttention: store.attention.contains(ref.id),
                                      jobName: store.jobNames[ref.id])
+    }
+}
+
+private extension WebSocketMessage {
+    /// The bytes of the message as they came over the socket.
+    var byteCount: Int {
+        switch self {
+        case let .text(text): text.utf8.count
+        case let .binary(buffer): buffer.readableBytes
+        }
     }
 }
