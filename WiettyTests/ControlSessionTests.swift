@@ -150,6 +150,39 @@ private func settle() async {
         return heard
     }
 
+    /// Hands the session a message without waiting for the call to return. The count
+    /// goes to one when it has. Nothing here awaits `receive` itself: a session that
+    /// keeps a caller waiting then fails an expectation and does not park the run.
+    private func ask(_ session: ControlSession, _ message: ControlMessage) -> Heard {
+        let returned = Heard()
+        Task { await session.receive(message); returned.count += 1 }
+        return returned
+    }
+
+    /// Hands the session a message and waits, within the limit, for the call to return.
+    private func send(_ session: ControlSession, _ message: ControlMessage,
+                      sourceLocation: SourceLocation = #_sourceLocation) async {
+        let returned = ask(session, message)
+        await until("receive returning", sourceLocation: sourceLocation) { returned.count == 1 }
+    }
+
+    private func written(_ transport: Transport) -> [ControlMessage] {
+        transport.did.compactMap {
+            if case let .wrote(message) = $0 { return message }
+            return nil
+        }
+    }
+
+    private func isState(_ did: Did?) -> Bool {
+        if case .wrote(.state)? = did { return true }
+        return false
+    }
+
+    private func isResponse(_ did: Did?) -> Bool {
+        if case .wrote(.response)? = did { return true }
+        return false
+    }
+
     private func ids(_ responses: [ControlMessage]) -> [Int] {
         responses.compactMap {
             if case let .response(id, _) = $0 { return id }
@@ -169,7 +202,7 @@ private func settle() async {
         let source = ControlStateSource(store: store)
         let (session, transport) = makeSession(store, source)
 
-        await session.receive(hello())
+        await send(session, hello())
 
         #expect(transport.did == [.wrote(hello()), .wrote(try state(source))])
     }
@@ -180,11 +213,11 @@ private func settle() async {
         let (session, transport) = makeSession(store, source)
         let heard = listen(to: source)
 
-        await session.receive(hello(version + 1))
+        await send(session, hello(version + 1))
         #expect(transport.did == [.wrote(hello()), .closed])
 
         // And it takes nothing more: no request, no state, no second close.
-        await session.receive(try openRequest(id: 1, in: store))
+        await send(session, try openRequest(id: 1, in: store))
         session.receiveUnparsed(requestId: 2)
         await change(store, source, heard)
         session.writable()
@@ -203,11 +236,11 @@ private func settle() async {
         ]
         for first in firsts {
             let (session, transport) = makeSession(store, source)
-            await session.receive(first)
+            await send(session, first)
             #expect(transport.did == [.closed])
 
             // A hello after that is too late.
-            await session.receive(hello())
+            await send(session, hello())
             #expect(transport.did == [.closed])
         }
         #expect(store.projects[0].terminals.isEmpty)
@@ -227,17 +260,17 @@ private func settle() async {
         let (store, _) = makeStore()
         let source = ControlStateSource(store: store)
         let (session, transport) = makeSession(store, source)
-        await session.receive(hello())
+        await send(session, hello())
         let after = transport.did
 
-        await session.receive(hello())
-        await session.receive(hello(version + 1))
-        await session.receive(.response(id: 1, outcome: .success(ControlJSON.emptyObject)))
-        await session.receive(try state(source))
+        await send(session, hello())
+        await send(session, hello(version + 1))
+        await send(session, .response(id: 1, outcome: .success(ControlJSON.emptyObject)))
+        await send(session, try state(source))
         #expect(transport.did == after)
 
         // Still live.
-        await session.receive(try stopOfNothing(id: 3))
+        await send(session, try stopOfNothing(id: 3))
         #expect(ids(transport.responses) == [3])
     }
 
@@ -248,7 +281,7 @@ private func settle() async {
         let source = ControlStateSource(store: store)
         let (session, transport) = makeSession(store, source)
         let heard = listen(to: source)
-        await session.receive(hello())
+        await send(session, hello())
         let first = try state(source)
         session.writable()
 
@@ -271,7 +304,7 @@ private func settle() async {
         let source = ControlStateSource(store: store)
         let heard = listen(to: source)
         let (early, earlyTransport) = makeSession(store, source)
-        await early.receive(hello())
+        await send(early, hello())
         let first = try state(source)
         early.writable()
         await change(store, source, heard)
@@ -280,7 +313,7 @@ private func settle() async {
 
         // The late one gets what there is now, once, and the early one nothing for it.
         let (late, lateTransport) = makeSession(store, source)
-        await late.receive(hello())
+        await send(late, hello())
         late.writable()
         #expect(lateTransport.did == [.wrote(hello()), .wrote(second)])
         #expect(earlyTransport.did == [.wrote(hello()), .wrote(first), .wrote(second)])
@@ -303,7 +336,7 @@ private func settle() async {
         let source = ControlStateSource(store: store)
         let (session, transport) = makeSession(store, source)
         let heard = listen(to: source)
-        await session.receive(hello())
+        await send(session, hello())
         let first = try state(source)
 
         // The first state is in flight: nothing more goes out, however much changes.
@@ -328,7 +361,7 @@ private func settle() async {
         let source = ControlStateSource(store: store)
         let (session, transport) = makeSession(store, source)
         let heard = listen(to: source)
-        await session.receive(hello())
+        await send(session, hello())
         let first = try state(source)
 
         await change(store, source, heard)
@@ -351,7 +384,7 @@ private func settle() async {
         let source = ControlStateSource(store: store, maxMessageSize: fitting)
         let (session, transport) = makeSession(store, source)
         let heard = listen(to: source)
-        await session.receive(hello())
+        await send(session, hello())
         let first = ControlMessage.state(part: ControlPart.workspaces, value: part)
         #expect(transport.did == [.wrote(hello()), .wrote(first)])
         session.writable()
@@ -383,8 +416,8 @@ private func settle() async {
         let source = ControlStateSource(store: store, maxMessageSize: 8)
         let (session, transport) = makeSession(store, source)
 
-        await session.receive(hello())
-        await session.receive(try stopOfNothing(id: 4))
+        await send(session, hello())
+        await send(session, try stopOfNothing(id: 4))
 
         #expect(transport.did.count == 2)
         #expect(transport.did.first == .wrote(hello()))
@@ -397,11 +430,11 @@ private func settle() async {
         let (store, _) = makeStore()
         let source = ControlStateSource(store: store)
         let (session, transport) = makeSession(store, source)
-        await session.receive(hello())
+        await send(session, hello())
         session.writable()
         let before = transport.did
 
-        await session.receive(try openRequest(id: 7, in: store))
+        await send(session, try openRequest(id: 7, in: store))
 
         let after = Array(transport.did.dropFirst(before.count))
         #expect(after.count == 2)
@@ -414,25 +447,25 @@ private func settle() async {
         let opened = try ControlJSON.decode(TerminalOpenResult.self, from: data)
         guard case let .wrote(.state(_, value))? = after.first else { return }
         let workspaces = try ControlJSON.decode([Workspace].self, from: value)
-        #expect(workspaces[0].terminals.map(\.id) == [opened.terminal])
+        #expect(workspaces.first?.terminals.map(\.id) == [opened.terminal])
     }
 
     @Test func aResponseWaitsForItsStateWhileStateIsInFlight() async throws {
         let (store, _) = makeStore()
         let source = ControlStateSource(store: store)
         let (session, transport) = makeSession(store, source)
-        await session.receive(hello())
+        await send(session, hello())
         let first = try state(source)
 
         // No `writable()` since the first state: it is in flight.
         let request = try openRequest(id: 7, in: store)
-        let asked = Task { await session.receive(request) }
+        let asked = ask(session, request)
         await until("the response being held") { session.holdsResponse }
         #expect(store.projects[0].terminals.count == 1)
         #expect(transport.did == [.wrote(hello()), .wrote(first)])
 
         session.writable()
-        await asked.value
+        await until("the caller being let go") { asked.count == 1 }
 
         try #require(transport.did.count == 4)
         #expect(transport.did[2] == .wrote(try state(source)))
@@ -449,9 +482,9 @@ private func settle() async {
         let (store, _) = makeStore()
         let source = ControlStateSource(store: store)
         let (session, transport) = makeSession(store, source)
-        await session.receive(hello())
+        await send(session, hello())
 
-        await session.receive(try stopOfNothing(id: 2))
+        await send(session, try stopOfNothing(id: 2))
 
         #expect(ids(transport.responses) == [2])
         #expect(code(transport.responses.first) == "not-found")
@@ -465,17 +498,196 @@ private func settle() async {
         let heard = listen(to: source)
         transport.onWrite = { session.writable() }
 
-        await session.receive(hello())
+        await send(session, hello())
         let first = try state(source)
         await change(store, source, heard)
         let second = try state(source)
-        await session.receive(try openRequest(id: 1, in: store))
+        await send(session, try openRequest(id: 1, in: store))
 
         #expect(transport.did.count == 5)
         #expect(Array(transport.did.prefix(4))
             == [.wrote(hello()), .wrote(first), .wrote(second), .wrote(try state(source))])
         #expect(ids(transport.responses) == [1])
         transport.onWrite = nil
+    }
+
+    // MARK: - What a transport may do
+
+    /// The contract is that `writable()` says every message so far has left the
+    /// queue. This pins what one that comes early costs: the flag is cleared, so one
+    /// more round of state is written behind the one still queued. Order is kept, and
+    /// the round after that waits again.
+    @Test func anEarlyWritableAdmitsOneMoreRoundOfStateAndKeepsOrder() async throws {
+        let (store, _) = makeStore()
+        let source = ControlStateSource(store: store)
+        let (session, transport) = makeSession(store, source)
+        let heard = listen(to: source)
+        await send(session, hello())
+        let first = try state(source)
+
+        // Early: by this test's account nothing has been drained.
+        session.writable()
+        await change(store, source, heard)
+        let second = try state(source)
+        #expect(transport.did == [.wrote(hello()), .wrote(first), .wrote(second)])
+
+        // One round and no more.
+        await change(store, source, heard)
+        #expect(transport.did == [.wrote(hello()), .wrote(first), .wrote(second)])
+
+        // And a response still follows its state.
+        let asked = ask(session, try openRequest(id: 1, in: store))
+        await until("the response being held") { session.holdsResponse }
+        session.writable()
+        await until("the caller being let go") { asked.count == 1 }
+        try #require(transport.did.count == 5)
+        #expect(transport.did[3] == .wrote(try state(source)))
+        #expect(isResponse(transport.did[4]))
+    }
+
+    @Test func endFromInsideTheWriteOfTheFirstStateStopsThere() async throws {
+        let (store, _) = makeStore()
+        let source = ControlStateSource(store: store)
+        let (session, transport) = makeSession(store, source)
+        transport.onWrite = { if self.isState(transport.did.last) { session.end() } }
+
+        await send(session, hello())
+        #expect(transport.did == [.wrote(hello()), .wrote(try state(source))])
+
+        // It did not subscribe after its end: nobody listens, so nothing is encoded.
+        let encoded = source.encodeCount
+        #expect(store.addTerminalRow(slot: "spare", for: store.projects[0].id))
+        await settle()
+        #expect(source.encodeCount == encoded)
+        await send(session, try stopOfNothing(id: 1))
+        #expect(transport.did.count == 2)
+        transport.onWrite = nil
+    }
+
+    @Test func endFromInsideTheWriteOfAResponseLetsTheCallerGo() async throws {
+        let (store, _) = makeStore()
+        let source = ControlStateSource(store: store)
+        let (session, transport) = makeSession(store, source)
+        await send(session, hello())
+        session.writable()
+        transport.onWrite = { if self.isResponse(transport.did.last) { session.end() } }
+
+        await send(session, try openRequest(id: 1, in: store))
+        try #require(transport.did.count == 4)
+        #expect(transport.did[2] == .wrote(try state(source)))
+        #expect(isResponse(transport.did[3]))
+
+        session.writable()
+        await send(session, try stopOfNothing(id: 2))
+        #expect(transport.did.count == 4)
+        transport.onWrite = nil
+    }
+
+    /// `writable()` writes the state and then the held response. An end from inside
+    /// either write is the end: after the first the response is not written.
+    @Test func endFromInsideAWriteOfWritableStopsThere() async throws {
+        let (store, _) = makeStore()
+        let source = ControlStateSource(store: store)
+
+        let (session, transport) = makeSession(store, source)
+        await send(session, hello())
+        var asked = ask(session, try openRequest(id: 1, in: store))
+        await until("the response being held") { session.holdsResponse }
+        transport.onWrite = { session.end() }
+        session.writable()
+        await until("the caller being let go") { asked.count == 1 }
+        #expect(transport.did.count == 3)
+        #expect(transport.did.last == .wrote(try state(source)))
+        #expect(!session.holdsResponse)
+        transport.onWrite = nil
+
+        let (other, otherTransport) = makeSession(store, source)
+        await send(other, hello())
+        asked = ask(other, try openRequest(id: 2, in: store))
+        await until("the response being held") { other.holdsResponse }
+        otherTransport.onWrite = { if self.isResponse(otherTransport.did.last) { other.end() } }
+        other.writable()
+        await until("the caller being let go") { asked.count == 1 }
+        try #require(otherTransport.did.count == 4)
+        #expect(otherTransport.did[2] == .wrote(try state(source)))
+        #expect(isResponse(otherTransport.did[3]))
+        other.writable()
+        await settle()
+        #expect(otherTransport.did.count == 4)
+        otherTransport.onWrite = nil
+    }
+
+    /// A change from elsewhere goes out while a handler runs, and that puts state in
+    /// flight under the handler's own answer.
+    @Test func aChangeWhileAHandlerRunsIsSentAndTheResponseThenWaits() async throws {
+        let (store, fake) = makeStore()
+        let gate = Gate()
+        fake.openGate = { await gate.passThrough() }
+        let source = ControlStateSource(store: store)
+        let (session, transport) = makeSession(store, source)
+        let heard = listen(to: source)
+        await send(session, hello())
+        let first = try state(source)
+        session.writable()
+
+        let asked = ask(session, try openRequest(id: 1, in: store))
+        await until("the handler at the gate") { gate.entered == 1 }
+        await change(store, source, heard)
+        let second = try state(source)
+        #expect(transport.did == [.wrote(hello()), .wrote(first), .wrote(second)])
+
+        gate.release()
+        await until("the response being held") { session.holdsResponse }
+        #expect(transport.did == [.wrote(hello()), .wrote(first), .wrote(second)])
+
+        session.writable()
+        await until("the caller being let go") { asked.count == 1 }
+        try #require(transport.did.count == 5)
+        #expect(transport.did[3] == .wrote(try state(source)))
+        #expect(transport.did[3] != .wrote(second))
+        #expect(isResponse(transport.did[4]))
+    }
+
+    @Test func aHeldResponseWithAFullQueueBehindItIsAnsweredFirstAndTheRestInOrder() async throws {
+        let (store, _) = makeStore()
+        let source = ControlStateSource(store: store)
+        let (session, transport) = makeSession(store, source)
+        await send(session, hello())
+
+        var calls = [ask(session, try openRequest(id: 0, in: store))]
+        await until("the response being held") { session.holdsResponse }
+        for id in 1...ControlSession.maxWaitingRequests {
+            calls.append(ask(session, try stopOfNothing(id: id)))
+        }
+        await until("the queue being full") { session.waitingRequests == ControlSession.maxWaitingRequests }
+        #expect(transport.did.count == 2)
+
+        session.writable()
+        await until("every caller being let go") { calls.allSatisfy { $0.count == 1 } }
+
+        #expect(transport.closes == 0)
+        #expect(transport.did.count == 4 + ControlSession.maxWaitingRequests)
+        #expect(transport.did[2] == .wrote(try state(source)))
+        #expect(ids(transport.responses) == Array(0...ControlSession.maxWaitingRequests))
+        #expect(ids(Array(written(transport).dropFirst(3))) == Array(0...ControlSession.maxWaitingRequests))
+    }
+
+    /// The bound is on what is queued. On an idle session nothing is being handled
+    /// yet within the turn, so the 65th of a burst closes.
+    @Test func aBurstOnAnIdleSessionClosesAtOneMoreThanMayBeQueued() async throws {
+        let (store, _) = makeStore()
+        let (session, transport) = makeSession(store, ControlStateSource(store: store))
+        await send(session, hello())
+        let afterHandshake = transport.did
+
+        for id in 1...ControlSession.maxWaitingRequests { session.receiveUnparsed(requestId: id) }
+        #expect(session.waitingRequests == ControlSession.maxWaitingRequests)
+        #expect(transport.did == afterHandshake)
+
+        session.receiveUnparsed(requestId: 1000)
+        #expect(transport.did == afterHandshake + [.closed])
+        await settle()
+        #expect(transport.did == afterHandshake + [.closed])
     }
 
     // MARK: - Requests
@@ -486,13 +698,13 @@ private func settle() async {
         fake.openGate = { await gate.passThrough() }
         let source = ControlStateSource(store: store)
         let (session, transport) = makeSession(store, source)
-        await session.receive(hello())
+        await send(session, hello())
         session.writable()
 
         let first = try openRequest(id: 1, in: store)
         let second = try openRequest(id: 2, in: store)
         let third = try stopOfNothing(id: 3)
-        let calls = [first, second, third].map { message in Task { await session.receive(message) } }
+        let calls = [first, second, third].map { ask(session, $0) }
         await until("the first handler at the gate") { gate.entered == 1 }
         await until("the other two waiting") { session.waitingRequests == 2 }
         session.receiveUnparsed(requestId: 4)
@@ -504,9 +716,10 @@ private func settle() async {
 
         transport.onWrite = { session.writable() }
         gate.release()
-        for call in calls { await call.value }
+        await until("every caller being let go") { calls.allSatisfy { $0.count == 1 } }
         await until("the answer to the unparsed one") { transport.responses.count == 4 }
 
+        try #require(transport.responses.count == 4)
         #expect(ids(transport.responses) == [1, 2, 3, 4])
         #expect(code(transport.responses[2]) == "not-found")
         #expect(code(transport.responses[3]) == "invalid")
@@ -521,7 +734,7 @@ private func settle() async {
         fake.openGate = { await gate.passThrough() }
         let source = ControlStateSource(store: store)
         let (session, transport) = makeSession(store, source)
-        await session.receive(hello())
+        await send(session, hello())
         let afterHandshake = transport.did
 
         // Counted and not awaited, so a session that keeps a caller waiting fails
@@ -558,7 +771,7 @@ private func settle() async {
     @Test func anUnparsedMessageWithAnIdIsAnsweredInvalid() async throws {
         let (store, _) = makeStore()
         let (session, transport) = makeSession(store, ControlStateSource(store: store))
-        await session.receive(hello())
+        await send(session, hello())
 
         session.receiveUnparsed(requestId: 12)
         await until("the answer") { !transport.responses.isEmpty }
@@ -571,13 +784,13 @@ private func settle() async {
     @Test func anUnparsedMessageWithNoIdIsIgnored() async throws {
         let (store, _) = makeStore()
         let (session, transport) = makeSession(store, ControlStateSource(store: store))
-        await session.receive(hello())
+        await send(session, hello())
         let after = transport.did
 
         session.receiveUnparsed(requestId: nil)
         // Behind it in the queue of the same session: had the first been answered,
         // its answer would be there before this one's.
-        await session.receive(try stopOfNothing(id: 5))
+        await send(session, try stopOfNothing(id: 5))
 
         #expect(Array(transport.did.dropFirst(after.count)).count == 1)
         #expect(ids(transport.responses) == [5])
@@ -590,15 +803,15 @@ private func settle() async {
         let source = ControlStateSource(store: store)
         let (session, transport) = makeSession(store, source)
         let heard = listen(to: source)
-        await session.receive(hello())
+        await send(session, hello())
         session.writable()
         let after = transport.did
 
         session.end()
         session.end()
         await change(store, source, heard)
-        await session.receive(try stopOfNothing(id: 1))
-        await session.receive(hello())
+        await send(session, try stopOfNothing(id: 1))
+        await send(session, hello())
         session.receiveUnparsed(requestId: 2)
         session.writable()
 
@@ -612,16 +825,16 @@ private func settle() async {
         fake.openGate = { await gate.passThrough() }
         let source = ControlStateSource(store: store)
         let (session, transport) = makeSession(store, source)
-        await session.receive(hello())
+        await send(session, hello())
         session.writable()
         let after = transport.did
 
         let request = try openRequest(id: 1, in: store)
-        let asked = Task { await session.receive(request) }
+        let asked = ask(session, request)
         await until("the handler at the gate") { gate.entered == 1 }
         session.end()
         // The caller is let go at the end, not when the handler returns.
-        await asked.value
+        await until("the caller being let go") { asked.count == 1 }
 
         gate.release()
         await until("the handler returning") { store.projects[0].terminals.count == 1 }
@@ -634,15 +847,15 @@ private func settle() async {
         let (store, _) = makeStore()
         let source = ControlStateSource(store: store)
         let (session, transport) = makeSession(store, source)
-        await session.receive(hello())
+        await send(session, hello())
         let after = transport.did
 
         let request = try openRequest(id: 1, in: store)
-        let asked = Task { await session.receive(request) }
+        let asked = ask(session, request)
         await until("the response being held") { session.holdsResponse }
         session.end()
         session.writable()
-        await asked.value
+        await until("the caller being let go") { asked.count == 1 }
 
         #expect(transport.did == after)
         #expect(!session.holdsResponse)
@@ -652,7 +865,7 @@ private func settle() async {
         let (store, _) = makeStore()
         let source = ControlStateSource(store: store)
         let (session, _) = makeSession(store, source)
-        await session.receive(hello())
+        await send(session, hello())
         session.end()
         let encoded = source.encodeCount
 
@@ -679,12 +892,12 @@ private func settle() async {
                                          close: { connection.close() })
             released = session
             connection.onWrite = { _ = session }
-            await session.receive(hello())
+            await send(session, hello())
             let request = try openRequest(id: 1, in: store)
-            let asked = Task { await session.receive(request) }
+            let asked = ask(session, request)
             await until("the handler at the gate") { gate.entered == 1 }
             session.end()
-            await asked.value
+            await until("the caller being let go") { asked.count == 1 }
         }
         // With its handler still at the gate.
         await until("the session being released") { released == nil }
