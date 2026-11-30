@@ -1,0 +1,698 @@
+import Foundation
+import Testing
+import WiettyCore
+import WiettyShared
+@testable import Wietty
+
+/// What a session did to its transport, in order.
+private enum Did: Equatable {
+    case wrote(ControlMessage)
+    case closed
+}
+
+/// The transport of a session under test: it records, and never says `writable()`
+/// by itself.
+@MainActor
+private final class Transport {
+    private(set) var did: [Did] = []
+    /// Called inside `write`, after the message is recorded.
+    var onWrite: (() -> Void)?
+
+    func write(_ message: ControlMessage) {
+        did.append(.wrote(message))
+        onWrite?()
+    }
+
+    func close() { did.append(.closed) }
+
+    var closes: Int { did.filter { $0 == .closed }.count }
+
+    var responses: [ControlMessage] {
+        did.compactMap {
+            if case let .wrote(message) = $0, case .response = message { return message }
+            return nil
+        }
+    }
+}
+
+/// Holds whatever passes through it until the test lets go.
+@MainActor
+private final class Gate {
+    private(set) var entered = 0
+    private var released = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func passThrough() async {
+        entered += 1
+        guard !released else { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func release() {
+        released = true
+        waiters.forEach { $0.resume() }
+        waiters = []
+    }
+}
+
+/// Counts the changes a source reports, so a test can wait for the turn in which
+/// the sessions were told too.
+@MainActor
+private final class Heard {
+    var count = 0
+}
+
+/// Gives the main actor away until the condition holds. The limit only ends a run
+/// in which it never does: it fails the test and proves nothing by passing.
+@MainActor
+private func until(_ what: String, sourceLocation: SourceLocation = #_sourceLocation,
+                   _ condition: () -> Bool) async {
+    let deadline = ContinuousClock.now + .seconds(10)
+    while !condition() {
+        guard ContinuousClock.now < deadline else {
+            Issue.record("never came: \(what)", sourceLocation: sourceLocation)
+            return
+        }
+        await Task.yield()
+    }
+}
+
+/// Main actor turns for a handler that has been let go to return in. What it proves
+/// absent is also absent by construction (an ended session has dropped `write`), so
+/// this only gives a fault the room to show.
+@MainActor
+private func settle() async {
+    for _ in 0..<500 { await Task.yield() }
+}
+
+@MainActor
+@Suite struct ControlSessionTests {
+    private let version = ControlProtocol.version
+
+    private func makeFolder() -> URL {
+        let url = TestScratch.root.appendingPathComponent(UUID().uuidString).appendingPathComponent("proj")
+        try! FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    /// A store with one workspace on the fake service.
+    private func makeStore() -> (store: ProjectStore, fake: FakeTerminalService) {
+        let fake = FakeTerminalService()
+        let store = ProjectStore(defaults: UserDefaults(suiteName: "test.\(UUID().uuidString)")!,
+                                 service: fake, gitProvider: FakeGitInfoProvider())
+        store.addProject(url: makeFolder())
+        return (store, fake)
+    }
+
+    private func makeSession(_ store: ProjectStore, _ source: ControlStateSource)
+        -> (session: ControlSession, transport: Transport) {
+        let transport = Transport()
+        let session = ControlSession(dispatcher: ControlDispatcher(store: store), source: source,
+                                     write: { transport.write($0) }, close: { transport.close() })
+        return (session, transport)
+    }
+
+    private func hello(_ version: Int = ControlProtocol.version) -> ControlMessage {
+        .hello(protocolVersion: version)
+    }
+
+    private func state(_ source: ControlStateSource,
+                       sourceLocation: SourceLocation = #_sourceLocation) throws -> ControlMessage {
+        .state(part: ControlPart.workspaces,
+               value: try #require(source.parts()[ControlPart.workspaces], sourceLocation: sourceLocation))
+    }
+
+    private func openRequest(id: Int, in store: ProjectStore) throws -> ControlMessage {
+        .request(id: id, method: ControlMethod.terminalOpen,
+                 params: try ControlJSON.encode(TerminalOpenParams(workspace: store.projects[0].id,
+                                                                   kind: "terminal")))
+    }
+
+    /// A request that changes nothing and is answered `not-found`.
+    private func stopOfNothing(id: Int) throws -> ControlMessage {
+        .request(id: id, method: ControlMethod.terminalStop,
+                 params: try ControlJSON.encode(TerminalParams(terminal: UUID())))
+    }
+
+    /// A change to the `workspaces` part, and the turn in which the source tells of it.
+    private func change(_ store: ProjectStore, _ source: ControlStateSource, _ heard: Heard) async {
+        let before = heard.count
+        #expect(store.addTerminalRow(slot: UUID().uuidString, for: store.projects[0].id))
+        await until("the source telling of a change") { heard.count > before }
+    }
+
+    /// A listener of its own on the source. Whatever order the source tells its
+    /// subscribers in, a test that waits for this one resumes after the turn in which
+    /// all of them were told.
+    private func listen(to source: ControlStateSource) -> Heard {
+        let heard = Heard()
+        _ = source.subscribe { heard.count += 1 }
+        return heard
+    }
+
+    private func ids(_ responses: [ControlMessage]) -> [Int] {
+        responses.compactMap {
+            if case let .response(id, _) = $0 { return id }
+            return nil
+        }
+    }
+
+    private func code(_ message: ControlMessage?) -> String? {
+        if case let .response(_, .failure(error)) = message { return error.code }
+        return nil
+    }
+
+    // MARK: - Handshake
+
+    @Test func helloIsAnsweredAndEveryPartFollows() async throws {
+        let (store, _) = makeStore()
+        let source = ControlStateSource(store: store)
+        let (session, transport) = makeSession(store, source)
+
+        await session.receive(hello())
+
+        #expect(transport.did == [.wrote(hello()), .wrote(try state(source))])
+    }
+
+    @Test func anotherVersionIsAnsweredAndThenClosed() async throws {
+        let (store, _) = makeStore()
+        let source = ControlStateSource(store: store)
+        let (session, transport) = makeSession(store, source)
+        let heard = listen(to: source)
+
+        await session.receive(hello(version + 1))
+        #expect(transport.did == [.wrote(hello()), .closed])
+
+        // And it takes nothing more: no request, no state, no second close.
+        await session.receive(try openRequest(id: 1, in: store))
+        session.receiveUnparsed(requestId: 2)
+        await change(store, source, heard)
+        session.writable()
+        session.end()
+        #expect(transport.did == [.wrote(hello()), .closed])
+        #expect(store.projects[0].terminals.count == 1)
+    }
+
+    @Test func aFirstMessageThatIsNotHelloClosesWithNoAnswer() async throws {
+        let (store, _) = makeStore()
+        let source = ControlStateSource(store: store)
+        let firsts: [ControlMessage] = [
+            try openRequest(id: 1, in: store),
+            .response(id: 1, outcome: .success(ControlJSON.emptyObject)),
+            try state(source),
+        ]
+        for first in firsts {
+            let (session, transport) = makeSession(store, source)
+            await session.receive(first)
+            #expect(transport.did == [.closed])
+
+            // A hello after that is too late.
+            await session.receive(hello())
+            #expect(transport.did == [.closed])
+        }
+        #expect(store.projects[0].terminals.isEmpty)
+    }
+
+    @Test(arguments: [7, nil])
+    func aFirstMessageThatCannotBeReadClosesWithNoAnswer(id: Int?) {
+        let (store, _) = makeStore()
+        let (session, transport) = makeSession(store, ControlStateSource(store: store))
+
+        session.receiveUnparsed(requestId: id)
+
+        #expect(transport.did == [.closed])
+    }
+
+    @Test func aSecondHelloAndAServersMessagesAreIgnored() async throws {
+        let (store, _) = makeStore()
+        let source = ControlStateSource(store: store)
+        let (session, transport) = makeSession(store, source)
+        await session.receive(hello())
+        let after = transport.did
+
+        await session.receive(hello())
+        await session.receive(hello(version + 1))
+        await session.receive(.response(id: 1, outcome: .success(ControlJSON.emptyObject)))
+        await session.receive(try state(source))
+        #expect(transport.did == after)
+
+        // Still live.
+        await session.receive(try stopOfNothing(id: 3))
+        #expect(ids(transport.responses) == [3])
+    }
+
+    // MARK: - State
+
+    @Test func aChangeIsSentAndTheSameBytesAreNot() async throws {
+        let (store, _) = makeStore()
+        let source = ControlStateSource(store: store)
+        let (session, transport) = makeSession(store, source)
+        let heard = listen(to: source)
+        await session.receive(hello())
+        let first = try state(source)
+        session.writable()
+
+        await change(store, source, heard)
+        let second = try state(source)
+        #expect(second != first)
+        #expect(transport.did == [.wrote(hello()), .wrote(first), .wrote(second)])
+        session.writable()
+
+        // Something the encoder read changed, and the bytes did not.
+        let told = heard.count
+        store.toggleCollapsed(store.projects[0])
+        await until("the source telling of a change") { heard.count > told }
+        session.writable()
+        #expect(transport.did == [.wrote(hello()), .wrote(first), .wrote(second)])
+    }
+
+    @Test func twoSessionsAreEachSentOnlyWhatIsNewToThem() async throws {
+        let (store, _) = makeStore()
+        let source = ControlStateSource(store: store)
+        let heard = listen(to: source)
+        let (early, earlyTransport) = makeSession(store, source)
+        await early.receive(hello())
+        let first = try state(source)
+        early.writable()
+        await change(store, source, heard)
+        let second = try state(source)
+        early.writable()
+
+        // The late one gets what there is now, once, and the early one nothing for it.
+        let (late, lateTransport) = makeSession(store, source)
+        await late.receive(hello())
+        late.writable()
+        #expect(lateTransport.did == [.wrote(hello()), .wrote(second)])
+        #expect(earlyTransport.did == [.wrote(hello()), .wrote(first), .wrote(second)])
+
+        // The early one stops taking state, and the late one is not kept waiting by that.
+        await change(store, source, heard)
+        let third = try state(source)
+        await change(store, source, heard)
+        let fourth = try state(source)
+        #expect(lateTransport.did == [.wrote(hello()), .wrote(second), .wrote(third)])
+        #expect(earlyTransport.did == [.wrote(hello()), .wrote(first), .wrote(second), .wrote(third)])
+
+        late.writable()
+        #expect(lateTransport.did == [.wrote(hello()), .wrote(second), .wrote(third), .wrote(fourth)])
+        #expect(earlyTransport.did == [.wrote(hello()), .wrote(first), .wrote(second), .wrote(third)])
+    }
+
+    @Test func aNewerValueReplacesTheOneThatWaitsAndWritableSendsIt() async throws {
+        let (store, _) = makeStore()
+        let source = ControlStateSource(store: store)
+        let (session, transport) = makeSession(store, source)
+        let heard = listen(to: source)
+        await session.receive(hello())
+        let first = try state(source)
+
+        // The first state is in flight: nothing more goes out, however much changes.
+        await change(store, source, heard)
+        let skipped = try state(source)
+        await change(store, source, heard)
+        await change(store, source, heard)
+        let last = try state(source)
+        #expect(transport.did == [.wrote(hello()), .wrote(first)])
+
+        session.writable()
+        #expect(last != skipped)
+        #expect(transport.did == [.wrote(hello()), .wrote(first), .wrote(last)])
+
+        // Nothing waits any more.
+        session.writable()
+        #expect(transport.did == [.wrote(hello()), .wrote(first), .wrote(last)])
+    }
+
+    @Test func aValueThatWentBackToWhatWasSentIsNotSentAgain() async throws {
+        let (store, _) = makeStore()
+        let source = ControlStateSource(store: store)
+        let (session, transport) = makeSession(store, source)
+        let heard = listen(to: source)
+        await session.receive(hello())
+        let first = try state(source)
+
+        await change(store, source, heard)
+        let told = heard.count
+        let row = try #require(store.projects[0].terminals.last)
+        store.removeTerminal(row, in: store.projects[0])
+        await until("the source telling of a change") { heard.count > told }
+        #expect(try state(source) == first)
+
+        session.writable()
+        #expect(transport.did == [.wrote(hello()), .wrote(first)])
+    }
+
+    @Test func aPartTheSourceDoesNotOfferIsNotSentAndTheLastSentStays() async throws {
+        let (store, _) = makeStore()
+        let ref = try await store.openSessionThrowing(for: store.projects[0], kind: .claude)
+        store.handle(.title(sessionId: ref.sessionId, name: "short"))
+        let part = try #require(ControlStateSource(store: store).parts()[ControlPart.workspaces])
+        let fitting = ControlCodec.text(for: .state(part: ControlPart.workspaces, value: part)).utf8.count
+        let source = ControlStateSource(store: store, maxMessageSize: fitting)
+        let (session, transport) = makeSession(store, source)
+        let heard = listen(to: source)
+        await session.receive(hello())
+        let first = ControlMessage.state(part: ControlPart.workspaces, value: part)
+        #expect(transport.did == [.wrote(hello()), .wrote(first)])
+        session.writable()
+
+        // Too large: not offered, so nothing is sent.
+        var told = heard.count
+        store.handle(.title(sessionId: ref.sessionId, name: String(repeating: "x", count: 200)))
+        await until("the source telling of a change") { heard.count > told }
+        #expect(source.parts().isEmpty)
+        session.writable()
+        #expect(transport.did == [.wrote(hello()), .wrote(first)])
+
+        // Back to what the client has: still nothing, the baseline was kept.
+        told = heard.count
+        store.handle(.title(sessionId: ref.sessionId, name: "short"))
+        await until("the source telling of a change") { heard.count > told }
+        session.writable()
+        #expect(transport.did == [.wrote(hello()), .wrote(first)])
+
+        // And a value that fits and is new goes out.
+        told = heard.count
+        store.handle(.title(sessionId: ref.sessionId, name: "new"))
+        await until("the source telling of a change") { heard.count > told }
+        #expect(transport.did == [.wrote(hello()), .wrote(first), .wrote(try state(source))])
+    }
+
+    @Test func aSessionWithNoPartToSendStillAnswers() async throws {
+        let (store, _) = makeStore()
+        let source = ControlStateSource(store: store, maxMessageSize: 8)
+        let (session, transport) = makeSession(store, source)
+
+        await session.receive(hello())
+        await session.receive(try stopOfNothing(id: 4))
+
+        #expect(transport.did.count == 2)
+        #expect(transport.did.first == .wrote(hello()))
+        #expect(ids(transport.responses) == [4])
+    }
+
+    // MARK: - Order
+
+    @Test func theStateAnActionProducedIsWrittenBeforeItsResponse() async throws {
+        let (store, _) = makeStore()
+        let source = ControlStateSource(store: store)
+        let (session, transport) = makeSession(store, source)
+        await session.receive(hello())
+        session.writable()
+        let before = transport.did
+
+        await session.receive(try openRequest(id: 7, in: store))
+
+        let after = Array(transport.did.dropFirst(before.count))
+        #expect(after.count == 2)
+        #expect(after.first == .wrote(try state(source)))
+        guard case let .wrote(.response(7, .success(data)))? = after.last else {
+            Issue.record("the response was not written last: \(after)")
+            return
+        }
+        // The state that went first has the row the response names.
+        let opened = try ControlJSON.decode(TerminalOpenResult.self, from: data)
+        guard case let .wrote(.state(_, value))? = after.first else { return }
+        let workspaces = try ControlJSON.decode([Workspace].self, from: value)
+        #expect(workspaces[0].terminals.map(\.id) == [opened.terminal])
+    }
+
+    @Test func aResponseWaitsForItsStateWhileStateIsInFlight() async throws {
+        let (store, _) = makeStore()
+        let source = ControlStateSource(store: store)
+        let (session, transport) = makeSession(store, source)
+        await session.receive(hello())
+        let first = try state(source)
+
+        // No `writable()` since the first state: it is in flight.
+        let request = try openRequest(id: 7, in: store)
+        let asked = Task { await session.receive(request) }
+        await until("the response being held") { session.holdsResponse }
+        #expect(store.projects[0].terminals.count == 1)
+        #expect(transport.did == [.wrote(hello()), .wrote(first)])
+
+        session.writable()
+        await asked.value
+
+        try #require(transport.did.count == 4)
+        #expect(transport.did[2] == .wrote(try state(source)))
+        guard case .wrote(.response(7, .success)) = transport.did[3] else {
+            Issue.record("the response was not written last: \(transport.did[3])")
+            return
+        }
+        #expect(!session.holdsResponse)
+    }
+
+    /// With state in flight, an answer whose action changed nothing has nothing to
+    /// wait for.
+    @Test func aResponseWithNoStateOfItsOwnIsWrittenWhileStateIsInFlight() async throws {
+        let (store, _) = makeStore()
+        let source = ControlStateSource(store: store)
+        let (session, transport) = makeSession(store, source)
+        await session.receive(hello())
+
+        await session.receive(try stopOfNothing(id: 2))
+
+        #expect(ids(transport.responses) == [2])
+        #expect(code(transport.responses.first) == "not-found")
+    }
+
+    /// A transport with room may say so from inside `write`.
+    @Test func aTransportThatSaysWritableInsideWriteIsServed() async throws {
+        let (store, _) = makeStore()
+        let source = ControlStateSource(store: store)
+        let (session, transport) = makeSession(store, source)
+        let heard = listen(to: source)
+        transport.onWrite = { session.writable() }
+
+        await session.receive(hello())
+        let first = try state(source)
+        await change(store, source, heard)
+        let second = try state(source)
+        await session.receive(try openRequest(id: 1, in: store))
+
+        #expect(transport.did.count == 5)
+        #expect(Array(transport.did.prefix(4))
+            == [.wrote(hello()), .wrote(first), .wrote(second), .wrote(try state(source))])
+        #expect(ids(transport.responses) == [1])
+        transport.onWrite = nil
+    }
+
+    // MARK: - Requests
+
+    @Test func requestsAreHandledOneAtATimeInArrivalOrder() async throws {
+        let (store, fake) = makeStore()
+        let gate = Gate()
+        fake.openGate = { await gate.passThrough() }
+        let source = ControlStateSource(store: store)
+        let (session, transport) = makeSession(store, source)
+        await session.receive(hello())
+        session.writable()
+
+        let first = try openRequest(id: 1, in: store)
+        let second = try openRequest(id: 2, in: store)
+        let third = try stopOfNothing(id: 3)
+        let calls = [first, second, third].map { message in Task { await session.receive(message) } }
+        await until("the first handler at the gate") { gate.entered == 1 }
+        await until("the other two waiting") { session.waitingRequests == 2 }
+        session.receiveUnparsed(requestId: 4)
+
+        // The second open has not begun, and the third, which would be answered at
+        // once, has not been answered.
+        #expect(fake.openCalls.count == 1)
+        #expect(transport.responses.isEmpty)
+
+        transport.onWrite = { session.writable() }
+        gate.release()
+        for call in calls { await call.value }
+        await until("the answer to the unparsed one") { transport.responses.count == 4 }
+
+        #expect(ids(transport.responses) == [1, 2, 3, 4])
+        #expect(code(transport.responses[2]) == "not-found")
+        #expect(code(transport.responses[3]) == "invalid")
+        #expect(fake.openCalls.count == 2)
+        #expect(transport.closes == 0)
+        transport.onWrite = nil
+    }
+
+    @Test func oneRequestMoreThanMayWaitClosesTheConnection() async throws {
+        let (store, fake) = makeStore()
+        let gate = Gate()
+        fake.openGate = { await gate.passThrough() }
+        let source = ControlStateSource(store: store)
+        let (session, transport) = makeSession(store, source)
+        await session.receive(hello())
+        let afterHandshake = transport.did
+
+        // Counted and not awaited, so a session that keeps a caller waiting fails
+        // this test and does not hang it.
+        let returned = Heard()
+        let open = try openRequest(id: 0, in: store)
+        Task { await session.receive(open); returned.count += 1 }
+        await until("the first handler at the gate") { gate.entered == 1 }
+        for id in 1...ControlSession.maxWaitingRequests {
+            let request = try stopOfNothing(id: id)
+            Task { await session.receive(request); returned.count += 1 }
+        }
+        await until("the queue being full") { session.waitingRequests == ControlSession.maxWaitingRequests }
+        #expect(transport.did == afterHandshake)
+        #expect(returned.count == 0)
+
+        let oneMore = try stopOfNothing(id: 1000)
+        Task { await session.receive(oneMore); returned.count += 1 }
+        await until("the close") { transport.closes == 1 }
+        #expect(transport.did == afterHandshake + [.closed])
+
+        // Everyone who waited is let go by the close, with the handler still at the
+        // gate, and nothing is answered, not after the handler returns either.
+        await until("every caller being let go") { returned.count == ControlSession.maxWaitingRequests + 2 }
+        gate.release()
+        await until("the handler returning") { store.projects[0].terminals.count == 1 }
+        await settle()
+        session.receiveUnparsed(requestId: 1001)
+        session.writable()
+        session.end()
+        #expect(transport.did == afterHandshake + [.closed])
+    }
+
+    @Test func anUnparsedMessageWithAnIdIsAnsweredInvalid() async throws {
+        let (store, _) = makeStore()
+        let (session, transport) = makeSession(store, ControlStateSource(store: store))
+        await session.receive(hello())
+
+        session.receiveUnparsed(requestId: 12)
+        await until("the answer") { !transport.responses.isEmpty }
+
+        #expect(ids(transport.responses) == [12])
+        #expect(code(transport.responses.first) == "invalid")
+        #expect(transport.closes == 0)
+    }
+
+    @Test func anUnparsedMessageWithNoIdIsIgnored() async throws {
+        let (store, _) = makeStore()
+        let (session, transport) = makeSession(store, ControlStateSource(store: store))
+        await session.receive(hello())
+        let after = transport.did
+
+        session.receiveUnparsed(requestId: nil)
+        // Behind it in the queue of the same session: had the first been answered,
+        // its answer would be there before this one's.
+        await session.receive(try stopOfNothing(id: 5))
+
+        #expect(Array(transport.did.dropFirst(after.count)).count == 1)
+        #expect(ids(transport.responses) == [5])
+    }
+
+    // MARK: - The end
+
+    @Test func nothingIsWrittenAfterEnd() async throws {
+        let (store, _) = makeStore()
+        let source = ControlStateSource(store: store)
+        let (session, transport) = makeSession(store, source)
+        let heard = listen(to: source)
+        await session.receive(hello())
+        session.writable()
+        let after = transport.did
+
+        session.end()
+        session.end()
+        await change(store, source, heard)
+        await session.receive(try stopOfNothing(id: 1))
+        await session.receive(hello())
+        session.receiveUnparsed(requestId: 2)
+        session.writable()
+
+        #expect(transport.did == after)
+        #expect(transport.closes == 0)
+    }
+
+    @Test func aHandlerStillRunningAtTheEndIsNotAnswered() async throws {
+        let (store, fake) = makeStore()
+        let gate = Gate()
+        fake.openGate = { await gate.passThrough() }
+        let source = ControlStateSource(store: store)
+        let (session, transport) = makeSession(store, source)
+        await session.receive(hello())
+        session.writable()
+        let after = transport.did
+
+        let request = try openRequest(id: 1, in: store)
+        let asked = Task { await session.receive(request) }
+        await until("the handler at the gate") { gate.entered == 1 }
+        session.end()
+        // The caller is let go at the end, not when the handler returns.
+        await asked.value
+
+        gate.release()
+        await until("the handler returning") { store.projects[0].terminals.count == 1 }
+        session.writable()
+        await settle()
+        #expect(transport.did == after)
+    }
+
+    @Test func aHeldResponseIsNotWrittenAfterEnd() async throws {
+        let (store, _) = makeStore()
+        let source = ControlStateSource(store: store)
+        let (session, transport) = makeSession(store, source)
+        await session.receive(hello())
+        let after = transport.did
+
+        let request = try openRequest(id: 1, in: store)
+        let asked = Task { await session.receive(request) }
+        await until("the response being held") { session.holdsResponse }
+        session.end()
+        session.writable()
+        await asked.value
+
+        #expect(transport.did == after)
+        #expect(!session.holdsResponse)
+    }
+
+    @Test func endUnsubscribesFromTheSource() async throws {
+        let (store, _) = makeStore()
+        let source = ControlStateSource(store: store)
+        let (session, _) = makeSession(store, source)
+        await session.receive(hello())
+        session.end()
+        let encoded = source.encodeCount
+
+        // With its last subscriber gone the source encodes nothing on a change.
+        #expect(store.addTerminalRow(slot: "spare", for: store.projects[0].id))
+        await Task { @MainActor in }.value
+        await Task { @MainActor in }.value
+        #expect(source.encodeCount == encoded)
+    }
+
+    @Test func aSessionThatEndedIsReleased() async throws {
+        let (store, fake) = makeStore()
+        let gate = Gate()
+        fake.openGate = { await gate.passThrough() }
+        let source = ControlStateSource(store: store)
+        let transport = Transport()
+        weak var released: ControlSession?
+        do {
+            // The cycle a transport has: its connection holds the session, and the
+            // session's closures hold the connection.
+            let connection = Transport()
+            let session = ControlSession(dispatcher: ControlDispatcher(store: store), source: source,
+                                         write: { connection.write($0); transport.write($0) },
+                                         close: { connection.close() })
+            released = session
+            connection.onWrite = { _ = session }
+            await session.receive(hello())
+            let request = try openRequest(id: 1, in: store)
+            let asked = Task { await session.receive(request) }
+            await until("the handler at the gate") { gate.entered == 1 }
+            session.end()
+            await asked.value
+        }
+        // With its handler still at the gate.
+        await until("the session being released") { released == nil }
+        let after = transport.did
+
+        gate.release()
+        await until("the handler returning") { store.projects[0].terminals.count == 1 }
+        await settle()
+        #expect(transport.did == after)
+    }
+}
