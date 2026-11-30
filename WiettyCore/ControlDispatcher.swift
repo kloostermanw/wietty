@@ -1,5 +1,10 @@
 import Foundation
+import os
 import WiettyShared
+
+package extension ControlLog {
+    static let dispatcher = Logger(subsystem: "eu.kloosterman.wietty", category: "control")
+}
 
 /// Maps a control channel method and its params onto `ProjectStore`, and answers a
 /// result or an error. It knows no transport: a `ControlSession` hands it what a
@@ -10,9 +15,13 @@ import WiettyShared
 /// A row is named by its id, never by a session id, because a row keeps its id
 /// through a restart and a row that was never opened has no session to name.
 ///
-/// Nothing here asks a frontend to show a terminal. The client that asked shows it
-/// in its own pane, and the pane of the Mac that serves is not that client's to
-/// move. So the store's open, activate and restart are called with `show: false`.
+/// No method moves the pane of the Mac that serves to a terminal it was not
+/// showing. The client that asked shows the terminal in its own pane, so the
+/// store's open, activate and restart are called with `show: false`. Two things
+/// still reach that pane, and both are about the terminal it shows already. A
+/// restart or a revival of the terminal on screen replaces it there with the row's
+/// new session, so the pane stays on its row. And a close of the terminal on screen
+/// makes the service ask for another to be shown, as every close does today.
 ///
 /// A failure goes back to the client that asked and nowhere else: this type never
 /// writes `store.lastError`, which is the alert of the Mac that serves, and calls
@@ -49,10 +58,25 @@ package final class ControlDispatcher {
                 return .failure(ControlError(code: Code.unknownMethod, message: "Unknown method."))
             }
         } catch let error as ControlError {
-            return .failure(error)
+            return .failure(Self.logged(error, method: method))
         } catch {
-            return .failure(Self.refusal(error))
+            return .failure(Self.logged(Self.refusal(error), method: method))
         }
+    }
+
+    /// One line per `failed` answer, on the Mac the terminal is on: the client is
+    /// told too, but a revival that fails has already discarded the row's old
+    /// screen, and nothing is left on either end to read the reason off afterwards.
+    ///
+    /// The method is one of the six this type knows by the time anything can fail,
+    /// and the words are the store's or this type's own, so nothing a client sent is
+    /// written.
+    private static func logged(_ error: ControlError, method: String) -> ControlError {
+        guard error.code == Code.failed else { return error }
+        ControlLog.dispatcher.error("""
+            \(method, privacy: .public) failed: \(error.message, privacy: .public)
+            """)
+        return error
     }
 
     // MARK: - Methods

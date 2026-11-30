@@ -846,11 +846,14 @@ package final class ProjectStore: SettingsPairSource {
     /// - Parameter show: whether the open asks a frontend to show the new terminal.
     ///   Every caller passes what it was given, so the one decision is made where
     ///   the request came in.
+    /// - Parameter replacing: the session the new shell takes the place of, for a
+    ///   caller that passed `show: false` and called `service.keepPlace(of:)` before
+    ///   ending that session. Nil otherwise.
     private func openShell(folder: URL, existingWindowId: String?,
                            kind: TerminalKind, command: String? = nil,
-                           show: Bool) async throws -> TerminalHandle {
+                           show: Bool, replacing: String? = nil) async throws -> TerminalHandle {
         let handle = try await service.open(folder: folder, existingWindowId: existingWindowId,
-                                            command: nil, show: show)
+                                            command: nil, show: show, replacing: replacing)
         if let line = command ?? Self.command(for: kind) {
             try await service.send(sessionId: handle.sessionId, text: line + "\n")
         }
@@ -990,8 +993,10 @@ package final class ProjectStore: SettingsPairSource {
 
     /// - Parameter show: whether activating asks a frontend to show the terminal:
     ///   `StoreEvent.showTerminal` for a row that is alive, and the open's own request
-    ///   for one that is started. False does everything else the same. The control
-    ///   channel's dispatcher passes false.
+    ///   for one that is started. False asks for neither, with one exception: a dead
+    ///   terminal that is on screen is replaced on screen by the shell that is
+    ///   started, so the pane stays on its row. The control channel's dispatcher
+    ///   passes false.
     package func activateThrowing(_ ref: TerminalRef, in project: Project,
                                   show: Bool = true) async throws {
         guard let prePIndex = projects.firstIndex(where: { $0.id == project.id }),
@@ -1038,9 +1043,17 @@ package final class ProjectStore: SettingsPairSource {
                 // this reopen is the moment that screen is finished with; without
                 // this the row would trade a dead terminal for a leaked surface and
                 // NSView on every revival.
+                //
+                // An activation that does not ask for a show still must not lose the
+                // pane: when the dead terminal is the one on screen, its place is
+                // kept for the shell opened below. With `show` the open's own request
+                // does that, exactly as it always did.
+                let replaced = show || sessionId.isEmpty ? nil : sessionId
+                if let replaced { await service.keepPlace(of: replaced) }
                 if !sessionId.isEmpty { await service.discard(sessionId: sessionId) }
                 let handle = try await openShell(folder: folder, existingWindowId: existingWindowId,
-                                                  kind: kind, command: command, show: show)
+                                                  kind: kind, command: command, show: show,
+                                                  replacing: replaced)
                 guard let pIndex = projects.firstIndex(where: { $0.id == project.id }),
                       let tIndex = projects[pIndex].terminals.firstIndex(where: { $0.id == ref.id }) else {
                     // The row went away while its shell was opening, so nothing will
@@ -1682,8 +1695,9 @@ package final class ProjectStore: SettingsPairSource {
     /// session. Returns the updated ref.
     ///
     /// - Parameter show: whether the replacement's open asks a frontend to show it,
-    ///   as every open does by default. False for the control channel's dispatcher.
-    ///   The close of the old session is not affected by it.
+    ///   as every open does by default. False for the control channel's dispatcher:
+    ///   nothing is asked then, unless the session is the one on screen, which the
+    ///   replacement then takes the place of, so the pane stays on its row.
     @discardableResult
     package func restart(sessionId: String, show: Bool = true) async throws -> TerminalRef {
         guard let (p, t) = indexOfSession(sessionId) else { throw StoreError.unknownSession }
@@ -1696,9 +1710,17 @@ package final class ProjectStore: SettingsPairSource {
             // session has not restarted anything, and carrying on repoints the row at
             // the replacement, so the previous agent keeps running with its pty and
             // its write access to the folder and nothing left referencing it.
+            //
+            // A restart that does not ask for a show keeps the pane where it was:
+            // when this session is the one on screen, its place is kept for the
+            // replacement. With `show` the open's own request brings the pane back,
+            // after the close has asked for another terminal, as it always did.
+            let replaced = show ? nil : sessionId
+            if let replaced { await service.keepPlace(of: replaced) }
             try await service.close(sessionId: sessionId)
             let handle = try await openShell(folder: folder, existingWindowId: existingWindowId,
-                                              kind: kind, command: command, show: show)
+                                              kind: kind, command: command, show: show,
+                                              replacing: replaced)
             guard let (np, nt) = indexOfSession(sessionId) else {
                 // The row went away while the replacement was opening, so nothing will
                 // ever point at the shell just opened. Closed here rather than left

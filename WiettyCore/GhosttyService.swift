@@ -217,13 +217,22 @@ package final class GhosttyService: TerminalService {
     /// terminal's screen is held by its model, displayed or not.
     private var displayedSession: String?
 
+    /// The displayed session whose place on screen is kept for its replacement, and
+    /// whether it has been torn down since.
+    ///
+    /// Set by `keepPlace(of:)`, only for the session on screen. `tearDown` then
+    /// marks it vacated instead of asking for another terminal, and the open that
+    /// names it as `replacing` takes it and asks for the new terminal to be shown.
+    /// Nil nearly always: it lives from a replacement's close to its open.
+    private var keptPlace: (session: String, vacated: Bool)?
+
     /// The service would like a terminal shown, or the pane emptied.
     ///
     /// A request, not an instruction: a frontend may honour it, and with no frontend
     /// attached there is nobody to, which is the whole point of phase 5. Raised when a
-    /// terminal is opened (unless the open said not to, see `open(folder:existingWindowId:command:show:)`),
-    /// when the displayed one is closed and another remains, and when everything is
-    /// torn down.
+    /// terminal is opened (unless the open said not to and does not replace the
+    /// displayed one, see `open`), when the displayed one is closed and another
+    /// remains, and when everything is torn down.
     private let onDisplayRequest: @MainActor (String?) -> Void
 
     /// The registry as `PaneStreamHub` sees it, off the main actor.
@@ -321,19 +330,43 @@ package final class GhosttyService: TerminalService {
     /// attaches from its own thread as soon as the helper connects, which can be
     /// before `createSurface` returns, and an attach for a session the census does not
     /// hold is answered `ended`. A failed `createSurface` takes it out again.
-    package func open(folder: URL, existingWindowId: String?, command: String?) async throws -> TerminalHandle {
-        try await open(folder: folder, existingWindowId: existingWindowId, command: command, show: true)
-    }
-
-    /// The open above, with the choice of whether it asks for the terminal to be
-    /// shown.
     ///
     /// - Parameter show: false leaves the display request out and changes nothing
     ///   else: the terminal is opened, has its surface, and is read after the same
     ///   wait. The control channel's open passes false, because the client that asked
     ///   shows the terminal in its own pane and must not move the pane of this Mac.
+    /// - Parameter replacing: the session this terminal takes the place of. When
+    ///   that one was on screen and gave up its place for this open (`keepPlace(of:)`),
+    ///   the new terminal is asked to be shown whatever `show` says, so the pane
+    ///   stays on the row it showed. If the open fails instead, the request the close
+    ///   held back is raised after all.
     package func open(folder: URL, existingWindowId: String?, command: String?,
-                      show: Bool) async throws -> TerminalHandle {
+                      show: Bool, replacing: String?) async throws -> TerminalHandle {
+        var takesPlace = false
+        if let replacing, let kept = keptPlace, kept.session == replacing {
+            keptPlace = nil
+            takesPlace = kept.vacated
+        }
+        let handle: TerminalHandle
+        do {
+            handle = try spawn(folder: folder, existingWindowId: existingWindowId, command: command)
+        } catch {
+            // Nothing takes the place after all, so the pane is not left on a
+            // terminal that is gone.
+            if takesPlace { onDisplayRequest(terminals.keys.first) }
+            throw error
+        }
+        if show || takesPlace { onDisplayRequest(handle.sessionId) }
+        return handle
+    }
+
+    package func keepPlace(of sessionId: String) async {
+        guard displayedSession == sessionId else { return }
+        keptPlace = (session: sessionId, vacated: false)
+    }
+
+    /// Everything an open does but the display request.
+    private func spawn(folder: URL, existingWindowId: String?, command: String?) throws -> TerminalHandle {
         let session = Self.sessionPrefix + UUID().uuidString.lowercased()
         // Before the pty, so a model that cannot be built leaves nothing to clean
         // up. At the grid the pty is about to be spawned with, which is the only
@@ -427,7 +460,6 @@ package final class GhosttyService: TerminalService {
                 """)
             start()
         }
-        if show { onDisplayRequest(session) }
 
         // `windowId` is echoed back rather than minted. Nothing here is a window,
         // and `ProjectStore.recordWorkspaceId` writes whatever comes back onto
@@ -603,7 +635,14 @@ package final class GhosttyService: TerminalService {
         onStreamEnded(sessionId)
         // Only when the one that went was the one on screen, which is the rule the
         // selection had when it lived here.
-        if displayedSession == sessionId { onDisplayRequest(terminals.keys.first) }
+        guard displayedSession == sessionId else { return }
+        if keptPlace?.session == sessionId {
+            // Its replacement is about to be opened and will be shown in its place,
+            // so the pane is not sent to another terminal in between.
+            keptPlace?.vacated = true
+        } else {
+            onDisplayRequest(terminals.keys.first)
+        }
     }
 
     /// A terminal's screen model, from wherever it is asked for.
