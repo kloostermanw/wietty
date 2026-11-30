@@ -305,10 +305,11 @@ package final class RemoteServer {
     // MARK: - The attach route
 
     /// The largest frame, and the largest message, a viewer may send: input, so a
-    /// paste. One mebibyte; a larger one is refused with a close of 1009 (message
-    /// too big), by `exchange` for one frame and by the library for a message in
-    /// several. Outbound has no limit: a frame is written whole, whatever its size,
-    /// which a snapshot of a full history needs.
+    /// paste. One mebibyte, in bytes as they come over the socket. A larger frame
+    /// is refused with a close of 1009 (message too big). A message in several
+    /// frames that comes to more ends the socket with an ordinary close (1000), as
+    /// it always did. Outbound has no limit: a frame is written whole, whatever its
+    /// size, which a snapshot of a full history needs.
     package nonisolated static let maxInboundMessage = 1 << 20
 
     /// The largest frame the socket itself accepts, on every WebSocket route: the
@@ -316,7 +317,9 @@ package final class RemoteServer {
     /// `ControlProtocol.maxMessageSize`, so that a message of that size arrives and
     /// one somewhat above it can still be answered `invalid` by its id. Twice the
     /// control channel's limit, 8 MiB; a larger frame makes the library close the
-    /// socket with 1009. `/attach` holds its own, smaller limit in `exchange`.
+    /// socket with 1009. `/attach` holds its own, smaller limit in `exchange`, which
+    /// costs it one thing the socket's limit gave: a frame above its megabyte is
+    /// taken in whole, up to this limit, before it is refused.
     package nonisolated static let maxInboundFrame = 2 * ControlProtocol.maxMessageSize
 
     /// What a client with no `protocol` parameter is sent: version 1 text frames,
@@ -369,7 +372,8 @@ package final class RemoteServer {
     /// A frame above `maxInboundMessage` ends the exchange with a close of 1009,
     /// whether or not the last frame is written. The socket's own limit used to be
     /// that number and is the control channel's now (`maxInboundFrame`), so the
-    /// limit of this route is held here.
+    /// limit of this route is held here, by `SocketMessages`, which counts the
+    /// bytes of a frame and not the characters of the text made of them.
     private nonisolated static func exchange(on inbound: WebSocketInboundStream,
                                              outbound: WebSocketOutboundWriter, grace: Duration,
                                              write: @escaping @Sendable () async -> Bool,
@@ -382,15 +386,19 @@ package final class RemoteServer {
                 try? await Task.sleep(for: grace)
             }
             group.addTask {
-                do {
-                    for try await frame in inbound.messages(maxSize: maxInboundMessage) {
-                        guard frame.byteCount <= maxInboundMessage else {
-                            try? await outbound.close(.messageTooLarge, reason: nil)
-                            return
-                        }
+                var messages = SocketMessages(inbound, maxFrame: maxInboundMessage,
+                                              maxMessage: maxInboundMessage)
+                while true {
+                    switch await messages.next() {
+                    case let .message(frame):
                         if !lastWritten.withLock({ $0 }) { read(frame) }
+                    case .frameTooLarge:
+                        try? await outbound.close(.messageTooLarge, reason: nil)
+                        return
+                    case .messageTooLarge, .end:
+                        return
                     }
-                } catch {}
+                }
             }
             await group.next()
             group.cancelAll()
@@ -701,15 +709,5 @@ package final class RemoteServer {
                                      runState: store.runState(for: ref),
                                      needsAttention: store.attention.contains(ref.id),
                                      jobName: store.jobNames[ref.id])
-    }
-}
-
-private extension WebSocketMessage {
-    /// The bytes of the message as they came over the socket.
-    var byteCount: Int {
-        switch self {
-        case let .text(text): text.utf8.count
-        case let .binary(buffer): buffer.readableBytes
-        }
     }
 }

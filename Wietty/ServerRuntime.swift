@@ -30,6 +30,22 @@ final class ServerRuntime {
     /// Closes every terminal when the app quits. Held here so it lives as long as
     /// the servers do, which is as long as the app does.
     private var quitTeardown: TerminalQuitTeardown?
+    /// Where `RemoteServer` is bound. Every interface and the port of Settings,
+    /// unless a test binds loopback on a port the system chooses.
+    @ObservationIgnored private let remoteHost: String
+    @ObservationIgnored private let remotePortOverride: Int?
+
+    /// The port the remote server listens on, once it does. For tests.
+    var remoteBoundPort: Int? { remoteServer?.boundPort }
+
+    /// - Parameters:
+    ///   - remoteHost: the address `RemoteServer` binds. Only a test passes another.
+    ///   - remotePort: the port it binds in place of `store.remotePort`. Only a
+    ///     test passes one (0, for a port the system chooses).
+    init(remoteHost: String = "0.0.0.0", remotePort: Int? = nil) {
+        self.remoteHost = remoteHost
+        remotePortOverride = remotePort
+    }
 
     /// Brings up everything that should be running at launch.
     ///
@@ -113,7 +129,8 @@ final class ServerRuntime {
                 store.remoteStartupError = nil
                 let (source, dispatcher) = controlPieces(store: store)
                 let server = RemoteServer(store: store, streamer: terminals.streamer,
-                                          token: store.remoteToken, port: store.remotePort,
+                                          token: store.remoteToken, host: remoteHost,
+                                          port: remotePortOverride ?? store.remotePort,
                                           control: RemoteControlChannel(source: source, dispatcher: dispatcher),
                                           onStartupError: { message in store.remoteStartupError = message })
                 remoteServer = server
