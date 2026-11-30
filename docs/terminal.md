@@ -1751,13 +1751,19 @@ tap on an iPad moved the Mac's pane as a side effect. `focus` is `probe` now and
 answers. Showing a terminal is a request: the service raises one when a terminal is
 opened, when the displayed one is closed and another remains, and when everything is
 torn down, and `ProjectStore` raises `StoreEvent.showTerminal` when a row is asked for.
-An open and an activation can leave the request out: `TerminalService.open` has a variant
-that takes `show`, and `ProjectStore.openSessionThrowing`, `activateThrowing` and
+An open and an activation can leave the request out: `TerminalService.open` takes `show`
+(its one requirement, with a three argument form in an extension that passes true), and `ProjectStore.openSessionThrowing`, `activateThrowing` and
 `restart(sessionId:)` take `show` too, true by default. The window, MCP and the routes of
 `RemoteServer` use the default. `ControlDispatcher`, which carries out the control
 channel's methods, passes false, because its client shows the terminal in its own pane and
-must not move the pane of the Mac that serves. The request raised when the displayed
-terminal is closed is not covered by `show`.
+must not move the pane of the Mac that serves to a terminal it was not showing. Two things
+still reach that pane with `show` false, both about the terminal it already shows. A
+restart, or the revival of an exited terminal, replaces a session: when that session is the
+one on screen, the store calls `TerminalService.keepPlace(of:)` before ending it and names
+it as `replacing` in the open, and the service then raises one request, for the new
+session, in place of the one for another terminal, so the pane stays on its row (if that
+open fails, the request for another terminal is raised after all). And a close of the
+displayed terminal is not covered by `show`: the service asks for another to be shown.
 `TerminalSelection`, owned by `WiettyApp` and wired by `TerminalSelectionWiring`,
 honours them synchronously, so with a window open the pane moves exactly when it did
 before. The service is still told which terminal is displayed, through

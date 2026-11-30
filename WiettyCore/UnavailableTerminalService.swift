@@ -13,9 +13,12 @@ import Foundation
 /// discard, and both are reached only for a session this service handed out.
 package struct UnavailableTerminalService: TerminalService {
     package let error: TerminalError
-    package func open(folder: URL, existingWindowId: String?, command: String?) async throws -> TerminalHandle {
+    package func open(folder: URL, existingWindowId: String?, command: String?,
+                      show: Bool, replacing: String?) async throws -> TerminalHandle {
         throw error
     }
+    /// Nothing is ever on screen here, so there is no place to keep.
+    package func keepPlace(of sessionId: String) async {}
     package func probe(sessionId: String) async throws -> FocusResult { throw error }
     package func send(sessionId: String, text: String) async throws { throw error }
     package func close(sessionId: String) async throws { throw error }

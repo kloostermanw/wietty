@@ -50,7 +50,21 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
     var openGate: (@MainActor () async -> Void)?
     private var openIndex = 0
 
-    func open(folder: URL, existingWindowId: String?, command: String?) async throws -> TerminalHandle {
+    /// Whether each open that reached this service asked for its terminal to be
+    /// shown, and which session it said it replaces, in order. Recorded before the
+    /// open itself, so a refused one counts.
+    var openShows: [Bool] = []
+    var openReplacing: [String?] = []
+    var keepPlaceCalls: [String] = []
+
+    func keepPlace(of sessionId: String) async {
+        keepPlaceCalls.append(sessionId)
+    }
+
+    func open(folder: URL, existingWindowId: String?, command: String?,
+              show: Bool, replacing: String?) async throws -> TerminalHandle {
+        openShows.append(show)
+        openReplacing.append(replacing)
         if let error = errorToThrow ?? openErrorToThrow { throw error }
         openCalls.append((folder, existingWindowId, command))
         discardAndOpenOrder.append("open")
@@ -60,16 +74,6 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
             : TerminalHandle(sessionId: "sess-\(openIndex + 1)", windowId: "win-1")
         openIndex += 1
         return handle
-    }
-
-    /// Whether each open that reached this service asked for its terminal to be
-    /// shown, in order. Recorded before the open itself, so a refused one counts.
-    var openShows: [Bool] = []
-
-    func open(folder: URL, existingWindowId: String?, command: String?,
-              show: Bool) async throws -> TerminalHandle {
-        openShows.append(show)
-        return try await open(folder: folder, existingWindowId: existingWindowId, command: command)
     }
 
     func probe(sessionId: String) async throws -> FocusResult {
