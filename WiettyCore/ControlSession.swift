@@ -35,9 +35,23 @@ package extension ControlLog {
 /// all: on `writable()` the session asks the source, which holds the one current
 /// encoding for every session, and writes the parts that differ from what this
 /// connection was last sent. So a newer value replaces an older one that waited by
-/// construction, a value that went back to what the client has is not sent, and
-/// the most state a connection has outstanding is one message per part in the
-/// transport's queue and nothing here.
+/// construction, and a value that went back to what the client has is not sent.
+/// Nothing waits here, and as long as the transport keeps the contract of
+/// `writable()` below, the most state a connection has outstanding is one message
+/// per part in the transport's queue.
+///
+/// **The contract of `writable()`.** The transport calls `writable()` on the main
+/// actor only when every message handed to `write` so far has left its queue, and
+/// once after each such moment. The session cannot check this and relies on it. A
+/// writer that tells of "drained" by a hop to the main actor can break it without
+/// meaning to: it drains `hello`, posts its hop, and the hop lands after the first
+/// state was handed to `write`, so the flag is cleared with that state still
+/// queued. Each such early call admits one more round of state behind what is
+/// queued (order is kept, the bound is not). A transport meets the contract by
+/// counting the messages in `write`, on the main actor, having the writer's hop
+/// carry the count it has written through, and calling `writable()` only when the
+/// two are equal. A transport that never calls it sends no state after the first
+/// and leaves a response held for good.
 ///
 /// **A response follows the state its action produced.** After a handler returns
 /// the session writes the parts that changed and then the response. When state is
@@ -50,7 +64,9 @@ package extension ControlLog {
 ///
 /// **Requests one at a time, in arrival order.** `receive` may be called again
 /// before an earlier call has returned, so the session queues. At most
-/// `maxWaitingRequests` wait behind the one being handled. One more calls `close`
+/// `maxWaitingRequests` (64) are queued, the one being handled not counted: with a
+/// handler running that is 64 behind it, and a burst that arrives within one turn
+/// on an idle session, before any is taken up, closes at its 65th. One more calls `close`
 /// instead of being answered `failed`: the bound has to hold against a client that
 /// sends and does not read, and for that client an answer is only one more message
 /// in the transport's queue. A client whose connection is closed sees every
@@ -61,6 +77,13 @@ package extension ControlLog {
 /// What arrives is sized by the transport, which hands a message that is too
 /// large to `receiveUnparsed`.
 ///
+/// **Two things a transport has to do itself.** A read loop that awaits `receive`
+/// is parked there until the request is answered, and sees no end of the
+/// connection meanwhile: the transport detects the end independently of that loop
+/// and calls `end()`, which lets the parked call return. And after the session
+/// calls `close`, the transport sends what was already handed to `write` (the
+/// `hello` that answers another version) before it drops the connection.
+///
 /// **Ownership.** The session holds the two closures until it is over and drops
 /// them then, so a transport whose closures hold the connection that holds the
 /// session has no cycle left after `end()`. The source holds the session weakly.
@@ -69,7 +92,7 @@ package extension ControlLog {
 /// waiting is never resumed.
 @MainActor
 package final class ControlSession {
-    /// How many requests may wait behind the one being handled.
+    /// How many requests may be queued, the one being handled not counted.
     package static let maxWaitingRequests = 64
 
     private enum Phase {
@@ -111,7 +134,7 @@ package final class ControlSession {
     private var callers: [Int: CheckedContinuation<Void, Never>] = [:]
     private var nextCaller = 0
 
-    /// How many requests wait behind the one being handled. For tests and logs.
+    /// How many requests are queued, the one being handled not counted. For tests and logs.
     package var waitingRequests: Int { waiting.count }
     /// Whether a response waits for `writable()`. For tests and logs.
     package var holdsResponse: Bool { held != nil }
@@ -193,7 +216,9 @@ package final class ControlSession {
         }
     }
 
-    /// The transport calls this when its write queue has room again, so the session can send what is pending.
+    /// The transport calls this when every message handed to `write` so far has left
+    /// its queue, and once after each such moment (see the type's comment), so the
+    /// session can send the state that changed meanwhile and a response it held.
     package func writable() {
         guard phase == .live else { return }
         stateInFlight = false
