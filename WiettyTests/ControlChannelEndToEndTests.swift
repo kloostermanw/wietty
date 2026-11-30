@@ -226,7 +226,12 @@ private final class ChannelWorld {
         await controlUntil("the store saying unreachable") { store.state == .unreachable }
         #expect(store.workspaces == before)
         #expect(world.source.subscriberCount == 0)
-        await #expect(throws: ControlError.self) { try await store.refreshGit() }
+        do {
+            try await store.refreshGit()
+            Issue.record("a request was answered with the server stopped")
+        } catch let error as ControlError {
+            #expect(error.code == "connection-lost")
+        }
 
         world.projects.addTerminalRow(slot: "while-away", for: world.projects.projects[0].id)
         try await world.startServerAgain()

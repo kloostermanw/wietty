@@ -206,7 +206,8 @@ final class LocalControlLink: ControlLink, Sendable {
             guard bytes.count < MemoryLayout.size(ofValue: address.sun_path) else { return nil }
             let fd = socket(AF_UNIX, SOCK_STREAM, 0)
             guard fd >= 0 else { return nil }
-            // A child this process spawns must not inherit the socket.
+            // A child this process spawns must not inherit the socket. Not atomic
+            // with `socket()`: Darwin has no `SOCK_CLOEXEC`.
             _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
             // A server that goes away mid write must not raise SIGPIPE.
             var suppress: Int32 = 1
