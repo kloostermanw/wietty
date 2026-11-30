@@ -67,10 +67,7 @@ final class ServerRuntime {
     ///   one of its own.
     func startControl(store: ProjectStore, path: String? = nil) {
         guard localControlServer == nil else { return }
-        let source = controlSource ?? ControlStateSource(store: store)
-        let dispatcher = controlDispatcher ?? ControlDispatcher(store: store)
-        controlSource = source
-        controlDispatcher = dispatcher
+        let (source, dispatcher) = controlPieces(store: store)
         do {
             let server = LocalControlServer(path: try path ?? LocalSocketPaths.control(),
                                             source: source, dispatcher: dispatcher)
@@ -84,6 +81,16 @@ final class ServerRuntime {
         }
     }
 
+    /// The control channel's one state source and one dispatcher, made at the first
+    /// call and kept: the local server and `RemoteServer` are both handed these.
+    private func controlPieces(store: ProjectStore) -> (ControlStateSource, ControlDispatcher) {
+        let source = controlSource ?? ControlStateSource(store: store)
+        let dispatcher = controlDispatcher ?? ControlDispatcher(store: store)
+        controlSource = source
+        controlDispatcher = dispatcher
+        return (source, dispatcher)
+    }
+
     /// Stops the control channel's local server, which ends its clients and unlinks
     /// its socket. The quit teardown calls it. The source and the dispatcher stay.
     func stopControl() {
@@ -93,7 +100,8 @@ final class ServerRuntime {
 
     /// Starts or stops `RemoteServer` to match `store.remoteEnabled`. When the port
     /// changes, `forceRestart` tears down the running server first so it rebinds on
-    /// the new port.
+    /// the new port. The server serves the control channel from the source and the
+    /// dispatcher the local control server has.
     func syncRemote(store: ProjectStore, terminals: TerminalStack,
                     forceRestart: Bool = false) async {
         if store.remoteEnabled {
@@ -103,8 +111,10 @@ final class ServerRuntime {
             }
             if remoteServer == nil {
                 store.remoteStartupError = nil
+                let (source, dispatcher) = controlPieces(store: store)
                 let server = RemoteServer(store: store, streamer: terminals.streamer,
                                           token: store.remoteToken, port: store.remotePort,
+                                          control: RemoteControlChannel(source: source, dispatcher: dispatcher),
                                           onStartupError: { message in store.remoteStartupError = message })
                 remoteServer = server
                 await server.start()
