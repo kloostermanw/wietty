@@ -27,7 +27,7 @@ package struct RemoteControlChannel: Sendable {
     /// another and reports from `GET /api/hello`. A test passes another number to stand
     /// for a server of a later version. The session itself speaks
     /// `ControlProtocol.version` whatever this says.
-    package var version: Int
+    package let version: Int
 
     package init(source: ControlStateSource, dispatcher: ControlDispatcher,
                  writeDeadline: Duration = .seconds(5),
@@ -52,6 +52,10 @@ package final class ControlWebSocketConnections {
     /// The connections that are not over yet. For tests and logs.
     package var count: Int { live.count }
 
+    /// How many of the route's handlers have returned, each after its session was
+    /// ended. For tests.
+    package private(set) var handlersReturned = 0
+
     private var live: [ObjectIdentifier: ControlWebSocketConnection] = [:]
     private var accepting = false
 
@@ -75,6 +79,10 @@ package final class ControlWebSocketConnections {
         sessionsMade += 1
         connection.begin(source: control.source, dispatcher: control.dispatcher)
         return connection
+    }
+
+    fileprivate func handlerReturned() {
+        handlersReturned += 1
     }
 
     fileprivate func ended(_ connection: ControlWebSocketConnection) {
@@ -197,26 +205,37 @@ final class ControlWebSocketConnection {
 /// Serves the control channel on `WS /control`, one `ControlSession` per socket,
 /// one message per WebSocket text message.
 ///
-/// ## What the library gives
+/// ## What the library gives, and what is not taken from it
 ///
 /// `WebSocketOutboundWriter.write` hands a frame to the channel and returns. It
-/// suspends first while the channel is not writable, which NIO decides by the bytes
-/// it holds for the socket: above 64 KiB it is not, and it is again below 32 KiB.
-/// A suspended write is resumed by cancelling its task, so a write can be bounded
-/// by a task that sleeps. The library sends a close frame when the handler returns,
-/// and that write suspends in the same way, so a handler that returns for a client
-/// that does not read would be parked there. Such a connection is ended by closing
-/// its channel instead, which the route's request context keeps for that.
+/// suspends only while the library's writer is marked unwritable, and that mark
+/// follows the channel later, on the event loop: a part of a megabyte goes through
+/// it frame after frame with no write ever suspending, most of it still in the
+/// process. So its return says nothing about the client, and the messages of the
+/// channel are not written through it.
+///
+/// They are written to the connection's channel itself, which the route's request
+/// context keeps: `writeAndFlush` with a promise, which NIO fulfils when the kernel
+/// has taken the frame's last byte. That is what "written" means on the Unix
+/// socket, where `write` returns then.
+///
+/// The library keeps writing its own frames through its own writer: the pong that
+/// answers a ping, its ping every 30 seconds, and the close. Both ways end in the
+/// same channel, which writes whole frames in the order they reach its event loop,
+/// so a frame is never cut by another. A ping or a pong may land between two
+/// frames of one message here, which the WebSocket protocol allows for control
+/// frames. The close this type asks for goes out through the library, after the
+/// last promise, so the library's own account of the closing stays right.
 ///
 /// ## Reading
 ///
-/// One loop reads the socket. A text that is a message goes to the session's
-/// `receive`, any other text to `receiveUnparsed` with the request id
-/// `ControlCodec.requestId(inText:)` still finds in it. That includes a text above
-/// `ControlProtocol.maxMessageSize`: the library has it whole by then, so its id is
-/// read from it, off the main actor. A binary frame is ignored. A frame, or a
-/// message in several frames, above `RemoteServer.maxInboundFrame` (8 MiB) makes
-/// the library close the socket with 1009.
+/// One loop reads the socket (`SocketMessages`). A text that is a message goes to
+/// the session's `receive`, any other text to `receiveUnparsed` with the request
+/// id `ControlCodec.requestId(inText:)` still finds in it. That includes a text
+/// above `ControlProtocol.maxMessageSize`: the socket has it whole by then, so its
+/// id is read from it, off the main actor. A binary message is ignored. A frame, or
+/// a message in several frames, above `RemoteServer.maxInboundFrame` (8 MiB) closes
+/// the socket with 1009: the library does that for a frame, this type for a message.
 ///
 /// The loop hands each frame to the main actor and waits for that hop only, never
 /// for `receive` to return. So it reads on while a handler runs, sees the peer
@@ -226,42 +245,38 @@ final class ControlWebSocketConnection {
 /// ## Writing
 ///
 /// `write` puts the message's text in a queue and returns, on the main actor. One
-/// task drains the queue in order. A text above `fragmentSize` (32 KiB) goes out as
-/// one message in several frames of that size, so that the write deadline times
-/// little at a time.
+/// task drains the queue in order, one frame at a time, the next only after the
+/// kernel has taken the one before. A text above `fragmentSize` (32 KiB) goes out
+/// as one message in several frames of that size, so the write deadline times
+/// little at a time and at most one such frame is in the process for a connection.
 ///
 /// The queue's hop back to the main actor carries the number of the message it has
 /// written, and `writable()` is called only when that is the number of the last
 /// message handed to `write`, once per such moment (the contract `ControlSession`
-/// states). "Written" is handed to the channel whole. The channel was writable
-/// when the last frame went in, so at most about 96 KiB of it and what came before
-/// is still on its way to the socket then, as some of a Unix socket's message is
-/// still in the kernel when its `write` returns.
+/// states). Written is taken by the kernel, whole.
 ///
 /// A connection with more than `maxMessagesWaiting` (1024) messages handed to
 /// `write` and not yet written is dropped.
 ///
 /// ## The write deadline
 ///
-/// A frame whose write stays suspended for `writeDeadline` (5 seconds) ends the
-/// connection. That is how "no progress" is measured here: the channel stayed
-/// unwritable for the whole deadline, so the client took less than what stood above
-/// the lower mark, between 32 and 64 KiB, in that time. It is not the zero bytes
-/// the Unix socket's `SO_SNDTIMEO` measures: a client that takes less than 6 to
-/// 13 KiB a second while more than 64 KiB waits for it is dropped too. Writing in
-/// frames of 32 KiB is what keeps the measure that close: a part of 4 MiB written
-/// as one frame would have to be taken nearly whole within the deadline. The
-/// deadline needs neither the reading loop nor the main actor. Like the Unix
-/// socket's, it times only a write that waits: what the channel took whole is not
-/// timed, and is looked at again when something more is written.
+/// A frame the kernel has not taken whole within `writeDeadline` (5 seconds) ends
+/// the connection: a timer on the channel's event loop closes the channel, which
+/// fails the frame's promise. "No progress" is therefore less than one frame, at
+/// most 32 KiB, in the deadline. That is not the zero bytes the Unix socket's
+/// `SO_SNDTIMEO` measures: a client that takes less than about 6 KiB a second
+/// while more waits for it is dropped too. The deadline needs neither the reading
+/// loop nor the main actor, and it runs for every frame, so a client that is sent
+/// one part and nothing after it is timed like any other. What the kernel has
+/// taken is not timed, on either transport.
 ///
 /// ## Ending a connection
 ///
 /// `end()` is called once for every session made, in `endSession()`, from
 /// whichever of these comes first.
 ///
-/// - **The peer closes, or the socket fails.** The reading loop ends, the writer is
-///   cancelled, and the handler returns.
+/// - **The peer closes, or the socket fails.** The reading loop ends and the
+///   handler returns, after the frame the writer was in, which the deadline bounds.
 /// - **The session calls `close`** (another version in the client's `hello`, a
 ///   first message that is not `hello`, too many requests waiting). The request is
 ///   queued behind what was handed to `write`, so the `hello` that answers another
@@ -285,7 +300,7 @@ enum ControlWebSocket {
         let deadline = control.writeDeadline
         let writerEndedFirst = await withTaskGroup(of: Bool.self) { group in
             group.addTask {
-                guard await write(queue, to: outbound, within: deadline, for: connection) else { return true }
+                guard await write(queue, to: channel, within: deadline, for: connection) else { return true }
                 // Everything the session wrote is out. Now the close, and then the
                 // client's answer to it, which ends the reading loop.
                 guard await within(deadline, { try await outbound.close(.normalClosure, reason: nil) }) else {
@@ -295,7 +310,11 @@ enum ControlWebSocket {
                 return true
             }
             group.addTask {
-                await read(inbound, into: connection)
+                if await read(inbound, into: connection) {
+                    // The library sends this close for a frame that is too large,
+                    // and not for a message in several frames that is.
+                    _ = await within(deadline, { try await outbound.close(.messageTooLarge, reason: nil) })
+                }
                 return false
             }
             let first = await group.next() ?? false
@@ -305,24 +324,23 @@ enum ControlWebSocket {
         // After the reading loop the library ends the socket in its own way. After
         // the writer nothing can be left to it: the client did not take a frame or
         // did not answer the close.
-        if writerEndedFirst {
-            await connection.drop()
-        } else {
-            await connection.endSession()
+        await MainActor.run {
+            if writerEndedFirst { connection.drop() } else { connection.endSession() }
+            connections.handlerReturned()
         }
     }
 
     /// Drains the queue. True when it reached the session's `close`, false when a
     /// write failed or made no progress, or the queue was finished.
     private static func write(_ queue: AsyncStream<ControlWebSocketConnection.Outgoing>,
-                              to outbound: WebSocketOutboundWriter, within deadline: Duration,
+                              to channel: any Channel, within deadline: Duration,
                               for connection: ControlWebSocketConnection) async -> Bool {
         for await item in queue {
             switch item {
             case .close:
                 return true
             case let .text(number, text):
-                guard await send(text, to: outbound, within: deadline) else {
+                guard await send(text, to: channel, within: deadline) else {
                     ControlLog.remote.error("a write made no progress or failed, closing")
                     return false
                 }
@@ -332,22 +350,30 @@ enum ControlWebSocket {
         return false
     }
 
-    /// One message, in as many frames as `fragmentSize` makes of it.
-    private static func send(_ text: String, to outbound: WebSocketOutboundWriter,
-                             within deadline: Duration) async -> Bool {
+    /// One message, in as many frames as `fragmentSize` makes of it, each written
+    /// when the kernel has taken the one before. False when a frame failed or was
+    /// not taken within `deadline`, and the channel is closed or closing then.
+    private static func send(_ text: String, to channel: any Channel, within deadline: Duration) async -> Bool {
         var rest = ByteBuffer(string: text)
         var opcode = WebSocketOpcode.text
+        let allowed = TimeAmount.nanoseconds(Int64(deadline / .nanoseconds(1)))
         repeat {
             guard let data = rest.readSlice(length: min(fragmentSize, rest.readableBytes)) else { return false }
             let frame = WebSocketFrame(fin: rest.readableBytes == 0, opcode: opcode, data: data)
-            guard await within(deadline, { try await outbound.write(.custom(frame)) }) else { return false }
+            let taken = channel.eventLoop.makePromise(of: Void.self)
+            // Closing the channel fails every write it still holds, this one first.
+            let timer = channel.eventLoop.scheduleTask(in: allowed) { channel.close(promise: nil) }
+            channel.writeAndFlush(frame, promise: taken)
+            let written = (try? await taken.futureResult.get()) != nil
+            timer.cancel()
+            guard written else { return false }
             opcode = .continuation
         } while rest.readableBytes > 0
         return true
     }
 
     /// Whether `work` returned within `deadline`. When it did not, it is cancelled,
-    /// which resumes a write that waits for the channel.
+    /// which resumes a write of the library that waits for the channel.
     private static func within(_ deadline: Duration, _ work: @escaping @Sendable () async throws -> Void) async -> Bool {
         await withTaskGroup(of: Bool.self) { group in
             group.addTask { (try? await work()) != nil }
@@ -361,12 +387,18 @@ enum ControlWebSocket {
         }
     }
 
+    /// Reads until the socket ends. True when it ended on a message in several
+    /// frames above the limit, which is still to be answered with a close.
     private static func read(_ inbound: WebSocketInboundStream,
-                             into connection: ControlWebSocketConnection) async {
-        do {
-            for try await frame in inbound.messages(maxSize: RemoteServer.maxInboundFrame) {
-                // The control channel has no binary frame.
-                guard case let .text(text) = frame else { continue }
+                             into connection: ControlWebSocketConnection) async -> Bool {
+        var messages = SocketMessages(inbound, maxFrame: RemoteServer.maxInboundFrame,
+                                      maxMessage: RemoteServer.maxInboundFrame)
+        while true {
+            switch await messages.next() {
+            case .message(.binary):
+                // The control channel has no binary message.
+                continue
+            case let .message(.text(text)):
                 let parsed: ControlWebSocketConnection.Inbound
                 if let message = ControlCodec.message(fromText: text) {
                     parsed = .message(message)
@@ -374,7 +406,11 @@ enum ControlWebSocket {
                     parsed = .unparsed(requestId: ControlCodec.requestId(inText: text))
                 }
                 await connection.take(parsed)
+            case .messageTooLarge:
+                return true
+            case .frameTooLarge, .end:
+                return false
             }
-        } catch {}
+        }
     }
 }
