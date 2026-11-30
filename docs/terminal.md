@@ -1185,7 +1185,7 @@ creation. The bridge's socket is named from the same sequence as the own pane's 
 **The viewer surface.** `GhosttySurfaceHost.createViewerSurface` records the surface as a viewer and
 drops for it what would reach this Mac's terminals, store or Notification Center: titles, bells,
 desktop notifications, close requests and `onInput`. A bell of a session on another Mac still reaches
-Notification Center, through the control channel (`docs/notifications.md`). A viewer surface runs under a
+Notification Center, through the workspace state its section receives (`docs/notifications.md`). A viewer surface runs under a
 configuration of its own: the app's, with `clipboard-read = deny` and `clipboard-write = deny` loaded
 last, so libghostty itself refuses a program's `OSC 52` read and write. The host reads both keys back
 from the configuration it built, and makes no viewer surface at all if either is not `deny`; a reload
@@ -1430,6 +1430,12 @@ whether or not remote access is on, and stops it at quit. It is bound privately 
 peer as the stream's server does, it is swept by the same rule, and each of its connections costs
 the app one descriptor and one thread. A write to a client that reads nothing for 5 seconds ends
 that client's connection, and never holds the main actor, which only queues what it writes.
+
+The same channel is served to other devices on `RemoteServer`'s `WS /control?protocol=1`
+(`ControlWebSocket`), while remote access is on. Both transports are handed the one
+`ControlStateSource` and the one `ControlDispatcher` that `ServerRuntime` makes, so they differ
+only in what carries the messages. The protocol, both transports and their limits are in
+`docs/remote-access.md`, "The control channel".
 
 **`sockaddr_un.sun_path` is 104 bytes including the terminator**, and the per user temp directory
 spends roughly half of it. The names are short for that reason. A path that does not fit, or is not
@@ -1764,7 +1770,7 @@ torn down, and `ProjectStore` raises `StoreEvent.showTerminal` when a row is ask
 An open and an activation can leave the request out: `TerminalService.open` takes `show`
 (its one requirement, with a three argument form in an extension that passes true), and
 `ProjectStore.openSessionThrowing`, `activateThrowing` and `restart(sessionId:)` take
-`show` too, true by default. The window, MCP and the routes of
+`show` too, true by default. The window, MCP and the old `POST` routes of
 `RemoteServer` use the default. `ControlDispatcher`, which carries out the control
 channel's methods, passes false, because its client shows the terminal in its own pane and
 must not move the pane of the Mac that serves to a terminal it was not showing. Two things
