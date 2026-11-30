@@ -684,7 +684,7 @@ A message above 4 MiB is no message:
 | Messages waiting to be written | 1024 per connection (`LocalControlServer.maxMessagesWaiting`, on both transports) | the connection is ended. This is what becomes of a client that asks fast and reads no answer. |
 | A write that makes no progress | 5 seconds | the connection is ended. Responses are not dropped before that. |
 | A ping with no answer, on the WebSocket | the server pings every 30 seconds | a client that has not answered one ping when the next is due is closed with 1001 |
-| A request with no response | 15 seconds, on the client | the request throws `timeout`, and the client drops the link, because a link has no ping and a peer that vanished is only noticed this way |
+| A request with no response | 15 seconds, on the client | the request throws `timeout`, and the client drops the link. The client's link sends no ping of its own, so a server that vanished is noticed only this way |
 | The handshake | 15 seconds, on the client | the client drops the link |
 | Connections on the Unix socket | 256 | one more is closed at its accept |
 

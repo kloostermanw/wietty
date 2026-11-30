@@ -15,9 +15,28 @@ import WiettyShared
         return lstat(path, &info) == 0 && info.st_mode & S_IFMT == S_IFSOCK
     }
 
+    /// The defaults suites one test made, removed when the test ends, so no run
+    /// leaves a file in `~/Library/Preferences`.
+    private final class Suites: @unchecked Sendable {
+        private let lock = NSLock()
+        private var names: [String] = []
+
+        func make() -> UserDefaults {
+            let name = "test.\(UUID().uuidString)"
+            lock.withLock { names.append(name) }
+            return UserDefaults(suiteName: name)!
+        }
+
+        deinit {
+            for name in names { UserDefaults().removePersistentDomain(forName: name) }
+        }
+    }
+
+    private let suites = Suites()
+
     @MainActor
     private func makeStore() -> ProjectStore {
-        ProjectStore(defaults: UserDefaults(suiteName: "test.\(UUID().uuidString)")!,
+        ProjectStore(defaults: suites.make(),
                      service: FakeTerminalService(), gitProvider: FakeGitInfoProvider())
     }
 

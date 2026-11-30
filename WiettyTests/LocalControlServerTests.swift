@@ -159,6 +159,13 @@ final class ControlServerFixture {
     let dispatcher: ControlDispatcher
     let server: LocalControlServer
     let path: String
+    private let suite = "test.\(UUID().uuidString)"
+
+    /// The store's defaults are a suite of this fixture's own, removed with it, so
+    /// no run leaves a file in `~/Library/Preferences`.
+    deinit {
+        UserDefaults().removePersistentDomain(forName: suite)
+    }
 
     /// - Parameter rows: declared rows with long names, to make the `workspaces`
     ///   part larger than a socket's buffers.
@@ -167,7 +174,7 @@ final class ControlServerFixture {
          maxMessagesWaiting: Int = LocalControlServer.maxMessagesWaiting) throws {
         let folder = TestScratch.root.appendingPathComponent(UUID().uuidString).appendingPathComponent("proj")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        store = ProjectStore(defaults: UserDefaults(suiteName: "test.\(UUID().uuidString)")!,
+        store = ProjectStore(defaults: UserDefaults(suiteName: suite)!,
                              service: fake, gitProvider: FakeGitInfoProvider())
         store.addProject(url: folder)
         for index in 0..<rows {
