@@ -1512,8 +1512,9 @@ decided, and the pane keeps the session the row last had.
 
 **A request from the core** names a session (`TerminalSelection.show(session:)`): the display
 request of an open that asked to be shown, and `StoreEvent.showTerminal`. Both come from MCP and
-from the window's own actions that have no method on the channel yet (Add Agent). The row that has the session is selected. When no row has it yet, because the state
-that carries it is still on its way, the request is held until a state has the row, and dropped
+from the window's own actions that have no method on the channel yet (Add Agent). The row that
+has the session is selected. When no row has it yet, because the state that carries it is still
+on its way, the request is held until a state has the row, and dropped
 after 2 seconds or when a later request or a selection takes its place (`docs/mcp.md`).
 
 A bell's target is the same address (`BellTarget.row`), for a row of this Mac and of another, so a
@@ -1858,8 +1859,11 @@ raises `StoreEvent.showTerminal` when a session is asked for.
 An open and an activation can leave the request out: `TerminalService.open` takes `show`
 (its one requirement, with a three argument form in an extension that passes true), and
 `ProjectStore.openSessionThrowing`, `activateThrowing` and `restart(sessionId:)` take
-`show` too, true by default. MCP and the window's actions that have no method on the
-channel yet use the default.
+`show` too, true by default. MCP uses the default of the open and of the restart, and
+so does the one action of the window that has no method on the channel yet (Add Agent),
+for its open. Nothing in the app uses the default of `activateThrowing` any more: MCP's
+`select_process` goes through `ProjectStore.focus`, and the only caller left that
+activates, the dispatcher, passes false.
 `ControlDispatcher`, which carries out the control channel's methods, passes false,
 because its client shows the terminal in its own pane and must not move anybody else's.
 

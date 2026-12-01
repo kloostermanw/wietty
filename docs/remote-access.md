@@ -911,7 +911,8 @@ them. What such a client meets:
 A client built on the store of the package's 1.x releases
 (`RemoteWorkspaceStore`) reads the close as a dropped connection and asks
 `GET /api/workspaces` why. It takes the 404 for a host it cannot reach, so it
-shows this Mac as unreachable and tries again about every two seconds. Nothing on this Mac tells it more: the remedy is to update the client.
+shows this Mac as unreachable and tries again about every two seconds. Nothing
+on this Mac tells it more: the remedy is to update the client.
 A wrong token is no longer told apart by such a client either, since the route
 that answered 401 to it is gone. `GET /api/hello` is what answers 401 now.
 

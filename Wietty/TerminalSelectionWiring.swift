@@ -20,7 +20,7 @@ enum TerminalSelectionWiring {
     ///   that asks for it to be shown (MCP, and the window's own actions that have
     ///   no method on the channel yet), and when everything is torn down.
     /// - Parameter store: raises `StoreEvent.showTerminal` when a session is asked
-    ///   for, by an agent's `select_process` or by the old remote routes.
+    ///   for by an agent's `select_process`.
     /// - Parameter router: told when a row of this Mac is put in the pane, so
     ///   whatever was covering the terminal is taken away.
     /// - Parameter local: this Mac's own section. The selection names one of its

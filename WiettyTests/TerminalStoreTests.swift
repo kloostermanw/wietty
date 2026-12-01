@@ -406,8 +406,8 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
 
     /// A restart the sidebar asked for reports its failure the way every other row
     /// action does, through the alert. `restart(sessionId:)` throws instead, because
-    /// the MCP server and the remote server turn that error into a response for the
-    /// caller that asked; a click has no caller to answer, so the window's own entry
+    /// the MCP server and the control channel's dispatcher turn that error into a
+    /// response for the caller that asked; a click has no caller to answer, so the window's own entry
     /// point is the one that reports.
     @Test func aFailedRestartFromTheSidebarSetsLastError() async {
         let fake = FakeTerminalService()

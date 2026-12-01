@@ -766,8 +766,9 @@ private final class Announced: @unchecked Sendable {
     }
 }
 
-/// That the store raises the request the pane moves on, for the callers that may
-/// still move it: an agent's `select_process`, and the old remote routes.
+/// That the store raises the request the pane moves on, for the one outside
+/// caller that may still move it, an agent's `select_process`, and for its own
+/// activation when that is asked to show.
 @MainActor
 @Suite struct ShowTerminalRequestTests {
 
@@ -785,8 +786,9 @@ private final class Announced: @unchecked Sendable {
         #expect(app.selection.current == first.sessionId)
     }
 
-    /// The store's own activation, which the old remote routes use, asks for a
-    /// live row to be shown.
+    /// The store's own activation asks for a live row to be shown by default.
+    /// Nothing in the app calls it that way any more: the control channel's
+    /// dispatcher passes `show: false`.
     @Test func activatingALiveRowTheOldWayPutsItOnScreen() async throws {
         let app = try await LocalWindow()
         defer { app.end() }
