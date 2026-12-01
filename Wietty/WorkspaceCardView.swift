@@ -42,8 +42,10 @@ struct WorkspaceCardView: View, Equatable {
     /// Nil for a card of another Mac, which shows none of it.
     ///
     /// Whether there are extras, and of which store, is compared. What they answer is
-    /// read from the store, an `@Observable`, inside the body that draws it.
-    var extras: LocalWorkspaceExtras?
+    /// read from the store and its supervisors, which are `@Observable`, where it is
+    /// drawn: the tests, processes, freshness and config flag in the body, the agents
+    /// and the checks when the header's menu is built, which the body does too.
+    let extras: LocalWorkspaceExtras?
     /// A row as it is now: its live title, whether it runs or has exited, its bell.
     /// Called in the row's leaf view and nowhere above it, so a change in what it
     /// answers draws that row again and nothing else. It has to read an `@Observable`
@@ -54,18 +56,18 @@ struct WorkspaceCardView: View, Equatable {
     /// again.
     ///
     /// Whether there is one is compared. What it answers is tracked in the leaf.
-    var liveRow: ((TerminalRow) -> TerminalRow)?
+    let liveRow: ((TerminalRow) -> TerminalRow)?
     /// The session the pane is showing, when it is one of this card's section, so the
     /// sidebar says which row is on screen. A row is marked when this is its session.
     ///
     /// Compared, as the rows it marks.
-    var selectedSession: String?
+    let selectedSession: String?
     /// The name of the process whose log the pane is showing, when it is a process of
     /// this workspace. Nil on a remote card, whose processes are not this app's to
     /// show.
     ///
     /// Compared.
-    var selectedProcess: String?
+    let selectedProcess: String?
     /// Whether the workspace writes a `wietty.json`, which decides whether the menu
     /// offers to turn sync on. True for a card of another Mac, which has no sync to
     /// turn on here.
@@ -73,7 +75,13 @@ struct WorkspaceCardView: View, Equatable {
     /// Compared. A value the section hands over and not a question to `extras`,
     /// because the answer is read from disk: nothing would tell the body that it
     /// changed.
-    var syncEnabled: Bool = true
+    let syncEnabled: Bool
+    /// The object the section's actions act on, when the extras do not already say
+    /// (a remote section's store). A card is drawn with closures that act on it, so
+    /// a card of a store that was replaced must not pass for the same card.
+    ///
+    /// Compared.
+    let actingOn: ObjectIdentifier?
     /// A tap on the header. Not one of `actions`, because every section has it and
     /// each keeps the answer somewhere else: the local section in its store, a
     /// remote one as a preference of this Mac.
@@ -82,9 +90,9 @@ struct WorkspaceCardView: View, Equatable {
     let onToggleCollapsed: () -> Void
 
     /// What `==` compares: everything the body draws from a plain value.
-    struct Compared: Equatable {
+    struct Compared: Equatable, Sendable {
         /// What of a row does not tick.
-        struct Row: Equatable {
+        struct Row: Equatable, Sendable {
             let id: UUID
             let session: String
             let kind: String
@@ -102,24 +110,46 @@ struct WorkspaceCardView: View, Equatable {
         let selectedProcess: String?
         let syncEnabled: Bool
         let extrasStore: ObjectIdentifier?
+        let actingOn: ObjectIdentifier?
         let hasLiveRow: Bool
         let offered: [Bool]
     }
 
-    var compared: Compared {
-        Compared(id: workspace.id, name: workspace.name, git: workspace.git, collapsed: collapsed,
-                 rows: workspace.terminals.map { .init(id: $0.id, session: $0.session, kind: $0.kind) },
-                 completeRows: liveRow == nil ? workspace.terminals : nil,
-                 selectedRows: workspace.terminals.filter(isSelected).map(\.id),
-                 selectedProcess: selectedProcess,
-                 syncEnabled: syncEnabled,
-                 extrasStore: extras.map { ObjectIdentifier($0.store) },
-                 hasLiveRow: liveRow != nil,
-                 offered: actions.offered)
+    /// The card's compared content, made once when the card is. `==` reads only
+    /// this, so it asks nothing of the main actor and builds nothing.
+    let compared: Compared
+
+    init(workspace: Workspace, collapsed: Bool, actions: SectionActions,
+         extras: LocalWorkspaceExtras? = nil,
+         liveRow: ((TerminalRow) -> TerminalRow)? = nil,
+         selectedSession: String? = nil, selectedProcess: String? = nil,
+         syncEnabled: Bool = true, actingOn: ObjectIdentifier? = nil,
+         onToggleCollapsed: @escaping () -> Void) {
+        self.workspace = workspace
+        self.collapsed = collapsed
+        self.actions = actions
+        self.extras = extras
+        self.liveRow = liveRow
+        self.selectedSession = selectedSession
+        self.selectedProcess = selectedProcess
+        self.syncEnabled = syncEnabled
+        self.actingOn = actingOn
+        self.onToggleCollapsed = onToggleCollapsed
+        self.compared = Compared(
+            id: workspace.id, name: workspace.name, git: workspace.git, collapsed: collapsed,
+            rows: workspace.terminals.map { .init(id: $0.id, session: $0.session, kind: $0.kind) },
+            completeRows: liveRow == nil ? workspace.terminals : nil,
+            selectedRows: workspace.terminals.filter { $0.session == selectedSession }.map(\.id),
+            selectedProcess: selectedProcess,
+            syncEnabled: syncEnabled,
+            extrasStore: extras.map { ObjectIdentifier($0.store) },
+            actingOn: actingOn,
+            hasLiveRow: liveRow != nil,
+            offered: actions.offered)
     }
 
     nonisolated static func == (lhs: WorkspaceCardView, rhs: WorkspaceCardView) -> Bool {
-        MainActor.assumeIsolated { lhs.compared == rhs.compared }
+        lhs.compared == rhs.compared
     }
 
     /// Whether a row is the terminal the pane is showing.

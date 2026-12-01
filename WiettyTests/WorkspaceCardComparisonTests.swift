@@ -154,6 +154,31 @@ import WiettyShared
         #expect(card(workspace, live: false) != base)
     }
 
+    /// A card is drawn with closures that act on its section's store, so the card of
+    /// a store that took another's place is another card, whatever else is the same.
+    @Test func theObjectTheActionsActOnIsCompared() {
+        final class Stand {}
+        let first = Stand()
+        let second = Stand()
+        func card(on store: Stand?) -> WorkspaceCardView {
+            WorkspaceCardView(workspace: workspace, collapsed: false, actions: .sixOnly(),
+                              actingOn: store.map { ObjectIdentifier($0) }, onToggleCollapsed: {})
+        }
+        #expect(card(on: first) == card(on: first))
+        #expect(card(on: first) != card(on: second))
+        #expect(card(on: first) != card(on: nil))
+    }
+
+    /// `==` is a comparison of two values made when the cards were, so it can be
+    /// asked from anywhere and builds nothing.
+    @Test func theComparisonNeedsNoActor() async {
+        let a = card(workspace).compared
+        let b = card(changed { $0.name = "renamed" }).compared
+        let c = card(workspace).compared
+        let answers = await Task.detached { [a == c, a == b] }.value
+        #expect(answers == [true, false])
+    }
+
     /// Every optional action has its own place in what is compared.
     @Test func everyOptionalActionIsOneOfTheOffered() {
         #expect(SectionActions.sixOnly().offered == Array(repeating: false, count: 20))
@@ -375,16 +400,14 @@ import WiettyShared
 }
 
 /// Whether a card is really left alone when its section is drawn again, in a hosted
-/// view. A row's leaf asks `liveRow` each time it is drawn, and a card that is drawn
-/// again hands its rows new closures, which draws them again. So the number of times
-/// `liveRow` was asked is how often the card's rows were drawn.
+/// view, and whether what is not compared still reaches it. A row's leaf asks
+/// `liveRow` each time it is drawn, and a card that is drawn again hands its rows new
+/// closures, which draws them again. So the number of times `liveRow` was asked is
+/// how often the card's rows were drawn.
 ///
-/// The last step of the test is its own control: in the same hosted view, a change
-/// the card does compare is counted, so a count that stays is a card left alone and
-/// not a probe that counts nothing. A second control, the same card with nobody
-/// comparing it, cannot be built: SwiftUI compares an `Equatable` view with its `==`
-/// wherever it is a field, so wrapping the card in a view that is not compared still
-/// compares the card.
+/// The step of the first test that changes the name is its control: in the same
+/// hosted view, a change the card does compare is counted, so a count that stays is
+/// a card left alone and not a probe that counts nothing.
 @MainActor
 @Suite struct WorkspaceCardSkipsItsBodyTests {
     @Observable
@@ -392,6 +415,8 @@ import WiettyShared
         var workspace: Workspace
         /// Read by the section and by nothing else: a reason to draw the section again.
         var tick = 0
+        /// Set on the card from outside it, through the environment.
+        var colors = SidebarColors()
         init(workspace: Workspace) { self.workspace = workspace }
     }
 
@@ -405,36 +430,49 @@ import WiettyShared
     struct Section: View {
         let model: Model
         let counts: Counts
+        var extras: LocalWorkspaceExtras?
+        var selectedSession: String?
 
         var body: some View {
             let _ = model.tick
             let _ = (counts.section += 1)
-            let card = WorkspaceCardView(
-                workspace: model.workspace, collapsed: false, actions: .sixOnly(),
+            WorkspaceCardView(
+                workspace: model.workspace, collapsed: false, actions: .everything(),
+                extras: extras,
                 liveRow: { row in
                     counts.rows += 1
                     return row
                 },
+                selectedSession: selectedSession,
                 onToggleCollapsed: {})
-            card.equatable()
+                .equatable()
+                .environment(\.sidebarColors, model.colors)
         }
     }
 
-    private func workspace() -> Workspace {
-        Workspace(id: UUID(), name: "demo", terminals: [
+    private func workspace(id: UUID = UUID()) -> Workspace {
+        Workspace(id: id, name: "demo", terminals: [
             TerminalRow(id: UUID(), session: "sess-A", label: "Claude 1", kind: RowKind.claude,
                         running: false, exited: false, needsAttention: false),
         ])
     }
 
-    /// Lets the hosted view take a change in. Ends when the section has been drawn
-    /// again, which is the thing waited for. The limit only ends a run in which it
-    /// never is, and that run fails.
-    private func drawnAgain(_ host: NSView, _ counts: Counts, after section: Int) async -> Bool {
+    private func hosted(_ section: Section) -> NSHostingView<Section> {
+        let host = NSHostingView(rootView: section)
+        host.appearance = NSAppearance(named: .darkAqua)
+        host.frame = NSRect(x: 0, y: 0, width: 300, height: 200)
+        host.layoutSubtreeIfNeeded()
+        return host
+    }
+
+    /// Lets the hosted view take a change in. Ends when `done` says the thing waited
+    /// for has happened. The limit only ends a run in which it never does, and that
+    /// run fails.
+    private func eventually(_ host: NSView, _ done: () -> Bool) async -> Bool {
         for _ in 0..<200 {
             host.layoutSubtreeIfNeeded()
-            if counts.section > section {
-                // The rows of the same pass, and anything it queued behind it.
+            if done() {
+                // The rest of the same pass, and anything it queued behind it.
                 host.layoutSubtreeIfNeeded()
                 await Task { @MainActor in }.value
                 host.layoutSubtreeIfNeeded()
@@ -445,28 +483,23 @@ import WiettyShared
         return false
     }
 
-    /// A hosted section whose card has been drawn, and drawn once more.
-    ///
-    /// The once more is how SwiftUI behaves and not something this card does: the
-    /// first time a view's parent is drawn again after the view was made, its body
-    /// runs without `==` being asked at all. From the second time on `==` is asked
-    /// every time, also right after a change that did draw the card again. So the
-    /// first redraw is spent here, and the test counts from the second.
-    private func hosted(_ model: Model, _ counts: Counts) async -> NSHostingView<Section> {
-        let host = NSHostingView(rootView: Section(model: model, counts: counts))
-        host.frame = NSRect(x: 0, y: 0, width: 300, height: 200)
-        host.layoutSubtreeIfNeeded()
-        let section = counts.section
-        model.tick += 1
-        #expect(await drawnAgain(host, counts, after: section))
-        return host
+    private func drawnAgain(_ host: NSView, _ counts: Counts, after section: Int) async -> Bool {
+        await eventually(host) { counts.section > section }
     }
 
     @Test func aCardWhoseComparedContentIsTheSameIsNotDrawnAgain() async {
         let model = Model(workspace: workspace())
         let counts = Counts()
-        let host = await hosted(model, counts)
+        let host = hosted(Section(model: model, counts: counts))
         #expect(counts.rows > 0)
+
+        // One redraw of the section before anything is counted. Observed in this
+        // test host and not explained: on the first redraw after the view is hosted
+        // the card's rows are drawn once more, and on no later one. Without this
+        // line the next expectation fails every time here. A reviewer's own probe
+        // did not show it, so nothing is claimed about why, or about the window.
+        model.tick += 1
+        #expect(await drawnAgain(host, counts, after: 1))
 
         // The section is drawn again and the card is the same.
         var section = counts.section
@@ -497,5 +530,68 @@ import WiettyShared
         model.tick += 1
         #expect(await drawnAgain(host, counts, after: section))
         #expect(counts.rows == rows)
+    }
+
+    /// What the card reads from the store through its extras is not compared, and
+    /// does not have to be: the store and its supervisors are `@Observable`, so a
+    /// change in what the body read draws the card again by itself. Here a test
+    /// appears in the workspace, the section is not drawn again, and the card is.
+    @Test func aChangeInTheStoreDrawsTheCardThoughNothingComparedChanged() async {
+        let folder = TestScratch.root.appendingPathComponent(UUID().uuidString)
+        try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let store = ProjectStore(defaults: UserDefaults(suiteName: "test.skip.\(UUID().uuidString)")!,
+                                 service: FakeTerminalService(),
+                                 testSupervisor: TestSupervisor(launcher: FakeProcessLauncher()))
+        store.addProject(url: folder)
+        let id = store.projects[0].id
+        let model = Model(workspace: workspace(id: id))
+        let counts = Counts()
+        let extras = LocalWorkspaceExtras(store: store)
+        let host = hosted(Section(model: model, counts: counts, extras: extras))
+        // One redraw of the section first, as in the test above.
+        model.tick += 1
+        #expect(await drawnAgain(host, counts, after: 1))
+
+        let section = counts.section
+        let rows = counts.rows
+        store.testSupervisor.apply(
+            WorkspaceConfig(name: nil, agents: [], terminals: [],
+                            tests: ["phpunit": TestConfig(command: "phpunit")]),
+            projectId: id, directory: folder)
+        try? #require(extras.tests(for: id).map(\.name) == ["phpunit"])
+
+        #expect(await eventually(host) { counts.rows > rows })
+        #expect(counts.section == section)
+    }
+
+    /// The colour of the card at a point where only its background is drawn.
+    private func background(of host: NSView) throws -> NSColor {
+        host.layoutSubtreeIfNeeded()
+        let rep = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: rep)
+        let pixel = try #require(rep.colorAt(x: Int(host.bounds.width) - 4, y: Int(host.bounds.height / 2) - 4))
+        return try #require(pixel.usingColorSpace(.sRGB))
+    }
+
+    /// A value from the environment is not compared either, and reaches a card that
+    /// `==` calls equal: the user's colour for the active workspace, set on the
+    /// sidebar outside the card, fills the card when it changes.
+    @Test func aColourFromTheEnvironmentReachesACardThatComparesEqual() async throws {
+        let model = Model(workspace: workspace())
+        model.colors = SidebarColors(activeWorkspaceBackground: Color(red: 1, green: 0, blue: 0))
+        let counts = Counts()
+        // The card owns the selected row, which is when the colour is drawn.
+        let section = Section(model: model, counts: counts, selectedSession: "sess-A")
+        let host = hosted(section)
+        model.tick += 1
+        #expect(await drawnAgain(host, counts, after: 1))
+        let red = try background(of: host)
+        #expect(red.redComponent > 0.8 && red.blueComponent < 0.2)
+
+        let before = counts.section
+        model.colors = SidebarColors(activeWorkspaceBackground: Color(red: 0, green: 0, blue: 1))
+        #expect(await drawnAgain(host, counts, after: before))
+        let blue = try background(of: host)
+        #expect(blue.blueComponent > 0.8 && blue.redComponent < 0.2)
     }
 }
