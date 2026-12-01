@@ -15,9 +15,9 @@ enum WorkspaceMenuItem: Equatable, Identifiable {
     /// A submenu over the workspace's configured `checks`, each a submenu of its own
     /// offering "Run" (run that check now) and "Open log" (its output in the pane).
     case checks
-    /// The other Mac's Claude, on a remote card. The agent list is this Mac's
-    /// preference and cannot be sent over the protocol, which offers a terminal and
-    /// Claude and nothing else.
+    /// Claude by name, in a section that has no agent list to offer: the other Mac's
+    /// Claude, on a remote card. The agent list is this Mac's preference and cannot
+    /// be sent over the protocol, which offers a terminal and Claude and nothing else.
     case addClaude
     case addWorkspace
     case separator
@@ -62,23 +62,38 @@ enum WorkspaceMenu {
     /// points there instead.
     static let noChecks = "No checks configured. Add them in wietty.json."
 
+    /// The items follow from what the section can do (`SectionActions`): an item is
+    /// offered when its action exists, and not otherwise. A section with every action
+    /// gets the full menu, and one with only the six of the control channel gets the
+    /// two things that channel can open.
+    ///
     /// - Parameters:
-    ///   - isLocal: false for a card belonging to another Mac. Those workspaces are
-    ///     not this app's to edit, rename or remove, and the two "add" entries it
-    ///     does offer are the two the remote protocol carries.
+    ///   - actions: the section's. A workspace of another Mac is not this app's to
+    ///     edit, rename or remove, and its section has no action for any of those.
     ///   - syncEnabled: whether this workspace already writes a `wietty.json`. Sync
     ///     can only be turned on, so the item is absent once it is.
-    static func items(isLocal: Bool, syncEnabled: Bool) -> [WorkspaceMenuItem] {
-        guard isLocal else { return [.addTerminal, .addClaude] }
+    @MainActor
+    static func items(actions: SectionActions, syncEnabled: Bool) -> [WorkspaceMenuItem] {
         // Everything that adds something first, then a separator, then everything
         // that acts on the workspace itself: "Remove" sitting among the four "add"
         // entries is how a click meant for one lands on the other.
-        var items: [WorkspaceMenuItem] = [
-            .addTerminal, .addAgent, .addAgentWithArgs, .checks, .addWorkspace,
-            .separator, .editWorkspace, .renameWorkspace
-        ]
-        if !syncEnabled { items.append(.enableConfigSync) }
-        items.append(.removeWorkspace)
-        return items
+        var items: [WorkspaceMenuItem] = [.addTerminal]
+        if actions.addAgent == nil && actions.addAgentWithArgs == nil {
+            // Claude by name only where there is no agent list to pick it from.
+            items.append(.addClaude)
+        }
+        if actions.addAgent != nil { items.append(.addAgent) }
+        if actions.addAgentWithArgs != nil { items.append(.addAgentWithArgs) }
+        if actions.runCheck != nil { items.append(.checks) }
+        if actions.addWorkspace != nil { items.append(.addWorkspace) }
+
+        var own: [WorkspaceMenuItem] = []
+        if actions.editWorkspace != nil { own.append(.editWorkspace) }
+        if actions.renameWorkspace != nil { own.append(.renameWorkspace) }
+        if actions.enableConfigSync != nil && !syncEnabled { own.append(.enableConfigSync) }
+        if actions.removeWorkspace != nil { own.append(.removeWorkspace) }
+        // No separator over nothing.
+        if !own.isEmpty { items.append(.separator) }
+        return items + own
     }
 }

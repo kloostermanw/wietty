@@ -1,9 +1,17 @@
 import SwiftUI
-import WiettyCore
+
+/// The kinds of row this app draws in a way of its own, as `TerminalRow.kind` names
+/// them. The model's kind is a string and not a closed set, so a kind that is neither
+/// is still a row: it is drawn as a terminal and cannot be renamed.
+enum RowKind {
+    static let terminal = "terminal"
+    static let claude = "claude"
+}
 
 struct TerminalRowView: View {
     let label: String
-    let kind: TerminalKind
+    /// The row's kind as the model carries it. See `RowKind`.
+    let kind: String
     var isExited: Bool = false
     /// Whether this row's terminal is running right now, which tints its glyph green.
     /// Distinct from `!isExited`: an unspawned or idle row is neither running nor
@@ -32,7 +40,7 @@ struct TerminalRowView: View {
     @Environment(\.sidebarColors) private var sidebarColors
 
     private var iconName: String {
-        kind == .claude ? "sparkle" : "terminal"
+        kind == RowKind.claude ? "sparkle" : "terminal"
     }
 
     var body: some View {

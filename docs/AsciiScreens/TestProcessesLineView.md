@@ -38,7 +38,7 @@ Legend:
 - Click: runs that single test (`onRun`).
 - Context menu per test button: Run (`onRun`); Cancel (`test.kill()`), shown
   only while that test is running; Open log (`onOpenLog`, opens a
-  the pane with a `ProcessLogRef` carrying `isTest: true`, via `WorkspaceCardView.onOpenTestLog`);
+  the pane with a `ProcessLogRef` carrying `isTest: true`, via the section's `openTestLog` action);
   Clear log (`test.clearLog()`), which empties the test's output buffer;
   Copy ID for agent (`onCopyId`), which copies the test's `ManagedProcessID`
   (`<workspace-id>:test:<name>`) so the MCP tools can act on it from a prompt:

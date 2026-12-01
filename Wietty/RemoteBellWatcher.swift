@@ -62,9 +62,7 @@ struct RemoteBellWatcher {
     /// The sessions a snapshot says are asking for attention.
     ///
     /// Reads the wire model directly rather than going through
-    /// `RemoteProjectAdapter`, which synthesises placeholder `Project` values for the
-    /// sidebar and drops the one thing needed here: the workspace a session belongs
-    /// to, for the notification's title.
+    /// `RemoteProjectAdapter`, which maps it for the sidebar's card.
     static func flagged(in workspaces: [RemoteWorkspace]) -> [RemoteRinger] {
         workspaces.flatMap { workspace in
             workspace.sessions.filter(\.needsAttention).map {

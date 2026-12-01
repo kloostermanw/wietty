@@ -10,7 +10,7 @@ A row is a leading glyph plus a label. The glyph is `terminal` (`>`) for a
 terminal session and `sparkle` (`✦`) for a Claude session. When the terminal's
 program reports its status (`OSC 7501`, see `../notifications.md`) a status marker is
 pushed to the trailing edge; otherwise, when the row needs attention, a `🔔` is. A plain left click still
-activates the terminal (`onActivate`, applied by the parent `WorkspaceCardView`);
+activates the terminal (the section's `activate` action, applied by the parent `WorkspaceCardView`);
 hovering additionally lightens the row background and reveals action buttons on
 the trailing edge (after any `🔔`). The right-click context menu (also applied by
 the parent) is unchanged.
@@ -35,8 +35,9 @@ fields (see `docs/wietty-json.md`); this view just renders the finished string.
 
 Legend:
 
-- `>`: terminal glyph (`kind == .terminal`).
-- `✦`: Claude glyph (`kind == .claude`).
+- `>`: terminal glyph, for every kind but Claude's.
+- `✦`: Claude glyph (`kind == RowKind.claude`). The kind is the string the model
+  carries (`TerminalRow.kind`), so a kind this app does not know is still a row.
 - `🔔`: trailing attention indicator (`needsAttention`), separated by a spacer.
   Not drawn while a status marker is: a program reporting its status has said more
   than a bell can, and the two would compete for the same narrow edge.
@@ -59,7 +60,7 @@ Legend:
   so a live session stays identifiable at a glance.
 - Exited Claude rows (`isExited`) also render with secondary label text; there is no
   separate marker glyph, only the reduced emphasis.
-- Click: activates the terminal (`onActivate`), unchanged from before.
+- Click: activates the terminal (the section's `activate` action), unchanged from before.
 - Hover: the background lightens (rounded `.secondary.opacity(0.12)` fill) and
   the trailing action buttons appear. Which buttons is gated on `isRunning`, the
   same positive signal the glyph colour uses (`ProjectStore.isSessionRunning`), so

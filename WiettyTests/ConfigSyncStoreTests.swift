@@ -485,37 +485,16 @@ import WiettyCore
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
         store.addProject(url: tempFolder())
         let project = store.projects[0]
-        _ = WorkspaceCardView(
-            project: project,
+        let extras = LocalWorkspaceExtras(store: store)
+        let card = WorkspaceCardView(
+            workspace: extras.workspace(for: project),
             collapsed: false,
-            gitInfo: nil,
-            runState: { store.runState(for: $0) },
-            needsAttention: { store.attention.contains($0.id) },
-            syncEnabled: store.isSyncEnabled(project),
-            configChanged: store.configChangedOnDisk.contains(project.id),
-            isLocalOnly: { store.localOnlyTerminals.contains($0.id) },
-            onActivate: { _ in },
-            onRestartTerminal: { _ in },
-            onStopTerminal: { _ in },
-            onRenameTerminal: { _ in },
-            onRemoveTerminal: { _ in },
-            onCloseTerminal: { _ in },
-            onOpenTerminal: {},
-            onOpenClaude: {},
-            onRemoveProject: {},
-            onToggleCollapsed: {},
-            onEnableSync: {},
-            onApplyConfig: {},
-            processes: [],
-            onProcessStart: { _ in },
-            onProcessStop: { _ in },
-            onProcessRestart: { _ in },
-            onProcessKill: { _ in },
-            onOpenProcessLog: { _ in },
-            tests: [],
-            onTestRun: { _ in },
-            onTestRunAll: {},
-            onOpenTestLog: { _ in }
+            actions: .everything(),
+            extras: extras,
+            onToggleCollapsed: {}
         )
+        // The sync flags reach the card through its extras, from the store.
+        #expect(card.extras?.isSyncEnabled(project.id) == store.isSyncEnabled(project))
+        #expect(card.extras?.configChanged(project.id) == store.configChangedOnDisk.contains(project.id))
     }
 }

@@ -2,45 +2,57 @@ import Foundation
 import SwiftUI
 import Testing
 import WiettyCore
+import WiettyShared
 @testable import Wietty
 
-/// What a workspace card's context menu offers, in what order, and which of it a
-/// remote card cannot offer at all.
+/// What a workspace card's context menu offers, in what order, and how that follows
+/// from what the card's section can do.
 ///
 /// A pure type rather than a `switch` inside the card's `.contextMenu`, for the same
 /// reason `NavBarView.trailingButtons` and `SettingsTab` are: the set of things a
 /// menu offers is a fact about the app, and a fact about the app belongs in CI
 /// rather than being checkable only by right clicking a card.
+///
+/// `everything()` is a section with every optional action, which is the local one.
+/// `sixOnly()` has none of them, which is a section of another Mac.
+@MainActor
 @Suite struct WorkspaceMenuTests {
-    private func local(syncEnabled: Bool = true) -> [WorkspaceMenuItem] {
-        WorkspaceMenu.items(isLocal: true, syncEnabled: syncEnabled)
+    private func full(syncEnabled: Bool = true) -> [WorkspaceMenuItem] {
+        WorkspaceMenu.items(actions: .everything(), syncEnabled: syncEnabled)
     }
 
-    @Test func theLocalMenuOpensWithTheThingsThatAddSomething() {
-        #expect(local().prefix(4) == [.addTerminal, .addAgent, .addAgentWithArgs, .checks])
+    @Test func aSectionWithEveryActionOpensWithTheThingsThatAddSomething() {
+        #expect(full().prefix(4) == [.addTerminal, .addAgent, .addAgentWithArgs, .checks])
     }
 
     /// The `Checks` submenu sits with the other "add"/action submenus, after the two
     /// agent ones and before `Add workspace…`, matching the mockup in issue #59.
     @Test func checksSubmenuFollowsTheAgentSubmenus() {
-        #expect(local().prefix(5)
+        #expect(full().prefix(5)
             == [.addTerminal, .addAgent, .addAgentWithArgs, .checks, .addWorkspace])
     }
 
-    /// A separator, and everything that acts on the workspace itself below it. The
-    /// four above it all add something; mixing "Remove" in with them is how a click
-    /// meant for one lands on the other.
+    /// The whole menu of a section with every action: a separator, and everything
+    /// that acts on the workspace itself below it. The four above it all add
+    /// something; mixing "Remove" in with them is how a click meant for one lands on
+    /// the other.
     @Test func actingOnTheWorkspaceItselfIsBelowASeparator() {
-        #expect(local() == [.addTerminal, .addAgent, .addAgentWithArgs, .checks, .addWorkspace,
-                            .separator, .editWorkspace, .renameWorkspace, .removeWorkspace])
+        #expect(full() == [.addTerminal, .addAgent, .addAgentWithArgs, .checks, .addWorkspace,
+                           .separator, .editWorkspace, .renameWorkspace, .removeWorkspace])
     }
 
     /// Sync can only be turned on, so the item is there only while it is off. It was
     /// the same before this menu was rebuilt.
     @Test func enablingSyncIsOfferedOnlyWhileSyncIsOff() {
-        #expect(local(syncEnabled: false).contains(.enableConfigSync))
-        #expect(!local(syncEnabled: true).contains(.enableConfigSync))
-        #expect(local(syncEnabled: false).last == .removeWorkspace)
+        #expect(full(syncEnabled: false).contains(.enableConfigSync))
+        #expect(!full(syncEnabled: true).contains(.enableConfigSync))
+        #expect(full(syncEnabled: false).last == .removeWorkspace)
+    }
+
+    /// And only by a section that can turn it on, whatever the flag says.
+    @Test func enablingSyncIsNotOfferedByASectionThatCannot() {
+        #expect(!WorkspaceMenu.items(actions: .sixOnly(), syncEnabled: false)
+            .contains(.enableConfigSync))
     }
 
     /// An empty checks submenu, like the agent ones, says a check is configured in
@@ -49,18 +61,67 @@ import WiettyCore
         #expect(WorkspaceMenu.noChecks.contains("wietty.json"))
     }
 
-    /// A remote card is another Mac's workspace, served over the LAN protocol, and
-    /// the protocol has exactly two things to open with. The agent list is this Mac's
-    /// preference and means nothing over there; the workspace is not this app's to
-    /// rename, edit or remove, and "Remove" on a remote card was already wired to
-    /// nothing.
-    @Test func aRemoteCardOffersOnlyWhatTheProtocolCanDo() {
-        #expect(WorkspaceMenu.items(isLocal: false, syncEnabled: true)
+    /// A section with none of the optional actions has the six the control channel
+    /// carries, and the channel has exactly two things to open with. That is a card
+    /// of another Mac: the agent list is this Mac's preference and means nothing over
+    /// there, and the workspace is not this app's to rename, edit or remove.
+    @Test func aSectionWithOnlyTheSixOffersATerminalAndClaude() {
+        for syncEnabled in [true, false] {
+            #expect(WorkspaceMenu.items(actions: .sixOnly(), syncEnabled: syncEnabled)
+                == [.addTerminal, .addClaude])
+        }
+    }
+
+    /// Claude by name is what a section without an agent list offers in its place. A
+    /// section with the list offers Claude through it.
+    @Test func claudeIsOfferedByNameOnlyWithoutAnAgentList() {
+        #expect(!full().contains(.addClaude))
+        var actions = SectionActions.sixOnly()
+        actions.addAgent = { _, _ in }
+        #expect(WorkspaceMenu.items(actions: actions, syncEnabled: true)
+            == [.addTerminal, .addAgent])
+    }
+
+    /// Each item follows its own action: added alone to the six, an action adds its
+    /// item and no other. The items below the separator bring the separator with them.
+    @Test func eachItemFollowsItsOwnAction() {
+        let cases: [(String, (inout SectionActions) -> Void, [WorkspaceMenuItem])] = [
+            ("addAgentWithArgs", { $0.addAgentWithArgs = { _, _ in } }, [.addTerminal, .addAgentWithArgs]),
+            ("runCheck", { $0.runCheck = { _, _ in } }, [.addTerminal, .addClaude, .checks]),
+            ("addWorkspace", { $0.addWorkspace = {} }, [.addTerminal, .addClaude, .addWorkspace]),
+            ("editWorkspace", { $0.editWorkspace = { _ in } },
+             [.addTerminal, .addClaude, .separator, .editWorkspace]),
+            ("renameWorkspace", { $0.renameWorkspace = { _ in } },
+             [.addTerminal, .addClaude, .separator, .renameWorkspace]),
+            ("enableConfigSync", { $0.enableConfigSync = { _ in } },
+             [.addTerminal, .addClaude, .separator, .enableConfigSync]),
+            ("removeWorkspace", { $0.removeWorkspace = { _ in } },
+             [.addTerminal, .addClaude, .separator, .removeWorkspace]),
+        ]
+        for (name, add, expected) in cases {
+            var actions = SectionActions.sixOnly()
+            add(&actions)
+            #expect(WorkspaceMenu.items(actions: actions, syncEnabled: false) == expected,
+                    "\(name)")
+        }
+    }
+
+    /// An action the menu has no item for changes nothing in it: the rows' actions,
+    /// the header's marker and the process, test and check rows are not menu items.
+    @Test func actionsWithNoItemLeaveTheMenuAlone() {
+        var actions = SectionActions.sixOnly()
+        actions.renameTerminal = { _, _ in }
+        actions.removeTerminal = { _, _ in }
+        actions.applyConfig = { _ in }
+        actions.startProcess = { _, _ in }
+        actions.runTest = { _, _ in }
+        actions.openCheckLog = { _, _ in }
+        #expect(WorkspaceMenu.items(actions: actions, syncEnabled: false)
             == [.addTerminal, .addClaude])
     }
 
     @Test func everyItemButTheSeparatorIsTitled() {
-        for item in local(syncEnabled: false) where item != .separator {
+        for item in full(syncEnabled: false) + [.addClaude] where item != .separator {
             #expect(!item.title.isEmpty)
         }
         #expect(WorkspaceMenuItem.addAgent.title == "Add Agent")
@@ -87,76 +148,59 @@ import WiettyCore
 /// construction failure in any of them surfaces here.
 @MainActor
 @Suite struct WorkspaceCardMenuRenderTests {
-    /// A real check to drive the non-empty branch of the "Checks" submenu, a `Menu`
-    /// nested three deep that nothing else in the app builds.
-    private func oneCheck() -> [ManagedProcess] {
-        let sup = CheckSupervisor(launcher: FakeProcessLauncher())
-        let pid = UUID()
-        sup.apply(WorkspaceConfig(name: nil, agents: [], terminals: [],
-                                  checks: ["lint": CheckConfig(command: "lint")]),
-                  projectId: pid, directory: URL(fileURLWithPath: "/tmp"))
-        return sup.checks(for: pid)
+    /// A store with one workspace, whose agents and checks are what the test asks
+    /// for. The checks are real ones, to drive the non-empty branch of the "Checks"
+    /// submenu, a `Menu` nested three deep that nothing else in the app builds.
+    private func store(agents: [AgentDefinition], withCheck: Bool) -> ProjectStore {
+        let folder = TestScratch.root.appendingPathComponent(UUID().uuidString)
+        try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let store = ProjectStore(defaults: UserDefaults(suiteName: "test.\(UUID().uuidString)")!,
+                                 service: FakeTerminalService(),
+                                 checkSupervisor: CheckSupervisor(launcher: FakeProcessLauncher()))
+        store.addProject(url: folder)
+        store.agents = agents
+        if withCheck {
+            store.checkSupervisor.apply(
+                WorkspaceConfig(name: nil, agents: [], terminals: [],
+                                checks: ["lint": CheckConfig(command: "lint")]),
+                projectId: store.projects[0].id, directory: folder)
+        }
+        return store
     }
 
-    private func card(agents: [AgentDefinition], isLocal: Bool,
-                      checks: [ManagedProcess] = []) -> WorkspaceCardView {
-        WorkspaceCardView(
-            project: Project(url: URL(fileURLWithPath: "/tmp/proj")),
-            collapsed: false,
-            gitInfo: nil,
-            runState: { _ in .running },
-            needsAttention: { _ in false },
-            syncEnabled: false,
-            configChanged: false,
-            isLocalOnly: { _ in false },
-            agents: agents,
-            onActivate: { _ in },
-            onRestartTerminal: { _ in },
-            onStopTerminal: { _ in },
-            onRenameTerminal: { _ in },
-            onRemoveTerminal: { _ in },
-            onCloseTerminal: { _ in },
-            onOpenTerminal: {},
-            onOpenClaude: {},
-            onAddAgent: { _ in },
-            onAddAgentWithArgs: { _ in },
-            onAddWorkspace: {},
-            onRemoveProject: {},
-            onEditWorkspace: isLocal ? {} : nil,
-            onToggleCollapsed: {},
-            onEnableSync: {},
-            onApplyConfig: {},
-            processes: [],
-            onProcessStart: { _ in },
-            onProcessStop: { _ in },
-            onProcessRestart: { _ in },
-            onProcessKill: { _ in },
-            onOpenProcessLog: { _ in },
-            tests: [],
-            onTestRun: { _ in },
-            onTestRunAll: {},
-            onOpenTestLog: { _ in },
-            checks: checks,
-            onRunCheck: { _ in },
-            onOpenCheckLog: { _ in })
+    /// A card of the local section: every action, and the store's extras.
+    private func localCard(agents: [AgentDefinition], withCheck: Bool = false) -> WorkspaceCardView {
+        let store = store(agents: agents, withCheck: withCheck)
+        let extras = LocalWorkspaceExtras(store: store)
+        return WorkspaceCardView(workspace: extras.workspace(for: store.projects[0]),
+                                 collapsed: false, actions: .everything(), extras: extras,
+                                 onToggleCollapsed: {})
     }
 
     @Test func theCardRendersWithAgentsAndWithout() {
         for agents in [[AgentDefinition.claude], []] {
-            let view = card(agents: agents, isLocal: true)
+            let view = localCard(agents: agents)
+            #expect(view.extras?.agents == agents)
             #expect(ImageRenderer(content: view.frame(width: 300)).nsImage != nil)
         }
     }
 
     @Test func theCardRendersWithChecksAndWithout() {
-        for checks in [oneCheck(), []] {
-            let view = card(agents: [], isLocal: true, checks: checks)
+        for withCheck in [true, false] {
+            let view = localCard(agents: [], withCheck: withCheck)
+            #expect(view.extras?.checks(for: view.workspace.id).map(\.name) == (withCheck ? ["lint"] : []))
             #expect(ImageRenderer(content: view.frame(width: 300)).nsImage != nil)
         }
     }
 
+    /// A card of another Mac: the six actions and no extras.
     @Test func theCardRendersAsARemoteCard() {
-        #expect(ImageRenderer(content: card(agents: [], isLocal: false).frame(width: 300))
-            .nsImage != nil)
+        let workspace = Workspace(id: UUID(), name: "proj", terminals: [
+            TerminalRow(id: UUID(), session: "s1", label: "Terminal 1", kind: RowKind.terminal,
+                        running: true, exited: false, needsAttention: false),
+        ])
+        let view = WorkspaceCardView(workspace: workspace, collapsed: false,
+                                     actions: .sixOnly(), onToggleCollapsed: {})
+        #expect(ImageRenderer(content: view.frame(width: 300)).nsImage != nil)
     }
 }

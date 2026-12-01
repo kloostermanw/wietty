@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import Testing
 import WiettyCore
+import WiettyShared
 @testable import Wietty
 
 @Suite struct SmokeTests {
@@ -53,51 +54,31 @@ import WiettyCore
         #expect(result != nil)
     }
 
-    /// Builds a `WorkspaceCardView` with a real `Project` (with one terminal so the
-    /// collapsible `children` section has content) and no-op callbacks, then forces
+    /// Builds a `WorkspaceCardView` for a workspace with one terminal (so the
+    /// collapsible `children` section has content) and no-op actions, then forces
     /// an actual render pass via `ImageRenderer` so construction/wiring crashes in
     /// the whole view tree (including terminal rows) would surface here.
+    ///
+    /// The git state goes through the encoder the local section's models are made
+    /// with, so the card is handed what a `GitInfo` becomes.
     @MainActor
     private func renderWorkspaceCard(collapsed: Bool, gitInfo: GitInfo? = nil) -> NSImage? {
-        let project = Project(
-            url: URL(fileURLWithPath: "/tmp/wietty-smoke-project"),
+        let workspace = Workspace(
+            id: UUID(),
+            name: "wietty-smoke-project",
             terminals: [
-                TerminalRef(label: "Terminal 1", sessionId: "sess-A", kind: .terminal)
+                TerminalRow(id: UUID(), session: "sess-A", label: "Terminal 1",
+                            kind: RowKind.terminal, running: false, exited: false,
+                            needsAttention: false)
             ],
-            collapsed: collapsed
+            git: gitInfo.map(ControlStateEncoder.git)
         )
 
         let view = WorkspaceCardView(
-            project: project,
+            workspace: workspace,
             collapsed: collapsed,
-            gitInfo: gitInfo,
-            runState: { _ in .running },
-            needsAttention: { _ in false },
-            syncEnabled: false,
-            configChanged: false,
-            isLocalOnly: { _ in false },
-            onActivate: { _ in },
-            onRestartTerminal: { _ in },
-            onStopTerminal: { _ in },
-            onRenameTerminal: { _ in },
-            onRemoveTerminal: { _ in },
-            onCloseTerminal: { _ in },
-            onOpenTerminal: {},
-            onOpenClaude: {},
-            onRemoveProject: {},
-            onToggleCollapsed: {},
-            onEnableSync: {},
-            onApplyConfig: {},
-            processes: [],
-            onProcessStart: { _ in },
-            onProcessStop: { _ in },
-            onProcessRestart: { _ in },
-            onProcessKill: { _ in },
-            onOpenProcessLog: { _ in },
-            tests: [],
-            onTestRun: { _ in },
-            onTestRunAll: {},
-            onOpenTestLog: { _ in }
+            actions: .everything(),
+            onToggleCollapsed: {}
         )
         .frame(width: 320)
 
