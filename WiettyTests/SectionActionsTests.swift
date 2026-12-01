@@ -78,7 +78,7 @@ extension SectionActions {
                 return calls.session
             },
             onRestart: { calls.restarted.append($0.id) },
-            isSelected: { _ in false })
+            selectedSession: nil)
     }
 
     @Test func aRemoteSectionHasNoActionBeyondTheSix() {

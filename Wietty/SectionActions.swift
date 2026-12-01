@@ -10,6 +10,10 @@ import WiettyShared
 /// `TerminalRowMenu` build their lists from, in place of a flag saying whether the
 /// card is local.
 ///
+/// The row an action receives is the row as it is when the user acts, with its live
+/// title and run state. The workspace it receives is the one the card was drawn
+/// with: it names the workspace and its rows, and its rows may lack what ticks.
+///
 /// A member that takes a `ManagedProcess` belongs to rows only a section with
 /// `LocalWorkspaceExtras` draws (processes, tests, checks), so a section that has
 /// the rows has the actions.
@@ -62,6 +66,19 @@ struct SectionActions {
     var openTestLog: ((ManagedProcess, Workspace) -> Void)?
     var runCheck: ((ManagedProcess, Workspace) -> Void)?
     var openCheckLog: ((ManagedProcess, Workspace) -> Void)?
+
+    /// Which of the optional actions exist, in the order they are declared. This is
+    /// the one thing about a section's actions that a card draws (its menus are built
+    /// from it), so it is what a card compares to know whether to draw again.
+    var offered: [Bool] {
+        [renameTerminal != nil, removeTerminal != nil,
+         addAgent != nil, addAgentWithArgs != nil, addWorkspace != nil, editWorkspace != nil,
+         renameWorkspace != nil, enableConfigSync != nil, removeWorkspace != nil,
+         applyConfig != nil,
+         startProcess != nil, stopProcess != nil, restartProcess != nil, killProcess != nil,
+         openProcessLog != nil, runTest != nil, runAllTests != nil, openTestLog != nil,
+         runCheck != nil, openCheckLog != nil]
+    }
 }
 
 /// Why one of the six actions has no value to answer with.

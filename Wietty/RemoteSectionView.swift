@@ -20,9 +20,9 @@ struct RemoteSectionView: View {
     /// holds a second press for the same session, as it does for the pane's stopped
     /// screen.
     let onRestart: (TerminalRow) -> Void
-    /// Whether a row is the terminal the main window's pane is showing. Answered by
-    /// `ContentView`, which is where the pane's selection lives.
-    let isSelected: (TerminalRow) -> Bool
+    /// The session of this connection the main window's pane is showing, or nil.
+    /// Answered by `ContentView`, which is where the pane's selection lives.
+    let selectedSession: String?
 
     private var key: String { "remote-\(store.connection.id.uuidString)" }
 
@@ -86,9 +86,12 @@ struct RemoteSectionView: View {
             workspace: workspace,
             collapsed: isCardCollapsed(workspace.id),
             actions: actions,
-            isSelected: isSelected,
+            // No `liveRow`: the rows of the old snapshot are complete, so the card
+            // compares all of each and is drawn again when any of it changes.
+            selectedSession: selectedSession,
             onToggleCollapsed: { toggleCollapsed(workspace.id) }
         )
+        .equatable()
     }
 
     /// What this section can do: the six actions the other Mac has a route for, and

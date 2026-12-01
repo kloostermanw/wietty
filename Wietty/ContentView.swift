@@ -349,10 +349,8 @@ struct ContentView: View {
                                 restartRemoteTerminal(RemoteSessionRef(connectionId: connection.id,
                                                                        sessionId: $0.session))
                             },
-                            isSelected: {
-                                paneSelection.selects(remoteSession: $0.session,
-                                                      on: connection.id)
-                            }
+                            selectedSession: Self.selectedRemoteSession(paneSelection,
+                                                                        on: connection.id)
                         )
                     }
                 }
@@ -437,18 +435,22 @@ struct ContentView: View {
                     collapsed: extras.isCollapsed(project.id),
                     actions: actions,
                     extras: extras,
+                    // What ticks for a row is read in the row's own leaf view.
+                    liveRow: extras.currentRow,
                     // The same selection the pane is drawn from, so the highlighted
                     // row and the terminal on screen cannot disagree.
-                    isSelected: { paneSelection.selects(localSession: $0.session) },
+                    selectedSession: paneSelection.localSession,
                     // A process row is marked while its log is in the pane, the same
                     // way a terminal row is marked while its terminal is. Only the
                     // local card: a remote card's processes are not shown here.
-                    isProcessSelected: {
-                        paneSelection.selects(processLog: ProcessLogRef(projectId: project.id,
-                                                                        name: $0))
-                    },
+                    selectedProcess: Self.selectedProcess(paneSelection, in: project.id),
+                    // Read from disk, so read here, each time the section is drawn.
+                    syncEnabled: extras.isSyncEnabled(project.id),
                     onToggleCollapsed: { store.toggleCollapsed(project) }
                 )
+                // Compared on what does not tick, so a card whose own content is the
+                // same is not drawn again when this section is.
+                .equatable()
                 .overlay(alignment: .top) {
                     WorkspaceInsertionIndicator()
                         .opacity(dropTarget.indicatesBefore(project.id) ? 1 : 0)
@@ -499,6 +501,23 @@ struct ContentView: View {
         if panel.runModal() == .OK, let url = panel.url {
             store.addProject(url: url)
         }
+    }
+
+    // MARK: - What the cards mark
+
+    /// The name of the process of a workspace whose log the pane is showing, or nil.
+    /// A test's log and a check's are not a process row's, so they mark none.
+    static func selectedProcess(_ selection: PaneSelection, in workspace: UUID) -> String? {
+        guard case let .processLog(log) = selection, log.projectId == workspace,
+              !log.isTest, !log.isCheck else { return nil }
+        return log.name
+    }
+
+    /// The session of a connection the pane is showing, or nil. The connection is part
+    /// of the question: two Macs can hand out the same session id.
+    static func selectedRemoteSession(_ selection: PaneSelection, on connection: UUID) -> String? {
+        guard case let .remote(session) = selection, session.connectionId == connection else { return nil }
+        return session.sessionId
     }
 
     // MARK: - The local section's actions
