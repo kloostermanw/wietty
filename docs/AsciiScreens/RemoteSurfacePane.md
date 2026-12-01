@@ -198,6 +198,10 @@ where the row stood in that remembered state and from the rows as they are now:
 3. else the first such row of the connection, in the sidebar's order,
 4. else none.
 
+A row that left is handed on once, however many states follow. What is remembered
+of a row belongs to that row: `RemoteRowPane` keys what it draws by the row's address,
+so another row selected in the same pane starts with nothing remembered.
+
 A running session means the row's `running` is true and its `session` is not empty,
 the same rule that decides whether a tap shows a row at once. `PaneRouter.rowGone`
 selects the chosen row, if the pane still shows the row that left. With none, it

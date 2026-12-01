@@ -242,6 +242,34 @@ import WiettyShared
         #expect(track.saw(state(selected: nil), connected: true, row: selected) == .select(neighbour))
     }
 
+    /// A row that left is said to have left once. The states that follow still lack
+    /// it, and say nothing, whether or not the selection has moved meanwhile.
+    @Test func aRowThatLeftIsReportedOnce() {
+        var track = SelectedRowTrack()
+        _ = track.saw(state(selected: "old"), connected: true, row: selected)
+        #expect(track.saw(state(selected: nil), connected: true, row: selected) == .select(neighbour))
+        #expect(track.saw(state(selected: nil), connected: true, row: selected) == .keep)
+        #expect(track.saw(state(selected: nil, neighbourRuns: false), connected: true, row: selected) == .keep)
+        #expect(track.saw([], connected: true, row: selected) == .keep)
+
+        var dropped = SelectedRowTrack()
+        _ = dropped.saw(state(selected: "old"), connected: true, row: selected)
+        #expect(dropped.saw([], connected: true, row: selected) == .clear)
+        #expect(dropped.saw([], connected: true, row: selected) == .keep)
+        #expect(dropped.saw(state(selected: nil), connected: true, row: selected) == .keep)
+    }
+
+    /// A row that is back in a state is a row again: when it leaves a second time,
+    /// that is said too.
+    @Test func aRowThatCameBackAndLeftAgainIsReportedAgain() {
+        var track = SelectedRowTrack()
+        _ = track.saw(state(selected: "old"), connected: true, row: selected)
+        #expect(track.saw(state(selected: nil), connected: true, row: selected) == .select(neighbour))
+        #expect(track.saw(state(selected: "back"), connected: true, row: selected) == .keep)
+        #expect(track.session == "back")
+        #expect(track.saw(state(selected: nil), connected: true, row: selected) == .select(neighbour))
+    }
+
     /// A row no state has carried yet (the answer to an open, ahead of anything this
     /// has been shown) has not left: nothing is decided until it has been seen.
     @Test func aRowThatWasNeverSeenIsNotARowThatLeft() {

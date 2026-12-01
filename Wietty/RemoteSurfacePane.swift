@@ -118,6 +118,10 @@ enum RemoteRowContent: Equatable {
 /// It is also where a row that left is noticed. This view exists exactly as long as
 /// its row is the selection, wherever the sidebar is scrolled to, so it feeds each
 /// state to a `SelectedRowTrack` and hands on what that decides (`onRowGone`).
+///
+/// What is remembered of a row belongs to that row. The view keys what it draws by
+/// the row's address, so another row in the same pane position starts with nothing
+/// remembered, whoever built this view and however.
 struct RemoteRowPane: View {
     let panes: RemotePanes
     let connection: UUID
@@ -130,8 +134,35 @@ struct RemoteRowPane: View {
     var busy: SectionBusy?
     /// The stopped screen's Restart.
     var onRestart: () -> Void = {}
-    /// The row left its section. Called with the row to select in its place, or nil
-    /// when none takes it.
+    /// The row left its section. Called once, with the row to select in its place,
+    /// or nil when none takes it.
+    var onRowGone: (UUID?) -> Void = { _ in }
+
+    var body: some View {
+        RemoteRowPaneContent(panes: panes, connection: connection, terminal: terminal,
+                             store: store, busy: busy, onRestart: onRestart, onRowGone: onRowGone)
+            // Load bearing. Without it, selecting row B after row A on one connection
+            // keeps this position's view and with it A's `SelectedRowTrack`: a B that
+            // cannot be looked up yet would show A's last session, and the state that
+            // had A would pass for one that had B, so a B no state has carried would
+            // be taken for a row that left.
+            .id(RowAddress(source: .connection(connection), terminal: terminal))
+    }
+}
+
+/// `RemoteRowPane` for one row: what it draws and what it remembers.
+private struct RemoteRowPaneContent: View {
+    let panes: RemotePanes
+    let connection: UUID
+    let terminal: UUID
+    /// The connection's store. Nil when the controller has none for it, which draws
+    /// the session the row last had, or the stopped screen with no Restart.
+    var store: WorkspaceStore?
+    /// Whether an action of the connection's section is awaited, which holds the
+    /// stopped screen's Restart: a press would not be started. Nil never holds it.
+    var busy: SectionBusy?
+    /// The stopped screen's Restart.
+    var onRestart: () -> Void = {}
     var onRowGone: (UUID?) -> Void = { _ in }
 
     /// What is remembered of the row between states. A reference, and not observed:

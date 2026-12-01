@@ -1855,6 +1855,8 @@ private final class Rig {
     @Observable
     final class Shown {
         var store: WorkspaceStore?
+        /// The selected row, when the test selects another than the suite's.
+        var terminal: UUID?
         /// What `onRowGone` was called with, in order.
         @ObservationIgnored var gone: [UUID?] = []
     }
@@ -1865,7 +1867,9 @@ private final class Rig {
         let shown: Shown
 
         var body: some View {
-            RemoteRowPane(panes: panes, connection: Rig.connectionId, terminal: terminal,
+            // As `RightTerminalView` builds it: one position, whichever row is selected.
+            RemoteRowPane(panes: panes, connection: Rig.connectionId,
+                          terminal: shown.terminal ?? terminal,
                           store: shown.store, onRowGone: { shown.gone.append($0) })
         }
     }
@@ -1873,6 +1877,7 @@ private final class Rig {
     private let rig = Rig()
     private let selected = UUID()
     private let neighbour = UUID()
+    private let workspaceId = UUID()
 
     private func session(_ id: String) -> RemoteSessionRef {
         RemoteSessionRef(connectionId: Rig.connectionId, sessionId: id)
@@ -1998,6 +2003,69 @@ private final class Rig {
         #expect(shown.gone.isEmpty)
         first.store.stop()
         second.store.stop()
+    }
+
+    /// Another row is selected in the same pane position, one that no state has
+    /// carried yet. Nothing remembered of the first row passes to it: not its last
+    /// session, which would keep the first row's pane up for a row that has nothing
+    /// to show, and not the state that had it, which would make a row never seen
+    /// pass for one that left.
+    @Test func anotherRowInTheSamePositionStartsWithNothingRemembered() async {
+        let other = UUID()
+        func withOther(session: String?) -> [Workspace] {
+            var workspaces = state(selected: "old")
+            if let session {
+                workspaces[0].terminals.append(
+                    TerminalRow(id: other, session: session, label: "zsh", kind: RowKind.terminal,
+                                running: true, exited: false, needsAttention: false))
+            }
+            return [Workspace(id: workspaceId, name: "site", terminals: workspaces[0].terminals)]
+        }
+        let served = ServedStore()
+        await served.connect(withOther(session: nil))
+        let shown = Shown()
+        shown.store = served.store
+        let host = hosted(shown)
+        await eventually(host, "the pane of the first row") { rig.panes.opens(of: session("old")) == 1 }
+
+        shown.terminal = other
+        await eventually(host, "the first row's pane being closed") { rig.panes.count == 0 }
+        #expect(rig.panes.opens(of: session("old")) == 0)
+
+        // A state that still lacks the new row, and then one that has it. The first
+        // is drawn before the second, and neither says a row left.
+        var relabelled = withOther(session: nil)
+        relabelled[0].terminals[0].label = "vim"
+        await served.send(relabelled)
+        await served.send(withOther(session: "other"))
+        await eventually(host, "the pane of the new row") { rig.panes.opens(of: session("other")) == 1 }
+        #expect(rig.panes.count == 1)
+        #expect(shown.gone.isEmpty)
+        served.store.stop()
+    }
+
+    /// A row that left is handed on once, however many states follow while the
+    /// selection has not moved.
+    @Test func aRowThatLeftIsHandedOnOnce() async {
+        let served = ServedStore()
+        await served.connect(state(selected: "old"))
+        let shown = Shown()
+        shown.store = served.store
+        let host = hosted(shown)
+        await eventually(host, "the pane") { rig.panes.opens(of: session("old")) == 1 }
+
+        await served.send(state(selected: nil))
+        await eventually(host, "the row being handed on") { !shown.gone.isEmpty }
+        // Two more states without the row, and then one with it, which the view
+        // shows: by then it has drawn the two before it.
+        await served.send([])
+        await served.send(state(selected: nil))
+        await served.send(state(selected: "back"))
+        await eventually(host, "the pane of the row that came back") {
+            rig.panes.opens(of: session("back")) == 1
+        }
+        #expect(shown.gone == [neighbour])
+        served.store.stop()
     }
 
     /// A row with no session has no pane: the stopped screen is drawn in its place,

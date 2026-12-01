@@ -119,9 +119,8 @@ struct RightTerminalView: View {
                           busy: remoteBusy?.state(for: connection),
                           onRestart: { onRestartRemoteTerminal(row) },
                           onRowGone: { onRemoteRowGone(row, $0) })
-                // Another row is another view: what the view remembers of its row
-                // (`SelectedRowTrack`) must not pass to the next one.
-                .id(row)
+                // No id here: `RemoteRowPane` keys what it draws by its row itself,
+                // so another row never inherits what was remembered of this one.
                 .frame(minWidth: SidebarWidth.paneMinimum,
                        minHeight: SidebarWidth.paneMinimumHeight,
                        maxHeight: .infinity)
