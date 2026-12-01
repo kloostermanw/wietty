@@ -31,7 +31,7 @@ import SwiftUI
 @MainActor
 @Suite struct ActiveRowColorRenderTests {
     private func backgroundPixel(override: Color) throws -> NSColor {
-        let row = TerminalRowView(label: "Terminal 1", kind: .terminal, isSelected: true,
+        let row = TerminalRowView(label: "Terminal 1", kind: RowKind.terminal, isSelected: true,
                                   onPlay: {}, onStop: {}, onRestart: {}, onClose: {})
             .environment(\.sidebarColors, SidebarColors(activeTerminalRowBackground: override))
         let host = NSHostingView(rootView: row)

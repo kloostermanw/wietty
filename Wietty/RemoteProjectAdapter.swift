@@ -2,85 +2,64 @@ import Foundation
 import WiettyCore
 import WiettyShared
 
-/// The decoded remote state in the shape the local UI consumes.
-struct DecodedRemoteWorkspaces: Equatable {
-    var projects: [Project] = []
-    var gitInfo: [UUID: GitInfo] = [:]
-    var runStates: [UUID: ClaudeRunState] = [:]
-    var attention: Set<UUID> = []
-    var jobNames: [UUID: String] = [:]
-}
-
-/// Maps the package's `RemoteWorkspace` values onto the app's local types, so
-/// `WorkspaceCardView` can render a remote workspace with the same code it uses for a
-/// local one.
+/// Maps the old protocol's `RemoteWorkspace` values onto the control channel's
+/// models, so `WorkspaceCardView` draws a workspace of another Mac from the same
+/// `Workspace`, `TerminalRow` and `GitState` it draws a local one from.
 ///
-/// This adapter is the only place the placeholder `Project` exists, deliberately: it is
-/// a local shim, not part of the protocol, and it must not leak into the shared package
-/// or the iPad client.
+/// TEMPORARY. Task 10 puts a remote section on a `WorkspaceStore`, which receives
+/// these models from the other Mac as they are, and this file goes with
+/// `RemoteSectionView`. Until then the mapping keeps a remote card as it was drawn
+/// before: what the old adapter did not hand the card, this does not hand it either.
 enum RemoteProjectAdapter {
-    static func decoded(_ workspaces: [RemoteWorkspace]) -> DecodedRemoteWorkspaces {
-        var out = DecodedRemoteWorkspaces()
-        for workspace in workspaces {
-            var refs: [TerminalRef] = []
-            for session in workspace.sessions {
-                refs.append(TerminalRef(id: session.id, label: session.label,
-                                        sessionId: session.sessionId,
-                                        kind: kind(session.kind), slot: session.label))
-                // A row with no session cannot be running, whatever the serving
-                // instance says: it answers "running" for every row it has no job
-                // for, which includes a row never opened and every row after a
-                // relaunch. Drawn as running, such a row would offer stop and
-                // restart, which name a session and can only answer 404; drawn as
-                // exited it offers play, whose activate is what opens it.
-                let running = session.isRunning && !session.sessionId.isEmpty
-                out.runStates[session.id] = running ? .running : .exited
-                if session.needsAttention { out.attention.insert(session.id) }
-                if let job = session.jobName { out.jobNames[session.id] = job }
-            }
-            out.projects.append(project(id: workspace.id, name: workspace.name, terminals: refs))
-            if let git = workspace.git { out.gitInfo[workspace.id] = gitInfo(from: git) }
-        }
-        return out
-    }
-
-    private static func kind(_ kind: RemoteSessionKind) -> TerminalKind {
-        switch kind {
-        case .terminal: return .terminal
-        case .claude: return .claude
+    static func workspaces(_ workspaces: [RemoteWorkspace]) -> [Workspace] {
+        workspaces.map { workspace in
+            Workspace(id: workspace.id, name: workspace.name,
+                      terminals: workspace.sessions.map(row),
+                      git: workspace.git.map(git))
         }
     }
 
-    // MARK: - Remote `Project` synthesis contract
-    //
-    // `WorkspaceCardView` is shared between local and remote workspaces, and it takes a
-    // `Project`. A remote workspace has no local folder, so this builds a PLACEHOLDER
-    // `Project`: `url` is a synthetic value ("/remote/<name>") that exists only to
-    // satisfy `Project`'s stored `url` property and must NEVER be dereferenced (no
-    // `FileManager` calls, no reading `isGitRepository`). There is no folder at that
-    // path. `configName` carries the real display name (`Project.name` reads
-    // `configName` first). Git status for a remote workspace comes from the separately
-    // mapped `GitInfo`, never from anything derived off `url`.
-    private static func project(id: UUID, name: String, terminals: [TerminalRef]) -> Project {
-        Project(id: id, url: URL(fileURLWithPath: "/remote/\(name)"), terminals: terminals, configName: name)
+    private static func row(_ session: RemoteSession) -> TerminalRow {
+        // A row with no session cannot be running, whatever the serving instance
+        // says: it answers "running" for every row it has no job for, which
+        // includes a row never opened and every row after a relaunch. Drawn as
+        // running, such a row would offer stop and restart, which name a session
+        // and can only answer 404; drawn as exited it offers play, whose activate
+        // is what opens it.
+        let running = session.isRunning && !session.sessionId.isEmpty
+        // The old wire carries one of the two questions, so `exited` is the other's
+        // opposite here. On the control channel they are answered apart.
+        return TerminalRow(id: session.id, session: session.sessionId, label: session.label,
+                           kind: session.kind.rawValue, running: running, exited: !running,
+                           needsAttention: session.needsAttention, jobName: session.jobName)
     }
 
-    private static func gitInfo(from git: RemoteGit) -> GitInfo {
-        var info = GitInfo(branch: git.branch, behind: git.behind, ahead: git.ahead,
-                           hasUpstream: git.hasUpstream,
-                           issueNumber: git.issueNumber, prNumber: git.prNumber)
-        if let base = git.base {
-            info.baseAhead = base.ahead
-            info.baseBehind = base.behind
-            info.hasBase = true
-        }
-        info.issueURL = git.issueURL
-        info.prURL = git.prURL
-        if let checks = git.checks {
-            info.checks = ChecksSummary(passing: checks.passing, failing: checks.failing,
-                                        cancelled: checks.cancelled, skipped: checks.skipped,
-                                        pending: checks.pending)
-        }
-        return info
+    private static func git(_ git: RemoteGit) -> GitState {
+        GitState(branch: git.branch, ahead: git.ahead, behind: git.behind,
+                 hasUpstream: git.hasUpstream,
+                 // The old wire does not say what the counts are against, so the card
+                 // labels the rows "origin/<branch>" and "base", as it did.
+                 upstreamRef: nil,
+                 hasBase: git.base != nil, baseRef: nil,
+                 baseAhead: git.base?.ahead ?? 0, baseBehind: git.base?.behind ?? 0,
+                 // Not handed on, though `RemoteGit` has it: the old adapter did not,
+                 // so a remote card has never drawn the count. It appears with task 10,
+                 // together with the real names of the two refs.
+                 uncommitted: 0,
+                 issueNumber: git.issueNumber, issueURLString: git.issueURL?.absoluteString,
+                 prNumber: git.prNumber, prURLString: git.prURL?.absoluteString,
+                 checks: git.checks.map(checks))
+    }
+
+    private static func checks(_ checks: RemoteChecks) -> GitChecks {
+        // The line is worded here from the counts, as the card worded it before, and
+        // not taken from `RemoteChecks.summary`. The two differ only when the other
+        // Mac runs a version that words it differently.
+        let wording = ChecksSummary(passing: checks.passing, failing: checks.failing,
+                                    cancelled: checks.cancelled, skipped: checks.skipped,
+                                    pending: checks.pending).summaryText
+        return GitChecks(passing: checks.passing, failing: checks.failing,
+                         cancelled: checks.cancelled, skipped: checks.skipped,
+                         pending: checks.pending, summary: wording)
     }
 }

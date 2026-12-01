@@ -1,5 +1,4 @@
 import SwiftUI
-import WiettyCore
 import WiettyShared
 
 /// One remote connection's sidebar section: a header, a status line while the connection
@@ -13,14 +12,17 @@ struct RemoteSectionView: View {
     @ObservedObject var store: RemoteWorkspaceStore
     let sections: SectionCollapseState
     let onRemoveConnection: () -> Void
-    let onAttach: (TerminalRef) -> Void
+    /// A tap on a row or its play button. Handed up to `ContentView`, which asks the
+    /// other Mac to start the row, shows the session it answers with in the pane,
+    /// and answers that session here, or nil when the row could not be started.
+    let onAttach: (TerminalRow) async -> String?
     /// A row's restart button. Handed up to `ContentView`, which makes the call and
     /// holds a second press for the same session, as it does for the pane's stopped
     /// screen.
-    let onRestart: (TerminalRef) -> Void
+    let onRestart: (TerminalRow) -> Void
     /// Whether a row is the terminal the main window's pane is showing. Answered by
     /// `ContentView`, which is where the pane's selection lives.
-    let isSelected: (TerminalRef) -> Bool
+    let isSelected: (TerminalRow) -> Bool
 
     private var key: String { "remote-\(store.connection.id.uuidString)" }
 
@@ -53,10 +55,10 @@ struct RemoteSectionView: View {
         )
         if !sections.isCollapsed(key) {
             if store.state == .connected {
-                let decoded = RemoteProjectAdapter.decoded(store.workspaces)
-                ForEach(decoded.projects) { project in
-                    card(project, decoded: decoded)
-                    if project.id != decoded.projects.last?.id {
+                let workspaces = RemoteProjectAdapter.workspaces(store.workspaces)
+                ForEach(workspaces) { workspace in
+                    card(workspace)
+                    if workspace.id != workspaces.last?.id {
                         Divider()
                     }
                 }
@@ -77,47 +79,51 @@ struct RemoteSectionView: View {
         }
     }
 
-    /// Only the actions with a server side endpoint do anything. The rest render but are
-    /// wired to no-ops, because there is no remote equivalent to rename, remove, config
-    /// sync, or process control.
-    private func card(_ project: Project, decoded: DecodedRemoteWorkspaces) -> some View {
+    /// No extras: processes, tests, checks, freshness and the config flags are the
+    /// serving Mac's own, and the protocol does not carry them.
+    private func card(_ workspace: Workspace) -> some View {
         WorkspaceCardView(
-            project: project,
-            collapsed: isCardCollapsed(project.id),
-            gitInfo: decoded.gitInfo[project.id],
-            runState: { decoded.runStates[$0.id] ?? .exited },
-            // The served side reports each session's run state authoritatively, so
-            // a green glyph follows it directly rather than the optimistic local rule.
-            isRunning: { decoded.runStates[$0.id] == .running },
-            needsAttention: { decoded.attention.contains($0.id) },
-            syncEnabled: true,
-            configChanged: false,
-            isLocalOnly: { _ in false },
+            workspace: workspace,
+            collapsed: isCardCollapsed(workspace.id),
+            actions: actions,
             isSelected: isSelected,
-            onActivate: { onAttach($0) },
-            onRestartTerminal: { onRestart($0) },
+            onToggleCollapsed: { toggleCollapsed(workspace.id) }
+        )
+    }
+
+    /// What this section can do: the six actions the other Mac has a route for, and
+    /// nothing else. There is no remote equivalent to rename, remove, config sync or
+    /// process control, so those members are nil and the card offers no item for them.
+    ///
+    /// TEMPORARY. The six are wrappers around the old `RemoteWorkspaceStore`, which
+    /// sends a request and answers nothing, except for `activate`. A failure is said
+    /// in `lastActionError`, drawn as the red caption under the section. Task 10
+    /// replaces them with the six awaited actions of a `WorkspaceStore`.
+    ///
+    /// Not private, so a test can read what a remote section offers from the section
+    /// itself.
+    var actions: SectionActions {
+        SectionActions(
+            openTerminal: { workspace in
+                store.openTerminal(workspaceId: workspace.id)
+                throw SectionActionFailure.unanswered
+            },
+            openClaude: { workspace in
+                store.openClaude(workspaceId: workspace.id)
+                throw SectionActionFailure.unanswered
+            },
+            activate: { row, _ in
+                guard let session = await onAttach(row) else { throw SectionActionFailure.failed }
+                return session
+            },
+            restart: { row, _ in
+                onRestart(row)
+                throw SectionActionFailure.unanswered
+            },
             // Ends the session and keeps the row, as a local stop does. A serving Mac
-            // from before the route answers 404, which the caption below reports.
-            onStopTerminal: { store.stopSession(sessionId: $0.sessionId) },
-            onRenameTerminal: { _ in },
-            onRemoveTerminal: { _ in },
-            onCloseTerminal: { store.close(sessionId: $0.sessionId) },
-            onOpenTerminal: { store.openTerminal(workspaceId: project.id) },
-            onOpenClaude: { store.openClaude(workspaceId: project.id) },
-            onRemoveProject: {},
-            onToggleCollapsed: { toggleCollapsed(project.id) },
-            onEnableSync: {},
-            onApplyConfig: {},
-            processes: [],
-            onProcessStart: { _ in },
-            onProcessStop: { _ in },
-            onProcessRestart: { _ in },
-            onProcessKill: { _ in },
-            onOpenProcessLog: { _ in },
-            tests: [],
-            onTestRun: { _ in },
-            onTestRunAll: {},
-            onOpenTestLog: { _ in }
+            // from before the route answers 404, which the caption reports.
+            stop: { row, _ in store.stopSession(sessionId: row.session) },
+            close: { row, _ in store.close(sessionId: row.session) }
         )
     }
 

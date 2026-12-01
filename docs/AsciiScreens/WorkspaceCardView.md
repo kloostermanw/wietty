@@ -3,6 +3,38 @@
 ASCII reference layout for `WorkspaceCardView`, kept in sync with the SwiftUI view
 so the intended structure stays readable without running the app.
 
+## What the card is given
+
+The card draws a workspace from the control channel's models (`Workspace`,
+`TerminalRow`, `GitState`, from `wietty-shared`), whatever section it is in. It
+takes four things:
+
+- `workspace`: the workspace with its rows and its git state.
+- `actions` (`SectionActions`): what the card's section can do. Six actions every
+  section has, because the control channel has a method for each (open a terminal,
+  open Claude, activate, restart, stop and close a row), and one optional action for
+  everything else. An item is offered when its action exists, so this is also what
+  makes a card of another Mac offer less than a local one.
+- `extras` (`LocalWorkspaceExtras`, absent on a card of another Mac): what a local
+  card shows that the models do not carry, read from `ProjectStore` by workspace id
+  and by row id. That is the processes, the tests, the checks, the freshness
+  results, whether `wietty.json` changed and whether sync is on, the agent list, a
+  row's program status and its `local` marker.
+- `collapsed`, `onToggleCollapsed`, `isSelected` and `isProcessSelected`, which
+  belong to the window the card is drawn in.
+
+For now both sections make the models themselves, where the section is built. The
+local one makes them from its store with the encoder the control channel serves
+them with (`LocalWorkspaceExtras.workspace(for:)`), and a remote one maps the old
+protocol's snapshot (`RemoteProjectAdapter.workspaces`). Both mappings go when the
+sections draw from a `WorkspaceStore`.
+
+A local row is handed to the card with what does not tick (its id, session, kind and
+stored name), and the row's own leaf view asks for its live title, its run state and
+its bell (`LocalWorkspaceExtras.currentRow`). Reading those where the section is
+built would redraw the whole sidebar on every title change and close an open context
+menu.
+
 ## Expanded card
 
 A project renders as a `WorkspaceCardView`. The header carries the collapse
@@ -69,15 +101,20 @@ Legend:
   tier while the card is expanded, so an edit shows within one Fast interval (15
   seconds by default) without waiting for a fetch. A failed `git status` leaves the
   last count in place rather than reading as a clean tree. The snapshot carries the
-  count as `uncommitted` in the `git` object, left out for a clean tree; a remote
-  card shows it once `wietty-shared` decodes the key.
+  count as `uncommitted` in the `git` object, left out for a clean tree. A remote
+  card does not draw it yet: the mapping from the old snapshot
+  (`RemoteProjectAdapter`) does not hand it on, as it never did. It arrives, with
+  the real names of the two refs, when a remote section draws from the control
+  channel's state.
 - `(Issue #N)` / `(PR #N)`: filled pills from `IssuePRLineView`. When no issue is
   linked to the branch, the issue pill is replaced by the branch name rendered as
   plain, secondary text (no pill), so the line always shows some branch context. The
   pill fill defaults to a faint accent wash and the text to a fixed `#5fdeff`, and both
   are configurable in Settings > Colors (the Issue/PR pill pair, see SettingsView.md).
-- `1 failing, 1 successfull checks`: `ChecksLineView`, wording from
-  `ChecksSummary.summaryText`. The line color follows `ChecksSummary.status`:
+- `1 failing, 1 successfull checks`: `ChecksLineView`, drawn from the model's
+  `GitChecks`. The wording is its `summary`, which the serving side writes
+  (`ChecksSummary.summaryText`). The line color follows the counts
+  (`ChecksLineView.status(of:)`, the rule of `ChecksSummary.status`):
   red on failures, yellow while checks are still pending (nothing failed yet),
   green when everything completed without failures. When the branch has an open
   pull request the summary comes from `gh pr checks`; when it does not, it comes
@@ -101,9 +138,9 @@ Legend:
   top right. Rendered only when the workspace defines at least one test
   (`!tests.isEmpty`); each button's border reflects the last outcome (green
   passed, red failed, neutral for never-run/stale) with a spinner while running.
-  Clicking a test button runs that test (`onTestRun`); `All` runs every test
-  (`onTestRunAll`) and never shows a spinner itself; a button's context menu
-  offers Run, Cancel (while running), Open log (`onOpenTestLog`, opens a
+  Clicking a test button runs that test (`actions.runTest`); `All` runs every test
+  (`actions.runAllTests`) and never shows a spinner itself; a button's context menu
+  offers Run, Cancel (while running), Open log (`actions.openTestLog`, opens a
   the pane with a `ProcessLogRef` carrying `isTest: true`), Clear log, and Copy ID for agent.
   See `TestProcessesLineView.md`.
 - `●` / `○`: process status dot (`ProcessRowView`). Filled = running, open =
@@ -127,7 +164,7 @@ Legend:
   row is different: it never has a trash button, and instead adds a log button to its
   start/stop/restart set (see `ProcessRowView.md`). A plain
   click on a process row is a no-op, while a plain click on a terminal or Claude row
-  activates it (`onActivate`), which shows it in the terminal pane beside the sidebar.
+  activates it (`actions.activate`), which shows it in the terminal pane beside the sidebar.
   `ContentView.activate` returns after the store call, because selecting the session
   is what puts its surface in the pane and nothing else has to happen.
 
@@ -136,20 +173,26 @@ Legend:
   readable; see `docs/terminal.md`. A terminal that stops while it is on screen
   leaves the pane on a stopped screen with its own Restart button; see
   `ContentView.md`.
-  Terminal buttons are wired here to `onActivate` (play), `onStopTerminal` (stop),
-  `onRestartTerminal` (restart), and `onCloseTerminal` (trash). Stop and close are
+  Terminal buttons are wired here to the section's `activate` (play), `stop` (stop),
+  `restart` (restart), and `close` (trash). Stop and close are
   deliberately distinct: stop terminates the session but leaves the row so it can be
   reopened (`ProjectStore.stopTerminal` via the service's `stop`, which keeps the last
   screen), while trash removes the row and its terminal (`closeTerminal`). A remote
   card wires the same three: stop to `RemoteWorkspaceStore.stopSession`, which ends
   the session on the other Mac and keeps its row, restart to the held remote restart,
-  and trash to `close`. `onStopTerminal` is required rather than defaulted, because
-  the stop button is drawn on every running row. See `ProcessRowView.md` and `TerminalRowView.md`.
+  and trash to `close`. The four are among the six actions every section has, and
+  not optional, because their buttons are drawn on every row. The card starts an
+  action and does not wait for it: the local actions keep the sidebar busy
+  themselves and report a failure in the window's alert, and the remote ones report
+  theirs in the red caption under the section. See `ProcessRowView.md` and `TerminalRowView.md`.
 - A terminal or Claude row's context menu offers "Rename" (terminal rows only),
   "Copy ID for agent", "Remove", and "Close terminal". Its items come from
-  `TerminalRowMenu.items(kind:)`, a pure type, so which of them a row offers is
+  `TerminalRowMenu.items(kind:actions:)`, a pure type, so which of them a row offers is
   asserted in CI (`TerminalRowMenuTests`) rather than only checkable by right
   clicking one, the same way the header menu comes from `WorkspaceMenu`.
+  "Rename" and "Remove" are offered only where the section has an action for them
+  (`actions.renameTerminal`, `actions.removeTerminal`). A row of another Mac has
+  neither, so its menu is "Copy ID for agent" and "Close terminal".
 - "Copy ID for agent" copies the row's session id to the pasteboard. That is the
   `session_id` the MCP tools resolve, so pasting it into a prompt points another
   agent straight at this session's output. See `docs/mcp.md`.
@@ -157,7 +200,7 @@ Legend:
   only handle there is, so dropping it closes the terminal too rather than leaving
   a shell running that nothing can reach (`ProjectStore.releaseOrphaned`).
 - `⟳`: appears only when `wietty.json` changed on disk. Clicking it applies
-  the file to the rows (`WorkspaceCardView.header`, `onApplyConfig`).
+  the file to the rows (`WorkspaceCardView.header`, `actions.applyConfig`).
 - `!`: a red freshness marker (`exclamationmark.circle.fill`), shown only when one
   or more of the workspace's configured `checks` reported that action is needed
   (`freshness.needsAttention`). Clicking it opens a popover (`FreshnessDetailView`)
@@ -168,7 +211,8 @@ Legend:
   `docs/periodic-checks.md` and the `checks` key in `docs/wietty-json.md`. A remote
   card never shows it: freshness is local and the LAN protocol does not carry it.
 - `(local)`: a row tracked locally but absent from `wietty.json`, kept alive
-  after an external removal (`TerminalRowView`, `isLocalOnly`).
+  after an external removal (`TerminalRowView`, `isLocalOnly`, from
+  `LocalWorkspaceExtras.isLocalOnly(row:)`).
 - The card draws no background of its own by default. When it owns the terminal the
   pane is showing (`isActive`, any of its rows selected) and the user set an "Active
   workspace background" in Settings › General › Colors, it fills with that colour, and
@@ -178,10 +222,12 @@ Legend:
 
 ## The workspace header's context menu
 
-Right clicking the header opens this. The items come from `WorkspaceMenu.items`,
-a pure type, so which of them a card offers and in what order is asserted in CI
-(`WorkspaceMenuTests`) rather than only checkable by right clicking one. The card
-supplies the actions, which is the half that needs a card.
+Right clicking the header opens this. The items come from
+`WorkspaceMenu.items(actions:syncEnabled:)`, a pure type, so which of them a card
+offers and in what order is asserted in CI (`WorkspaceMenuTests`) rather than only
+checkable by right clicking one. An item is in the list when the section has its
+action. The menu below is that of a section with every action, which is the local
+one.
 
 ```
 ┌────────────────────────┐
@@ -203,43 +249,45 @@ supplies the actions, which is the half that needs a card.
 - Everything above the separator adds something; everything below it acts on the
   workspace itself. "Remove" sitting among the "add" entries is how a click meant
   for one lands on the other.
-- "Add Terminal" (`onOpenTerminal`) opens a plain terminal row.
-- "Add Agent" (`onAddAgent`) starts one of the agents configured in Settings ›
+- "Add Terminal" (`actions.openTerminal`) opens a plain terminal row.
+- "Add Agent" (`actions.addAgent`) starts one of the agents configured in Settings ›
   Agents, with that agent's default arguments. "Add Agent with args"
-  (`onAddAgentWithArgs`) is the same list, and asks what to run it with first; the
+  (`actions.addAgentWithArgs`) is the same list, and asks what to run it with first; the
   dialog is described under "Overlays and alerts" in `ContentView.md`. Both
-  submenus are the same list (`agents`), so an agent added in Settings appears
+  submenus are the same list (`extras.agents`), so an agent added in Settings appears
   under both. With no agents configured, each submenu holds one disabled line
   pointing at Settings (`WorkspaceMenu.noAgents`), because a submenu with nothing
   in it reads as a menu that failed to build.
 - "Checks" is a submenu over the workspace's configured `checks` (from
   `wietty.json`), one entry per check, each itself a submenu offering "Run"
-  (`onRunCheck`, runs that check now, on demand, independent of the scheduled
-  freshness tick that drives the `!` marker), "Open log" (`onOpenCheckLog`, puts
+  (`actions.runCheck`, runs that check now, on demand, independent of the scheduled
+  freshness tick that drives the `!` marker), "Open log" (`actions.openCheckLog`, puts
   that check's output in the pane, the same log view a test or process row uses),
   and "Clear log" (`check.clearLog()`, empties that check's output buffer). A
   check runs as a `short_running` `ManagedProcess` held by `CheckSupervisor`, the
   run-now twin of the `FreshnessService` path. With no checks configured the submenu
   holds one disabled line pointing at `wietty.json` (`WorkspaceMenu.noChecks`), for
   the same reason the empty agent submenus do.
-- "Add workspace…" (`onAddWorkspace`) is the `+` in the Local header, offered here
+- "Add workspace…" (`actions.addWorkspace`) is the `+` in the Local header, offered here
   too because a right click on a card is where a user already is when they want one
   more.
-- "Edit workspace…" (`onEditWorkspace`) puts this workspace's own page in the pane,
+- "Edit workspace…" (`actions.editWorkspace`) puts this workspace's own page in the pane,
   the way the gear puts the app's settings there. See `WorkspaceSettingsView.md`.
-- "Rename workspace…" (`onRenameWorkspace`) opens the rename dialog, described
+- "Rename workspace…" (`actions.renameWorkspace`) opens the rename dialog, described
   under "Overlays and alerts" in `ContentView.md`.
-- "Enable config sync" (`onEnableSync`) appears only while sync is off, since sync
+- "Enable config sync" (`actions.enableConfigSync`) appears only while sync is off, since sync
   can only be turned on.
-- "Remove" (`onRemoveProject`) drops the workspace and its rows the way the row
+- "Remove" (`actions.removeWorkspace`) drops the workspace and its rows the way the row
   menu's "Remove" drops one, so it closes their terminals too.
 
 A remote card offers two items and no separator: "Add Terminal" and "Claude"
-(`onOpenClaude`). Those are what the LAN remote protocol carries. The agent list is
-this Mac's preference and means nothing on the Mac serving that workspace, and the
-workspace itself is not this app's to edit, rename or remove: "Edit workspace…" and
-"Rename workspace…" are absent whenever their actions are nil, which is every
-remote card.
+(`actions.openClaude`). Those are what the LAN remote protocol carries, and a
+remote section has the six actions of the control channel and no other. The agent
+list is this Mac's preference and means nothing on the Mac serving that workspace,
+so "Claude" is offered by name where there is no agent list to pick it from. The
+workspace itself is not this app's to edit, rename or remove: every item below the
+separator is absent whenever its action is nil, which is every remote card, and the
+separator goes with them.
 
 The change indicator and the enable action only appear for workspaces that have,
 or can have, a `wietty.json`. "Enable config sync" lives in the header's

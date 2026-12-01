@@ -344,13 +344,13 @@ struct ContentView: View {
                                 remoteConnections.remove(id: connection.id)
                                 remoteWorkspaces.sync()
                             },
-                            onAttach: { openRemoteTerminal(remoteStore, $0) },
+                            onAttach: { await openRemoteTerminal(remoteStore, $0) },
                             onRestart: {
                                 restartRemoteTerminal(RemoteSessionRef(connectionId: connection.id,
-                                                                       sessionId: $0.sessionId))
+                                                                       sessionId: $0.session))
                             },
                             isSelected: {
-                                paneSelection.selects(remoteSession: $0.sessionId,
+                                paneSelection.selects(remoteSession: $0.session,
                                                       on: connection.id)
                             }
                         )
@@ -425,22 +425,21 @@ struct ContentView: View {
             )
         }
         if !header.collapsed {
+            // The card draws from the control channel's models. Until task 12 the
+            // local section has no `WorkspaceStore` to get them from, so they are
+            // made here from the store's own values (`LocalWorkspaceExtras.workspace`),
+            // one per visible project.
+            let extras = LocalWorkspaceExtras(store: store)
+            let actions = localActions
             ForEach(visible) { project in
                 WorkspaceCardView(
-                    project: project,
-                    collapsed: project.collapsed,
-                    gitInfo: store.gitInfo[project.id],
-                    runState: { store.runState(for: $0) },
-                    isRunning: { store.isSessionRunning($0) },
-                    needsAttention: { store.attention.contains($0.id) },
-                    programStatus: { store.programStatusSummary(for: $0).flatMap(ProgramStatusIndicator.init) },
-                    freshness: store.freshness[project.id] ?? [],
-                    syncEnabled: store.isSyncEnabled(project),
-                    configChanged: store.configChangedOnDisk.contains(project.id),
-                    isLocalOnly: { store.localOnlyTerminals.contains($0.id) },
+                    workspace: extras.workspace(for: project),
+                    collapsed: extras.isCollapsed(project.id),
+                    actions: actions,
+                    extras: extras,
                     // The same selection the pane is drawn from, so the highlighted
                     // row and the terminal on screen cannot disagree.
-                    isSelected: { paneSelection.selects(localSession: $0.sessionId) },
+                    isSelected: { paneSelection.selects(localSession: $0.session) },
                     // A process row is marked while its log is in the pane, the same
                     // way a terminal row is marked while its terminal is. Only the
                     // local card: a remote card's processes are not shown here.
@@ -448,38 +447,7 @@ struct ContentView: View {
                         paneSelection.selects(processLog: ProcessLogRef(projectId: project.id,
                                                                         name: $0))
                     },
-                    displayName: { store.displayName(for: $0) },
-                    agents: store.agents,
-                    onActivate: { activate($0, in: project) },
-                    onRestartTerminal: { restartTerminal($0, in: project) },
-                    onStopTerminal: { stopTerminal($0, in: project) },
-                    onRenameTerminal: { startRename($0, in: project) },
-                    onRemoveTerminal: { store.removeTerminal($0, in: project) },
-                    onCloseTerminal: { closeTerminal($0, in: project) },
-                    onOpenTerminal: { openTerminal(for: project) },
-                    onOpenClaude: { openClaude(for: project) },
-                    onAddAgent: { openAgent($0, in: project) },
-                    onAddAgentWithArgs: { startAgentArguments($0, in: project) },
-                    onAddWorkspace: addProject,
-                    onRemoveProject: { store.remove(project) },
-                    onEditWorkspace: { router.show(.workspaceSettings(project.id)) },
-                    onRenameWorkspace: { startWorkspaceRename(for: project) },
-                    onToggleCollapsed: { store.toggleCollapsed(project) },
-                    onEnableSync: { store.enableConfigSync(for: project) },
-                    onApplyConfig: { store.applyConfigChanges(for: project) },
-                    processes: store.processes.processes(for: project.id),
-                    onProcessStart: { $0.start() },
-                    onProcessStop: { $0.stop() },
-                    onProcessRestart: { $0.restart() },
-                    onProcessKill: { $0.kill() },
-                    onOpenProcessLog: { openProcessLog($0, in: project) },
-                    tests: store.testSupervisor.tests(for: project.id),
-                    onTestRun: { store.testSupervisor.run(projectId: project.id, name: $0.name) },
-                    onTestRunAll: { store.testSupervisor.runAll(projectId: project.id) },
-                    onOpenTestLog: { openTestLog($0, in: project) },
-                    checks: store.checkSupervisor.checks(for: project.id),
-                    onRunCheck: { store.checkSupervisor.run(projectId: project.id, name: $0.name) },
-                    onOpenCheckLog: { openCheckLog($0, in: project) }
+                    onToggleCollapsed: { store.toggleCollapsed(project) }
                 )
                 .overlay(alignment: .top) {
                     WorkspaceInsertionIndicator()
@@ -533,20 +501,98 @@ struct ContentView: View {
         }
     }
 
-    private func openTerminal(for project: Project) {
-        Task {
-            isBusy = true
-            await store.openTerminal(for: project)
-            isBusy = false
-        }
+    // MARK: - The local section's actions
+
+    /// What the local section can do: everything.
+    ///
+    /// TEMPORARY in two ways, both ending with task 12, which puts the local section
+    /// on a `WorkspaceStore`. The six actions of the control channel are wrappers
+    /// around the `ProjectStore` calls the card made before, so they keep the sidebar
+    /// busy themselves and report a failure in `store.lastError`, which the window's
+    /// alert shows. And a workspace or a row is looked up in the store by its id
+    /// (`project(for:)`, `store.session(withRefId:)`), which is where the model
+    /// values the card hands back become the store's own again.
+    private var localActions: SectionActions {
+        SectionActions(
+            openTerminal: { workspace in
+                try await open(in: workspace) { await store.openTerminal(for: $0) }
+            },
+            openClaude: { workspace in
+                try await open(in: workspace) { await store.openClaude(for: $0) }
+            },
+            activate: { row, _ in try await activate(row) },
+            restart: { row, _ in try await restartTerminal(row) },
+            stop: { row, _ in try await stopTerminal(row) },
+            close: { row, _ in try await closeTerminal(row) },
+            renameTerminal: { row, _ in startRename(row) },
+            removeTerminal: { row, _ in
+                guard let found = store.session(withRefId: row.id) else { return }
+                store.removeTerminal(found.ref, in: found.project)
+            },
+            addAgent: { agent, workspace in
+                guard let project = project(for: workspace) else { return }
+                openAgent(agent, in: project)
+            },
+            addAgentWithArgs: { agent, workspace in
+                guard let project = project(for: workspace) else { return }
+                startAgentArguments(agent, in: project)
+            },
+            addWorkspace: addProject,
+            editWorkspace: { router.show(.workspaceSettings($0.id)) },
+            renameWorkspace: { workspace in
+                guard let project = project(for: workspace) else { return }
+                startWorkspaceRename(for: project)
+            },
+            enableConfigSync: { workspace in
+                guard let project = project(for: workspace) else { return }
+                store.enableConfigSync(for: project)
+            },
+            removeWorkspace: { workspace in
+                guard let project = project(for: workspace) else { return }
+                store.remove(project)
+            },
+            applyConfig: { workspace in
+                guard let project = project(for: workspace) else { return }
+                store.applyConfigChanges(for: project)
+            },
+            startProcess: { process, _ in process.start() },
+            stopProcess: { process, _ in process.stop() },
+            restartProcess: { process, _ in process.restart() },
+            killProcess: { process, _ in process.kill() },
+            openProcessLog: { process, workspace in openProcessLog(process, in: workspace.id) },
+            runTest: { test, workspace in
+                store.testSupervisor.run(projectId: workspace.id, name: test.name)
+            },
+            runAllTests: { store.testSupervisor.runAll(projectId: $0.id) },
+            openTestLog: { test, workspace in openTestLog(test, in: workspace.id) },
+            runCheck: { check, workspace in
+                store.checkSupervisor.run(projectId: workspace.id, name: check.name)
+            },
+            openCheckLog: { check, workspace in openCheckLog(check, in: workspace.id) }
+        )
     }
 
-    private func openClaude(for project: Project) {
-        Task {
-            isBusy = true
-            await store.openClaude(for: project)
-            isBusy = false
-        }
+    /// The store's own value for a workspace the card names. Nil when it has been
+    /// removed since the card was drawn.
+    private func project(for workspace: Workspace) -> Project? {
+        store.projects.first { $0.id == workspace.id }
+    }
+
+    /// Opens a row in a workspace and answers which one.
+    ///
+    /// The store's open answers nothing, so the new row is the one the workspace did
+    /// not have before. A failed open leaves none, and has said why in
+    /// `store.lastError`.
+    private func open(in workspace: Workspace,
+                      with opening: (Project) async -> Void) async throws -> TerminalOpenResult {
+        guard let project = project(for: workspace) else { throw SectionActionFailure.gone }
+        let before = Set(project.terminals.map(\.id))
+        isBusy = true
+        await opening(project)
+        isBusy = false
+        guard let opened = self.project(for: workspace)?.terminals
+            .first(where: { !before.contains($0.id) }) else { throw SectionActionFailure.failed }
+        return TerminalOpenResult(terminal: opened.id, session: opened.sessionId)
     }
 
     /// Starts a row for one of the configured agents.
@@ -591,16 +637,42 @@ struct ContentView: View {
         }
     }
 
-    private func closeTerminal(_ ref: TerminalRef, in project: Project) {
-        Task {
-            isBusy = true
-            await store.closeTerminal(ref, in: project)
-            isBusy = false
-        }
+    /// The same for a row the card names, answering the session the row has once it
+    /// is started. The override is cleared before the row is looked up, so a click on
+    /// a row that has just gone still uncovers the terminal, as it did.
+    private func activate(_ row: TerminalRow) async throws -> String {
+        router.localTerminalActivated()
+        guard let found = store.session(withRefId: row.id) else { throw SectionActionFailure.gone }
+        isBusy = true
+        await store.activate(found.ref, in: found.project)
+        isBusy = false
+        return try session(of: row)
     }
 
-    private func restartTerminal(_ ref: TerminalRef, in project: Project) {
-        restartTerminal(sessionId: ref.sessionId)
+    /// The session a row has now. A row with none after an action that should have
+    /// given it one means the action failed, which `store.lastError` has said.
+    private func session(of row: TerminalRow) throws -> String {
+        guard let session = store.session(withRefId: row.id)?.ref.sessionId, !session.isEmpty else {
+            throw SectionActionFailure.failed
+        }
+        return session
+    }
+
+    private func closeTerminal(_ row: TerminalRow) async throws {
+        guard let found = store.session(withRefId: row.id) else { throw SectionActionFailure.gone }
+        isBusy = true
+        await store.closeTerminal(found.ref, in: found.project)
+        isBusy = false
+    }
+
+    /// A row's restart button. By the session the row was drawn with, as before, and
+    /// through the same guard as the pane's stopped screen.
+    private func restartTerminal(_ row: TerminalRow) async throws -> String {
+        guard !isBusy else { throw SectionActionFailure.busy }
+        isBusy = true
+        await store.restartTerminal(sessionId: row.session)
+        isBusy = false
+        return try session(of: row)
     }
 
     /// The row's restart button and the pane's stopped screen both land here, so
@@ -637,40 +709,42 @@ struct ContentView: View {
         remoteStore.restart(sessionId: session.sessionId)
     }
 
-    private func stopTerminal(_ ref: TerminalRef, in project: Project) {
-        Task {
-            isBusy = true
-            await store.stopTerminal(ref, in: project)
-            isBusy = false
-        }
+    private func stopTerminal(_ row: TerminalRow) async throws {
+        guard let found = store.session(withRefId: row.id) else { throw SectionActionFailure.gone }
+        isBusy = true
+        await store.stopTerminal(found.ref, in: found.project)
+        isBusy = false
     }
 
-    private func startRename(_ ref: TerminalRef, in project: Project) {
-        renameText = ref.label
-        renameTarget = (project, ref)
+    /// Opens the rename dialog pre-filled with the row's stored name, not the name
+    /// it shows: a live title is not what a rename replaces.
+    private func startRename(_ row: TerminalRow) {
+        guard let found = store.session(withRefId: row.id) else { return }
+        renameText = found.ref.label
+        renameTarget = (found.project, found.ref)
     }
 
     /// Puts a process's log in the pane. Deliberately reached only from "Open log"
     /// and the context menu, never from a click on the row: a process row has no
     /// activate action, so clicking one still does nothing.
-    private func openProcessLog(_ process: ManagedProcess, in project: Project) {
-        router.show(.log(ProcessLogRef(projectId: project.id, name: process.name)))
+    private func openProcessLog(_ process: ManagedProcess, in workspace: UUID) {
+        router.show(.log(ProcessLogRef(projectId: workspace, name: process.name)))
     }
 
-    private func openTestLog(_ test: ManagedProcess, in project: Project) {
-        router.show(.log(ProcessLogRef(projectId: project.id, name: test.name, isTest: true)))
+    private func openTestLog(_ test: ManagedProcess, in workspace: UUID) {
+        router.show(.log(ProcessLogRef(projectId: workspace, name: test.name, isTest: true)))
     }
 
-    private func openCheckLog(_ check: ManagedProcess, in project: Project) {
-        router.show(.log(ProcessLogRef(projectId: project.id, name: check.name, isCheck: true)))
+    private func openCheckLog(_ check: ManagedProcess, in workspace: UUID) {
+        router.show(.log(ProcessLogRef(projectId: workspace, name: check.name, isCheck: true)))
     }
 
     /// Clicking a remote row does what clicking a local one does: the serving Mac
     /// opens a session for the row when it has none, and only then does the pane
     /// attach to it.
     ///
-    /// The session id comes from the reply rather than from `ref`, because a revived
-    /// row gets a *new* one and `ref` still carries the dead id the last snapshot
+    /// The session id comes from the reply rather than from `row`, because a revived
+    /// row gets a *new* one and `row` still carries the dead id the last snapshot
     /// described. Attaching to that ends the pane at once (the other Mac has no such
     /// session), with no way back to a working terminal.
     ///
@@ -682,24 +756,26 @@ struct ContentView: View {
     /// accounted for by the time it matters. This path has to hand `showRemote` an
     /// id, and the only id worth handing it is the one this call is about to answer
     /// with.
-    private func openRemoteTerminal(_ remoteStore: RemoteWorkspaceStore, _ ref: TerminalRef) {
-        Task {
-            isBusy = true
-            let sessionId = await remoteStore.activate(refId: ref.id)
-            isBusy = false
-            if let message = Self.remoteActivationFailureMessage(
-                sessionId: sessionId, lastActionError: remoteStore.lastActionError) {
-                store.lastError = message
-            }
-            // Nil means the activation failed, and it has been said somewhere by now:
-            // `remoteStore.lastActionError` under the connection's section, or the
-            // alert the line above raises when the reply left that empty. Nothing is
-            // attached either way: a pane showing a session that was never opened is
-            // the failure this exists to prevent.
-            guard let sessionId else { return }
-            showRemote(RemoteSessionRef(connectionId: remoteStore.connection.id,
-                                        sessionId: sessionId))
+    ///
+    /// Answers the session that is shown, or nil when nothing is.
+    private func openRemoteTerminal(_ remoteStore: RemoteWorkspaceStore,
+                                    _ row: TerminalRow) async -> String? {
+        isBusy = true
+        let sessionId = await remoteStore.activate(refId: row.id)
+        isBusy = false
+        if let message = Self.remoteActivationFailureMessage(
+            sessionId: sessionId, lastActionError: remoteStore.lastActionError) {
+            store.lastError = message
         }
+        // Nil means the activation failed, and it has been said somewhere by now:
+        // `remoteStore.lastActionError` under the connection's section, or the
+        // alert the line above raises when the reply left that empty. Nothing is
+        // attached either way: a pane showing a session that was never opened is
+        // the failure this exists to prevent.
+        guard let sessionId else { return nil }
+        showRemote(RemoteSessionRef(connectionId: remoteStore.connection.id,
+                                    sessionId: sessionId))
+        return sessionId
     }
 
     /// What to say about an activation that answered no session id, or nil when

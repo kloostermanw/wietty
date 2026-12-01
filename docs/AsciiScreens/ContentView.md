@@ -464,11 +464,14 @@ Legend:
 - `WorkspaceCardView`: one per project, expanded or collapsed. See
   `WorkspaceCardView.md`. Remote cards feed data from
   `RemoteWorkspaceStore.workspaces` (`[RemoteWorkspace]` from the shared
-  package), mapped onto the local `Project` and `GitInfo` types by
-  `RemoteProjectAdapter.decoded(_:)`; actions that
+  package), mapped onto the control channel's models (`Workspace`, `TerminalRow`,
+  `GitState`) by `RemoteProjectAdapter.workspaces(_:)`; actions that
   have no remote equivalent (rename, remove terminal, remove project, enable
-  sync, apply config, process controls) are wired to no-ops. Tapping a remote
-  terminal row (`onActivate`) calls `openRemoteTerminal(remoteStore, ref)`, which
+  sync, apply config, process controls) do not exist in a remote section's
+  `SectionActions`, so the card offers no item for them. Local cards get the same
+  models from `LocalWorkspaceExtras.workspace(for:)`, and what the models do not
+  carry from the `LocalWorkspaceExtras` itself. Tapping a remote
+  terminal row (`actions.activate`) calls `openRemoteTerminal(remoteStore, row)`, which
   awaits `RemoteWorkspaceStore.activate(refId:)` so the serving Mac opens a
   session for the row when it has none, and then goes through `showRemote` to
   `router.show(.remote(RemoteSessionRef(connectionId: sessionId:)))` with the
@@ -480,8 +483,8 @@ Legend:
   raises, so a tap is never simply ignored. See "What the pane shows" above.
   `RemoteSectionView` is also given `isSelected`, so a remote row is marked
   exactly like a local one.
-  Tapping a local terminal row (`onActivate`) calls `activate(ref, in: project)`,
-  which awaits `ProjectStore.activate`, so the terminal is opened if it was gone
+  Tapping a local terminal row (`actions.activate`) calls `activate(row)`, which
+  finds the row in the store by its id and awaits `ProjectStore.activate`, so the terminal is opened if it was gone
   and an agent is started if it had stopped. Nothing else follows: selecting the
   session is what puts its surface in the pane, and the store already did that.
 - `Divider`: drawn between cards, not after the last one, in both Local and

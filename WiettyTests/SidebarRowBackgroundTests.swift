@@ -91,7 +91,7 @@ import SwiftUI
     /// buttons only appear on hover, which cannot happen without a pointer.
     private func backgroundPixel(isSelected: Bool) throws -> NSColor {
         let row = TerminalRowView(label: "Terminal 1",
-                                  kind: .terminal,
+                                  kind: RowKind.terminal,
                                   isSelected: isSelected,
                                   onPlay: {}, onStop: {}, onRestart: {}, onClose: {})
         let host = NSHostingView(rootView: row)

@@ -27,9 +27,10 @@ private final class RoundTripGitInfoProvider: GitInfoProviding, @unchecked Senda
 @MainActor
 @Suite struct RemoteProjectAdapterTests {
 
-    // MARK: - Mapping onto the app's local types
+    // MARK: - Mapping onto the control channel's models
 
-    @Test func mapsWorkspacesSessionsAndGitOntoLocalTypes() throws {
+    /// Every field of a `RemoteWorkspace`, and where it lands in the model.
+    @Test func mapsWorkspacesSessionsAndGitOntoTheModels() throws {
         let wsId = UUID()
         let sessionId = UUID()
         let workspace = RemoteWorkspace(
@@ -38,85 +39,140 @@ private final class RoundTripGitInfoProvider: GitInfoProviding, @unchecked Senda
             sessions: [RemoteSession(id: sessionId, sessionId: "s1", label: "shell",
                                      kind: .claude, isRunning: true, needsAttention: true,
                                      jobName: "vim")],
-            git: RemoteGit(branch: "main", ahead: 1, behind: 0, hasUpstream: true,
+            git: RemoteGit(branch: "main", ahead: 1, behind: 3, hasUpstream: true,
                            base: RemoteBase(ahead: 4, behind: 2),
                            issueNumber: 29, prNumber: 42,
                            issueURL: URL(string: "https://example.test/issues/29"),
                            prURL: URL(string: "https://example.test/pull/42"),
-                           checks: RemoteChecks(passing: 2, failing: 0, cancelled: 0,
-                                                skipped: 0, pending: 1, summary: ""))
+                           checks: RemoteChecks(passing: 2, failing: 5, cancelled: 6,
+                                                skipped: 7, pending: 1, summary: ""))
         )
 
-        let out = RemoteProjectAdapter.decoded([workspace])
+        let out = RemoteProjectAdapter.workspaces([workspace])
 
-        #expect(out.projects.count == 1)
-        let project = try #require(out.projects.first)
-        #expect(project.id == wsId)
-        #expect(project.name == "demo")
-        let ref = try #require(project.terminals.first)
-        #expect(ref.id == sessionId)
-        #expect(ref.sessionId == "s1")
-        #expect(ref.label == "shell")
-        #expect(ref.kind == .claude)
-        #expect(out.runStates[sessionId] == .running)
-        #expect(out.attention.contains(sessionId))
-        #expect(out.jobNames[sessionId] == "vim")
+        #expect(out.count == 1)
+        let mapped = try #require(out.first)
+        #expect(mapped.id == wsId)
+        #expect(mapped.name == "demo")
+        #expect(mapped.terminals == [
+            TerminalRow(id: sessionId, session: "s1", label: "shell", kind: "claude",
+                        running: true, exited: false, needsAttention: true, jobName: "vim")
+        ])
 
-        let info = try #require(out.gitInfo[wsId])
-        #expect(info.branch == "main")
-        #expect(info.hasBase)
-        #expect(info.baseAhead == 4)
-        #expect(info.baseBehind == 2)
-        #expect(info.issueNumber == 29)
-        #expect(info.prNumber == 42)
-        #expect(info.checks?.pending == 1)
+        let git = try #require(mapped.git)
+        #expect(git.branch == "main")
+        #expect(git.ahead == 1)
+        #expect(git.behind == 3)
+        #expect(git.hasUpstream)
+        #expect(git.hasBase)
+        #expect(git.baseAhead == 4)
+        #expect(git.baseBehind == 2)
+        #expect(git.issueNumber == 29)
+        #expect(git.prNumber == 42)
+        #expect(git.issueURL == URL(string: "https://example.test/issues/29"))
+        #expect(git.prURL == URL(string: "https://example.test/pull/42"))
+        let checks = try #require(git.checks)
+        #expect(checks.passing == 2)
+        #expect(checks.failing == 5)
+        #expect(checks.cancelled == 6)
+        #expect(checks.skipped == 7)
+        #expect(checks.pending == 1)
     }
 
-    @Test func aWorkspaceWithNoGitHasNoGitInfo() {
+    @Test func aTerminalSessionMapsToATerminalRow() throws {
+        let out = RemoteProjectAdapter.workspaces([
+            RemoteWorkspace(id: UUID(), name: "demo",
+                            sessions: [RemoteSession(id: UUID(), sessionId: "s1", label: "shell",
+                                                     kind: .terminal, isRunning: true)])
+        ])
+        #expect(try #require(out.first?.terminals.first).kind == RowKind.terminal)
+    }
+
+    @Test func aWorkspaceWithNoGitHasNoGitState() {
         let id = UUID()
-        let out = RemoteProjectAdapter.decoded([RemoteWorkspace(id: id, name: "demo")])
-        #expect(out.projects.count == 1)
-        #expect(out.gitInfo[id] == nil)
+        let out = RemoteProjectAdapter.workspaces([RemoteWorkspace(id: id, name: "demo")])
+        #expect(out.count == 1)
+        #expect(out.first?.id == id)
+        #expect(out.first?.git == nil)
     }
 
     @Test func noBaseLeavesHasBaseFalse() throws {
-        let id = UUID()
-        let out = RemoteProjectAdapter.decoded([
-            RemoteWorkspace(id: id, name: "demo",
+        let out = RemoteProjectAdapter.workspaces([
+            RemoteWorkspace(id: UUID(), name: "demo",
                             git: RemoteGit(branch: "main", ahead: 0, behind: 0, hasUpstream: false))
         ])
-        let info = try #require(out.gitInfo[id])
-        #expect(info.hasBase == false)
+        let git = try #require(out.first?.git)
+        #expect(git.hasBase == false)
+        #expect(git.baseAhead == 0)
+        #expect(git.baseBehind == 0)
+        #expect(git.checks == nil)
     }
 
-    @Test func aRowWithNoSessionIsNotRunningWhateverTheServingInstanceSays() {
-        let sessionId = UUID()
-        let out = RemoteProjectAdapter.decoded([
+    /// The card draws a row as stopped (play, no stop and restart) when it is not
+    /// running, and dims an agent row that has exited.
+    @Test func aRowWithNoSessionIsNotRunningWhateverTheServingInstanceSays() throws {
+        let out = RemoteProjectAdapter.workspaces([
             RemoteWorkspace(id: UUID(), name: "demo",
-                            sessions: [RemoteSession(id: sessionId, sessionId: "", label: "shell",
+                            sessions: [RemoteSession(id: UUID(), sessionId: "", label: "shell",
                                                      kind: .terminal, isRunning: true,
                                                      needsAttention: false, jobName: nil)])
         ])
-        #expect(out.runStates[sessionId] == .exited)
+        let row = try #require(out.first?.terminals.first)
+        #expect(row.running == false)
+        #expect(row.exited)
+        #expect(row.session.isEmpty)
     }
 
-    @Test func aNotRunningSessionMapsToExited() {
-        let sessionId = UUID()
-        let out = RemoteProjectAdapter.decoded([
+    @Test func aNotRunningSessionMapsToExited() throws {
+        let out = RemoteProjectAdapter.workspaces([
             RemoteWorkspace(id: UUID(), name: "demo",
-                            sessions: [RemoteSession(id: sessionId, sessionId: "s1", label: "shell")])
+                            sessions: [RemoteSession(id: UUID(), sessionId: "s1", label: "shell")])
         ])
-        #expect(out.runStates[sessionId] == .exited)
+        let row = try #require(out.first?.terminals.first)
+        #expect(row.running == false)
+        #expect(row.exited)
     }
 
-    @Test func aSessionWithNoAttentionIsAbsentFromTheAttentionSet() {
-        let sessionId = UUID()
-        let out = RemoteProjectAdapter.decoded([
+    @Test func aSessionWithNoAttentionAndNoJobCarriesNeither() throws {
+        let out = RemoteProjectAdapter.workspaces([
             RemoteWorkspace(id: UUID(), name: "demo",
-                            sessions: [RemoteSession(id: sessionId, sessionId: "s1", label: "shell")])
+                            sessions: [RemoteSession(id: UUID(), sessionId: "s1", label: "shell")])
         ])
-        #expect(out.attention.isEmpty)
-        #expect(out.jobNames.isEmpty)
+        let row = try #require(out.first?.terminals.first)
+        #expect(row.needsAttention == false)
+        #expect(row.jobName == nil)
+    }
+
+    /// What the old adapter did not hand the card, this one does not either, so a
+    /// remote card is drawn as it was: no uncommitted count, and the two ahead and
+    /// behind rows labelled "base" and "origin/<branch>" for want of the real names.
+    /// `RemoteGit` has the count and has no ref names at all. All three arrive with
+    /// the control channel's own state in task 10.
+    @Test func whatARemoteCardNeverDrewIsStillNotHandedOn() throws {
+        let out = RemoteProjectAdapter.workspaces([
+            RemoteWorkspace(id: UUID(), name: "demo",
+                            git: RemoteGit(branch: "main", ahead: 1, behind: 0, hasUpstream: true,
+                                           base: RemoteBase(ahead: 1, behind: 1), uncommitted: 7))
+        ])
+        let git = try #require(out.first?.git)
+        #expect(git.uncommitted == 0)
+        #expect(git.upstreamRef == nil)
+        #expect(git.baseRef == nil)
+    }
+
+    /// The checks line is worded on this Mac from the counts, as the card worded it
+    /// before, whatever line the other Mac sent along.
+    @Test func theChecksLineIsWordedFromTheCounts() throws {
+        let out = RemoteProjectAdapter.workspaces([
+            RemoteWorkspace(id: UUID(), name: "demo",
+                            git: RemoteGit(branch: "main", ahead: 0, behind: 0, hasUpstream: false,
+                                           checks: RemoteChecks(passing: 3, failing: 1, cancelled: 0,
+                                                                skipped: 2, pending: 1,
+                                                                summary: "worded elsewhere")))
+        ])
+        let checks = try #require(out.first?.git?.checks)
+        #expect(checks.summary == ChecksSummary(passing: 3, failing: 1, cancelled: 0,
+                                                skipped: 2, pending: 1).summaryText)
     }
 
     // MARK: - Round trip: WorkspaceSerializer -> package decoder -> adapter
@@ -158,21 +214,21 @@ private final class RoundTripGitInfoProvider: GitInfoProviding, @unchecked Senda
         // Same envelope shape RemoteServer's /control socket sends.
         let envelope = JSONValue.object(["type": .string("snapshot"), "workspaces": list])
         let remote = try #require(RemoteSnapshotDecoder.decode(snapshotText: envelope.encodedString()))
-        let decoded = RemoteProjectAdapter.decoded(remote)
+        let decoded = RemoteProjectAdapter.workspaces(remote)
 
-        #expect(decoded.projects.count == 1)
-        let decodedProject = try #require(decoded.projects.first)
-        #expect(decodedProject.id == project.id)
-        #expect(decodedProject.name == project.name)
-        #expect(decodedProject.terminals.count == 1)
-        let decodedRef = try #require(decodedProject.terminals.first)
-        #expect(decodedRef.id == ref.id)
-        #expect(decodedRef.sessionId == ref.sessionId)
-        #expect(decodedRef.label == ref.label)
-        #expect(decodedRef.kind == .claude)
+        #expect(decoded.count == 1)
+        let decodedWorkspace = try #require(decoded.first)
+        #expect(decodedWorkspace.id == project.id)
+        #expect(decodedWorkspace.name == project.name)
+        #expect(decodedWorkspace.terminals.count == 1)
+        let decodedRow = try #require(decodedWorkspace.terminals.first)
+        #expect(decodedRow.id == ref.id)
+        #expect(decodedRow.session == ref.sessionId)
+        #expect(decodedRow.label == ref.label)
+        #expect(decodedRow.kind == RowKind.claude)
 
         let expected = try #require(store.gitInfo[project.id])
-        let gitInfo = try #require(decoded.gitInfo[project.id])
+        let gitInfo = try #require(decodedWorkspace.git)
         #expect(gitInfo.branch == expected.branch)
         #expect(gitInfo.ahead == expected.ahead)
         #expect(gitInfo.behind == expected.behind)
@@ -186,11 +242,15 @@ private final class RoundTripGitInfoProvider: GitInfoProviding, @unchecked Senda
         #expect(expected.issueURL != nil) // sanity: the field under test is actually populated
         #expect(gitInfo.prURL == expected.prURL)
         #expect(expected.prURL != nil)
-        #expect(gitInfo.checks == expected.checks)
-        #expect(expected.checks != nil)
+        let expectedChecks = try #require(expected.checks)
+        #expect(gitInfo.checks == GitChecks(
+            passing: expectedChecks.passing, failing: expectedChecks.failing,
+            cancelled: expectedChecks.cancelled, skipped: expectedChecks.skipped,
+            pending: expectedChecks.pending, summary: expectedChecks.summaryText))
 
-        #expect(decoded.runStates[ref.id] == .running)
-        #expect(decoded.attention.contains(ref.id))
-        #expect(decoded.jobNames[ref.id] == "2.1.203")
+        #expect(decodedRow.running)
+        #expect(decodedRow.exited == false)
+        #expect(decodedRow.needsAttention)
+        #expect(decodedRow.jobName == "2.1.203")
     }
 }

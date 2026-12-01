@@ -1,5 +1,4 @@
 import Foundation
-import WiettyCore
 
 /// One entry in a terminal or agent row's context menu.
 ///
@@ -31,12 +30,20 @@ enum TerminalRowMenuItem: Equatable, Identifiable {
 
 /// The menu itself: which items a row offers and in what order.
 enum TerminalRowMenu {
-    /// - Parameter kind: a terminal row can be renamed; an agent row cannot, so "Rename"
-    ///   is present only for `.terminal`. Every other item is offered for both.
-    static func items(kind: TerminalKind) -> [TerminalRowMenuItem] {
+    /// - Parameters:
+    ///   - kind: the row's kind as the model carries it (`RowKind`). A terminal row
+    ///     can be renamed; an agent row cannot, so "Rename" is present only for a
+    ///     terminal.
+    ///   - actions: the section's. "Rename" and "Remove" are offered only where the
+    ///     section has an action for them, which a section of another Mac has not.
+    ///     "Copy ID for agent" and "Close terminal" are offered on every row.
+    @MainActor
+    static func items(kind: String, actions: SectionActions) -> [TerminalRowMenuItem] {
         var items: [TerminalRowMenuItem] = []
-        if kind == .terminal { items.append(.rename) }
-        items.append(contentsOf: [.copyId, .remove, .close])
+        if kind == RowKind.terminal && actions.renameTerminal != nil { items.append(.rename) }
+        items.append(.copyId)
+        if actions.removeTerminal != nil { items.append(.remove) }
+        items.append(.close)
         return items
     }
 }
