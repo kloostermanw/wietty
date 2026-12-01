@@ -39,11 +39,10 @@ Which side of the remote protocol lives where decides which repo a bug belongs i
   `TerminalStreamConnection`, `RemoteConnection`, `SecretStore`. This app consumes them, the stream
   connection through `RemoteSocketLink`. A section, this Mac's or another's, is a
   `WorkspaceSectionView` that draws its store's models as they are, so nothing maps them. The
-  package's `RemoteWorkspaceStore`,
-  `RemoteWorkspacesController` and `RemoteSnapshotDecoder`, where a version of the package still
-  has them, are clients of routes this app no longer serves (`GET /api/workspaces`, the `POST`
-  routes, `WS /control` with no `protocol`), so nothing can use them against this Mac, and this
-  app does not use them.
+  package's 1.x releases had a client of routes this app no longer serves (`GET /api/workspaces`,
+  the `POST` routes, `WS /control` with no `protocol`): `RemoteWorkspaceStore`,
+  `RemoteWorkspacesController` and `RemoteSnapshotDecoder`. They left the package in 2.0.0, the
+  version pinned here, so an app built on them cannot list this Mac's workspaces.
   The package's `RemoteTerminalConnection` is the iPad's, and this app no longer uses it. The
   store is the control channel's client (`WorkspaceStore` over a `ControlLink`, with
   `WebSocketControlLink` for another Mac). Every section is on it. The local section's store is
