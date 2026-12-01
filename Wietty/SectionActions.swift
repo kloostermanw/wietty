@@ -102,14 +102,27 @@ enum SectionAction: Equatable, CaseIterable, Sendable {
 @Observable
 final class SectionBusy {
     private(set) var isBusy = false
+    /// The user ended the connection under the last action that ran, or the one
+    /// that runs, by pressing Reconnect. That action then fails with
+    /// `connection-lost`, which is what they asked for and no news. Read by whoever
+    /// reports the failure (`ActionAlert.reports`); false again when the next
+    /// action starts.
+    @ObservationIgnored private(set) var abandoned = false
 
     /// Runs `work` unless an action of this section is under way, and is busy until
     /// it returns or throws.
     func run<T>(_ work: @MainActor () async throws -> T) async throws -> T {
         guard !isBusy else { throw SectionActionFailure.busy }
         isBusy = true
+        abandoned = false
         defer { isBusy = false }
         return try await work()
+    }
+
+    /// The user is about to end the connection themselves. Marks the action under
+    /// way, if there is one, as abandoned.
+    func abandon() {
+        if isBusy { abandoned = true }
     }
 }
 
@@ -117,15 +130,31 @@ final class SectionBusy {
 ///
 /// Held by the window, so a section's state is the same object each time the section
 /// is drawn, and the pane's stopped screen finds the one its connection's section uses.
+///
+/// Nothing is made while a view is drawn: `keep` makes a state for each connection
+/// there is and forgets the ones that went, and is called when the list of
+/// connections changes. `@Observable`, so a section that was drawn before its state
+/// existed is drawn again when it does. An action under way holds its own state, so
+/// forgetting one does not leave that action without it.
 @MainActor
+@Observable
 final class SectionBusyStates {
     private var states: [UUID: SectionBusy] = [:]
 
-    func state(for connection: UUID) -> SectionBusy {
-        if let state = states[connection] { return state }
-        let state = SectionBusy()
-        states[connection] = state
-        return state
+    /// The state of a connection, or nil for one `keep` has not been told of.
+    func state(for connection: UUID) -> SectionBusy? {
+        states[connection]
+    }
+
+    /// Makes the set of states that of `connections`: a new state for each one that
+    /// has none, the same state for each that has one, and none for any other.
+    func keep(_ connections: [UUID]) {
+        var next: [UUID: SectionBusy] = [:]
+        for id in connections {
+            next[id] = states[id] ?? SectionBusy()
+        }
+        guard Set(next.keys) != Set(states.keys) else { return }
+        states = next
     }
 }
 
@@ -201,4 +230,22 @@ enum SectionActionFailure: Error, Equatable {
     /// The action was made and left nothing to answer with. What went wrong has been
     /// said in `ProjectStore.lastError`.
     case failed
+}
+
+/// What an activation of a row on another Mac means for the pane once it answers.
+enum RemoteActivation {
+    /// Whether the session an activation answered with is put in the pane.
+    ///
+    /// An activation can take seconds (a revival), and only its own connection's
+    /// cards are disabled meanwhile, so the user can have selected something else by
+    /// the time it answers. The pane then stays where they put it. Nor is a session
+    /// shown of a connection that was removed or edited while the answer was awaited.
+    ///
+    /// - Parameter before: what the pane showed when the row was tapped.
+    /// - Parameter now: what it shows when the answer arrives.
+    /// - Parameter storeIsCurrent: the store that answered is still the one the
+    ///   controller holds for its connection.
+    static func shows(before: PaneSelection, now: PaneSelection, storeIsCurrent: Bool) -> Bool {
+        storeIsCurrent && before == now
+    }
 }

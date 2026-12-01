@@ -83,6 +83,8 @@ struct ContentView: View {
     /// lazy and an action outlives a section scrolled away, and because the pane's
     /// stopped screen acts through the same section's state.
     @State private var remoteBusy = SectionBusyStates()
+    /// The alert that is up, for a dismissal that names none. See `dismissAlert`.
+    @State private var presentedAlert = PresentedAlert()
     /// One of the six awaited actions threw, and this is what the alert says of it.
     /// The alert is the one `store.lastError` is shown in. See `ActionAlert`.
     @State private var actionFailure: ActionAlert?
@@ -172,6 +174,8 @@ struct ContentView: View {
             startFollowingRemoteRows()
             terminals.monitor.start { event in store.handle(event) }
             await runtime.start(store: store, terminals: terminals)
+            // Before the stores exist, so every section is drawn with its state.
+            remoteBusy.keep(remoteConnections.connections.map(\.id))
             remoteWorkspaces.sync()
         }
         // A connection removed while its terminal is on screen takes the terminal
@@ -183,6 +187,12 @@ struct ContentView: View {
         // covers the frame between the store changing and this firing.
         .onChange(of: remoteConnections.connections.map(\.id)) { _, ids in
             router.connectionsChanged(to: ids)
+            remoteBusy.keep(ids)
+        }
+        // Remembered here and not where the alert is built, so nothing is written
+        // while a view is drawn.
+        .onChange(of: shownAlert, initial: true) { _, shown in
+            presentedAlert.alert = shown
         }
         // The same for a workspace removed while its own page is on screen: the card
         // went with it, so the page would be left with nothing in the sidebar to
@@ -245,11 +255,14 @@ struct ContentView: View {
             shownAlert?.title ?? "",
             isPresented: Binding(
                 get: { shownAlert != nil },
-                set: { presented in if !presented { dismissAlert() } }
+                set: { presented in if !presented { dismissAlert(presentedAlert.take()) } }
             ),
             presenting: shownAlert
-        ) { _ in
-            Button("OK", role: .cancel) { dismissAlert() }
+        ) { alert in
+            Button("OK", role: .cancel) {
+                presentedAlert.alert = nil
+                dismissAlert(alert)
+            }
         } message: { alert in
             if let message = alert.message {
                 Text(message)
@@ -314,14 +327,21 @@ struct ContentView: View {
         .shown(lastError: store.lastError, failure: actionFailure)
     }
 
-    /// Takes away what the alert is showing, and only that: a failure waiting behind
-    /// a sentence of `store.lastError` is shown next.
-    private func dismissAlert() {
-        if store.lastError != nil {
-            store.lastError = nil
-        } else {
-            actionFailure = nil
-        }
+    /// Takes away the alert that was dismissed, and only that one: a failure waiting
+    /// behind a sentence of `store.lastError` is shown next.
+    ///
+    /// One press of OK arrives here twice, from the button and from `isPresented`
+    /// being set to false. The button names the alert it belongs to and empties
+    /// `presentedAlert`, so the second arrival names none and does nothing. A
+    /// dismissal with no button press (if the system makes one) names the alert that
+    /// was up. Either way `ActionAlert.afterDismissing` changes nothing when it is
+    /// asked twice for the same alert.
+    private func dismissAlert(_ dismissed: ActionAlert?) {
+        guard let dismissed else { return }
+        let left = ActionAlert.afterDismissing(dismissed, lastError: store.lastError,
+                                               failure: actionFailure)
+        if store.lastError != left.lastError { store.lastError = left.lastError }
+        if actionFailure != left.failure { actionFailure = left.failure }
     }
 
     /// What the pane shows and which row is marked, from the two pieces of state that
@@ -379,13 +399,14 @@ struct ContentView: View {
                     // A store of the controller runs: the controller drops the ones it
                     // stops. A stopped store keeps the state it had, and must not be
                     // drawn.
-                    if let remoteStore = remoteWorkspaces.stores[connection.id] {
+                    if let remoteStore = remoteWorkspaces.stores[connection.id],
+                       let busy = remoteBusy.state(for: connection.id) {
                         WorkspaceSectionView(
                             store: remoteStore,
                             connection: connection,
                             sections: sections,
-                            actions: remoteActions(on: remoteStore, connection: connection.id),
-                            busy: remoteBusy.state(for: connection.id),
+                            actions: remoteActions(on: remoteStore, connection: connection.id, busy: busy),
+                            busy: busy,
                             selectedSession: Self.selectedRemoteSession(paneSelection,
                                                                         on: connection.id),
                             onRemoveConnection: {
@@ -769,12 +790,14 @@ struct ContentView: View {
     /// one.
     private func restartRemoteTerminal(_ session: RemoteSessionRef) {
         guard !isBusy, !session.sessionId.isEmpty,
-              let remoteStore = remoteWorkspaces.stores[session.connectionId] else { return }
+              let remoteStore = remoteWorkspaces.stores[session.connectionId],
+              let busy = remoteBusy.state(for: session.connectionId) else { return }
         for workspace in remoteStore.workspaces {
             guard let row = workspace.terminals.first(where: { $0.session == session.sessionId }) else {
                 continue
             }
-            let restart = remoteActions(on: remoteStore, connection: session.connectionId).restart
+            let restart = remoteActions(on: remoteStore, connection: session.connectionId,
+                                        busy: busy).restart
             // The task belongs to nothing that can go away: the request is not
             // withdrawn by a cancel, and its end has to clear the section's busy state
             // and report a failure whatever the pane shows by then.
@@ -826,7 +849,8 @@ struct ContentView: View {
     ///
     /// **Activate.** Clicking a remote row does what clicking a local one does: the
     /// serving Mac opens a session for the row when it has none, and only then does
-    /// the pane attach to it. The session comes from the answer rather than from the
+    /// the pane attach to it, unless the user has selected something else while the
+    /// answer was awaited (`RemoteActivation.shows`). The session comes from the answer rather than from the
     /// row, because a revived row gets a new one and the row still carries the dead
     /// id: attaching to that ends the pane at once. Awaited before the pane
     /// switches, unlike the local path, which never names a session.
@@ -838,9 +862,18 @@ struct ContentView: View {
     ///
     /// **Open.** The new terminal is not shown: the pane stays where it is, as it did
     /// before the actions answered. Its row appears in the card.
-    private func remoteActions(on remoteStore: WorkspaceStore, connection: UUID) -> SectionActions {
-        var actions = SectionActions.six(on: remoteStore, busy: remoteBusy.state(for: connection)) {
-            action, error in
+    ///
+    /// **What is not said.** A failure the user brought about themselves raises no
+    /// alert: the connection was removed or edited under the action, or Reconnect was
+    /// pressed under it (`ActionAlert.reports`).
+    private func remoteActions(on remoteStore: WorkspaceStore, connection: UUID,
+                               busy: SectionBusy) -> SectionActions {
+        // Whether the store these actions act on is still the connection's. An
+        // edited connection has another store, and a removed one has none.
+        let storeIsCurrent = { remoteWorkspaces.stores[connection] === remoteStore }
+        var actions = SectionActions.six(on: remoteStore, busy: busy) { action, error in
+            guard ActionAlert.reports(error, storeIsCurrent: storeIsCurrent(),
+                                      abandoned: busy.abandoned) else { return }
             // The name the connection has when the action fails, which may not be
             // the one it had when it was started.
             let name = remoteConnections.connections.first { $0.id == connection }?.name
@@ -850,8 +883,14 @@ struct ContentView: View {
         }
         let activate = actions.activate
         actions.activate = { row, workspace in
+            let before = paneSelection
             let session = try await activate(row, workspace)
-            showRemote(RemoteSessionRef(connectionId: connection, sessionId: session))
+            // Not when the user has put something else in the pane meanwhile, and not
+            // for a connection that went while the answer was awaited.
+            if RemoteActivation.shows(before: before, now: paneSelection,
+                                          storeIsCurrent: storeIsCurrent()) {
+                showRemote(RemoteSessionRef(connectionId: connection, sessionId: session))
+            }
             return session
         }
         let restart = actions.restart

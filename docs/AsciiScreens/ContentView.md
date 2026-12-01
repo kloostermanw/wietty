@@ -557,7 +557,14 @@ shows a small `ProgressView` after the title. The Local section and every other
 connection stay usable, and so do that header's Reconnect and Remove, which are
 the way out of a Mac that does not answer (a request is given up on after 15
 seconds). A second press while one is awaited is not started. The stopped screen
-of that connection's terminal draws its Restart disabled meanwhile.
+of that connection's terminal draws its Restart disabled meanwhile. The states are
+made and forgotten as connections come and go (`SectionBusyStates.keep`), never
+while a view is drawn.
+
+A tap on a remote row shows the session it answers with only if the pane still
+shows what it showed at the tap (`RemoteActivation.shows`). A revival can take
+seconds, and the rest of the sidebar stays usable meanwhile, so a user who has
+selected something else by then keeps it. The row is started all the same.
 
 `ContentView` also hosts four alerts. The error alert is the one alert for a
 failed action (`ActionAlert`). A local failure arrives as a sentence in
@@ -566,7 +573,15 @@ section's awaited actions that throws is drawn with a title that says what was
 tried and on which connection, and under it the reason in the words it came with:
 the other Mac's for its own errors, the store's for a request that got no answer
 or lost its connection. When both are waiting, the local sentence is shown first
-and the other after it is dismissed.
+and the other when that one has been dismissed: an alert is dismissed by the alert
+it was (`ActionAlert.afterDismissing`), because one press of OK dismisses twice, and
+the second must not take the alert that waited. One failed action waits at most: a
+second one that fails before the first was shown takes its place.
+
+No alert is raised for a failure the user brought about themselves
+(`ActionAlert.reports`): an action that was under way when its connection was
+removed or edited, or when its header's Reconnect was pressed, ends with a lost
+connection and nothing is said.
 
 ```
 ┌──────────────────────────────┐        ┌──────────────────────────────┐

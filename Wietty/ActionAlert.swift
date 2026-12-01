@@ -58,9 +58,57 @@ struct ActionAlert: Equatable {
     }
 
     /// The alert to show, or nil for none. A sentence in `lastError` goes first, as
-    /// it did when it was the only source, and the failure of an awaited action
-    /// after it has been dismissed.
+    /// it did when it was the only source. The failure of an awaited action waits
+    /// behind it and is shown once that sentence has been dismissed
+    /// (`afterDismissing`).
+    ///
+    /// One failure waits at most: a second awaited action that fails before the
+    /// first one's alert was shown or dismissed takes its place, and the first is
+    /// never shown.
     static func shown(lastError: String?, failure: ActionAlert?) -> ActionAlert? {
         lastError.map(local) ?? failure
+    }
+
+    /// What is left of the two sources once the alert `dismissed` has been
+    /// dismissed: the source it came from is emptied, and the other is left as it
+    /// is.
+    ///
+    /// By the alert that was shown and not by "whatever is showing", because
+    /// SwiftUI dismisses an alert twice for one press of OK: the button's action
+    /// runs, and `isPresented` is set to false as well. The second call finds the
+    /// source of `dismissed` empty already and changes nothing, so a failure that
+    /// waited behind a local sentence is still there to be shown.
+    static func afterDismissing(_ dismissed: ActionAlert, lastError: String?,
+                                failure: ActionAlert?) -> (lastError: String?, failure: ActionAlert?) {
+        if let lastError, local(lastError) == dismissed { return (nil, failure) }
+        if failure == dismissed { return (lastError, nil) }
+        return (lastError, failure)
+    }
+
+    /// Whether the failure of an awaited action is worth an alert. Not when the user
+    /// brought it about themselves:
+    /// - the store that failed is no longer the one the controller holds for its
+    ///   connection, because the connection was removed or edited, which stops the
+    ///   store and fails what it had in flight;
+    /// - the header's Reconnect was pressed under the action (`SectionBusy.abandon`),
+    ///   and the failure is the `connection-lost` that press causes. Any other error
+    ///   of an abandoned action is still reported.
+    static func reports(_ error: any Error, storeIsCurrent: Bool, abandoned: Bool) -> Bool {
+        guard storeIsCurrent else { return false }
+        if abandoned, (error as? ControlError)?.code == "connection-lost" { return false }
+        return true
+    }
+}
+
+/// The alert that is up, remembered for a dismissal that does not say which alert it
+/// dismisses (`isPresented` set to false). A plain box: nothing is drawn from it.
+@MainActor
+final class PresentedAlert {
+    var alert: ActionAlert?
+
+    /// The alert that is up, once: a second dismissal finds none.
+    func take() -> ActionAlert? {
+        defer { alert = nil }
+        return alert
     }
 }

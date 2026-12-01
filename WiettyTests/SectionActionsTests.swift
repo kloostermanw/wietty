@@ -110,13 +110,88 @@ extension SectionActions {
         #expect(!busy.isBusy)
     }
 
-    /// One state per connection, and the same one each time it is asked for, so a
-    /// section drawn again and the pane's stopped screen see one section's state.
-    @Test func eachConnectionHasItsOwnState() {
+    /// Reconnect under an action marks that action, and the mark lasts until the
+    /// next action starts, so whoever reports the failure can still read it. With
+    /// no action under way there is nothing to mark.
+    @Test func anActionUnderWayCanBeMarkedAbandoned() async throws {
+        let busy = SectionBusy()
+        busy.abandon()
+        #expect(!busy.abandoned)
+
+        let gate = Gate()
+        let first = Task { try await busy.run { await gate.pass() } }
+        await controlUntil("the action starting") { gate.arrived == 1 }
+        busy.abandon()
+        #expect(busy.abandoned)
+        gate.open()
+        try await first.value
+        #expect(busy.abandoned)
+
+        try await busy.run {}
+        #expect(!busy.abandoned)
+    }
+
+    /// One state per connection there is, the same one each time it is asked for, so
+    /// a section drawn again and the pane's stopped screen see one section's state.
+    /// Asking makes none.
+    @Test func eachConnectionThereIsHasItsOwnState() throws {
         let states = SectionBusyStates()
         let a = UUID(), b = UUID()
-        #expect(states.state(for: a) === states.state(for: a))
-        #expect(states.state(for: a) !== states.state(for: b))
+        #expect(states.state(for: a) == nil)
+        states.keep([a, b])
+        let first = try #require(states.state(for: a))
+        #expect(states.state(for: a) === first)
+        #expect(states.state(for: b) !== first)
+        // Told of the same connections again, each keeps its state.
+        states.keep([b, a])
+        #expect(states.state(for: a) === first)
+    }
+
+    /// A connection that went has no state any more, and one added again starts
+    /// with a new one.
+    @Test func aConnectionThatWentIsForgotten() throws {
+        let states = SectionBusyStates()
+        let a = UUID(), b = UUID()
+        states.keep([a, b])
+        let first = try #require(states.state(for: a))
+        states.keep([b])
+        #expect(states.state(for: a) == nil)
+        #expect(states.state(for: b) != nil)
+        states.keep([a, b])
+        #expect(try #require(states.state(for: a)) !== first)
+    }
+}
+
+/// Whether the session an activation answered with is put in the pane.
+@Suite struct RemoteActivationTests {
+    private let connection = UUID()
+
+    private func remote(_ session: String) -> PaneSelection {
+        .remote(RemoteSessionRef(connectionId: connection, sessionId: session))
+    }
+
+    /// The pane shows what it showed at the tap: the answer is shown, whatever that
+    /// was (a local terminal, another remote session, settings, nothing).
+    @Test func anUnchangedPaneShowsTheAnswer() {
+        for selection in [PaneSelection.none, .local("sess-L"), remote("sess-R"), .settings] {
+            #expect(RemoteActivation.shows(before: selection, now: selection, storeIsCurrent: true))
+        }
+    }
+
+    /// The user selected something else while the answer was awaited, and the pane
+    /// stays where they put it.
+    @Test func aPaneTheUserMovedIsLeftAlone() {
+        #expect(!RemoteActivation.shows(before: .local("a"), now: .local("b"), storeIsCurrent: true))
+        #expect(!RemoteActivation.shows(before: remote("a"), now: .local("b"), storeIsCurrent: true))
+        #expect(!RemoteActivation.shows(before: .none, now: remote("other"), storeIsCurrent: true))
+        #expect(!RemoteActivation.shows(before: .local("a"), now: .settings, storeIsCurrent: true))
+    }
+
+    /// The connection was removed, or edited and given another store, while the
+    /// answer was awaited: nothing of it is shown.
+    @Test func aConnectionThatWentOrWasReplacedShowsNothing() {
+        #expect(!RemoteActivation.shows(before: .local("a"), now: .local("a"), storeIsCurrent: false))
+        #expect(!RemoteActivation.shows(before: .none, now: .none, storeIsCurrent: false))
     }
 }
 
@@ -283,6 +358,26 @@ extension SectionActions {
         #expect(failures.all.first?.error?.code == "connection-lost")
         #expect(failures.all.first?.error?.message.isEmpty == false)
         #expect(!busy.isBusy)
+        served.store.stop()
+    }
+
+    /// Reconnect under an awaited action: the action fails with a lost connection,
+    /// its section's state says the user abandoned it, and that failure is not one
+    /// to report.
+    @Test func aReconnectUnderAnActionLeavesAFailureThatIsNotReported() async {
+        let (served, busy, failures, actions) = await section()
+        let activated = Task { try await actions.activate(row, workspace) }
+        _ = await served.request(1)
+        // What the header's Reconnect does.
+        busy.abandon()
+        served.store.stop()
+        served.store.start()
+        await #expect(throws: ControlError.self) { _ = try await activated.value }
+        let error = failures.all.first?.error
+        #expect(error?.code == "connection-lost")
+        #expect(busy.abandoned)
+        #expect(!busy.isBusy)
+        #expect(error.map { !ActionAlert.reports($0, storeIsCurrent: true, abandoned: busy.abandoned) } == true)
         served.store.stop()
     }
 

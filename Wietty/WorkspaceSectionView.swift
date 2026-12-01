@@ -61,8 +61,11 @@ struct WorkspaceSectionView: View {
             buttons: [
                 // Not disabled while an action is awaited: this is the way out of a
                 // Mac that does not answer.
+                // Stopping the store fails the action under way with a lost
+                // connection, which the user asked for: `abandon` says so, and no
+                // alert follows.
                 .init(system: "arrow.clockwise", help: "Reconnect",
-                      action: { [store] in store.stop(); store.start() }),
+                      action: { [store, busy] in busy.abandon(); store.stop(); store.start() }),
                 .init(system: "minus.circle", help: "Remove connection", action: onRemoveConnection)
             ],
             busy: busy.isBusy

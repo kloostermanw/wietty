@@ -834,7 +834,8 @@ Every action is awaited (`SectionActions.six`, on the six actions of
   the serving Mac's own words for `not-found`, `invalid`, `failed` and
   `unknown-method`, and the store's for `timeout` ("The request got no answer
   in time.") and `connection-lost`. There is no caption under the section any
-  more.
+  more. Nothing is shown for a failure the user caused: an action under way when
+  its connection was removed or edited, or when Reconnect was pressed.
 - **No answer.** A request with no answer in 15 seconds fails with `timeout`,
   and the store then drops its connection and connects again, so the section
   shows "Connecting…" for a moment after such an alert.
@@ -846,7 +847,8 @@ as a local row is.
 A tap on a row asks the serving instance to activate it
 (`WorkspaceStore.activate(terminal:)`), which opens a session when the row has
 none, and the pane attaches to the session the answer names rather than to the
-one the row carried. A revived row gets a new session id, so a tap that used
+one the row carried, unless the user has put something else in the pane while
+the answer was awaited. A revived row gets a new session id, so a tap that used
 the id it already held would attach to the session that just died. A restart
 answers the row's new session in the same way, and when the pane was showing
 the old session it then shows the new one. An answer that names no session is

@@ -85,6 +85,77 @@ import WiettyShared
                                message: "Something else went wrong."))
     }
 
+    // MARK: Which failures are said
+
+    private let lost = ControlError(code: "connection-lost", message: "The connection was lost.")
+    private let refused = ControlError(code: "not-found", message: "No terminal has that id.")
+
+    @Test func aFailureOfTheConnectionsOwnStoreIsReported() {
+        #expect(ActionAlert.reports(refused, storeIsCurrent: true, abandoned: false))
+        #expect(ActionAlert.reports(lost, storeIsCurrent: true, abandoned: false))
+    }
+
+    /// The connection was removed, or edited and given another store. That stops the
+    /// old store and fails what it had in flight, which the user did themselves.
+    @Test func aFailureOfAStoreThatWasRemovedOrReplacedIsNotReported() {
+        #expect(!ActionAlert.reports(lost, storeIsCurrent: false, abandoned: false))
+        #expect(!ActionAlert.reports(refused, storeIsCurrent: false, abandoned: false))
+    }
+
+    /// Reconnect under an action causes its lost connection, and only that: another
+    /// error of the same action is news all the same.
+    @Test func theLostConnectionOfAReconnectIsNotReported() {
+        #expect(!ActionAlert.reports(lost, storeIsCurrent: true, abandoned: true))
+        #expect(ActionAlert.reports(refused, storeIsCurrent: true, abandoned: true))
+    }
+
+    // MARK: Dismissing
+
+    /// One press of OK dismisses twice: the button's action, and `isPresented` set
+    /// to false. The second call must not take the failure that waited behind the
+    /// local sentence, which is then the alert that appears.
+    @Test func dismissingTwiceLeavesTheAlertThatWaited() {
+        let failure = ActionAlert(title: "Could not close the terminal on Studio", message: "No.")
+        let shown = ActionAlert.shown(lastError: "The folder is gone.", failure: failure)
+        #expect(shown == .local("The folder is gone."))
+
+        var left = ActionAlert.afterDismissing(shown!, lastError: "The folder is gone.", failure: failure)
+        #expect(left.lastError == nil)
+        #expect(left.failure == failure)
+        left = ActionAlert.afterDismissing(shown!, lastError: left.lastError, failure: left.failure)
+        #expect(left.lastError == nil)
+        #expect(left.failure == failure)
+        // The failure is the alert now, and dismissing it, twice, leaves nothing.
+        let next = ActionAlert.shown(lastError: left.lastError, failure: left.failure)
+        #expect(next == failure)
+        left = ActionAlert.afterDismissing(failure, lastError: left.lastError, failure: left.failure)
+        left = ActionAlert.afterDismissing(failure, lastError: left.lastError, failure: left.failure)
+        #expect(left.lastError == nil)
+        #expect(left.failure == nil)
+        #expect(ActionAlert.shown(lastError: left.lastError, failure: left.failure) == nil)
+    }
+
+    /// A sentence that arrived after the alert that is being dismissed is not taken
+    /// with it.
+    @Test func dismissingOneAlertLeavesANewerSentence() {
+        let failure = ActionAlert(title: "Could not close the terminal on Studio", message: "No.")
+        let left = ActionAlert.afterDismissing(failure, lastError: "The folder is gone.", failure: failure)
+        #expect(left.lastError == "The folder is gone.")
+        #expect(left.failure == nil)
+        let other = ActionAlert.afterDismissing(.local("An older sentence."),
+                                                lastError: "The folder is gone.", failure: failure)
+        #expect(other.lastError == "The folder is gone.")
+        #expect(other.failure == failure)
+    }
+
+    /// The box the window keeps the alert that is up in hands it out once.
+    @MainActor @Test func theAlertThatIsUpIsTakenOnce() {
+        let presented = PresentedAlert()
+        presented.alert = .local("The folder is gone.")
+        #expect(presented.take() == .local("The folder is gone."))
+        #expect(presented.take() == nil)
+    }
+
     // MARK: One alert for both sources
 
     /// A sentence of `ProjectStore.lastError` is drawn as it always was: as the
