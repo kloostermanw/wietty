@@ -139,14 +139,6 @@ import WiettyShared
         #expect(store.state == .unreachable)
         store.stop()
     }
-
-    /// The app's own values. A retry with no delay would spin on a socket nobody
-    /// listens on and on a server at its cap. A request may take as long as a
-    /// refresh of every workspace does, so its limit is far above a remote store's.
-    @Test func theAppsDelaysAreNotATightLoopAndOutlastARefresh() {
-        #expect(LocalWorkspaces.retryDelay >= .milliseconds(500))
-        #expect(LocalWorkspaces.requestTimeout >= .seconds(60))
-    }
 }
 
 /// The local section's six actions, as `ContentView` makes them
@@ -168,8 +160,8 @@ import WiettyShared
         let actions: SectionActions
     }
 
-    private func world() async throws -> World {
-        let fixture = try ControlServerFixture()
+    private func world(gitProvider: GitInfoProviding = FakeGitInfoProvider()) async throws -> World {
+        let fixture = try ControlServerFixture(gitProvider: gitProvider)
         let path = fixture.path
         let store = WorkspaceStore.local(path: { path }, requestTimeout: .seconds(10),
                                          retryDelay: .milliseconds(50))
@@ -281,14 +273,34 @@ import WiettyShared
         #expect(alert == ActionAlert(title: "Could not open a terminal", message: "no pty left"))
     }
 
-    /// The refresh of git state is a request on the same store, and the state it
-    /// produces is there when it answers.
-    @Test func aRefreshOfGitGoesThroughTheChannel() async throws {
-        let world = try await world()
+    /// The refresh of git state is a request on the same store. The core answers
+    /// when it has started the refresh, so the answer is there while the lookup is
+    /// still held, and a terminal action made on the same link meanwhile is answered
+    /// too: it does not wait behind the refresh. What the refresh finds arrives as
+    /// state.
+    @Test func aRefreshOfGitIsAnsweredAtOnceAndHoldsNoOtherAction() async throws {
+        let gate = GitGate()
+        let world = try await world(gitProvider: GatedGitProvider(gate: gate))
         defer { end(world) }
+        let workspace = try #require(world.store.workspaces.first)
+
         try await world.store.refreshGit()
+        await gate.waitUntilEntered()
+        #expect(world.fixture.dispatcher.isRefreshing)
+        #expect(world.store.workspaces.first?.git == nil)
+
+        // With the lookup still held.
+        let opened = try await world.actions.openTerminal(workspace)
+        #expect(world.store.workspaces.first?.terminals.first?.id == opened.terminal)
+        #expect(world.fixture.dispatcher.isRefreshing)
+        #expect(gate.entries == 1)
+
+        gate.release()
+        await controlUntil("the git state arriving") { world.store.workspaces.first?.git?.ahead == 4 }
         #expect(world.store.workspaces == ControlStateEncoder.workspaces(from: world.fixture.store))
         #expect(world.fixture.store.lastError == nil)
+        #expect(world.window.failures.isEmpty)
+        await controlUntil("the refresh ending") { !world.fixture.dispatcher.isRefreshing }
     }
 
     /// With the core gone an action fails at once, as a `connection-lost` the alert
@@ -315,6 +327,7 @@ import WiettyShared
     private final class Pane {
         var events: [String] = []
         var failing = false
+        var busy = false
     }
 
     private let workspace = Workspace(id: UUID(), name: "demo", terminals: [])
@@ -322,6 +335,46 @@ import WiettyShared
     private func row(session: String, running: Bool) -> TerminalRow {
         TerminalRow(id: UUID(), session: session, label: "Terminal 1", kind: RowKind.terminal,
                     running: running, exited: false, needsAttention: false)
+    }
+
+    /// A tap while the section is busy touches nothing: its `activate` would not be
+    /// sent, so nothing is uncovered and nothing is shown for it, for a row with a
+    /// running session and for one without.
+    @Test func aTapWhileTheSectionIsBusyTouchesNothing() async {
+        for tapped in [row(session: "sess-old", running: true), row(session: "", running: false)] {
+            let pane = Pane()
+            pane.busy = true
+            await #expect(throws: SectionActionFailure.busy) {
+                _ = try await actions(pane).activate(tapped, workspace)
+            }
+            #expect(pane.events.isEmpty)
+        }
+    }
+
+    /// The same on a real local store with an action under way: no request is sent
+    /// for the tap, nothing is reported, and the window is left alone.
+    @Test func aTapWhileAnActionIsAwaitedSendsNothingAndMovesNothing() async throws {
+        let served = ServedStore()
+        await served.connect()
+        let busy = SectionBusy()
+        let pane = Pane()
+        let actions = SectionActions.local(
+            on: served.store, busy: busy,
+            failed: { _, _ in pane.events.append("failed") },
+            uncover: { pane.events.append("uncover") },
+            show: { pane.events.append("show \($0)") })
+        let tapped = row(session: "sess-old", running: true)
+
+        let closing = Task { try await actions.close(tapped, workspace) }
+        let request = await served.request(1)
+        #expect(busy.isBusy)
+        await #expect(throws: SectionActionFailure.busy) { _ = try await actions.activate(tapped, workspace) }
+        #expect(pane.events.isEmpty)
+        #expect(served.requests.count == 1)
+
+        served.answer(request)
+        try await closing.value
+        served.store.stop()
     }
 
     private func actions(_ pane: Pane) -> SectionActions {
@@ -336,7 +389,8 @@ import WiettyShared
             restart: { _, _ in try made("restart"); return "sess-restarted" },
             stop: { _, _ in try made("stop") },
             close: { _, _ in try made("close") })
-        return six.showingLocally(uncover: { pane.events.append("uncover") },
+        return six.showingLocally(isBusy: { pane.busy },
+                                  uncover: { pane.events.append("uncover") },
                                   show: { pane.events.append("show \($0)") })
     }
 

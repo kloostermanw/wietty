@@ -431,9 +431,7 @@ local store that stays without its core is a fault worth seeing:
 The local store has no probe, so a link that closes makes it unreachable at once,
 and it asks for another link every second (`LocalWorkspaces.retryDelay`) until it
 has one. It never becomes unauthorized: the socket has no token. Its requests are
-given 120 seconds (`LocalWorkspaces.requestTimeout`), where a store of another Mac
-gives 15, because a refresh of git state answers only when every workspace has
-been looked at.
+given 15 seconds, as a store of another Mac gives.
 
 A running row of a remote card has the three hover buttons a local row has (stop,
 restart, trash), wired to the store's `stop(terminal:)`, `restart(terminal:)` and
@@ -606,7 +604,14 @@ under way (`sidebarIsBusy`): one of the Local section's six awaited actions
 which has no method on the channel yet (`isBusy`). The modifiers
 sit on the sidebar rather than on the window, so the pane beside it is left
 alone. The refresh of git state in the top bar is a request on the local store too
-(`WorkspaceStore.refreshGit`), and nothing is busy while it runs.
+(`WorkspaceStore.refreshGit`). The core answers it as soon as the refresh has been
+started, so nothing is busy while the refresh runs, a terminal action made meanwhile
+does not wait for it, and the cards change as the states come in. No view shows that
+a refresh is under way, and none did before.
+
+A tapped notification for a local row that arrives while a local action is awaited
+waits for that action to end and then activates its row (`SectionBusy.whenIdle`). Any
+other tap on a busy section does nothing at all.
 
 An action of a remote section does not disable the sidebar. Each connection has its own
 state (`SectionBusy`, kept per connection in `SectionBusyStates`): while one of

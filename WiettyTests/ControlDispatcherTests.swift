@@ -25,14 +25,17 @@ private final class Shown {
 
 /// Holds a git check open until the test lets it go, and says when one has begun.
 @MainActor
-private final class GitGate {
+final class GitGate {
     private var entered = false
+    /// How many checks have begun.
+    private(set) var entries = 0
     private var released = false
     private var enteredWaiters: [CheckedContinuation<Void, Never>] = []
     private var releaseWaiters: [CheckedContinuation<Void, Never>] = []
 
     func passThrough() async {
         entered = true
+        entries += 1
         enteredWaiters.forEach { $0.resume() }
         enteredWaiters = []
         guard !released else { return }
@@ -57,7 +60,7 @@ private final class Answer {
     var value: Result<Data, ControlError>?
 }
 
-private final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
+final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     let gate: GitGate
     init(gate: GitGate) { self.gate = gate }
 
@@ -560,27 +563,51 @@ private final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
 
     // MARK: - git.refresh
 
-    /// The answer waits for the refresh. Proven by an ordering: the check is held
-    /// open, and while it is, no answer has come.
-    @Test func gitRefreshAnswersOnlyAfterTheRefresh() async throws {
+    /// The answer does not wait for the refresh (ruling R13): it is there while the
+    /// check is still held open, and the result arrives in the store, which is what
+    /// the state is sent from, once the check is let go.
+    @Test func gitRefreshAnswersWhileTheRefreshIsStillHeld() async throws {
         let gate = GitGate()
         let store = makeStore(service: FakeTerminalService(), gitProvider: GatedGitProvider(gate: gate))
         let dispatcher = ControlDispatcher(store: store)
-        let answer = Answer()
-        let asking = Task { @MainActor in
-            answer.value = await dispatcher.handle(method: ControlMethod.gitRefresh,
-                                                   params: ControlJSON.emptyObject)
-        }
 
+        let answer = await dispatcher.handle(method: ControlMethod.gitRefresh, params: ControlJSON.emptyObject)
+        #expect(isEmptyObject(answer))
+        #expect(dispatcher.isRefreshing)
         await gate.waitUntilEntered()
-        #expect(answer.value == nil)
+        // Answered, and the check has not returned.
         #expect(store.gitInfo[store.projects[0].id] == nil)
 
         gate.release()
-        await asking.value
-        #expect(try isEmptyObject(#require(answer.value)))
+        await controlUntil("the refresh ending") { !dispatcher.isRefreshing }
         #expect(store.gitInfo[store.projects[0].id]?.ahead == 4)
         #expect(store.lastError == sentinel)
+    }
+
+    /// A second request while a refresh runs starts none and is answered all the
+    /// same. Once that refresh has ended, the next request starts one again.
+    @Test func aSecondGitRefreshWhileOneRunsStartsNone() async throws {
+        let gate = GitGate()
+        let store = makeStore(service: FakeTerminalService(), gitProvider: GatedGitProvider(gate: gate))
+        let dispatcher = ControlDispatcher(store: store)
+
+        #expect(isEmptyObject(await dispatcher.handle(method: ControlMethod.gitRefresh,
+                                                      params: ControlJSON.emptyObject)))
+        await gate.waitUntilEntered()
+        #expect(isEmptyObject(await dispatcher.handle(method: ControlMethod.gitRefresh,
+                                                      params: ControlJSON.emptyObject)))
+        #expect(dispatcher.refreshesStarted == 1)
+        #expect(dispatcher.isRefreshing)
+
+        gate.release()
+        await controlUntil("the refresh ending") { !dispatcher.isRefreshing }
+        #expect(gate.entries == 1)
+
+        #expect(isEmptyObject(await dispatcher.handle(method: ControlMethod.gitRefresh,
+                                                      params: ControlJSON.emptyObject)))
+        #expect(dispatcher.refreshesStarted == 2)
+        await controlUntil("the second refresh ending") { !dispatcher.isRefreshing }
+        #expect(gate.entries == 2)
     }
 
     /// It has no params, so what comes with it is not read.

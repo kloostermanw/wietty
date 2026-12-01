@@ -1459,10 +1459,12 @@ of git state. Their failures come back as a `ControlError` and are shown in the 
 of its own, so the server's 5 second rule never meets a main actor that is busy. The store has no
 probe: a link that closes (the server stopped, `ENOENT` or `ECONNREFUSED` on the connect, or a
 refusal at the server's cap of 256 connections) makes the section say that it is unreachable, and
-another link is asked for every second. A request is given 120 seconds
-(`LocalWorkspaces.requestTimeout`), because `git.refresh` answers only when every workspace has been
-looked at. Requests of one connection are answered one at a time, so a terminal action made while a
-refresh runs waits for the refresh.
+another link is asked for every second (`LocalWorkspaces.retryDelay`). A request is given the 15
+seconds a store of another Mac gives. `git.refresh` does not come near that: `ControlDispatcher`
+starts the refresh and answers at once, and what the refresh finds arrives as state. Requests of
+one connection are answered one at a time, so an awaited refresh would have held every terminal
+action behind it. One refresh runs at a time for all clients: a `git.refresh` that arrives while
+one runs starts none.
 
 The control channel shows nothing in the pane of the Mac that serves, so the window selects for
 itself what its own actions mean (`SectionActions.showingLocally`): the session an open or a restart

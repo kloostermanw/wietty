@@ -179,8 +179,12 @@ private final class ChannelWorld {
         await controlUntil("the second store seeing the close") { row(opened.terminal, in: watching) == nil }
 
         // And the one request that names no row.
+        // It is answered when the refresh has been started, and what the refresh
+        // finds arrives as state.
         try await acting.refreshGit()
-        #expect(watching.workspaces == world.served)
+        await controlUntil("both stores holding what is served") {
+            acting.workspaces == world.served && watching.workspaces == world.served
+        }
     }
 
     @Test(arguments: ControlTransport.allCases)

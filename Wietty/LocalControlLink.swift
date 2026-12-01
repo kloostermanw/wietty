@@ -286,19 +286,6 @@ final class LocalControlLink: ControlLink, Sendable {
 
 /// How the local section's store is set up, apart from the link it is made on.
 enum LocalWorkspaces {
-    /// How long a request of the local section may go unanswered before the store
-    /// lets go of its link, and how long a link may take to hand over its first
-    /// state.
-    ///
-    /// Far longer than a store of another Mac allows itself (15 seconds). There the
-    /// limit is how a Mac that vanished without closing is noticed. Here the peer
-    /// is this process, whose socket the system closes when it ends, so the limit
-    /// only guards against a request this app never answers. And a local request can
-    /// honestly take long: `git.refresh` answers when every workspace has been
-    /// looked at, network lookups included. A limit shorter than that would drop
-    /// the link, and the whole section with it, for a refresh that was working.
-    static let requestTimeout: Duration = .seconds(120)
-
     /// How long the store waits before it asks for another link after one closed.
     ///
     /// Never zero. A link closes at once when nothing listens (`ENOENT` and
@@ -320,11 +307,12 @@ extension WorkspaceStore {
     /// - Parameter path: where the server listens, asked for every link. Nil (no
     ///   path fits a socket address) leaves the store `.unreachable` for good.
     ///   `LocalSocketPaths.control()` in the app.
-    /// - Parameter requestTimeout: see `LocalWorkspaces.requestTimeout`.
+    /// - Parameter requestTimeout: how long a request may go unanswered, and a link
+    ///   without its first state. The package's own (15 seconds) in the app.
     /// - Parameter retryDelay: see `LocalWorkspaces.retryDelay`. A test passes its
     ///   own, short to see a reconnect and long to see that none is made before it.
     static func local(path: @escaping @MainActor () -> String?,
-                      requestTimeout: Duration = LocalWorkspaces.requestTimeout,
+                      requestTimeout: Duration = .seconds(15),
                       retryDelay: Duration = LocalWorkspaces.retryDelay) -> WorkspaceStore {
         WorkspaceStore(makeLink: { path().map { LocalControlLink(path: $0) } },
                        requestTimeout: requestTimeout, retryDelay: retryDelay)
