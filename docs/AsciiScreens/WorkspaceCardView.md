@@ -7,7 +7,7 @@ so the intended structure stays readable without running the app.
 
 The card draws a workspace from the control channel's models (`Workspace`,
 `TerminalRow`, `GitState`, from `wietty-shared`), whatever section it is in. It
-takes four things:
+takes:
 
 - `workspace`: the workspace with its rows and its git state.
 - `actions` (`SectionActions`): what the card's section can do. Six actions every
@@ -18,22 +18,36 @@ takes four things:
 - `extras` (`LocalWorkspaceExtras`, absent on a card of another Mac): what a local
   card shows that the models do not carry, read from `ProjectStore` by workspace id
   and by row id. That is the processes, the tests, the checks, the freshness
-  results, whether `wietty.json` changed and whether sync is on, the agent list, a
-  row's program status and its `local` marker.
-- `collapsed`, `onToggleCollapsed`, `isSelected` and `isProcessSelected`, which
-  belong to the window the card is drawn in.
+  results, whether `wietty.json` changed, the agent list, a row's program status
+  and its `local` marker.
+- `liveRow`: a row as it is now, with its live title, whether it runs or has
+  exited, and its bell. Only the row's own leaf view calls it, so a title change
+  draws that one row again and nothing above it. A section whose rows are complete as
+  they are handed over passes none.
+- `collapsed`, `onToggleCollapsed`, `selectedSession` (the session the pane shows,
+  which marks its row), `selectedProcess` (the process whose log the pane shows) and
+  `syncEnabled`, which belong to the window the card is drawn in.
+
+The card is compared on what does not tick, and rows read their live values
+themselves. It is `Equatable`, and a section builds it with `.equatable()`, so a
+card whose compared content is the same is not drawn again when its section is.
+Compared are the workspace's id, name and git state, each row's id, session and
+kind, which rows and which process row are marked, `collapsed`, `syncEnabled`,
+which optional actions the section has, and whether there are extras and a
+`liveRow`. Without a `liveRow` each row's label, run state and bell are compared
+too. That matters because drawing a card again closes its open context menu, and a
+section that draws from a `WorkspaceStore` is drawn again on every title change of
+any row. What the extras answer is read from the store inside the card, so a change
+there draws the card again by itself.
 
 For now both sections make the models themselves, where the section is built. The
-local one makes them from its store with the encoder the control channel serves
-them with (`LocalWorkspaceExtras.workspace(for:)`), and a remote one maps the old
-protocol's snapshot (`RemoteProjectAdapter.workspaces`). Both mappings go when the
-sections draw from a `WorkspaceStore`.
-
-A local row is handed to the card with what does not tick (its id, session, kind and
-stored name), and the row's own leaf view asks for its live title, its run state and
-its bell (`LocalWorkspaceExtras.currentRow`). Reading those where the section is
-built would redraw the whole sidebar on every title change and close an open context
-menu.
+local one makes them from its store (`LocalWorkspaceExtras.workspace(for:)`): the
+rows by hand, with what does not tick (id, session, kind and stored name), and the
+git state with the encoder the control channel serves it with. Its `liveRow` is
+`LocalWorkspaceExtras.currentRow`, which answers the row as that encoder serves it.
+A remote section maps the old protocol's snapshot (`RemoteProjectAdapter.workspaces`)
+into complete rows and passes no `liveRow`. Both mappings go when the sections draw
+from a `WorkspaceStore`. The comparison and the `liveRow` stay.
 
 ## Expanded card
 

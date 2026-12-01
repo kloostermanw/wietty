@@ -1,0 +1,501 @@
+import AppKit
+import Foundation
+import Observation
+import SwiftUI
+import Testing
+import WiettyCore
+import WiettyShared
+@testable import Wietty
+
+/// What two cards are compared on, which decides whether a card is drawn again when
+/// its section is: everything the body draws from a plain value, and nothing that
+/// ticks while a row reads its live values itself.
+@MainActor
+@Suite struct WorkspaceCardComparisonTests {
+    private let rowA = TerminalRow(id: UUID(), session: "sess-A", label: "Claude 1", kind: RowKind.claude,
+                                   running: false, exited: false, needsAttention: false)
+    private let rowT = TerminalRow(id: UUID(), session: "sess-T", label: "Terminal 1",
+                                   kind: RowKind.terminal, running: false, exited: false,
+                                   needsAttention: false)
+    private let git = GitState(branch: "main", ahead: 1, behind: 0, hasUpstream: true)
+
+    private var workspace: Workspace {
+        Workspace(id: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!, name: "demo",
+                  terminals: [rowA, rowT], git: git)
+    }
+
+    private func store() -> ProjectStore {
+        ProjectStore(defaults: UserDefaults(suiteName: "test.compare.\(UUID().uuidString)")!,
+                     service: FakeTerminalService())
+    }
+
+    /// A card as the local section builds it: rows that read their live values.
+    private func card(_ workspace: Workspace, collapsed: Bool = false,
+                      actions: SectionActions = .everything(),
+                      extras: LocalWorkspaceExtras? = nil,
+                      live: Bool = true,
+                      selectedSession: String? = nil, selectedProcess: String? = nil,
+                      syncEnabled: Bool = true) -> WorkspaceCardView {
+        WorkspaceCardView(workspace: workspace, collapsed: collapsed, actions: actions,
+                          extras: extras, liveRow: live ? { $0 } : nil,
+                          selectedSession: selectedSession, selectedProcess: selectedProcess,
+                          syncEnabled: syncEnabled, onToggleCollapsed: {})
+    }
+
+    private func changed(_ change: (inout Workspace) -> Void) -> Workspace {
+        var copy = workspace
+        change(&copy)
+        return copy
+    }
+
+    // MARK: Equal
+
+    /// Every closure of a card is made again each time its section is drawn. That
+    /// alone is not a change.
+    @Test func cardsBuiltTwiceFromTheSameValuesAreEqual() {
+        #expect(card(workspace) == card(workspace))
+        #expect(card(workspace, live: false) == card(workspace, live: false))
+    }
+
+    /// Issue #60, for a section whose list is replaced on every title change: with a
+    /// live row to read, what ticks is not the card's to compare.
+    @Test(arguments: ["label", "running", "exited", "needsAttention", "jobName"])
+    func whatTicksIsNotComparedWhenRowsReadTheirLiveValues(_ field: String) {
+        let ticked = changed { workspace in
+            switch field {
+            case "label": workspace.terminals[0].label = "running tests"
+            case "running": workspace.terminals[0].running = true
+            case "exited": workspace.terminals[0].exited = true
+            case "needsAttention": workspace.terminals[0].needsAttention = true
+            default: workspace.terminals[0].jobName = "vim"
+            }
+        }
+        #expect(ticked != workspace)
+        #expect(card(ticked) == card(workspace))
+    }
+
+    /// A selection elsewhere marks nothing on this card, so the card is the same.
+    @Test func aSelectionOfAnotherCardsRowIsNotAChange() {
+        #expect(card(workspace, selectedSession: "elsewhere") == card(workspace))
+        #expect(card(workspace, selectedSession: "elsewhere")
+            == card(workspace, selectedSession: "somewhere else"))
+    }
+
+    // MARK: Not equal
+
+    @Test func eachFieldOfTheWorkspaceTheCardDrawsIsCompared() {
+        let base = card(workspace)
+        let changes: [(String, (inout Workspace) -> Void)] = [
+            ("id", { $0.id = UUID() }),
+            ("name", { $0.name = "renamed" }),
+            ("git appears or goes", { $0.git = nil }),
+            ("git branch", { $0.git?.branch = "other" }),
+            ("git ahead", { $0.git?.ahead = 9 }),
+            ("git behind", { $0.git?.behind = 9 }),
+            ("git upstream", { $0.git?.hasUpstream = false }),
+            ("git upstream ref", { $0.git?.upstreamRef = "origin/main" }),
+            ("git base", { $0.git?.hasBase = true }),
+            ("git base ref", { $0.git?.baseRef = "origin/develop" }),
+            ("git base ahead", { $0.git?.baseAhead = 2 }),
+            ("git base behind", { $0.git?.baseBehind = 2 }),
+            ("git uncommitted", { $0.git?.uncommitted = 3 }),
+            ("git issue", { $0.git?.issueNumber = 29 }),
+            ("git issue url", { $0.git?.issueURLString = "https://example.test/issues/29" }),
+            ("git pr", { $0.git?.prNumber = 42 }),
+            ("git pr url", { $0.git?.prURLString = "https://example.test/pull/42" }),
+            ("git checks", { $0.git?.checks = GitChecks(passing: 1, failing: 0, cancelled: 0,
+                                                       skipped: 0, pending: 0, summary: "1") }),
+            ("row id", { $0.terminals[0].id = UUID() }),
+            ("row session", { $0.terminals[0].session = "sess-new" }),
+            ("row kind", { $0.terminals[0].kind = RowKind.terminal }),
+            ("row removed", { $0.terminals.removeLast() }),
+            ("row added", { $0.terminals.append(TerminalRow(
+                id: UUID(), session: "", label: "Terminal 2", kind: RowKind.terminal,
+                running: false, exited: false, needsAttention: false)) }),
+            ("rows reordered", { $0.terminals.reverse() }),
+        ]
+        for (name, change) in changes {
+            #expect(card(changed(change)) != base, "\(name)")
+        }
+    }
+
+    @Test func collapseSelectionAndTheSyncFlagAreCompared() {
+        let base = card(workspace)
+        #expect(card(workspace, collapsed: true) != base)
+        #expect(card(workspace, selectedSession: "sess-A") != base)
+        #expect(card(workspace, selectedSession: "sess-A") != card(workspace, selectedSession: "sess-T"))
+        #expect(card(workspace, selectedProcess: "npm") != base)
+        #expect(card(workspace, selectedProcess: "npm") != card(workspace, selectedProcess: "queue"))
+        #expect(card(workspace, syncEnabled: false) != base)
+    }
+
+    /// A row that takes over the selected session is a change even though the
+    /// selection itself is the same: the mark moves to it.
+    @Test func whichRowIsMarkedIsCompared() {
+        let moved = changed {
+            $0.terminals[0].session = "sess-T"
+            $0.terminals[1].session = "sess-A"
+        }
+        #expect(card(moved, selectedSession: "sess-A") != card(workspace, selectedSession: "sess-A"))
+    }
+
+    @Test func whatTheSectionCanDoAndWhereTheExtrasComeFromAreCompared() {
+        let base = card(workspace)
+        #expect(card(workspace, actions: .sixOnly()) != base)
+        var oneLess = SectionActions.everything()
+        oneLess.openCheckLog = nil
+        #expect(card(workspace, actions: oneLess) != base)
+
+        let first = LocalWorkspaceExtras(store: store())
+        #expect(card(workspace, extras: first) != base)
+        #expect(card(workspace, extras: first) == card(workspace, extras: first))
+        #expect(card(workspace, extras: first) != card(workspace, extras: LocalWorkspaceExtras(store: store())))
+
+        #expect(card(workspace, live: false) != base)
+    }
+
+    /// Every optional action has its own place in what is compared.
+    @Test func everyOptionalActionIsOneOfTheOffered() {
+        #expect(SectionActions.sixOnly().offered == Array(repeating: false, count: 20))
+        #expect(SectionActions.everything().offered == Array(repeating: true, count: 20))
+        var seen: Set<[Bool]> = []
+        let setters: [(inout SectionActions) -> Void] = [
+            { $0.renameTerminal = { _, _ in } }, { $0.removeTerminal = { _, _ in } },
+            { $0.addAgent = { _, _ in } }, { $0.addAgentWithArgs = { _, _ in } },
+            { $0.addWorkspace = {} }, { $0.editWorkspace = { _ in } },
+            { $0.renameWorkspace = { _ in } }, { $0.enableConfigSync = { _ in } },
+            { $0.removeWorkspace = { _ in } }, { $0.applyConfig = { _ in } },
+            { $0.startProcess = { _, _ in } }, { $0.stopProcess = { _, _ in } },
+            { $0.restartProcess = { _, _ in } }, { $0.killProcess = { _, _ in } },
+            { $0.openProcessLog = { _, _ in } }, { $0.runTest = { _, _ in } },
+            { $0.runAllTests = { _ in } }, { $0.openTestLog = { _, _ in } },
+            { $0.runCheck = { _, _ in } }, { $0.openCheckLog = { _, _ in } },
+        ]
+        for set in setters {
+            var actions = SectionActions.sixOnly()
+            set(&actions)
+            #expect(actions.offered.filter { $0 }.count == 1)
+            seen.insert(actions.offered)
+        }
+        #expect(seen.count == 20)
+    }
+
+    /// A section that hands over complete rows has nothing else to draw them from, so
+    /// what ticks is compared and a change in it draws the card again. That is a
+    /// section of another Mac today.
+    @Test(arguments: ["label", "running", "exited", "needsAttention"])
+    func whatTicksIsComparedWhenTheRowsAreComplete(_ field: String) {
+        let ticked = changed { workspace in
+            switch field {
+            case "label": workspace.terminals[0].label = "running tests"
+            case "running": workspace.terminals[0].running = true
+            case "exited": workspace.terminals[0].exited = true
+            default: workspace.terminals[0].needsAttention = true
+            }
+        }
+        #expect(card(ticked, live: false) != card(workspace, live: false))
+    }
+
+    // MARK: What the sections hand the card for its marks
+
+    /// The two values the sections now hand over mark what the closures they replace
+    /// marked: a row by `PaneSelection.selects(localSession:)` or
+    /// `selects(remoteSession:on:)`, a process row by `selects(processLog:)`.
+    @Test func theMarksAreThoseOfThePaneSelection() {
+        let workspace = UUID()
+        let connection = UUID()
+        let selections: [PaneSelection] = [
+            .none, .settings, .workspaceSettings(workspace), .local("sess-A"), .local(""),
+            .remote(RemoteSessionRef(connectionId: connection, sessionId: "sess-A")),
+            .remote(RemoteSessionRef(connectionId: UUID(), sessionId: "sess-A")),
+            .processLog(ProcessLogRef(projectId: workspace, name: "npm")),
+            .processLog(ProcessLogRef(projectId: UUID(), name: "npm")),
+            .processLog(ProcessLogRef(projectId: workspace, name: "npm", isTest: true)),
+            .processLog(ProcessLogRef(projectId: workspace, name: "npm", isCheck: true)),
+        ]
+        for selection in selections {
+            for session in ["sess-A", "sess-T", ""] {
+                #expect((session == selection.localSession) == selection.selects(localSession: session),
+                        "\(selection) \(session)")
+                #expect((session == ContentView.selectedRemoteSession(selection, on: connection))
+                    == selection.selects(remoteSession: session, on: connection), "\(selection) \(session)")
+            }
+            for name in ["npm", "queue"] {
+                #expect((name == ContentView.selectedProcess(selection, in: workspace))
+                    == selection.selects(processLog: ProcessLogRef(projectId: workspace, name: name)),
+                        "\(selection) \(name)")
+            }
+        }
+    }
+}
+
+/// The row's leaf and the card's handlers: what a row shows and what an action is
+/// handed are the row as it is now, whatever the card was drawn with.
+@MainActor
+@Suite struct WorkspaceCardLiveRowTests {
+    /// The row as the local section hands it to the card: nothing that ticks.
+    private let given = TerminalRow(id: UUID(), session: "sess-A", label: "Claude 1", kind: RowKind.claude,
+                                    running: false, exited: false, needsAttention: false)
+
+    private func live(_ change: (inout TerminalRow) -> Void) -> TerminalRow {
+        var row = given
+        change(&row)
+        return row
+    }
+
+    private let noHandlers = WorkspaceCardView.RowHandlers(activate: {}, stop: {}, restart: {}, close: {})
+
+    @Test func theLeafShowsTheLiveRowsValues() {
+        let now = live {
+            $0.label = "running tests"
+            $0.running = true
+            $0.needsAttention = true
+        }
+        let shown = TerminalRowContent(row: given, liveRow: { _ in now }, extras: nil,
+                                       isSelected: true, handlers: noHandlers).view
+        #expect(shown.label == "running tests")
+        #expect(shown.isRunning)
+        #expect(shown.needsAttention)
+        #expect(shown.isExited == false)
+        #expect(shown.kind == RowKind.claude)
+        #expect(shown.isSelected)
+    }
+
+    /// An agent row that exited is dimmed. A terminal row never is.
+    @Test func anExitedAgentRowIsDrawnExitedFromTheLiveRow() {
+        let exited = live { $0.exited = true }
+        #expect(TerminalRowContent(row: given, liveRow: { _ in exited }, extras: nil,
+                                   isSelected: false, handlers: noHandlers).view.isExited)
+        let terminal = live {
+            $0.exited = true
+            $0.kind = RowKind.terminal
+        }
+        #expect(TerminalRowContent(row: terminal, liveRow: nil, extras: nil,
+                                   isSelected: false, handlers: noHandlers).view.isExited == false)
+    }
+
+    /// The leaf asks for the row it was given, by that row.
+    @Test func theLeafAsksForTheRowItWasGiven() {
+        var asked: [TerminalRow] = []
+        _ = TerminalRowContent(row: given, liveRow: { asked.append($0); return $0 }, extras: nil,
+                               isSelected: false, handlers: noHandlers).view
+        #expect(asked == [given])
+    }
+
+    /// Without a live row the row is complete and is drawn as it is.
+    @Test func withoutALiveRowTheLeafShowsTheRowItWasGiven() {
+        let complete = live {
+            $0.label = "vim"
+            $0.running = true
+        }
+        let shown = TerminalRowContent(row: complete, liveRow: nil, extras: nil,
+                                       isSelected: false, handlers: noHandlers).view
+        #expect(shown.label == "vim")
+        #expect(shown.isRunning)
+        #expect(shown.needsAttention == false)
+    }
+
+    /// What each of a row's four actions is handed.
+    private final class Received {
+        var rows: [String: TerminalRow] = [:]
+        var waiters: [String: CheckedContinuation<Void, Never>] = [:]
+
+        func got(_ name: String, _ row: TerminalRow) {
+            rows[name] = row
+            waiters.removeValue(forKey: name)?.resume()
+        }
+
+        @MainActor func wait(for name: String) async {
+            if rows[name] != nil { return }
+            await withCheckedContinuation { waiters[name] = $0 }
+        }
+    }
+
+    /// The tap rule of a later task is written against the row an action receives
+    /// (a row that runs and has a session is shown at once), so that row has to be
+    /// the live one and not the half the card was drawn with.
+    @Test(.timeLimit(.minutes(1)))
+    func everyRowActionIsHandedTheLiveRow() async {
+        let now = live {
+            $0.label = "running tests"
+            $0.running = true
+            $0.needsAttention = true
+        }
+        let received = Received()
+        var actions = SectionActions.sixOnly()
+        actions.activate = { row, _ in received.got("activate", row); return row.session }
+        actions.restart = { row, _ in received.got("restart", row); return row.session }
+        actions.stop = { row, _ in received.got("stop", row) }
+        actions.close = { row, _ in received.got("close", row) }
+        let workspace = Workspace(id: UUID(), name: "demo", terminals: [given])
+        let card = WorkspaceCardView(workspace: workspace, collapsed: false, actions: actions,
+                                     liveRow: { _ in now }, onToggleCollapsed: {})
+
+        let handlers = card.handlers(for: given)
+        handlers.activate()
+        handlers.restart()
+        handlers.stop()
+        handlers.close()
+        for name in ["activate", "restart", "stop", "close"] {
+            await received.wait(for: name)
+            #expect(received.rows[name] == now, "\(name)")
+        }
+    }
+
+    /// The row is asked for when the user acts, not when the card was drawn.
+    @Test(.timeLimit(.minutes(1)))
+    func anActionIsHandedTheRowAsItIsWhenTheUserActs() async {
+        var now = given
+        let received = Received()
+        var actions = SectionActions.sixOnly()
+        actions.activate = { row, _ in received.got("activate", row); return row.session }
+        let card = WorkspaceCardView(workspace: Workspace(id: UUID(), name: "demo", terminals: [given]),
+                                     collapsed: false, actions: actions,
+                                     liveRow: { _ in now }, onToggleCollapsed: {})
+        let handlers = card.handlers(for: given)
+
+        now.running = true
+        handlers.activate()
+        await received.wait(for: "activate")
+        #expect(received.rows["activate"]?.running == true)
+    }
+
+    /// A section with complete rows hands its actions the row it drew.
+    @Test(.timeLimit(.minutes(1)))
+    func withoutALiveRowAnActionIsHandedTheRowTheCardHas() async {
+        let received = Received()
+        var actions = SectionActions.sixOnly()
+        actions.stop = { row, _ in received.got("stop", row) }
+        let card = WorkspaceCardView(workspace: Workspace(id: UUID(), name: "demo", terminals: [given]),
+                                     collapsed: false, actions: actions, onToggleCollapsed: {})
+        card.handlers(for: given).stop()
+        await received.wait(for: "stop")
+        #expect(received.rows["stop"] == given)
+    }
+}
+
+/// Whether a card is really left alone when its section is drawn again, in a hosted
+/// view. A row's leaf asks `liveRow` each time it is drawn, and a card that is drawn
+/// again hands its rows new closures, which draws them again. So the number of times
+/// `liveRow` was asked is how often the card's rows were drawn.
+///
+/// The last step of the test is its own control: in the same hosted view, a change
+/// the card does compare is counted, so a count that stays is a card left alone and
+/// not a probe that counts nothing. A second control, the same card with nobody
+/// comparing it, cannot be built: SwiftUI compares an `Equatable` view with its `==`
+/// wherever it is a field, so wrapping the card in a view that is not compared still
+/// compares the card.
+@MainActor
+@Suite struct WorkspaceCardSkipsItsBodyTests {
+    @Observable
+    final class Model {
+        var workspace: Workspace
+        /// Read by the section and by nothing else: a reason to draw the section again.
+        var tick = 0
+        init(workspace: Workspace) { self.workspace = workspace }
+    }
+
+    final class Counts {
+        var section = 0
+        var rows = 0
+    }
+
+    /// A section as a `WorkspaceStore` will make it: its whole list is replaced, and
+    /// its body runs again for it.
+    struct Section: View {
+        let model: Model
+        let counts: Counts
+
+        var body: some View {
+            let _ = model.tick
+            let _ = (counts.section += 1)
+            let card = WorkspaceCardView(
+                workspace: model.workspace, collapsed: false, actions: .sixOnly(),
+                liveRow: { row in
+                    counts.rows += 1
+                    return row
+                },
+                onToggleCollapsed: {})
+            card.equatable()
+        }
+    }
+
+    private func workspace() -> Workspace {
+        Workspace(id: UUID(), name: "demo", terminals: [
+            TerminalRow(id: UUID(), session: "sess-A", label: "Claude 1", kind: RowKind.claude,
+                        running: false, exited: false, needsAttention: false),
+        ])
+    }
+
+    /// Lets the hosted view take a change in. Ends when the section has been drawn
+    /// again, which is the thing waited for. The limit only ends a run in which it
+    /// never is, and that run fails.
+    private func drawnAgain(_ host: NSView, _ counts: Counts, after section: Int) async -> Bool {
+        for _ in 0..<200 {
+            host.layoutSubtreeIfNeeded()
+            if counts.section > section {
+                // The rows of the same pass, and anything it queued behind it.
+                host.layoutSubtreeIfNeeded()
+                await Task { @MainActor in }.value
+                host.layoutSubtreeIfNeeded()
+                return true
+            }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return false
+    }
+
+    /// A hosted section whose card has been drawn, and drawn once more.
+    ///
+    /// The once more is how SwiftUI behaves and not something this card does: the
+    /// first time a view's parent is drawn again after the view was made, its body
+    /// runs without `==` being asked at all. From the second time on `==` is asked
+    /// every time, also right after a change that did draw the card again. So the
+    /// first redraw is spent here, and the test counts from the second.
+    private func hosted(_ model: Model, _ counts: Counts) async -> NSHostingView<Section> {
+        let host = NSHostingView(rootView: Section(model: model, counts: counts))
+        host.frame = NSRect(x: 0, y: 0, width: 300, height: 200)
+        host.layoutSubtreeIfNeeded()
+        let section = counts.section
+        model.tick += 1
+        #expect(await drawnAgain(host, counts, after: section))
+        return host
+    }
+
+    @Test func aCardWhoseComparedContentIsTheSameIsNotDrawnAgain() async {
+        let model = Model(workspace: workspace())
+        let counts = Counts()
+        let host = await hosted(model, counts)
+        #expect(counts.rows > 0)
+
+        // The section is drawn again and the card is the same.
+        var section = counts.section
+        var rows = counts.rows
+        model.tick += 1
+        #expect(await drawnAgain(host, counts, after: section))
+        #expect(counts.rows == rows)
+
+        // The list is replaced by one in which a title, a run state and a bell
+        // changed, as every state of a `WorkspaceStore` does. Still the same card.
+        section = counts.section
+        model.workspace.terminals[0].label = "running tests"
+        model.workspace.terminals[0].running = true
+        model.workspace.terminals[0].needsAttention = true
+        #expect(await drawnAgain(host, counts, after: section))
+        #expect(counts.rows == rows)
+
+        // Something the card does compare: it is drawn again. This is also the
+        // control, see the suite's comment.
+        section = counts.section
+        model.workspace.name = "renamed"
+        #expect(await drawnAgain(host, counts, after: section))
+        #expect(counts.rows > rows)
+
+        // And after that change it is compared again at once.
+        section = counts.section
+        rows = counts.rows
+        model.tick += 1
+        #expect(await drawnAgain(host, counts, after: section))
+        #expect(counts.rows == rows)
+    }
+}

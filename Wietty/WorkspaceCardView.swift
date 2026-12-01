@@ -2,30 +2,156 @@ import SwiftUI
 import WiettyCore
 import WiettyShared
 
-struct WorkspaceCardView: View {
+/// A workspace's card in the sidebar.
+///
+/// **Compared, so an unchanged card is not drawn again.** A section's body runs
+/// again whenever anything it reads changes, and a section on a `WorkspaceStore`
+/// reads a list that is replaced on every title change. A card holds closures, which
+/// cannot be compared, so on its own it would be drawn again each time, and drawing
+/// a card again closes its open context menu (issue #60). The card is `Equatable` on
+/// `compared`, and a section builds it with `.equatable()`: a card whose compared
+/// content is the same keeps what it drew.
+///
+/// That puts a rule on every stored property. A change in one reaches the screen in
+/// one of three ways, and each property says which:
+/// - it is in `compared`;
+/// - the body reads it from an `@Observable` object, so the body is run again by the
+///   change itself, whatever `==` says;
+/// - it is a closure that only acts when the user does, and draws nothing.
+///
+/// A plain value the body draws from and `compared` leaves out goes stale on screen.
+struct WorkspaceCardView: View, Equatable {
     /// The workspace, its rows and its git state, as the control channel's models.
     /// The card draws from these whatever section it is in.
+    ///
+    /// Compared: the id, the name, the git state, and for each row its id, session
+    /// and kind. A row's label, run state and bell are compared only when there is no
+    /// `liveRow` to read them from.
     let workspace: Workspace
+    /// Compared.
     let collapsed: Bool
     /// What the card's section can do. A menu item is offered when its action exists
     /// (`WorkspaceMenu`, `TerminalRowMenu`), so this is also what makes a card of
     /// another Mac offer less than a local one.
+    ///
+    /// Which of the optional actions exist is compared (`SectionActions.offered`).
+    /// The actions themselves only act.
     let actions: SectionActions
     /// What a local card shows that the models do not carry: processes, tests, checks,
     /// freshness, the config flags, a row's program status and its local only marker.
     /// Nil for a card of another Mac, which shows none of it.
+    ///
+    /// Whether there are extras, and of which store, is compared. What they answer is
+    /// read from the store, an `@Observable`, inside the body that draws it.
     var extras: LocalWorkspaceExtras?
-    /// Whether a row is the terminal the pane is showing, so the sidebar says which
-    /// one is on screen. Defaulted so a caller that never marks a row can leave it
-    /// out.
-    var isSelected: (TerminalRow) -> Bool = { _ in false }
-    /// The same question for a process row, by name. Defaulted for the same reason:
-    /// a remote card's processes are not this app's to show.
-    var isProcessSelected: (String) -> Bool = { _ in false }
+    /// A row as it is now: its live title, whether it runs or has exited, its bell.
+    /// Called in the row's leaf view and nowhere above it, so a change in what it
+    /// answers draws that row again and nothing else. It has to read an `@Observable`
+    /// for that, which is what tells the leaf of the change.
+    ///
+    /// Nil for a section whose rows are complete as they are handed over. Their
+    /// ticking fields are then part of `compared`, and a change in one draws the card
+    /// again.
+    ///
+    /// Whether there is one is compared. What it answers is tracked in the leaf.
+    var liveRow: ((TerminalRow) -> TerminalRow)?
+    /// The session the pane is showing, when it is one of this card's section, so the
+    /// sidebar says which row is on screen. A row is marked when this is its session.
+    ///
+    /// Compared, as the rows it marks.
+    var selectedSession: String?
+    /// The name of the process whose log the pane is showing, when it is a process of
+    /// this workspace. Nil on a remote card, whose processes are not this app's to
+    /// show.
+    ///
+    /// Compared.
+    var selectedProcess: String?
+    /// Whether the workspace writes a `wietty.json`, which decides whether the menu
+    /// offers to turn sync on. True for a card of another Mac, which has no sync to
+    /// turn on here.
+    ///
+    /// Compared. A value the section hands over and not a question to `extras`,
+    /// because the answer is read from disk: nothing would tell the body that it
+    /// changed.
+    var syncEnabled: Bool = true
     /// A tap on the header. Not one of `actions`, because every section has it and
     /// each keeps the answer somewhere else: the local section in its store, a
     /// remote one as a preference of this Mac.
+    ///
+    /// Only acts.
     let onToggleCollapsed: () -> Void
+
+    /// What `==` compares: everything the body draws from a plain value.
+    struct Compared: Equatable {
+        /// What of a row does not tick.
+        struct Row: Equatable {
+            let id: UUID
+            let session: String
+            let kind: String
+        }
+
+        let id: UUID
+        let name: String
+        let git: GitState?
+        let collapsed: Bool
+        let rows: [Row]
+        /// The rows as they were handed over, when nothing else says what they show.
+        let completeRows: [TerminalRow]?
+        /// The rows that are marked, which is also whether the card is the active one.
+        let selectedRows: [UUID]
+        let selectedProcess: String?
+        let syncEnabled: Bool
+        let extrasStore: ObjectIdentifier?
+        let hasLiveRow: Bool
+        let offered: [Bool]
+    }
+
+    var compared: Compared {
+        Compared(id: workspace.id, name: workspace.name, git: workspace.git, collapsed: collapsed,
+                 rows: workspace.terminals.map { .init(id: $0.id, session: $0.session, kind: $0.kind) },
+                 completeRows: liveRow == nil ? workspace.terminals : nil,
+                 selectedRows: workspace.terminals.filter(isSelected).map(\.id),
+                 selectedProcess: selectedProcess,
+                 syncEnabled: syncEnabled,
+                 extrasStore: extras.map { ObjectIdentifier($0.store) },
+                 hasLiveRow: liveRow != nil,
+                 offered: actions.offered)
+    }
+
+    nonisolated static func == (lhs: WorkspaceCardView, rhs: WorkspaceCardView) -> Bool {
+        MainActor.assumeIsolated { lhs.compared == rhs.compared }
+    }
+
+    /// Whether a row is the terminal the pane is showing.
+    private func isSelected(_ row: TerminalRow) -> Bool {
+        row.session == selectedSession
+    }
+
+    /// The row as it is now, for an action: the card is handed a local row without
+    /// what ticks, and an action is given the row the user sees.
+    private func live(_ row: TerminalRow) -> TerminalRow {
+        liveRow?(row) ?? row
+    }
+
+    /// What a row's tap and its four buttons do.
+    struct RowHandlers {
+        let activate: () -> Void
+        let stop: () -> Void
+        let restart: () -> Void
+        let close: () -> Void
+    }
+
+    /// The handlers of one row. Each asks for the row as it is at that moment, so an
+    /// action receives its live title and run state whatever the card was drawn with.
+    /// The workspace an action receives is the one the card was drawn with: it names
+    /// the workspace and its rows, and is not where to read what a row is doing.
+    func handlers(for row: TerminalRow) -> RowHandlers {
+        RowHandlers(
+            activate: { perform { _ = try await actions.activate(live(row), workspace) } },
+            stop: { perform { try await actions.stop(live(row), workspace) } },
+            restart: { perform { _ = try await actions.restart(live(row), workspace) } },
+            close: { perform { try await actions.close(live(row), workspace) } })
+    }
 
     @Environment(\.sidebarColors) private var sidebarColors
 
@@ -33,7 +159,7 @@ struct WorkspaceCardView: View {
     @State private var showingFreshness = false
 
     /// The card is active when it owns the terminal the pane is showing, which is what
-    /// the active-workspace colours highlight. Derived from the same `isSelected` the
+    /// the active-workspace colours highlight. Derived from the same `selectedSession` the
     /// rows use, so the card and its rows cannot disagree about which is on screen.
     private var isActive: Bool { workspace.terminals.contains(where: isSelected) }
 
@@ -54,8 +180,6 @@ struct WorkspaceCardView: View {
     /// when any is asking for action. Empty on a remote card, which shows no marker.
     private var freshness: [FreshnessResult] { extras?.freshness(for: workspace.id) ?? [] }
     private var configChanged: Bool { extras?.configChanged(workspace.id) ?? false }
-    /// True without extras: a workspace of another Mac has no sync to turn on here.
-    private var syncEnabled: Bool { extras?.isSyncEnabled(workspace.id) ?? true }
     /// The agents the two "Add Agent" submenus offer, in menu order. Empty on a
     /// remote card, which offers neither: those are this Mac's agents.
     private var agents: [AgentDefinition] { extras?.agents ?? [] }
@@ -319,16 +443,16 @@ struct WorkspaceCardView: View {
         switch item {
         case .rename:
             if let renameTerminal = actions.renameTerminal {
-                Button(item.title) { renameTerminal(row, workspace) }
+                Button(item.title) { renameTerminal(live(row), workspace) }
             }
         // Copies the row's session id, which is what the MCP tools resolve, so a
         // prompt can point another agent straight at this session.
         case .copyId: Button(item.title) { Clipboard.copy(row.session) }
         case .remove:
             if let removeTerminal = actions.removeTerminal {
-                Button(item.title) { removeTerminal(row, workspace) }
+                Button(item.title) { removeTerminal(live(row), workspace) }
             }
-        case .close: Button(item.title) { perform { try await actions.close(row, workspace) } }
+        case .close: Button(item.title, action: handlers(for: row).close)
         }
     }
 
@@ -345,7 +469,7 @@ struct WorkspaceCardView: View {
                 ForEach(processes) { process in
                     ProcessRowView(
                         process: process,
-                        isSelected: isProcessSelected(process.name),
+                        isSelected: process.name == selectedProcess,
                         onStart: { actions.startProcess?(process, workspace) },
                         onStop: { actions.stopProcess?(process, workspace) },
                         onRestart: { actions.restartProcess?(process, workspace) },
@@ -364,12 +488,10 @@ struct WorkspaceCardView: View {
                 // one level down, does the reading. Issue #60.
                 TerminalRowLayout(
                     row: row,
+                    liveRow: liveRow,
                     extras: extras,
-                    isSelected: isSelected,
-                    onActivate: { perform { _ = try await actions.activate(row, workspace) } },
-                    onStop: { perform { try await actions.stop(row, workspace) } },
-                    onRestart: { perform { _ = try await actions.restart(row, workspace) } },
-                    onClose: { perform { try await actions.close(row, workspace) } }
+                    isSelected: isSelected(row),
+                    handlers: handlers(for: row)
                 ) {
                     // Built from `TerminalRowMenu` rather than written out here, so
                     // which items a row offers is asserted in CI (`TerminalRowMenuTests`)
@@ -399,25 +521,21 @@ struct WorkspaceCardView: View {
 /// in lockstep. The compiler checks arity but not that each field is wired to its match.
 private struct TerminalRowLayout<Menu: View>: View {
     let row: TerminalRow
+    let liveRow: ((TerminalRow) -> TerminalRow)?
     let extras: LocalWorkspaceExtras?
-    let isSelected: (TerminalRow) -> Bool
-    let onActivate: () -> Void
-    let onStop: () -> Void
-    let onRestart: () -> Void
-    let onClose: () -> Void
+    let isSelected: Bool
+    let handlers: WorkspaceCardView.RowHandlers
     @ViewBuilder let menu: () -> Menu
 
     var body: some View {
         TerminalRowContent(
             row: row,
+            liveRow: liveRow,
             extras: extras,
             isSelected: isSelected,
-            onActivate: onActivate,
-            onStop: onStop,
-            onRestart: onRestart,
-            onClose: onClose
+            handlers: handlers
         )
-        .onTapGesture { onActivate() }
+        .onTapGesture { handlers.activate() }
         .contextMenu { menu() }
     }
 }
@@ -428,22 +546,23 @@ private struct TerminalRowLayout<Menu: View>: View {
 /// re-render to this view. It hosts no menu, so its re-rendering dismisses nothing.
 /// Issue #60.
 ///
-/// A remote row is drawn from the model it was given: the section is redrawn with
-/// every state the other Mac sends, and the row with it. A local row is given what
-/// does not tick and asks `LocalWorkspaceExtras.currentRow` for the rest, which is
-/// what keeps the local section from being redrawn by every title change.
-private struct TerminalRowContent: View {
+/// With a `liveRow` the row it was given says which row it is, and `liveRow` says
+/// what the row shows. Without one the row it was given is complete, and is drawn as
+/// it is. Not private, so a test can ask what a leaf draws.
+struct TerminalRowContent: View {
     let row: TerminalRow
+    let liveRow: ((TerminalRow) -> TerminalRow)?
     let extras: LocalWorkspaceExtras?
-    let isSelected: (TerminalRow) -> Bool
-    let onActivate: () -> Void
-    let onStop: () -> Void
-    let onRestart: () -> Void
-    let onClose: () -> Void
+    let isSelected: Bool
+    let handlers: WorkspaceCardView.RowHandlers
 
-    var body: some View {
-        let row = extras?.currentRow(self.row) ?? self.row
-        TerminalRowView(
+    var body: some View { view }
+
+    /// The row as drawn. Everything that ticks is read here: the live row, the
+    /// program's status and the local only marker.
+    var view: TerminalRowView {
+        let row = liveRow?(self.row) ?? self.row
+        return TerminalRowView(
             label: row.label,
             kind: row.kind,
             isExited: row.kind == RowKind.claude && row.exited,
@@ -451,11 +570,11 @@ private struct TerminalRowContent: View {
             needsAttention: row.needsAttention,
             programStatus: extras?.programStatus(row: row.id),
             isLocalOnly: extras?.isLocalOnly(row: row.id) ?? false,
-            isSelected: isSelected(row),
-            onPlay: onActivate,
-            onStop: onStop,
-            onRestart: onRestart,
-            onClose: onClose
+            isSelected: isSelected,
+            onPlay: handlers.activate,
+            onStop: handlers.stop,
+            onRestart: handlers.restart,
+            onClose: handlers.close
         )
     }
 }

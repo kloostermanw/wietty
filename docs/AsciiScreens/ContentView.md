@@ -250,8 +250,8 @@ quoted and space separated, the standard macOS terminal gesture for handing a fi
 to a running CLI. The surface itself is the drop target; see "Dropping files onto
 the pane" in `docs/terminal.md`.
 
-The same `PaneSelection` marks the row, through `WorkspaceCardView.isSelected`
-for a terminal row and `isProcessSelected` for a process row: a row is marked when
+The same `PaneSelection` marks the row, through `WorkspaceCardView.selectedSession`
+for a terminal row and `selectedProcess` for a process row: a row is marked when
 it is what the pane is drawn from, so the highlighted row and the thing on screen
 cannot disagree, whichever path made the selection. Exactly one row is ever
 marked, because the pane holds one thing.
@@ -481,7 +481,7 @@ Legend:
   that caption empty (a success status naming no session), which
   `remoteActivationFailureMessage` turns into the same alert a local failure
   raises, so a tap is never simply ignored. See "What the pane shows" above.
-  `RemoteSectionView` is also given `isSelected`, so a remote row is marked
+  `RemoteSectionView` is also given `selectedSession`, so a remote row is marked
   exactly like a local one.
   Tapping a local terminal row (`actions.activate`) calls `activate(row)`, which
   finds the row in the store by its id and awaits `ProjectStore.activate`, so the terminal is opened if it was gone

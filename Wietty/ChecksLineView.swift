@@ -19,8 +19,8 @@ struct ChecksLineView: View {
             .truncationMode(.tail)
     }
 
-    /// Failures win over pending, which wins over success: the rule of the serving
-    /// side's `ChecksSummary.status`, on the counts the model carries.
+    /// Failures win over pending, which wins over success. A cancelled check counts
+    /// as a failure. The serving side colours its own line by the same rule.
     static func status(of checks: GitChecks) -> Status {
         if checks.failing + checks.cancelled > 0 { return .failed }
         if checks.pending > 0 { return .running }
