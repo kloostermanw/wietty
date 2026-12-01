@@ -204,9 +204,31 @@ screen raises nothing: the window picks the row that takes its place, the neares
 running row below it in its workspace, then the nearest above, then the first running
 row of the section, then nothing. `TerminalSelectionWiring` joins all of it when the
 app builds its object graph. The pane's
-four states are `GhosttyPaneState`: the terminal's setup error, the selected
-terminal, a stopped screen when the selected terminal has ended, or a placeholder
-when nothing is selected. See `LocalTerminalView`.
+states are `GhosttyPaneState`: the terminal's setup error, the selected row's
+terminal, a stopped screen, nothing at all for a moment, or a placeholder when nothing
+is selected. See `LocalTerminalView`.
+
+The placeholder ("No terminal selected") is drawn only when nothing is selected. A
+selected row never draws it. Which session the pane shows for the row is read from the
+local store's state as the pane is drawn (`LocalRowContent.session`), so a restarted
+row is on its new session in the draw that state causes, and a row that no state has
+is shown with the session it last had. What is drawn when that session has no surface
+follows from what the window knows:
+
+| The selected row | The pane draws |
+|---|---|
+| Its session has a surface, and the terminal runs | the terminal |
+| Its session has a surface, and the child exited by itself or was stopped | the stopped screen with Restart, at once |
+| It has no session (never started) | the stopped screen with Restart, at once. Restart starts it |
+| Its surface is gone and an action of the local section is awaited (this window's own restart, close or start) | nothing, until the answer. The state that settles it arrives before the answer |
+| Its surface is gone, nothing is awaited, and the row is in the state (a restart or close by another client or by MCP that is on its way, or a restart that closed the session and could not open the next) | the stopped screen with Restart, held back for 250 ms (`LocalTerminalView.endedDelay`). On its way, the state arrives long before that and the screen is never seen. After a failed restart it stays |
+| Its surface is gone and no state has the row (it was closed and the selection moves with the next reading, or the store is not connected) | nothing |
+
+The fifth row is the one the window cannot tell apart: the core closed the session,
+and whether a new state follows is not something the window is told. So both get the
+stopped screen, and the delay is what keeps it off the screen in transit. The pane of
+a row on another Mac has the same gap and shows its stopped screen at once there, when
+the stream says the session ended.
 
 The surface's view sits in a `SurfaceContainerView`, pinned to its top left corner
 with a width and a height of its own. The server decides a terminal's grid, from the

@@ -31,12 +31,11 @@ final class PaneRouter {
 
     /// The gear's action, and it toggles rather than shows.
     ///
-    /// Load bearing, not a convenience. The panel has no close button, and the row
-    /// that would otherwise clear it is the row the pane was already showing, which
-    /// `GhosttyService.select` refuses to re-select (`guard selected != session`), so
-    /// its callback never fires. With no local terminal selected at all, on a fresh
-    /// install or after the last one is closed, there is no row to click either. A
-    /// gear that only assigned `.settings` left both states with no way out.
+    /// Load bearing, not a convenience. The panel has no close button. A tap on a
+    /// row of this Mac takes it away (`localTerminalActivated`), but with no row at
+    /// all, on a fresh install or after the last one is closed, there is nothing to
+    /// tap, and while the sidebar is busy nothing can be. A gear that only assigned
+    /// `.settings` left those states with no way out.
     func toggleSettings() {
         override = (override == .settings) ? nil : .settings
     }

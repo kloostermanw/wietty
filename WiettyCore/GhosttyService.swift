@@ -217,6 +217,14 @@ package final class GhosttyService: TerminalService {
     /// the pane is the choice of the client whose pane it is
     /// (`SelectionAfterRemoval` in the app). Nothing that can be read depends on it
     /// either: a terminal's screen is held by its model, displayed or not.
+    ///
+    /// So nothing in the app reads this today, only tests, which use it to see that
+    /// the frontend reports the session its selected row has, through a restart
+    /// too. It stays, with `displayedSessionChanged`, because that report is the one
+    /// thing the core is told about the window, and the plan of issue #84 keeps its
+    /// meaning (the session on screen) through the move to selection by row for
+    /// whatever needs it next. No such reader exists yet. If the step that turns
+    /// the display request into an event for local clients finds none, both go.
     package private(set) var displayedSession: String?
 
     /// The service would like a terminal shown, or the pane emptied.
@@ -641,10 +649,11 @@ package final class GhosttyService: TerminalService {
 
     /// The frontend has put a different terminal on screen.
     ///
-    /// All that is left of what `select` did is remembering it. This used to record the outgoing and the incoming terminal's screen,
-    /// because a surface can only be read while it is displayed. A terminal's
-    /// screen is held by its model now, so what can be read no longer depends on
-    /// what is on screen and there is nothing to capture on the way past.
+    /// All that is left of what `select` did is remembering it. This used to
+    /// record the outgoing and the incoming terminal's screen, because a surface
+    /// can only be read while it is displayed. A terminal's screen is held by its
+    /// model now, so what can be read no longer depends on what is on screen and
+    /// there is nothing to capture on the way past.
     package func displayedSessionChanged(from previous: String?, to current: String?) {
         displayedSession = current
     }

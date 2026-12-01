@@ -1,44 +1,96 @@
 import SwiftUI
 import AppKit
+import WiettyShared
 
 /// What the terminal half of the main window has to draw.
 ///
 /// Separated from the view so the decision can be asserted without AppKit, a
-/// window, or a Metal device. There are only four answers and each has a
-/// different cause: a substrate that could not be built at all, a selected
-/// terminal that has a surface, one whose terminal has ended, and nothing
-/// selected yet.
+/// window, or a Metal device. Each answer has a different cause.
+///
+/// **A selected row never draws the placeholder.** The placeholder says that
+/// nothing is selected, and it is drawn for exactly that. A row that is selected
+/// and has no surface to show is either on its way to one or has ended, and the two
+/// are told apart from what the window knows (see `resolve`).
 enum GhosttyPaneState: Equatable {
     /// libghostty or the bundled helper is missing, and no terminal on this
     /// substrate can ever work this launch.
     case unavailable(String)
-    /// A selected session whose surface exists. The pane shows its view.
+    /// A selected row whose session has a surface. The pane shows its view.
     case terminal
-    /// A selected session whose terminal has ended, whether stopped from its row or
-    /// because its shell exited. The surface still exists, but all it can show is
-    /// libghostty's "Process exited" line, so the pane offers a restart instead
-    /// (issue #70).
+    /// A selected row whose terminal has ended, whether stopped from its row or
+    /// because its shell exited, and a selected row that has no session at all. A
+    /// surface may still exist, but all it can show is libghostty's "Process exited"
+    /// line, so the pane offers a restart instead (issue #70). Drawn at once: the
+    /// state itself says the terminal ended.
     case stopped
-    /// Nothing to show. Either nothing is selected, or the selected session has
-    /// no surface, which is the same thing as far as this view is concerned:
-    /// there is no view to put in the window.
+    /// A selected row whose session has no surface any more, with nothing that says
+    /// why. The session was closed in the core, and the window cannot tell two
+    /// things apart: a state that gives the row another session, or takes the row
+    /// away, is on its way (a restart or a close by another client, or by MCP), or
+    /// none is coming (a restart or a revival closed the session and could not open
+    /// its replacement, so the row keeps the id of a session that is gone). The
+    /// first lasts a few turns of the main actor and the second for good, so the
+    /// pane draws the stopped screen with Restart, and holds it back for
+    /// `LocalTerminalView.endedDelay`: in transit nothing is seen of it, and at
+    /// rest it is there.
+    case ended
+    /// A selected row with nothing to draw for a moment, and the pane draws
+    /// nothing: no placeholder and no stopped screen. An action of the local
+    /// section is awaited (this window's own restart, close or start of the row),
+    /// whose answer comes after the state it produced, or the row is in no state
+    /// of the local store, in which case the selection is about to move or the
+    /// store to connect.
+    case transit
+    /// Nothing is selected. The pane shows its placeholder.
     case empty
 
     /// - Parameter setupError: `GhosttyStack.setupError`.
-    /// - Parameter session: the selected session, mirrored from `GhosttyService`.
+    /// - Parameter selected: whether a row of this Mac is selected. Defaults to
+    ///   whether there is a session, for a caller that knows nothing else.
+    /// - Parameter session: the session the selected row has
+    ///   (`LocalRowContent.session`), or nil when it has none.
     /// - Parameter hasSurface: whether that session has a surface view.
     /// - Parameter exited: `ProjectStore.isSessionExited` for that session.
-    static func resolve(setupError: String?, session: String?, hasSurface: Bool,
-                        exited: Bool = false) -> GhosttyPaneState {
+    /// - Parameter rowKnown: whether the local store's state has the selected row.
+    /// - Parameter busy: whether an action of the local section is awaited
+    ///   (`SectionBusy.isBusy`).
+    static func resolve(setupError: String?, selected: Bool? = nil, session: String?,
+                        hasSurface: Bool, exited: Bool = false,
+                        rowKnown: Bool = true, busy: Bool = false) -> GhosttyPaneState {
         // The setup error wins over everything: a stack that could not be built
-        // has no surfaces, so a selection would only ever reach `.empty` and the
-        // user would be told "no terminal selected" for a substrate that is
-        // broken. The reason has to be the thing on screen.
+        // has no surfaces, so a selection would only ever reach the stopped screen
+        // and the user would be offered a restart of a substrate that is broken.
+        // The reason has to be the thing on screen.
         if let setupError { return .unavailable(setupError) }
-        // No surface wins over exited: that is a row being closed, which has
-        // nothing left to restart.
-        guard session != nil, hasSurface else { return .empty }
-        return exited ? .stopped : .terminal
+        guard selected ?? (session != nil) else { return .empty }
+        if session != nil, hasSurface { return exited ? .stopped : .terminal }
+        // From here the row has nothing to show. While this window's own action is
+        // awaited, the state that settles it is on its way, and arrives before the
+        // action's answer does.
+        if busy { return .transit }
+        // No state has the row: it left and the selection moves with the next
+        // reading, or the store has not connected.
+        guard rowKnown else { return .transit }
+        // The row has no session at all: nothing is on its way.
+        guard session != nil else { return .stopped }
+        return .ended
+    }
+}
+
+/// Which session the pane shows for the selected row of this Mac.
+enum LocalRowContent {
+    /// The session the row has in the local store's state now, so the pane is on a
+    /// restarted row's new session in the same draw the state arrives in. For a row
+    /// no state has (the store is not connected, or the row just left), the session
+    /// it last had, which keeps the pane where it is. Nil when there is neither. The
+    /// rule `RemoteRowContent.resolve` has for a row of another Mac.
+    ///
+    /// - Parameter row: the selected row in the local store's state, or nil.
+    /// - Parameter last: `TerminalSelection.current`.
+    static func session(row: TerminalRow?, last: String?) -> String? {
+        if let row { return row.session.isEmpty ? nil : row.session }
+        if let last, !last.isEmpty { return last }
+        return nil
     }
 }
 
@@ -54,7 +106,8 @@ enum GhosttyPaneState: Equatable {
 /// "Process exited. Press any key to close the terminal." to that last screen, and
 /// the key it asks for closes nothing useful here, so the pane shows a stopped
 /// screen with Restart instead (issue #70). The surface stays alive behind it, off
-/// screen. `readOutput` and the MCP server read the terminal's screen model, which
+/// screen. A selected row whose session has no surface at all gets that screen too,
+/// a moment later, and never the placeholder (`GhosttyPaneState.ended`). `readOutput` and the MCP server read the terminal's screen model, which
 /// the reap keeps until the row is closed, so they still get that last screen and
 /// the history before it.
 struct LocalTerminalView: View {
@@ -63,26 +116,41 @@ struct LocalTerminalView: View {
     /// `TerminalStack.surfaceView(for:)`. A closure rather than the stack itself so
     /// this view needs neither composition root to be built in a test.
     let surfaceView: (String) -> NSView?
-    /// The selected session, mirrored into SwiftUI state by `ContentView` so a
-    /// selection made in `GhosttyService` redraws this view.
+    /// The session the selected row has (`LocalRowContent.session`), or nil: for no
+    /// selection, and for a selected row that has no session.
     let session: String?
+    /// Whether a row of this Mac is selected. Nil says "when there is a session".
+    var selected: Bool?
     /// `ProjectStore.isSessionExited` for `session`.
     var exited: Bool = false
+    /// Whether the local store's state has the selected row.
+    var rowKnown: Bool = true
+    /// Whether an action of the local section is awaited.
+    var busy: Bool = false
     /// Whether the selected row is an agent, which only changes the wording of the
     /// stopped screen.
     var isAgent: Bool = false
-    /// The stopped screen's Restart button. Wired by `ContentView` to
-    /// `ProjectStore.restartTerminal`, which reopens the row with its own command;
-    /// `GhosttyService.open` selects the replacement, so the pane leaves this
-    /// screen on its own.
+    /// The stopped screen's Restart button. Wired by `ContentView` to the restart of
+    /// the selected row on the control channel (`restartRow`), which reopens the row
+    /// with its own command. Nothing selects the replacement: the pane shows the
+    /// row, and leaves this screen when the row has its new session.
     var onRestart: () -> Void = {}
+
+    /// How long the stopped screen of a session with no surface is held back
+    /// (`GhosttyPaneState.ended`). Long enough for a state to cross the local socket
+    /// and be read, many times over, and short enough that a row that really ended
+    /// offers its Restart without a wait anyone would notice as one.
+    static let endedDelay: Duration = .milliseconds(250)
 
     var body: some View {
         Group {
             switch GhosttyPaneState.resolve(setupError: setupError,
+                                            selected: selected,
                                             session: session,
                                             hasSurface: surface != nil,
-                                            exited: exited) {
+                                            exited: exited,
+                                            rowKnown: rowKnown,
+                                            busy: busy) {
             case .unavailable(let error):
                 ContentUnavailableView {
                     Label("The internal terminal is unavailable", systemImage: "bolt.slash")
@@ -97,6 +165,14 @@ struct LocalTerminalView: View {
                 if let surface { SurfaceContainer(surface: surface) } else { EmptyView() }
             case .stopped:
                 TerminalStoppedView(isAgent: isAgent, onRestart: onRestart)
+            case .ended:
+                HeldBack(for: Self.endedDelay) {
+                    TerminalStoppedView(isAgent: isAgent, onRestart: onRestart)
+                }
+                // Per session, so a row that ends twice waits twice.
+                .id(session)
+            case .transit:
+                Color.clear
             case .empty:
                 ContentUnavailableView {
                     Label("No terminal selected", systemImage: "terminal")
@@ -126,6 +202,30 @@ struct LocalTerminalView: View {
 
     private var surface: NSView? {
         session.flatMap { surfaceView($0) }
+    }
+}
+
+/// Draws nothing for a time and then its content. What `GhosttyPaneState.ended` is
+/// drawn with: nothing of the content exists until the time has passed, so a view
+/// that goes before then was never seen and its default button never took a Return.
+private struct HeldBack<Content: View>: View {
+    let delay: Duration
+    @ViewBuilder let content: () -> Content
+    @State private var shown = false
+
+    init(for delay: Duration, @ViewBuilder content: @escaping () -> Content) {
+        self.delay = delay
+        self.content = content
+    }
+
+    var body: some View {
+        Group {
+            if shown { content() } else { Color.clear }
+        }
+        .task {
+            guard (try? await Task.sleep(for: delay)) != nil else { return }
+            shown = true
+        }
     }
 }
 

@@ -31,6 +31,8 @@ final class LocalWindow {
     private(set) var failures: [ControlError] = []
     private var others: [WorkspaceStore] = []
     private let suite = "test.\(UUID().uuidString)"
+    /// The workspace's folder, removed again in `end`.
+    private let folder: URL
 
     var stack: GhosttyStack { terminals.ghostty }
     var workspace: UUID { store.projects[0].id }
@@ -40,7 +42,7 @@ final class LocalWindow {
     var onScreen: String? { stack.ghosttyService?.displayedSession }
 
     init() async throws {
-        let folder = TestScratch.root.appendingPathComponent("window-\(UUID().uuidString)")
+        folder = TestScratch.root.appendingPathComponent("window-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         terminals = TerminalStack.testing(host: FakeSurfaceHost())
         store = ProjectStore(defaults: UserDefaults(suiteName: suite)!,
@@ -68,6 +70,7 @@ final class LocalWindow {
         server.stop()
         stack.shutDown()
         UserDefaults().removePersistentDomain(forName: suite)
+        try? FileManager.default.removeItem(at: folder)
     }
 
     /// The local section's six actions, as `ContentView.localActions` makes them.
