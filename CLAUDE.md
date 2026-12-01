@@ -37,8 +37,9 @@ Which side of the remote protocol lives where decides which repo a bug belongs i
 
 - **Controlling side, in `wietty-shared`.** `WorkspaceStore`, `WorkspaceStoresController`,
   `TerminalStreamConnection`, `RemoteConnection`, `SecretStore`. This app consumes them, the stream
-  connection through `RemoteSocketLink`. A remote section (`WorkspaceSectionView`) draws the store's
-  models as they are, so nothing maps them. The package's `RemoteWorkspaceStore`,
+  connection through `RemoteSocketLink`. A section, this Mac's or another's, is a
+  `WorkspaceSectionView` that draws its store's models as they are, so nothing maps them. The
+  package's `RemoteWorkspaceStore`,
   `RemoteWorkspacesController` and `RemoteSnapshotDecoder` are the iPad's until it moves to the
   control channel, and this app no longer uses them.
   The package's `RemoteTerminalConnection` is the iPad's, and this app no longer uses it. The

@@ -456,9 +456,15 @@ messages, the codec and the models are in `wietty-shared` (`ControlMessage`,
 state, `ControlDispatcher` answers the requests, and one `ControlSession` per
 connection holds the rules below, whatever carries the connection.
 
-During phase 4 step 1 the channel is served and no view of this app uses it yet. The
-sidebar still draws from the old control socket and the REST routes, described under
-"Controlling side" below and removed at the end of this step.
+This app is a client of its own channel. Every section of its sidebar, the Local one
+and one per connection, is drawn from a `WorkspaceStore` (`WorkspaceSectionView`): a
+connection's over the WebSocket, and the Local section's over the Unix socket of this
+Mac's own core (see "Transports"). The six terminal actions and the refresh of git
+state of every section are requests on that section's store. What the channel does not
+carry yet (processes, tests, checks, config, rename, agents) the Local section still
+reads from, and does on, `ProjectStore` in process (`LocalWorkspaceExtras`). The old
+control socket and the REST routes, described under "Controlling side" below, are
+still served for the iPad and removed at the end of this step.
 
 ### Messages
 
@@ -661,6 +667,11 @@ A failure goes back to the client that asked and nowhere else. It does not reach
 alert of the Mac that serves. A `failed` answer is also logged there, under the
 `control` category.
 
+Known limit: a save that fails is not a failure of the request. When an action (an
+open or a close, for one) did what was asked and the serving Mac then cannot write its settings file, or
+the workspace's `wietty.json`, the client is answered success, and the sentence goes
+into `ProjectStore.lastError`, which is the alert of the Mac that serves.
+
 A version mismatch is not an error response but the handshake above.
 
 ### Messages that are no message
@@ -690,7 +701,7 @@ A message above 4 MiB is no message:
 | Messages waiting to be written | 1024 per connection (`LocalControlServer.maxMessagesWaiting`, on both transports) | the connection is ended. This is what becomes of a client that asks fast and reads no answer. |
 | A write that makes no progress | 5 seconds | the connection is ended. Responses are not dropped before that. |
 | A ping with no answer, on the WebSocket | the server pings every 30 seconds | a client that has not answered one ping when the next is due is closed with 1001 |
-| A request with no response | 15 seconds, on the client | the request throws `timeout`, and the client drops the link. The client's link sends no ping of its own, so a server that vanished is noticed only this way |
+| A request with no response | 15 seconds, on the client | the request throws `timeout`, and the client drops the link. Known limit: the client's link sends no ping of its own, on either transport, so a server that vanished or is stuck is noticed only this way. Until a request is made, the section keeps showing the state it was last sent |
 | The handshake | 15 seconds, on the client | the client drops the link |
 | Connections on the Unix socket | 256 | one more is closed at its accept |
 
@@ -767,8 +778,9 @@ The sidebar is grouped into collapsible sections: one "Local" section, and
 one section per remote connection, each titled with the connection's name.
 Every section starts with a `SidebarSectionHeaderView` (a title, a collapse
 chevron, and trailing icon buttons); collapsing a section persists across
-launches. The Local section's buttons refresh git status and add a project
-folder. Each remote section's buttons reconnect the control channel
+launches. The Local header has no buttons, and is drawn only while there is a
+connection to tell it apart from: refreshing git status and adding a project
+folder are in the bar above the sidebar. Each remote section's buttons reconnect the control channel
 (`store.stop(); store.start()`) and remove that connection from Settings.
 
 While a remote connection is not `.connected`, its section shows a short status
@@ -852,17 +864,28 @@ as a local row is.
 
 A tap on a row asks the serving instance to activate it
 (`WorkspaceStore.activate(terminal:)`), which opens a session when the row has
-none, and the pane attaches to the session the answer names rather than to the
-one the row carried, unless the user has put something else in the pane while
-the answer was awaited. A revived row gets a new session id, so a tap that used
-the id it already held would attach to the session that just died. A restart
-answers the row's new session in the same way, and when the pane was showing
-the old session it then shows the new one. An answer that names no session is
-a failure like any other and is shown in the alert.
+none. What the tap selects is the row, never a session: a row with a running
+session is put in the pane at once and the activation is sent after it, and any
+other row is selected when its activation has answered, unless the user has put
+something else in the pane while the answer was awaited. The pane then attaches
+to the session the row has in the connection's state, which arrives before the
+answer does, so a revived row is shown on its new session and never on the one
+that just died. A restart selects nothing: a row on screen stays selected and
+the pane shows its new session from the state, and a row that is not on screen
+is restarted where it is. An activation or a restart whose answer names no
+session is a failure like any other and is shown in the alert.
 
 Opening a terminal or a claude session from a remote card selects the row the
 answer names, unless the user has put something else in the pane while the
 answer was awaited.
+
+The Local section follows the same rules through the same code, on its own
+store. Two things differ. While one of its actions is awaited the whole sidebar
+is disabled, not that section alone. And a row of this Mac that is selected
+becomes the local selection and takes away whatever covers the terminal
+(Settings, a log, a row of another Mac), where a row of another Mac is itself
+such a cover. See "Where an attached session is drawn" below and
+`docs/terminal.md`, "The sockets, and what they cost".
 
 ### Live state: the old control socket
 
@@ -906,7 +929,10 @@ real 401 appears.
 
 The server (`RemoteServer.swift`) exposes, all token gated. `GET /api/workspaces`,
 the six `POST` routes and `WS /control` with no `protocol` are removed at the end of
-this step. The control channel's methods replace them.
+this step. The control channel's methods replace them. Known limit until then: unlike
+those methods, four of the `POST` routes (`terminal`, `claude`, `activate`, `restart`)
+still ask the window of the Mac that serves to show the terminal, so a client of
+them moves that Mac's pane (`docs/mcp.md`, "`select_process` and the Mac's pane").
 
 - `GET /api/hello`: `{"protocol":1}`, the control channel's version. The probe of a
   client of that channel (see "The control channel", "Transports").
@@ -1056,8 +1082,8 @@ drop a file, works as in a local terminal. Its queries are answered by this
 surface as by every other viewer (issue 91).
 
 A session that rings the bell on a connected Mac also posts a notification here,
-built by diffing the `needs_attention` flag across successive snapshots, since
-the protocol has no bell message of its own. `docs/notifications.md`
+built by diffing the `needs_attention` flag across successive states of the
+`workspaces` part, since the protocol has no bell message of its own. `docs/notifications.md`
 covers that diff and the two rules that keep a reconnect from re-announcing every
 waiting agent.
 

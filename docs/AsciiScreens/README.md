@@ -66,7 +66,7 @@ sidebar's buttons (`SidebarTopBar`) and `NavBarView`. Everything is inside Wiett
 ```
 
 The sidebar's width is explicit (`SidebarWidth`, persisted by
-`ProjectStore.sidebarWidth`) so that widening the window widens the terminal and
+`UIPreferences.sidebarWidth`) so that widening the window widens the terminal and
 not the workspace list, and `SidebarDivider` is what drags it. `ContentView.md`
 covers why an `HSplitView` could do neither.
 
@@ -87,8 +87,8 @@ connection), and one card per workspace.
 ```
 ContentView.sidebar
 │
-├── ContentView.localSection
-│   ├── SidebarSectionHeaderView            title, chevron, trailing buttons
+├── WorkspaceSectionView  (ContentView.localSection, this Mac's own)
+│   ├── SidebarSectionHeaderView            title and chevron, only while there is a connection
 │   └── WorkspaceCardView  (one per local workspace)   → WorkspaceCardView.md
 │       ├── AheadBehindView                 ↑1 ↓0 per tracked branch
 │       ├── UncommittedCountView            red count of uncommitted paths
@@ -106,7 +106,11 @@ ContentView.sidebar
     └── WorkspaceCardView                   the same card, remote data
 ```
 
-`WorkspaceSectionView` draws from its connection's `WorkspaceStore`, which is
+Every section is a `WorkspaceSectionView` and draws from a `WorkspaceStore`: a
+connection's, or for the Local section the store of this Mac's own core, which the
+app makes on the control channel's Unix socket (`WorkspaceStore.local`). What that
+channel does not carry (processes, tests, checks, the config flags) reaches the Local
+section's cards beside the store, as `LocalWorkspaceExtras`. The store is
 `@Observable`, so the section is drawn again for every state the store is sent.
 `ContentView.md` and `WorkspaceCardView.md` explain how its cards stay as they
 are through that.
@@ -127,9 +131,10 @@ another Mac's), a plain text log, the settings form and a workspace's own page c
 the pane holds one thing. It draws none of them itself: a local selection goes to
 `LocalTerminalView`, a remote one to `RemoteRowPane` (which shows a `RemoteSurfacePane` for the row's session), a log to
 `ProcessLogView`, settings to `SettingsView`, a workspace page to
-`WorkspaceSettingsView`, and `PaneSelection` (not a view) says which. The remote branch
-carries an explicit `.id`, without which switching between two remote sessions
-would reuse one view and keep the first session's pane.
+`WorkspaceSettingsView`, and `PaneSelection` (not a view) says which. `RemoteRowPane`
+keys what it draws by its row's address, and the `RemoteSurfacePane` under it by the
+session, without which a row that got another session, or another row in the same
+position, would reuse one view and keep the first session's pane.
 
 `SurfaceContainer` is deliberately thin. libghostty creates a surface together
 with an `NSView` and cannot exist without one, so the view belongs to

@@ -50,7 +50,7 @@ Used for collapsed (hidden) workspaces where changes are less urgent to detect.
 **Instant** (immediate, event-driven)
 Not a repeating interval. Triggered by specific user actions:
   * Un-collapsing a workspace runs all six of its checks immediately, then returns to the normal schedule. The app-wide job name poll is reset alongside them.
-  * The manual refresh button (top-right) runs all checks across all workspaces immediately, including the app-wide job name poll.
+  * The manual refresh button (in the sidebar's top bar) runs all checks across all workspaces immediately, including the app-wide job name poll.
 
 Note: Collapsing a workspace does not trigger Instant checks.
 
@@ -100,7 +100,7 @@ The table below applies to Git Sync, Pull Request, CI Checks, Process Status, an
 Un-collapsing a workspace or pressing the manual refresh button causes all affected checks to run immediately:
 
   * **Un-collapse:** When you expand a collapsed workspace, all six of its checks are marked as due and execute at once, together with the app-wide job name poll. This is useful for quickly verifying the current state after the workspace was hidden.
-  * **Manual Refresh:** The refresh button (↻) at the top right of the window resets all checks in all workspaces as due, plus the app-wide job name poll, then executes them. This is a full sync across the entire project.
+  * **Manual Refresh:** The refresh button (↻) in the sidebar's top bar resets all checks in all workspaces as due, plus the app-wide job name poll, then executes them. This is a full sync across the entire project. The button sends `git.refresh` on the control channel, which starts this and answers at once. One pass runs at a time, and a press during a pass is followed by exactly one further pass (see `docs/remote-access.md`, "Methods").
 
 ## Dynamic Tier Recomputation
 

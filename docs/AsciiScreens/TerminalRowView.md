@@ -52,7 +52,8 @@ Legend:
   into, or stopped. Fixed at 14 points high, so a spinner appearing does not make the row
   taller. A remote row never has one: the LAN protocol does not carry program
   status.
-- Glyph colour tracks the session (`isRunning`, from `ProjectStore.isSessionRunning`):
+- Glyph colour tracks the session (`isRunning`, the row's `running` in its section's
+  state, which the serving side fills from `ProjectStore.isSessionRunning`):
   green while the terminal or agent is actually running, dimmed (tertiary) once an
   agent has exited, and neutral (secondary) otherwise (unspawned, or not started in
   this run of the app and not yet answered by the job poll). A row is green as soon
@@ -86,8 +87,9 @@ does not change.
 - Action buttons (visible on hover only):
   - `[◼]` stop (`stop.fill`) → `onStop`, shown when `isRunning`.
     Stops the running session but leaves the row in place so it can be reopened,
-    distinct from the trash button. A row of another Mac has it too, and there it
-    posts `/api/sessions/{sid}/stop` (see `docs/remote-access.md`).
+    distinct from the trash button. In every section it is the control channel's
+    `terminal.stop` for the row (`WorkspaceStore.stop(terminal:)`, on the local
+    store or on a connection's, see `docs/remote-access.md`).
   - `[⟳]` restart (`arrow.clockwise`) → `onRestart` (restart session), shown when
     `isRunning`.
   - `[▶]` play (`play.fill`) → `onPlay` (activate / relaunch), shown instead of stop
