@@ -20,7 +20,7 @@ import WiettyShared
         store.agents = agents
         return SettingsView(store: store, preferences: fixture.preferences,
                             remoteConnections: connections,
-                            remoteWorkspaces: RemoteWorkspacesController(connections: connections),
+                            remoteWorkspaces: WorkspaceStoresController(connections: connections),
                             bells: BellNotifier(sink: FakeNotificationSink()),
                             desktopNotifications: .fake(),
                             ghosttyColors: GhosttyColorSettings(host: FakeSurfaceHost(), file: .temporary()),

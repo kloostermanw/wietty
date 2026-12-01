@@ -22,7 +22,7 @@ struct RightTerminalView: View {
     let remoteConnections: RemoteConnectionsStore
     /// Only for `SettingsView`, which edits the connection list and has to make the
     /// controller resync when it does.
-    @ObservedObject var remoteWorkspaces: RemoteWorkspacesController
+    let remoteWorkspaces: WorkspaceStoresController
     /// Only for `SettingsView`, whose Notifications tab shows the permission state
     /// and posts the test notification. The app's one notifier, so what that tab
     /// reports is the state the bells themselves are subject to.
@@ -49,6 +49,9 @@ struct RightTerminalView: View {
     var onRestartRemoteTerminal: (RemoteSessionRef) -> Void = { _ in }
     /// The remote restarts asked for and not answered yet, which hold that button.
     var remoteRestarts: RemoteRestartHolds?
+    /// Whether an action of a connection's section is awaited, which holds that
+    /// button as well. Nil never holds it.
+    var remoteBusy: SectionBusyStates?
     /// Settings' MCP Restart, handed up to `ContentView`, which owns the server.
     var onRestartMCPServer: () -> Void = {}
 
@@ -110,6 +113,7 @@ struct RightTerminalView: View {
             RemoteSurfacePane(panes: panes, session: session,
                               store: remoteWorkspaces.stores[session.connectionId],
                               restarts: remoteRestarts,
+                              busy: remoteBusy?.state(for: session.connectionId),
                               onRestart: { onRestartRemoteTerminal(session) })
                 // Load bearing. The pane opens its session in `onAppear` and closes
                 // it in `onDisappear`, and one pane position does not get a new view

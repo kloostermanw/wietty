@@ -43,14 +43,21 @@ there draws the card again by itself. Whether sync is on is read from disk, whic
 nothing observes, so the section reads it and "Enable config sync" makes the local
 section draw again (`ContentView.syncEnabledAt`).
 
-For now both sections make the models themselves, where the section is built. The
-local one makes them from its store (`LocalWorkspaceExtras.workspace(for:)`): the
+For now the local section makes the models itself, where the section is built. It
+makes them from its store (`LocalWorkspaceExtras.workspace(for:)`): the
 rows by hand, with what does not tick (id, session, kind and stored name), and the
 git state with the encoder the control channel serves it with. Its `liveRow` is
 `LocalWorkspaceExtras.currentRow`, which answers the row as that encoder serves it.
-A remote section maps the old protocol's snapshot (`RemoteProjectAdapter.workspaces`)
-into complete rows and passes no `liveRow`. Both mappings go when the sections draw
-from a `WorkspaceStore`. The comparison and the `liveRow` stay.
+That mapping goes when the local section draws from a `WorkspaceStore`.
+
+A remote section draws from a `WorkspaceStore` already (`WorkspaceSectionView`). The
+models are the store's `workspaces` as the other Mac sent them. Its `liveRow` looks
+the row up by id in the store's current `workspaces`
+(`WorkspaceSectionView.liveRow`), so a title, a run state or a bell that changed
+reaches the row's leaf and leaves the card alone, although the state that carried it
+replaced the store's whole list. `actingOn` is the store, so a connection that was
+edited, which gets a new store, gets new cards. `WorkspaceSectionCardTests` asserts
+both in a hosted section on a real store.
 
 ## Expanded card
 
@@ -117,12 +124,11 @@ Legend:
   fingerprints the tree for test staleness), which is local and runs on the fast
   tier while the card is expanded, so an edit shows within one Fast interval (15
   seconds by default) without waiting for a fetch. A failed `git status` leaves the
-  last count in place rather than reading as a clean tree. The snapshot carries the
-  count as `uncommitted` in the `git` object, left out for a clean tree. A remote
-  card does not draw it yet: the mapping from the old snapshot
-  (`RemoteProjectAdapter`) does not hand it on, as it never did. It arrives, with
-  the real names of the two refs, when a remote section draws from the control
-  channel's state.
+  last count in place rather than reading as a clean tree. The control channel's
+  state carries the count as `uncommitted` in the `git` object, always, 0 for a
+  clean tree. A remote card draws it as a local one does, since it draws from that
+  state, and labels its two ahead and behind rows with the names of the refs the
+  other Mac counted against (`upstream_ref`, `base_ref`).
 - `(Issue #N)` / `(PR #N)`: filled pills from `IssuePRLineView`. When no issue is
   linked to the branch, the issue pill is replaced by the branch name rendered as
   plain, secondary text (no pill), so the line always shows some branch context. The
@@ -195,13 +201,14 @@ Legend:
   deliberately distinct: stop terminates the session but leaves the row so it can be
   reopened (`ProjectStore.stopTerminal` via the service's `stop`, which keeps the last
   screen), while trash removes the row and its terminal (`closeTerminal`). A remote
-  card wires the same three: stop to `RemoteWorkspaceStore.stopSession`, which ends
-  the session on the other Mac and keeps its row, restart to the held remote restart,
-  and trash to `close`. The four are among the six actions every section has, and
+  card wires the same three: stop to `WorkspaceStore.stop(terminal:)`, which ends
+  the session on the other Mac and keeps its row, restart to `restart(terminal:)`,
+  and trash to `close(terminal:)`, each naming the row by its id. The four are among the six actions every section has, and
   not optional, because their buttons are drawn on every row. The card starts an
   action and does not wait for it: the local actions keep the sidebar busy
-  themselves and report a failure in the window's alert, and the remote ones report
-  theirs in the red caption under the section. See `ProcessRowView.md` and `TerminalRowView.md`.
+  themselves and report a failure in the window's alert. The remote ones are
+  awaited by the section's actions (`SectionActions.six`), which keep that
+  connection's section busy until the answer and put a failure in the same alert. See `ProcessRowView.md` and `TerminalRowView.md`.
 - A terminal or Claude row's context menu offers "Rename" (terminal rows only),
   "Copy ID for agent", "Remove", and "Close terminal". Its items come from
   `TerminalRowMenu.items(kind:actions:)`, a pure type, so which of them a row offers is

@@ -26,7 +26,7 @@ import WiettyShared
         for connection in connections { connectionStore.add(connection) }
         return SettingsView(store: store, preferences: storeFx.preferences,
                             remoteConnections: connectionStore,
-                            remoteWorkspaces: RemoteWorkspacesController(connections: connectionStore),
+                            remoteWorkspaces: WorkspaceStoresController(connections: connectionStore),
                             bells: BellNotifier(sink: FakeNotificationSink()),
                             desktopNotifications: .fake(),
                             ghosttyColors: GhosttyColorSettings(host: FakeSurfaceHost(), file: .temporary()),

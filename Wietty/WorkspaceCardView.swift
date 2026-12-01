@@ -216,11 +216,15 @@ struct WorkspaceCardView: View, Equatable {
 
     /// Starts one of the six actions the control channel has a method for.
     ///
-    /// TEMPORARY in what it leaves out: nothing waits for the answer and a thrown
-    /// error is dropped. Until task 10 the six are wrappers around what the card
-    /// called before, which report a failure themselves (`ProjectStore.lastError`,
-    /// the remote store's `lastActionError`) and keep the sidebar busy themselves.
-    /// Task 10 makes the control busy until the answer and shows the error.
+    /// The card does not wait and drops what is thrown, because the action has seen
+    /// to both by then: it keeps its section busy until the answer, and it has put a
+    /// failure in the window's alert before it throws. See `SectionActions.six` for a
+    /// section on a `WorkspaceStore`, and `ContentView.localActions` for the local
+    /// one, whose wrappers report in `ProjectStore.lastError` until task 12.
+    ///
+    /// The task is not the card's: it is not cancelled when the card goes, so an
+    /// action started here ends, and clears its section's busy state, whatever has
+    /// happened to the view since.
     private func perform(_ action: @escaping @MainActor () async throws -> Void) {
         Task { try? await action() }
     }

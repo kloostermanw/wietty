@@ -46,106 +46,270 @@ extension SectionActions {
     }
 }
 
-/// What a section of another Mac can do, read from the section itself and not from a
-/// list a test wrote down: the six actions, wrapped around the old store, and no
-/// action for anything the other Mac has no route for.
+/// Whether a section is busy, and what a second press does meanwhile.
+@MainActor
+@Suite struct SectionBusyTests {
+    /// Something a test lets through when it chooses.
+    @MainActor private final class Gate {
+        private var waiting: [CheckedContinuation<Void, Never>] = []
+        var arrived = 0
+
+        func pass() async {
+            arrived += 1
+            await withCheckedContinuation { waiting.append($0) }
+        }
+
+        func open() {
+            let all = waiting
+            waiting = []
+            all.forEach { $0.resume() }
+        }
+    }
+
+    private struct Boom: Error {}
+
+    @Test func aSectionIsBusyUntilItsActionAnswers() async throws {
+        let busy = SectionBusy()
+        let gate = Gate()
+        #expect(!busy.isBusy)
+        let first = Task { try await busy.run { await gate.pass(); return "done" } }
+        await controlUntil("the action starting") { gate.arrived == 1 }
+        #expect(busy.isBusy)
+        gate.open()
+        #expect(try await first.value == "done")
+        #expect(!busy.isBusy)
+    }
+
+    /// The second press is not started, not queued: its work never runs.
+    @Test func aSecondPressWhileOneIsAwaitedDoesNothing() async throws {
+        let busy = SectionBusy()
+        let gate = Gate()
+        let first = Task { try await busy.run { await gate.pass() } }
+        await controlUntil("the action starting") { gate.arrived == 1 }
+
+        var ran = false
+        await #expect(throws: SectionActionFailure.busy) {
+            try await busy.run { ran = true }
+        }
+        #expect(!ran)
+        // The refused press did not end the first one's hold.
+        #expect(busy.isBusy)
+
+        gate.open()
+        try await first.value
+        #expect(!busy.isBusy)
+        try await busy.run { ran = true }
+        #expect(ran)
+    }
+
+    @Test func aThrownErrorEndsTheBusyState() async {
+        let busy = SectionBusy()
+        await #expect(throws: Boom.self) {
+            try await busy.run { throw Boom() }
+        }
+        #expect(!busy.isBusy)
+    }
+
+    /// One state per connection, and the same one each time it is asked for, so a
+    /// section drawn again and the pane's stopped screen see one section's state.
+    @Test func eachConnectionHasItsOwnState() {
+        let states = SectionBusyStates()
+        let a = UUID(), b = UUID()
+        #expect(states.state(for: a) === states.state(for: a))
+        #expect(states.state(for: a) !== states.state(for: b))
+    }
+}
+
+/// What a section of another Mac can do: the six actions of its `WorkspaceStore`,
+/// against the package's real store on a link the test serves.
 @MainActor
 @Suite struct SectionActionsTests {
-    /// What the section's two closures were called with, and what `onAttach` answers.
-    private final class Calls {
-        var attached: [UUID] = []
-        var restarted: [UUID] = []
-        var session: String? = "sess-new"
+    /// What `failed` was called with.
+    private final class Failures {
+        var all: [(action: SectionAction, error: ControlError?)] = []
     }
 
     private let workspace = Workspace(id: UUID(), name: "demo", terminals: [])
+    private let row = TerminalRow(id: UUID(), session: "sess-old", label: "Terminal 1",
+                                  kind: RowKind.terminal, running: true, exited: false,
+                                  needsAttention: false)
 
-    private func row(kind: String = RowKind.terminal) -> TerminalRow {
-        TerminalRow(id: UUID(), session: "sess-old", label: "Terminal 1", kind: kind,
-                    running: true, exited: false, needsAttention: false)
+    private func section() async -> (ServedStore, SectionBusy, Failures, SectionActions) {
+        let served = ServedStore()
+        await served.connect()
+        let busy = SectionBusy()
+        let failures = Failures()
+        let actions = SectionActions.six(on: served.store, busy: busy) { action, error in
+            failures.all.append((action, error as? ControlError))
+        }
+        return (served, busy, failures, actions)
     }
 
-    /// A remote section on a store that is never started, so nothing is sent anywhere.
-    private func section(_ calls: Calls) -> RemoteSectionView {
-        let connection = RemoteConnection(id: UUID(), name: "Other Mac", host: "127.0.0.1",
-                                          port: 1, token: "throwaway")
-        return RemoteSectionView(
-            store: RemoteWorkspaceStore(connection: connection),
-            sections: SectionCollapseState(defaults: UserDefaults(suiteName: "test.\(UUID().uuidString)")!),
-            onRemoveConnection: {},
-            onAttach: { row in
-                calls.attached.append(row.id)
-                return calls.session
-            },
-            onRestart: { calls.restarted.append($0.id) },
-            selectedSession: nil)
+    // MARK: What is offered
+
+    @Test func aRemoteSectionHasNoActionBeyondTheSix() async {
+        let (served, _, _, actions) = await section()
+        #expect(actions.offered.allSatisfy { !$0 })
+        served.store.stop()
     }
 
-    @Test func aRemoteSectionHasNoActionBeyondTheSix() {
-        let actions = section(Calls()).actions
-        #expect(actions.renameTerminal == nil)
-        #expect(actions.removeTerminal == nil)
-        #expect(actions.addAgent == nil)
-        #expect(actions.addAgentWithArgs == nil)
-        #expect(actions.addWorkspace == nil)
-        #expect(actions.editWorkspace == nil)
-        #expect(actions.renameWorkspace == nil)
-        #expect(actions.enableConfigSync == nil)
-        #expect(actions.removeWorkspace == nil)
-        #expect(actions.applyConfig == nil)
-        #expect(actions.startProcess == nil)
-        #expect(actions.stopProcess == nil)
-        #expect(actions.restartProcess == nil)
-        #expect(actions.killProcess == nil)
-        #expect(actions.openProcessLog == nil)
-        #expect(actions.runTest == nil)
-        #expect(actions.runAllTests == nil)
-        #expect(actions.openTestLog == nil)
-        #expect(actions.runCheck == nil)
-        #expect(actions.openCheckLog == nil)
-    }
-
-    /// The one behaviour this change is allowed: a row of another Mac offered
-    /// "Rename" and "Remove", wired to nothing. It no longer offers them.
-    @Test func aRemoteRowOffersNeitherRenameNorRemove() {
-        let actions = section(Calls()).actions
+    /// A row of another Mac offers neither "Rename" nor "Remove": there is no method
+    /// for either.
+    @Test func aRemoteRowOffersNeitherRenameNorRemove() async {
+        let (served, _, _, actions) = await section()
         #expect(TerminalRowMenu.items(kind: RowKind.terminal, actions: actions) == [.copyId, .close])
         #expect(TerminalRowMenu.items(kind: RowKind.claude, actions: actions) == [.copyId, .close])
+        served.store.stop()
     }
 
-    @Test func aRemoteCardStillOffersATerminalAndClaude() {
-        let actions = section(Calls()).actions
+    @Test func aRemoteCardStillOffersATerminalAndClaude() async {
+        let (served, _, _, actions) = await section()
         #expect(WorkspaceMenu.items(actions: actions, syncEnabled: true) == [.addTerminal, .addClaude])
+        served.store.stop()
     }
 
-    /// A tap on a remote row is handed up with the row, and what the window answers
-    /// is the session the action answers.
-    @Test func activatingARemoteRowAnswersTheSessionTheWindowShows() async throws {
-        let calls = Calls()
-        let row = row()
-        let session = try await section(calls).actions.activate(row, workspace)
-        #expect(session == "sess-new")
-        #expect(calls.attached == [row.id])
+    // MARK: What each action asks for
+
+    /// Each of the six is one request, naming its row or its workspace by id.
+    @Test func eachActionIsOneRequestThatNamesItsTargetById() async throws {
+        let (served, busy, failures, actions) = await section()
+        let terminal = #"{"terminal":"\#(row.id.uuidString)"}"#
+        let opened = UUID()
+        let answer = #"{"session":"sess-new","terminal":"\#(opened.uuidString)"}"#
+
+        let terminalOpened = Task { try await actions.openTerminal(workspace) }
+        var request = await served.request(1)
+        #expect(request?.method == ControlMethod.terminalOpen)
+        #expect(request?.params == #"{"kind":"terminal","workspace":"\#(workspace.id.uuidString)"}"#)
+        #expect(busy.isBusy)
+        served.answer(request, answer)
+        #expect(try await terminalOpened.value == TerminalOpenResult(terminal: opened, session: "sess-new"))
+        #expect(!busy.isBusy)
+
+        let claudeOpened = Task { try await actions.openClaude(workspace) }
+        request = await served.request(2)
+        #expect(request?.method == ControlMethod.terminalOpen)
+        #expect(request?.params == #"{"kind":"claude","workspace":"\#(workspace.id.uuidString)"}"#)
+        served.answer(request, answer)
+        #expect(try await claudeOpened.value.session == "sess-new")
+
+        let activated = Task { try await actions.activate(row, workspace) }
+        request = await served.request(3)
+        #expect(request?.method == ControlMethod.terminalActivate)
+        #expect(request?.params == terminal)
+        served.answer(request, #"{"session":"sess-live"}"#)
+        // The session the server answers, not the one the row carried.
+        #expect(try await activated.value == "sess-live")
+
+        let restarted = Task { try await actions.restart(row, workspace) }
+        request = await served.request(4)
+        #expect(request?.method == ControlMethod.terminalRestart)
+        #expect(request?.params == terminal)
+        served.answer(request, #"{"session":"sess-2"}"#)
+        #expect(try await restarted.value == "sess-2")
+
+        let stopped = Task { try await actions.stop(row, workspace) }
+        request = await served.request(5)
+        #expect(request?.method == ControlMethod.terminalStop)
+        #expect(request?.params == terminal)
+        served.answer(request)
+        try await stopped.value
+
+        let closed = Task { try await actions.close(row, workspace) }
+        request = await served.request(6)
+        #expect(request?.method == ControlMethod.terminalClose)
+        #expect(request?.params == terminal)
+        served.answer(request)
+        try await closed.value
+
+        #expect(failures.all.isEmpty)
+        #expect(!busy.isBusy)
+        served.store.stop()
     }
 
-    /// An activation that showed nothing has been said by the section already, so the
-    /// action throws and names no session.
-    @Test func anActivationThatShowedNothingThrows() async {
-        let calls = Calls()
-        calls.session = nil
-        await #expect(throws: SectionActionFailure.failed) {
-            _ = try await section(calls).actions.activate(row(), workspace)
+    // MARK: Busy
+
+    /// The second press sends nothing, reports nothing and throws `busy`, which
+    /// nothing shows. This is what holds a second Restart.
+    @Test func aSecondPressWhileOneIsAwaitedSendsNothing() async throws {
+        let (served, busy, failures, actions) = await section()
+        let restarted = Task { try await actions.restart(row, workspace) }
+        let request = await served.request(1)
+        #expect(busy.isBusy)
+
+        await #expect(throws: SectionActionFailure.busy) {
+            _ = try await actions.restart(row, workspace)
         }
+        await #expect(throws: SectionActionFailure.busy) {
+            try await actions.close(row, workspace)
+        }
+        #expect(served.requests.count == 1)
+        #expect(failures.all.isEmpty)
+        #expect(busy.isBusy)
+
+        served.answer(request, #"{"session":"sess-2"}"#)
+        #expect(try await restarted.value == "sess-2")
+        #expect(!busy.isBusy)
+        served.store.stop()
     }
 
-    /// The old restart route answers no session. The press is handed up, as before,
-    /// and the action says it has nothing to answer with.
-    @Test func restartingARemoteRowIsHandedUpAndAnswersNothing() async {
-        let calls = Calls()
-        let row = row()
-        await #expect(throws: SectionActionFailure.unanswered) {
-            _ = try await section(calls).actions.restart(row, workspace)
+    // MARK: Failures
+
+    /// The server's error is reported once, with the action and the server's own
+    /// code and words, and thrown on. The section is free again.
+    @Test func aFailureIsReportedOnceWithTheServersWordsAndThrown() async {
+        let (served, busy, failures, actions) = await section()
+        let refused = ControlError(code: "not-found", message: "No terminal has that id.")
+        let closed = Task { try await actions.close(row, workspace) }
+        served.fail(await served.request(1), refused)
+        await #expect(throws: refused) { try await closed.value }
+        #expect(failures.all.count == 1)
+        #expect(failures.all.first?.action == .close)
+        #expect(failures.all.first?.error == refused)
+        #expect(!busy.isBusy)
+        served.store.stop()
+    }
+
+    /// The link drops under an awaited action: the store fails it, and the section
+    /// is not left busy.
+    @Test func aDropEndsTheActionAndTheBusyState() async {
+        let (served, busy, failures, actions) = await section()
+        let activated = Task { try await actions.activate(row, workspace) }
+        _ = await served.request(1)
+        #expect(busy.isBusy)
+        served.drop()
+        await #expect(throws: ControlError.self) { _ = try await activated.value }
+        #expect(failures.all.first?.action == .activate)
+        #expect(failures.all.first?.error?.code == "connection-lost")
+        #expect(failures.all.first?.error?.message.isEmpty == false)
+        #expect(!busy.isBusy)
+        served.store.stop()
+    }
+
+    /// An action on a store with no connection fails at once, and says so.
+    @Test func anActionWithNoConnectionFailsAtOnce() async {
+        let (served, busy, failures, actions) = await section()
+        served.store.stop()
+        await #expect(throws: ControlError.self) { try await actions.stop(row, workspace) }
+        #expect(failures.all.first?.action == .stop)
+        #expect(failures.all.first?.error?.code == "connection-lost")
+        #expect(!busy.isBusy)
+    }
+
+    /// An answer that names no session has nothing for the pane to show. It is a
+    /// failure, said like any other, and no empty session is handed on.
+    @Test(arguments: [SectionAction.activate, .restart])
+    func anAnswerThatNamesNoSessionIsAFailure(_ action: SectionAction) async {
+        let (served, busy, failures, actions) = await section()
+        let answered = Task {
+            try await action == .activate
+                ? actions.activate(row, workspace) : actions.restart(row, workspace)
         }
-        #expect(calls.restarted == [row.id])
+        served.answer(await served.request(1), #"{"session":""}"#)
+        await #expect(throws: SectionActions.noSession) { _ = try await answered.value }
+        #expect(failures.all.first?.action == action)
+        #expect(failures.all.first?.error == SectionActions.noSession)
+        #expect(!busy.isBusy)
+        served.store.stop()
     }
 }

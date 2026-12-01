@@ -724,12 +724,16 @@ connections and drive them from its own sidebar, without opening a browser.
 
 The controlling side lives in the [wietty-shared](https://github.com/kloostermanw/wietty-shared)
 package, so the macOS app and the iPadOS client decode the same wire format with
-the same code. This app keeps the entire served side, plus one adapter
-(`RemoteProjectAdapter`) that maps the package's `RemoteWorkspace` values onto
-the control channel's models (`Workspace`, `TerminalRow`, `GitState`), which is
-what `WorkspaceCardView` draws from. The served side consumes
+the same code. This app keeps the entire served side, and draws another Mac's
+workspaces from the package's own models (`Workspace`, `TerminalRow`,
+`GitState`), which is what `WorkspaceCardView` takes, with no mapping in
+between. The served side consumes
 the package too, for the message type of a terminal stream (`StreamMessage`),
 so the core target links it as well as the app.
+
+From this version on, this app as a client speaks the control channel only. A
+Mac that does not serve it (one from before the channel) cannot be driven from
+here: its section says that it is incompatible and which Mac to update.
 
 ### Setting up a connection
 
@@ -744,7 +748,7 @@ in `UserDefaults`, while each connection's token goes to the Keychain via a
 `SecretStore` (`KeychainSecretStore` in production, an in-memory stand-in in
 tests), keyed by the connection's id, so tokens are never written to disk in
 plaintext. Every add, edit, or delete immediately starts or stops the
-matching `RemoteWorkspaceStore` (`RemoteWorkspacesController.sync()`); there
+matching `WorkspaceStore` (`WorkspaceStoresController.sync()`); there
 is no separate "connect" step.
 
 There is no remote rename and no remote workspace removal. A connection can
@@ -758,16 +762,31 @@ one section per remote connection, each titled with the connection's name.
 Every section starts with a `SidebarSectionHeaderView` (a title, a collapse
 chevron, and trailing icon buttons); collapsing a section persists across
 launches. The Local section's buttons refresh git status and add a project
-folder. Each remote section's buttons reconnect the control socket
+folder. Each remote section's buttons reconnect the control channel
 (`store.stop(); store.start()`) and remove that connection from Settings.
 
-While a remote connection is not `.connected` (`.connecting`, `.unreachable`,
-or `.unauthorized`), its section shows a short status line ("Connecting…",
-"Unreachable. Retrying…", "Unauthorized: check the connection's token.")
-instead of workspace cards. Once connected, its workspaces render with the
-same `WorkspaceCardView` used for local projects, fed from the store's
-snapshot through `RemoteProjectAdapter`. Remote sections do not support the
-drag to reorder or drop zone that the Local section has.
+While a remote connection is not `.connected`, its section shows a short status
+line instead of workspace cards (`WorkspaceSectionView.statusText`):
+
+| State | Line |
+|---|---|
+| `.connecting` | "Connecting…" |
+| `.unreachable` | "Unreachable. Retrying…" |
+| `.unauthorized` | "Unauthorized: check the connection's token." |
+| `.incompatible(server: 0, client: 1)` | "Incompatible: NAME has no control channel, and this Mac speaks version 1 of it. Update Wietty on NAME." |
+| `.incompatible(server: 3, client: 1)` | "Incompatible: NAME speaks version 3 of the control channel, and this Mac version 1. Update Wietty on this Mac." |
+| `.incompatible(server: 1, client: 2)` | "Incompatible: NAME speaks version 1 of the control channel, and this Mac version 2. Update Wietty on NAME." |
+
+NAME is the connection's name. Version 0 stands for a server with no control
+channel at all. The side with the lower version is the one to update.
+`.unauthorized` and `.incompatible` are final until the header's Reconnect is
+pressed or the connection is edited. Once connected, its workspaces render with
+the same `WorkspaceCardView` used for local projects, fed from the store's
+`workspaces` as they are. A remote card therefore shows what a local one shows
+of git: the uncommitted count, and the two ahead and behind rows under the
+names of the refs they are counted against (`upstream_ref`, `base_ref`). Remote
+sections do not support the drag to reorder or drop zone that the Local section
+has.
 
 Each remote card's own collapse persists too, in the same `SectionCollapseState`
 the section headers use, under a key built from both the connection id and the
@@ -779,81 +798,78 @@ of the Mac doing the viewing and is never sent upstream: the serving Mac has its
 own idea of which of its cards are open, and one viewer must not rearrange
 another's sidebar. That is also why this needs no wire format change.
 
-Each remote section is its own view, `RemoteSectionView`, holding its
-`RemoteWorkspaceStore` as an `@ObservedObject`. That is a requirement rather
-than a preference: the store is a nested `ObservableObject` inside
-`RemoteWorkspacesController`, and a view observing only the controller would
-never redraw when a snapshot arrives, so the sidebar would silently stop
-updating.
+Each remote section is a `WorkspaceSectionView` on its connection's
+`WorkspaceStore`. The store and `WorkspaceStoresController` are `@Observable`,
+so the section reads the store's `state` and `workspaces` in its body and is
+drawn again for every state the store is sent. A state replaces the whole list,
+also when only a title changed, so each card is built to stay as it is through
+that: it is compared on what does not tick, and its rows read their live values
+from the store themselves (see `docs/AsciiScreens/WorkspaceCardView.md`).
 
 ### Remote actions
 
-A remote workspace card supports exactly the subset of actions that have a
-server side endpoint: open a new terminal, open a new claude session, tap a
-session (which activates the row first, see below), stop a session, restart a
-session, and close a session. A running row therefore has the three buttons a
-local row has: stop, restart and delete. Any
-action without a remote equivalent (rename, remove a terminal, remove a
-project, enable sync, apply config, process controls) is wired to a no-op on
-remote cards; those controls render but do nothing. There is no way to
-create, rename, or remove a remote workspace from the controlling instance.
+A remote workspace card supports exactly the actions the control channel has a
+method for: open a new terminal, open a new claude session, tap a row (which
+activates it first, see below), stop a row, restart a row, and close a row. A
+running row therefore has the three buttons a local row has: stop, restart and
+delete. An action with no method (rename, remove a terminal, remove a project,
+enable sync, apply config, process controls) does not exist in a remote
+section, and the card offers no item for it. There is no way to create, rename,
+or remove a remote workspace from the controlling instance.
 
-Actions do not block the UI: `RemoteWorkspaceStore` sends the request and lets
-the next pushed snapshot (see below) reconcile the UI, typically within a few
-hundred milliseconds. A failure is not swallowed, though. If the request
-returns a non success status or the host cannot be reached, the store records a
-short message in `lastActionError` and the section shows it as a small red
-caption, so a rejected open, stop, restart, or close is visible rather than
-silent.
+Every action is awaited (`SectionActions.six`, on the six actions of
+`WorkspaceStore`), and names its row or its workspace by id, never by a session.
 
-Stop (`RemoteWorkspaceStore.stopSession(sessionId:)`, in the package since
-1.2.0) ends the session on the serving instance and keeps its row, where close
-removes the row too. The row is offered stop under the rule a local row follows:
-while it is running, which for a remote row is `run_state` `running` in the last
-snapshot and a session id on the row. A row with no session is drawn as not
-running whatever its `run_state` says (see the note on `run_state` below), so it
-offers play, which activates it, and neither stop nor restart, which could only
-answer `404`. A serving instance from before the route answers `404`, and the
-section's caption then reads "Action failed (404).". Nothing probes for the
-route beforehand, so that caption is how an older serving Mac shows.
+- **Busy.** While an action of a connection is awaited, that connection's cards
+  are disabled and its header shows a small spinner (`SectionBusy`). The scope
+  is the connection: another connection's section and the Local section stay
+  usable, and the header's Reconnect and Remove stay enabled, which is the way
+  out of a Mac that does not answer. A second press while one is awaited is not
+  started and sends nothing. That is also what holds a second Restart, from the
+  sidebar or from the pane's stopped screen.
+- **Failure.** An action that fails throws a `ControlError`, and the window
+  shows it in its one alert (`ActionAlert`), the same one a local failure is
+  shown in. The title says what was tried and on which connection ("Could not
+  restart the terminal on Studio"), and the text is the reason as it was given:
+  the serving Mac's own words for `not-found`, `invalid`, `failed` and
+  `unknown-method`, and the store's for `timeout` ("The request got no answer
+  in time.") and `connection-lost`. There is no caption under the section any
+  more.
+- **No answer.** A request with no answer in 15 seconds fails with `timeout`,
+  and the store then drops its connection and connects again, so the section
+  shows "Connecting…" for a moment after such an alert.
 
-Tapping a row is the exception: it waits for its reply. A tap first asks the
-serving instance to activate the row (`RemoteWorkspaceStore.activate(refId:)`),
-which opens a session when the row has none, and the pane attaches to the
-session id that comes back rather than to the one the last snapshot carried. A
-revived row gets a new session id, so a tap that used the id it already held
-would attach to the session that just died and the pane would only say that it
-ended, with no way to get a working terminal out of that row. Waiting
-for the reply also keeps a dead session off the screen entirely, instead of
-showing one and swapping it a moment later. The request is capped at 15 seconds,
-well below `URLSession`'s default, because a tap shows nothing until it answers.
+Stop ends the row's program on the serving instance and keeps its row, where
+close removes the row too. A row is offered stop while its `running` is true,
+as a local row is.
 
-The serving side of that is `ProjectStore.activateThrowing`, the same work a
-click on a local row does, so a remote tap reopens a dead row and re-runs a
-stopped agent's line exactly the way the Mac beside it does. It also focuses the
-session in the serving Mac's own pane, which is the accepted price of having one
-implementation of activation rather than two.
+A tap on a row asks the serving instance to activate it
+(`WorkspaceStore.activate(terminal:)`), which opens a session when the row has
+none, and the pane attaches to the session the answer names rather than to the
+one the row carried. A revived row gets a new session id, so a tap that used
+the id it already held would attach to the session that just died. A restart
+answers the row's new session in the same way, and when the pane was showing
+the old session it then shows the new one. An answer that names no session is
+a failure like any other and is shown in the alert.
 
-A tap that answers no session id is reported rather than dropped. Usually the
-reason is already in the section's red caption, since a non success status
-writes `lastActionError` like any other action. The case that leaves that empty
-is a serving instance answering a success status with a body naming no session,
-which no current version does and a mismatched or intercepted one can: the
-controlling instance raises its own alert for it, because a click that quietly
-does nothing is the failure this whole route exists to remove.
-
-Note that a row's `run_state` cannot be used to decide any of this. It reports
-the row's foreground job, not whether a session exists (for a plain terminal,
-where the shell is the terminal, it answers "exited" only once the terminal
-itself has ended), and it answers "running" whenever no job has been heard of,
-which is the case for a row that was never opened and for every row of an
-instance that has been relaunched.
+Opening a terminal or a claude session from a remote card adds the row to the
+card and leaves the pane where it is. Selecting the new row is part of the
+selection by row that follows this change.
 
 ### Live state: the old control socket
 
 Removed at the end of this step: `WS /control` with no `protocol` in its query,
 which is what this section describes, and with it `RemoteWorkspaceStore`. Its
-replacement is the control channel above.
+replacement is the control channel above. This app no longer uses it as a
+client. It still serves it, for the iPad until that moves too.
+
+A row's `run_state` in an old snapshot cannot be used to decide whether a row
+has a session. It reports the row's foreground job, not whether a session exists
+(for a plain terminal, where the shell is the terminal, it answers "exited" only
+once the terminal itself has ended), and it answers "running" whenever no job
+has been heard of, which is the case for a row that was never opened and for
+every row of an instance that has been relaunched. The control channel answers
+the two questions apart, in `running` and `exited`.
 
 Each `RemoteWorkspaceStore` opens one `WS /control` connection to its
 instance and keeps it open for as long as the connection exists in Settings.

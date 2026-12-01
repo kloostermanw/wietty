@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import WiettyCore
+import WiettyShared
 @testable import Wietty
 
 @MainActor
@@ -68,5 +69,104 @@ import WiettyCore
                                                 runState: .running, needsAttention: false, jobName: nil)
         guard case let .object(m) = json else { Issue.record("expected object"); return }
         #expect(m["label"] == .string("running tests"))
+    }
+}
+
+/// Minimal `GitInfoProviding` fake for the round trip below. Distinct from
+/// `GitStoreTests.FakeGitInfoProvider` (which hardcodes owner and repo to nil) because
+/// this test needs `issueURL` and `prURL` to actually resolve, which requires a non nil
+/// owner and repo.
+private final class RoundTripGitInfoProvider: GitInfoProviding, @unchecked Sendable {
+    let sync: GitSync
+    let prNumber: Int?
+    let checks: ChecksSummary?
+
+    init(sync: GitSync, prNumber: Int?, checks: ChecksSummary?) {
+        self.sync = sync
+        self.prNumber = prNumber
+        self.checks = checks
+    }
+
+    func gitSync(for folder: URL) async -> GitSync? { sync }
+    func pullRequestNumber(for folder: URL, branch: String) async -> Int? { prNumber }
+    func ciChecks(for folder: URL, prNumber: Int) async -> ChecksSummary? { checks }
+}
+
+/// The old control socket's snapshot, from this app's `WorkspaceSerializer` through
+/// the package's `RemoteSnapshotDecoder`.
+///
+/// This app no longer reads that snapshot, but it still serves it, to the iPad, until
+/// the old protocol is removed. This is the one test that catches a key renamed on
+/// either side: the package's decoder only works if its names line up with the keys
+/// the serializer emits. It goes with the old socket.
+@MainActor
+@Suite struct OldSnapshotRoundTripTests {
+    @Test func theServedSnapshotDecodesInThePackage() async throws {
+        let folder = TestScratch.root.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+
+        let provider = RoundTripGitInfoProvider(
+            sync: GitSync(branch: "feature/round-trip", behind: 2, ahead: 5, hasUpstream: true,
+                          upstreamRef: "origin/feature/round-trip", baseAhead: 1, baseBehind: 3,
+                          hasBase: true, baseRef: "main", owner: "acme", repo: "widgets",
+                          issueNumber: 29),
+            prNumber: 42,
+            checks: ChecksSummary(passing: 3, failing: 1, cancelled: 0, skipped: 2, pending: 1)
+        )
+        let store = ProjectStore(defaults: UserDefaults(suiteName: UUID().uuidString)!,
+                                 service: FakeTerminalService(), gitProvider: provider)
+        store.addProject(url: folder)
+        let project = store.projects[0]
+
+        await store.refreshAllGitInfo()
+
+        let ref = try await store.openSessionThrowing(for: project, kind: .claude)
+        store.handle(.job(sessionId: ref.sessionId, jobName: "2.1.203")) // claude version string: running
+        store.handle(.bell(sessionId: ref.sessionId))
+
+        let workspacesValue = WorkspaceSerializer(store: store).workspaces()
+        guard case let .object(members) = workspacesValue, let list = members["workspaces"] else {
+            Issue.record("WorkspaceSerializer did not produce a workspaces array")
+            return
+        }
+        // Same envelope shape RemoteServer's /control socket sends.
+        let envelope = JSONValue.object(["type": .string("snapshot"), "workspaces": list])
+        let decoded = try #require(RemoteSnapshotDecoder.decode(snapshotText: envelope.encodedString()))
+
+        #expect(decoded.count == 1)
+        let workspace = try #require(decoded.first)
+        #expect(workspace.id == project.id)
+        #expect(workspace.name == project.name)
+        #expect(workspace.sessions.count == 1)
+        let session = try #require(workspace.sessions.first)
+        #expect(session.id == ref.id)
+        #expect(session.sessionId == ref.sessionId)
+        #expect(session.label == ref.label)
+        #expect(session.kind == .claude)
+        #expect(session.isRunning)
+        #expect(session.needsAttention)
+        #expect(session.jobName == "2.1.203")
+
+        let expected = try #require(store.gitInfo[project.id])
+        let git = try #require(workspace.git)
+        #expect(git.branch == expected.branch)
+        #expect(git.ahead == expected.ahead)
+        #expect(git.behind == expected.behind)
+        #expect(git.hasUpstream == expected.hasUpstream)
+        #expect(git.base == RemoteBase(ahead: expected.baseAhead, behind: expected.baseBehind))
+        #expect(expected.hasBase)
+        #expect(git.issueNumber == expected.issueNumber)
+        #expect(git.prNumber == expected.prNumber)
+        #expect(git.issueURL == expected.issueURL)
+        #expect(expected.issueURL != nil) // sanity: the field under test is actually populated
+        #expect(git.prURL == expected.prURL)
+        #expect(expected.prURL != nil)
+        let expectedChecks = try #require(expected.checks)
+        let checks = try #require(git.checks)
+        #expect(checks.passing == expectedChecks.passing)
+        #expect(checks.failing == expectedChecks.failing)
+        #expect(checks.cancelled == expectedChecks.cancelled)
+        #expect(checks.skipped == expectedChecks.skipped)
+        #expect(checks.pending == expectedChecks.pending)
     }
 }

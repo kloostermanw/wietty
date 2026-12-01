@@ -59,7 +59,7 @@ struct RemotePaneLayout: Equatable {
 }
 
 /// What the stopped screen of a session on another Mac says and offers, from the rows
-/// of the connection's last snapshot.
+/// of the connection's last state.
 ///
 /// A session no row carries (its row was closed there, or the id is a stale one from a
 /// notification tapped later) cannot be restarted: the other Mac answers 404. So the
@@ -113,10 +113,13 @@ struct RemoteSurfacePane: View {
     /// The connection's store, for the stopped screen: whether the session's row is
     /// an agent, and whether a row carries the session at all. Nil when there is none,
     /// which draws the stopped screen with the terminal wording and no Restart.
-    var store: RemoteWorkspaceStore?
+    var store: WorkspaceStore?
     /// The restarts asked for and not answered yet, which hold the stopped screen's
     /// button. Nil never holds it.
     var restarts: RemoteRestartHolds?
+    /// Whether an action of the connection's section is awaited, which holds the
+    /// button too: a press would not be started. Nil never holds it.
+    var busy: SectionBusy?
     /// The stopped screen's Restart.
     var onRestart: () -> Void = {}
 
@@ -139,7 +142,7 @@ struct RemoteSurfacePane: View {
             case .stopped:
                 if let store {
                     RemoteStoppedScreen(store: store, session: session, restarts: restarts,
-                                        onRestart: onRestart)
+                                        busy: busy, onRestart: onRestart)
                 } else {
                     TerminalStoppedView(isAgent: false, onRestart: nil)
                 }
@@ -174,14 +177,15 @@ struct RemoteSurfacePane: View {
 
 /// The stopped screen of a session on another Mac.
 ///
-/// A view of its own because it observes the connection's store: a snapshot that
-/// arrives while the screen is up (the row closed on the other Mac, or the first
-/// snapshot to carry a session just opened) and an action's error both have to redraw
-/// it, and a nested observable's changes do not redraw `RightTerminalView`.
+/// A view of its own so that what it reads from the connection's store draws this
+/// screen again and nothing above it: a state that arrives while the screen is up
+/// (the row closed on the other Mac, or the first state to carry a session just
+/// opened), and the section's action beginning and ending.
 private struct RemoteStoppedScreen: View {
-    @ObservedObject var store: RemoteWorkspaceStore
+    let store: WorkspaceStore
     let session: RemoteSessionRef
     let restarts: RemoteRestartHolds?
+    let busy: SectionBusy?
     let onRestart: () -> Void
 
     var body: some View {
@@ -190,7 +194,8 @@ private struct RemoteStoppedScreen: View {
         TerminalStoppedView(
             isAgent: content.isAgent,
             onRestart: content.canRestart ? onRestart : nil,
-            restartDisabled: restarts?.isHeld(session, lastActionError: store.lastActionError) ?? false)
+            restartDisabled: (restarts?.isHeld(session, lastActionError: nil) ?? false)
+                || (busy?.isBusy ?? false))
     }
 }
 

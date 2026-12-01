@@ -114,6 +114,22 @@ import Testing
         #expect(holds.press(session("s"), lastActionError: nil))
     }
 
+    /// A restart is awaited now. When it has answered or failed, its hold is let go
+    /// of at once, and only its own.
+    @Test func aRestartThatAnsweredLetsTheNextPressOut() {
+        let time = Time()
+        let holds = holds(time)
+        #expect(holds.press(session("s"), lastActionError: nil))
+        #expect(holds.press(session("t"), lastActionError: nil))
+        holds.release(session("s"))
+        #expect(!holds.isHeld(session("s"), lastActionError: nil))
+        #expect(holds.isHeld(session("t"), lastActionError: nil))
+        #expect(holds.press(session("s"), lastActionError: nil))
+        // Releasing a session that is not held changes nothing.
+        holds.release(session("u"))
+        #expect(holds.isHeld(session("s"), lastActionError: nil))
+    }
+
     /// The hold is removed when its time is up, not only read as over: that removal is
     /// what redraws a button drawn disabled. A later press of the same session is not
     /// removed by the earlier one's timer.

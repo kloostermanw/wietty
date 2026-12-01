@@ -15,7 +15,9 @@ struct ContentView: View {
     let preferences: UIPreferences
     let terminals: TerminalStack
     let remoteConnections: RemoteConnectionsStore
-    @ObservedObject var remoteWorkspaces: RemoteWorkspacesController
+    /// One `WorkspaceStore` per connection. `@Observable`, as each store is, so the
+    /// sidebar reads a store's state where it draws it.
+    let remoteWorkspaces: WorkspaceStoresController
     let bells: BellNotifier
     /// What is covering the local terminal in the pane, and the rules that uncover
     /// it. See `PaneRouter`, which is where both live and why it is the app that owns
@@ -74,8 +76,16 @@ struct ContentView: View {
     @State private var remoteRows: RemoteRowsObserver?
     /// The restarts of remote sessions asked for and not answered yet. Held here
     /// because the pane's stopped screen and the sidebar's rows both restart through
-    /// `restartRemoteTerminal`, and a press on either holds the other.
+    /// one action (`remoteActions`), and a press on either holds the other.
     @State private var remoteRestarts = RemoteRestartHolds()
+    /// Whether an awaited action of a connection's section is under way, per
+    /// connection. Held here, and not by the section's view, because the sidebar is
+    /// lazy and an action outlives a section scrolled away, and because the pane's
+    /// stopped screen acts through the same section's state.
+    @State private var remoteBusy = SectionBusyStates()
+    /// One of the six awaited actions threw, and this is what the alert says of it.
+    /// The alert is the one `store.lastError` is shown in. See `ActionAlert`.
+    @State private var actionFailure: ActionAlert?
 
     var body: some View {
         // Not `HSplitView`. It handed the surplus to the sidebar as the window
@@ -111,6 +121,7 @@ struct ContentView: View {
                                       onRestartTerminal: { restartTerminal(sessionId: $0) },
                                       onRestartRemoteTerminal: { restartRemoteTerminal($0) },
                                       remoteRestarts: remoteRestarts,
+                                      remoteBusy: remoteBusy,
                                       onRestartMCPServer: { runtime.restartMCP() })
                 }
                 .frame(maxWidth: .infinity)
@@ -179,8 +190,8 @@ struct ContentView: View {
         .onChange(of: store.projects.map(\.id)) { _, ids in
             router.workspacesChanged(to: ids)
         }
-        // A restart is held until the selection moves, which is also how one that
-        // worked ends: the selection follows the row to its new session.
+        // A restart is held until it answers, and no longer than the selection stays:
+        // a user who went away and came back finds the button live.
         .onChange(of: paneSelection) { remoteRestarts.selectionMoved() }
         .onChange(of: store.remoteEnabled) { Task { await runtime.syncRemote(store: store, terminals: terminals) } }
         .onChange(of: store.remotePort) {
@@ -227,14 +238,22 @@ struct ContentView: View {
             Text("Typed after the agent's command. Clear the field to run it with no "
                  + "arguments at all.")
         }
+        // The one alert for an action that failed, whichever section it was for and
+        // whichever way it reported: a sentence in `store.lastError`, or an error one
+        // of the awaited actions threw. See `ActionAlert`.
         .alert(
-            store.lastError ?? "",
+            shownAlert?.title ?? "",
             isPresented: Binding(
-                get: { store.lastError != nil },
-                set: { presented in if !presented { store.lastError = nil } }
-            )
-        ) {
-            Button("OK", role: .cancel) { store.lastError = nil }
+                get: { shownAlert != nil },
+                set: { presented in if !presented { dismissAlert() } }
+            ),
+            presenting: shownAlert
+        ) { _ in
+            Button("OK", role: .cancel) { dismissAlert() }
+        } message: { alert in
+            if let message = alert.message {
+                Text(message)
+            }
         }
         // A sheet rather than an alert: the commands are the whole question, an alert
         // gives a list of shell lines no room, and this is the one prompt where
@@ -290,6 +309,21 @@ struct ContentView: View {
         }
     }
 
+    /// What the alert shows now, or nil for no alert.
+    private var shownAlert: ActionAlert? {
+        .shown(lastError: store.lastError, failure: actionFailure)
+    }
+
+    /// Takes away what the alert is showing, and only that: a failure waiting behind
+    /// a sentence of `store.lastError` is shown next.
+    private func dismissAlert() {
+        if store.lastError != nil {
+            store.lastError = nil
+        } else {
+            actionFailure = nil
+        }
+    }
+
     /// What the pane shows and which row is marked, from the two pieces of state that
     /// live apart: the local selection in `GhosttyService`, and whatever covers it in
     /// `PaneRouter`.
@@ -342,21 +376,22 @@ struct ContentView: View {
             LazyVStack(spacing: 0) {
                 localSection
                 ForEach(remoteConnections.connections) { connection in
+                    // A store of the controller runs: the controller drops the ones it
+                    // stops. A stopped store keeps the state it had, and must not be
+                    // drawn.
                     if let remoteStore = remoteWorkspaces.stores[connection.id] {
-                        RemoteSectionView(
+                        WorkspaceSectionView(
                             store: remoteStore,
+                            connection: connection,
                             sections: sections,
+                            actions: remoteActions(on: remoteStore, connection: connection.id),
+                            busy: remoteBusy.state(for: connection.id),
+                            selectedSession: Self.selectedRemoteSession(paneSelection,
+                                                                        on: connection.id),
                             onRemoveConnection: {
                                 remoteConnections.remove(id: connection.id)
                                 remoteWorkspaces.sync()
-                            },
-                            onAttach: { await openRemoteTerminal(remoteStore, $0) },
-                            onRestart: {
-                                restartRemoteTerminal(RemoteSessionRef(connectionId: connection.id,
-                                                                       sessionId: $0.session))
-                            },
-                            selectedSession: Self.selectedRemoteSession(paneSelection,
-                                                                        on: connection.id)
+                            }
                         )
                     }
                 }
@@ -723,25 +758,29 @@ struct ContentView: View {
         }
     }
 
-    /// A restart of a terminal on another Mac, from the pane's stopped screen or from
-    /// the sidebar row's restart button. Refused while the sidebar is busy, as the
-    /// local one is.
+    /// The stopped screen's Restart for a terminal on another Mac. Refused while the
+    /// sidebar is busy with a local action, as the local one is.
     ///
-    /// Nothing is awaited and nothing is shown here: the package's restart does not
-    /// answer with the row's new session. The other Mac's next snapshot does, and the
-    /// router moves the selection to it (`PaneRouter.remoteRowsChanged`). A restart
-    /// that fails is said in the connection's red caption.
-    ///
-    /// Because nothing is awaited, `isBusy` cannot cover the time until the answer, so
-    /// `remoteRestarts` does: a second press for the same session is dropped until
-    /// the first has been answered or given up on (`RemoteRestartHold`). Without it a
-    /// second Return on the stopped screen, whose button is the window's default,
-    /// sent a second request for a session the first had already replaced, and its
-    /// 404 was left as a red caption over a restart that had worked.
+    /// The session is looked up in the connection's store when the button is
+    /// pressed: a restart names a row, and the screen only knows its session. It
+    /// then goes the way of the sidebar row's restart button (`remoteActions`), so
+    /// the two hold each other and report a failure in the same alert. A session no
+    /// row carries any more cannot be restarted, and the screen offers no button for
+    /// one.
     private func restartRemoteTerminal(_ session: RemoteSessionRef) {
-        guard !isBusy, let remoteStore = remoteWorkspaces.stores[session.connectionId],
-              remoteRestarts.press(session, lastActionError: remoteStore.lastActionError) else { return }
-        remoteStore.restart(sessionId: session.sessionId)
+        guard !isBusy, !session.sessionId.isEmpty,
+              let remoteStore = remoteWorkspaces.stores[session.connectionId] else { return }
+        for workspace in remoteStore.workspaces {
+            guard let row = workspace.terminals.first(where: { $0.session == session.sessionId }) else {
+                continue
+            }
+            let restart = remoteActions(on: remoteStore, connection: session.connectionId).restart
+            // The task belongs to nothing that can go away: the request is not
+            // withdrawn by a cancel, and its end has to clear the section's busy state
+            // and report a failure whatever the pane shows by then.
+            Task { _ = try? await restart(row, workspace) }
+            return
+        }
     }
 
     private func stopTerminal(_ row: TerminalRow) async throws {
@@ -774,65 +813,57 @@ struct ContentView: View {
         router.show(.log(ProcessLogRef(projectId: workspace, name: check.name, isCheck: true)))
     }
 
-    /// Clicking a remote row does what clicking a local one does: the serving Mac
-    /// opens a session for the row when it has none, and only then does the pane
-    /// attach to it.
-    ///
-    /// The session id comes from the reply rather than from `row`, because a revived
-    /// row gets a *new* one and `row` still carries the dead id the last snapshot
-    /// described. Attaching to that ends the pane at once (the other Mac has no such
-    /// session), with no way back to a working terminal.
-    ///
-    /// Awaited before the pane switches, unlike the local path, which switches first.
-    /// Not because a local revival cannot renumber a row, it can and does: the
-    /// difference is that the local switch never names a session. It only clears the
-    /// pane's override (`PaneRouter.localTerminalActivated`) and lets the pane follow
-    /// whatever the service ends up selecting, so a new session id is already
-    /// accounted for by the time it matters. This path has to hand `showRemote` an
-    /// id, and the only id worth handing it is the one this call is about to answer
-    /// with.
-    ///
-    /// Answers the session that is shown, or nil when nothing is.
-    private func openRemoteTerminal(_ remoteStore: RemoteWorkspaceStore,
-                                    _ row: TerminalRow) async -> String? {
-        isBusy = true
-        let sessionId = await remoteStore.activate(refId: row.id)
-        isBusy = false
-        if let message = Self.remoteActivationFailureMessage(
-            sessionId: sessionId, lastActionError: remoteStore.lastActionError) {
-            store.lastError = message
-        }
-        // Nil means the activation failed, and it has been said somewhere by now:
-        // `remoteStore.lastActionError` under the connection's section, or the
-        // alert the line above raises when the reply left that empty. Nothing is
-        // attached either way: a pane showing a session that was never opened is
-        // the failure this exists to prevent.
-        guard let sessionId else { return nil }
-        showRemote(RemoteSessionRef(connectionId: remoteStore.connection.id,
-                                    sessionId: sessionId))
-        return sessionId
-    }
+    // MARK: - A remote section's actions
 
-    /// What to say about an activation that answered no session id, or nil when
-    /// there is nothing to say: a reply that named a session, or a failure the
-    /// connection's own red caption already carries.
+    /// What a section of another Mac can do: the six actions of its `WorkspaceStore`,
+    /// awaited one at a time per connection (`SectionBusy`), with what two of them
+    /// mean for this window's pane. A thrown error is put in the window's alert.
     ///
-    /// The case left over is why the reply is not simply a `guard let`.
-    /// `RemoteWorkspaceStore.activate` clears `lastActionError` on any 2xx and then
-    /// answers nil for a body it could not read or that named an empty session, so a
-    /// serving instance that says 200 and names nothing would leave a click with no
-    /// pane, no caption and nothing written anywhere. That is this route's own dead
-    /// click, one layer further out, and the alert is the only channel a viewer
-    /// cannot miss.
+    /// Nothing here holds a workspace or a row: the closures capture the store, the
+    /// connection's id and this view's state, and are handed the row when the user
+    /// acts. The card that keeps them is not built again while its compared content
+    /// is the same.
     ///
-    /// A static function taking both halves rather than reading the store, so which
-    /// replies are reported is asserted in CI rather than only reachable by pointing
-    /// this Mac at a mismatched one.
-    static func remoteActivationFailureMessage(sessionId: String?,
-                                               lastActionError: String?) -> String? {
-        guard sessionId == nil, lastActionError == nil else { return nil }
-        return "The remote answered without naming a session to show. "
-            + "It may be running an older version of Wietty."
+    /// **Activate.** Clicking a remote row does what clicking a local one does: the
+    /// serving Mac opens a session for the row when it has none, and only then does
+    /// the pane attach to it. The session comes from the answer rather than from the
+    /// row, because a revived row gets a new one and the row still carries the dead
+    /// id: attaching to that ends the pane at once. Awaited before the pane
+    /// switches, unlike the local path, which never names a session.
+    ///
+    /// **Restart.** The answer is the row's new session. When the pane was showing
+    /// the old one it shows the new one, as a local restart selects the replacement.
+    /// A press is also held by session (`RemoteRestartHolds`), for the stopped
+    /// screen's button, and released when the restart has answered.
+    ///
+    /// **Open.** The new terminal is not shown: the pane stays where it is, as it did
+    /// before the actions answered. Its row appears in the card.
+    private func remoteActions(on remoteStore: WorkspaceStore, connection: UUID) -> SectionActions {
+        var actions = SectionActions.six(on: remoteStore, busy: remoteBusy.state(for: connection)) {
+            action, error in
+            // The name the connection has when the action fails, which may not be
+            // the one it had when it was started.
+            let name = remoteConnections.connections.first { $0.id == connection }?.name
+            if let alert = ActionAlert.failed(action, on: name ?? "the other Mac", error: error) {
+                actionFailure = alert
+            }
+        }
+        let activate = actions.activate
+        actions.activate = { row, workspace in
+            let session = try await activate(row, workspace)
+            showRemote(RemoteSessionRef(connectionId: connection, sessionId: session))
+            return session
+        }
+        let restart = actions.restart
+        actions.restart = { row, workspace in
+            let old = RemoteSessionRef(connectionId: connection, sessionId: row.session)
+            guard remoteRestarts.press(old, lastActionError: nil) else { throw SectionActionFailure.busy }
+            defer { remoteRestarts.release(old) }
+            let session = try await restart(row, workspace)
+            router.remoteSession(old, replacedBy: session)
+            return session
+        }
+        return actions
     }
 
     /// Shows a remote session in the main window's pane, the same one the local
@@ -844,7 +875,7 @@ struct ContentView: View {
     // MARK: - Bells
 
     /// Wires bells to Notification Center: local ones from the store, remote ones
-    /// from every connection's snapshots, and a tap back to whatever shows a
+    /// from every connection's states, and a tap back to whatever shows a
     /// terminal.
     ///
     /// Called before `terminals.monitor.start`, so no bell can arrive before there is
@@ -909,7 +940,7 @@ struct ContentView: View {
             handleRemoteBells(connection: connection, diff: diff)
         }
         remoteBells = observer
-        observer.start(controller: remoteWorkspaces)
+        observer.start(stores: { [remoteWorkspaces] in remoteWorkspaces.stores })
     }
 
     /// Starts handing every connection's rows to the router. Idempotent, as the bells'
@@ -920,7 +951,7 @@ struct ContentView: View {
             router.remoteRowsChanged(on: connection, to: rows)
         }
         remoteRows = observer
-        observer.start(controller: remoteWorkspaces)
+        observer.start(stores: { [remoteWorkspaces] in remoteWorkspaces.stores })
     }
 
     private func handleRemoteBells(connection: UUID, diff: RemoteBellDiff) {

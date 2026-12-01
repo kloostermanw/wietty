@@ -4,14 +4,15 @@ import Observation
 /// One restart of a session on another Mac that has been asked for, and until when a
 /// second press for the same session is dropped.
 ///
-/// The package's restart is not awaited and does not answer, so nothing says when it
-/// is over. Three things do, well enough: the selection moves (a restart that worked
-/// gave the row a new session and the selection followed it, which `RemoteRestartHolds`
-/// is told), the connection's action error becomes something it was not at the press
-/// (the request failed), or `duration` passes.
+/// A restart is awaited now, and its section is busy until it answers
+/// (`SectionBusy`), which is what refuses a second press. This hold is kept beside
+/// that until selection goes by row: it is released when the restart answers
+/// (`RemoteRestartHolds.release`), when the selection moves, or when `duration`
+/// passes, whichever is first.
 ///
-/// A failure that leaves the same error text as the one already shown at the press
-/// cannot be told from no answer, so it is held for the whole `duration`.
+/// `errorAtPress` and `lastActionError` are from the store this was written for,
+/// which reported a failed action in a text. The `WorkspaceStore` throws instead, so
+/// both are nil now and neither ends a hold.
 struct RemoteRestartHold: Equatable {
     /// How long a press is held when nothing else ends it. Longer than a restart on
     /// the other Mac and its snapshot take, short enough that a request that got lost
@@ -19,7 +20,7 @@ struct RemoteRestartHold: Equatable {
     static let duration: TimeInterval = 5
 
     let pressedAt: TimeInterval
-    /// `RemoteWorkspaceStore.lastActionError` at the press.
+    /// The old store's `lastActionError` at the press. Nil now.
     let errorAtPress: String?
 
     func isHeld(now: TimeInterval, lastActionError: String?) -> Bool {
@@ -57,7 +58,7 @@ final class RemoteRestartHolds {
 
     /// Whether a restart of `session` is held.
     ///
-    /// - Parameter lastActionError: the connection's store's, now.
+    /// - Parameter lastActionError: nil, see `RemoteRestartHold`.
     func isHeld(_ session: RemoteSessionRef, lastActionError: String?) -> Bool {
         holds[session]?.isHeld(now: now(), lastActionError: lastActionError) ?? false
     }
@@ -75,6 +76,14 @@ final class RemoteRestartHolds {
             self.holds[session] = nil
         }
         return true
+    }
+
+    /// The restart of `session` has answered or failed. Its section is no longer
+    /// busy, so nothing is left to hold: after a failure the button is live again
+    /// at once.
+    func release(_ session: RemoteSessionRef) {
+        guard holds[session] != nil else { return }
+        holds[session] = nil
     }
 
     /// The pane shows something else now. Nothing is held past that: a restart that

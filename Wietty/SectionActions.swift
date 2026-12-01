@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import WiettyCore
 import WiettyShared
 
@@ -81,23 +82,123 @@ struct SectionActions {
     }
 }
 
+/// One of the six actions the control channel has a method for, as far as a failure
+/// has to name it.
+enum SectionAction: Equatable, CaseIterable, Sendable {
+    case openTerminal, openClaude, activate, restart, stop, close
+}
+
+/// Whether one of a section's awaited actions is under way.
+///
+/// One per section, so a Mac that is slow to answer holds its own section and no
+/// other. While `isBusy` the section's cards are disabled and its header shows a
+/// spinner, and a second action is not started: `run` throws
+/// `SectionActionFailure.busy` for it, which nothing shows.
+///
+/// An object and not a view's state, because an action outlives the view that
+/// started it: the sidebar is lazy, and a section scrolled away is not there to be
+/// told its action ended.
+@MainActor
+@Observable
+final class SectionBusy {
+    private(set) var isBusy = false
+
+    /// Runs `work` unless an action of this section is under way, and is busy until
+    /// it returns or throws.
+    func run<T>(_ work: @MainActor () async throws -> T) async throws -> T {
+        guard !isBusy else { throw SectionActionFailure.busy }
+        isBusy = true
+        defer { isBusy = false }
+        return try await work()
+    }
+}
+
+/// The `SectionBusy` of every connection's section, by connection.
+///
+/// Held by the window, so a section's state is the same object each time the section
+/// is drawn, and the pane's stopped screen finds the one its connection's section uses.
+@MainActor
+final class SectionBusyStates {
+    private var states: [UUID: SectionBusy] = [:]
+
+    func state(for connection: UUID) -> SectionBusy {
+        if let state = states[connection] { return state }
+        let state = SectionBusy()
+        states[connection] = state
+        return state
+    }
+}
+
+extension SectionActions {
+    /// What the server answers when it names no session, which it should not: an
+    /// activation or a restart that left the row without one is a `failed` there.
+    static let noSession = ControlError(code: "failed", message: "The answer named no session to show.")
+
+    /// The six actions on a `WorkspaceStore`, and no other: what a section of another
+    /// Mac can do.
+    ///
+    /// Each is awaited through `busy`, so one at a time per section. Each names its
+    /// row or its workspace by id and reads nothing else from what it is handed, so a
+    /// card that was not drawn again acts on the right row all the same.
+    ///
+    /// - Parameter failed: called once for an action that threw, before the error is
+    ///   thrown on, with what the store threw: a `ControlError`. Not called for an
+    ///   action that was not started because the section was busy.
+    static func six(on store: WorkspaceStore, busy: SectionBusy,
+                    failed: @escaping @MainActor (SectionAction, any Error) -> Void) -> SectionActions {
+        @MainActor func run<T>(_ action: SectionAction,
+                               _ work: @MainActor () async throws -> T) async throws -> T {
+            do {
+                return try await busy.run(work)
+            } catch SectionActionFailure.busy {
+                throw SectionActionFailure.busy
+            } catch {
+                failed(action, error)
+                throw error
+            }
+        }
+        @MainActor func named(_ session: String) throws -> String {
+            guard !session.isEmpty else { throw noSession }
+            return session
+        }
+        return SectionActions(
+            openTerminal: { workspace in
+                try await run(.openTerminal) {
+                    try await store.openTerminal(in: workspace.id, kind: RowKind.terminal)
+                }
+            },
+            openClaude: { workspace in
+                try await run(.openClaude) {
+                    try await store.openTerminal(in: workspace.id, kind: RowKind.claude)
+                }
+            },
+            activate: { row, _ in
+                try await run(.activate) { try named(await store.activate(terminal: row.id)) }
+            },
+            restart: { row, _ in
+                try await run(.restart) { try named(await store.restart(terminal: row.id)) }
+            },
+            stop: { row, _ in try await run(.stop) { try await store.stop(terminal: row.id) } },
+            close: { row, _ in try await run(.close) { try await store.close(terminal: row.id) } })
+    }
+}
+
 /// Why one of the six actions has no value to answer with.
 ///
-/// TEMPORARY. Until the sections call a `WorkspaceStore`, the six are wrappers around
-/// what the card called before (`ProjectStore` for the local section, the old
-/// `RemoteWorkspaceStore` for a remote one), and those report a failure themselves:
-/// the local ones in `ProjectStore.lastError`, the remote ones in `lastActionError`.
-/// So nothing shows these errors and the card drops them. Task 10 removes the remote
-/// wrappers and task 12 the local ones, and this type goes with the last of them.
+/// `busy` is every section's: an action that was not started because another of the
+/// section is under way. Nothing shows it.
+///
+/// TEMPORARY in the other two. Until the local section calls a `WorkspaceStore`, its
+/// six are wrappers around the `ProjectStore` calls the card made before, and those
+/// report a failure themselves, in `ProjectStore.lastError`. So nothing shows these
+/// errors and the card drops them. Task 12 removes the wrappers, and `gone` and
+/// `failed` go with them.
 enum SectionActionFailure: Error, Equatable {
-    /// The sidebar is busy with another action, and this one was not started.
+    /// The section is busy with another action, and this one was not started.
     case busy
     /// The workspace or the row is no longer in the store.
     case gone
     /// The action was made and left nothing to answer with. What went wrong has been
-    /// said where the section says it.
+    /// said in `ProjectStore.lastError`.
     case failed
-    /// The old remote routes answer no row and no session: the request is sent, and
-    /// the next snapshot shows what came of it.
-    case unanswered
 }

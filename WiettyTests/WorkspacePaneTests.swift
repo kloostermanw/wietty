@@ -130,7 +130,7 @@ import WiettyShared
             preferences: fixture.preferences,
             terminals: TerminalStack.testing(host: FakeSurfaceHost()),
             remoteConnections: connections,
-            remoteWorkspaces: RemoteWorkspacesController(connections: connections),
+            remoteWorkspaces: WorkspaceStoresController(connections: connections),
             bells: BellNotifier(sink: FakeNotificationSink()),
             desktopNotifications: .fake(),
             ghosttyColors: GhosttyColorSettings(host: FakeSurfaceHost(), file: .temporary()),

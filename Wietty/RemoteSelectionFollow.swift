@@ -9,11 +9,11 @@ struct RemoteRow: Equatable {
     let sessionId: String
     var isAgent: Bool = false
 
-    /// Every row of one connection's snapshot, in the snapshot's order.
-    static func rows(in workspaces: [RemoteWorkspace]) -> [RemoteRow] {
+    /// Every row of one connection's state, in the state's order.
+    static func rows(in workspaces: [Workspace]) -> [RemoteRow] {
         workspaces.flatMap { workspace in
-            workspace.sessions.map {
-                RemoteRow(id: $0.id, sessionId: $0.sessionId, isAgent: $0.kind == .claude)
+            workspace.terminals.map {
+                RemoteRow(id: $0.id, sessionId: $0.session, isAgent: $0.kind == RowKind.claude)
             }
         }
     }

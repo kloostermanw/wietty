@@ -149,29 +149,3 @@ import WiettyCore
         #expect(RemoteServer.ActivateOutcome.notFound.body == nil)
     }
 }
-
-/// The viewing side of the same click: what `ContentView` says when an activation
-/// answers no session id.
-@Suite @MainActor struct RemoteActivationFeedbackTests {
-    @Test func aNamedSessionSaysNothing() {
-        #expect(ContentView.remoteActivationFailureMessage(sessionId: "sess-A",
-                                                           lastActionError: nil) == nil)
-    }
-
-    /// A refused action already writes the connection's red caption, and an alert
-    /// on top of it would say the same thing twice.
-    @Test func aReportedFailureIsLeftToTheCaption() {
-        #expect(ContentView.remoteActivationFailureMessage(sessionId: nil,
-                                                           lastActionError: "Action failed (500).") == nil)
-    }
-
-    /// The case this exists for. `RemoteWorkspaceStore.activate` clears
-    /// `lastActionError` on any 2xx and then answers nil for a body it could not
-    /// read, so a serving Mac that says 200 and names no session used to leave a
-    /// click with no pane, no caption and nothing said anywhere.
-    @Test func aSuccessfulReplyNamingNoSessionIsReported() {
-        let message = ContentView.remoteActivationFailureMessage(sessionId: nil,
-                                                                 lastActionError: nil)
-        #expect(message != nil)
-    }
-}

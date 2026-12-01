@@ -1173,8 +1173,8 @@ in the app target:
 | `ObservedLink` | `Wietty/RemotePane.swift` | Wraps each link so the owner hears of its snapshot, its `resize` and its end, and holds a snapshot (below). |
 | `SizeAnswerFilter` | `Wietty/SizeAnswerFilter.swift` | Takes the answers to the pane's own size queries out of the input before it reaches the other Mac. |
 | `RemoteReconnectPolicy` | `Wietty/RemoteReconnectPolicy.swift` | When the next link is made and what the pane shows meanwhile. Pure. |
-| `RemoteSelectionFollow`, `RemoteRow` | `Wietty/RemoteSelectionFollow.swift` | Where a selected session goes when its row got another one (a restart). Pure. `RemoteRowsObserver` hands each snapshot's rows to `PaneRouter.remoteRowsChanged`, which applies it. |
-| `RemoteRestartHold`, `RemoteRestartHolds` | `Wietty/RemoteRestartHold.swift` | Drops a second press of Restart for a session whose restart has been asked for and not answered yet. The rule is pure, on a clock passed in. |
+| `RemoteSelectionFollow`, `RemoteRow` | `Wietty/RemoteSelectionFollow.swift` | Where a selected session goes when its row got another one (a restart). Pure. `RemoteRowsObserver` hands each state's rows to `PaneRouter.remoteRowsChanged`, which applies it. |
+| `RemoteRestartHold`, `RemoteRestartHolds` | `Wietty/RemoteRestartHold.swift` | Holds the stopped screen's Restart for a session whose restart is awaited, beside the section's busy state (`SectionBusy`), which is what refuses the second press. Released when the restart answers. The rule is pure, on a clock passed in. |
 | `ViewerSurfaceGate` | `Wietty/RemotePane.swift` | Puts every create of a viewer surface on a main turn queued after every viewer destroy. |
 
 **It exists only while it is shown.** Showing the session makes the pane, which makes its surface, its
@@ -1238,12 +1238,14 @@ pane is hidden, so libghostty draws no notice of its own. The pane does not show
 draws the stopped screen with Restart in its place, the one view (`TerminalStoppedView`) the own pane
 draws for a terminal that has ended. It has no Restart when no row of the connection's last snapshot
 carries the session, since the other Mac could only answer 404. A session stopped from its sidebar row
-(`RemoteWorkspaceStore.stopSession`, the stop button a local row has) ends like any other: the other
+(`WorkspaceStore.stop(terminal:)`, the stop button a local row has) ends like any other: the other
 Mac keeps the row and its session id, so this screen has its Restart. Restart asks the other Mac to restart
-the session (`RemoteWorkspaceStore.restart`), and a second press for the same session is dropped until
-the selection moves, the request fails or 5 seconds pass (`RemoteRestartHolds`), because that call
-cannot be awaited. The restart gives the row a new session id, and the selection follows the
-row to it when the next snapshot says so (`PaneRouter.remoteRowsChanged`), whoever restarted it. That
+the row that carries the session (`WorkspaceStore.restart(terminal:)`), which is awaited: the
+connection's section is busy until the answer (`SectionBusy`), the button is drawn disabled, and a
+second press is not started. A restart that fails is shown in the window's alert. The restart gives
+the row a new session id, which the answer names, and the pane then shows it. The selection also
+follows the row to its new session when a state says so (`PaneRouter.remoteRowsChanged`), whoever
+restarted it. That
 closes the ended pane and opens one for the replacement. A row that is gone is not followed. A helper
 that goes away after the end stops the bridge and still keeps the surface. A refusal (the
 other Mac refused, runs an older or a newer Wietty, the connection was removed, this Mac could not make

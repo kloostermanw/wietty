@@ -142,6 +142,58 @@ import Foundation
         #expect(router.override == .remote(session("new", on: connection)))
     }
 
+    // MARK: - A restart this Mac asked for has answered
+
+    /// The answer names the row's new session. The pane was showing the old one, so
+    /// it shows the new one, whether or not the state has been read yet.
+    @Test func theAnswerToARestartMovesThePaneToTheNewSession() {
+        let router = PaneRouter()
+        router.show(.remote(session("old", on: connection)))
+        router.remoteSession(session("old", on: connection), replacedBy: "new")
+        #expect(router.override == .remote(session("new", on: connection)))
+    }
+
+    /// The state came first and the selection has followed the row already: the
+    /// answer finds it moved and changes nothing.
+    @Test func theAnswerToARestartChangesNothingOnceTheSelectionHasFollowed() {
+        let router = PaneRouter()
+        let row = UUID()
+        router.remoteRowsChanged(on: connection, to: [RemoteRow(id: row, sessionId: "old")])
+        router.show(.remote(session("old", on: connection)))
+        router.remoteRowsChanged(on: connection, to: [RemoteRow(id: row, sessionId: "new")])
+        router.remoteSession(session("old", on: connection), replacedBy: "new")
+        #expect(router.override == .remote(session("new", on: connection)))
+        // And the selection still follows the row from there.
+        router.remoteRowsChanged(on: connection, to: [RemoteRow(id: row, sessionId: "newer")])
+        #expect(router.override == .remote(session("newer", on: connection)))
+    }
+
+    /// A restart of a row the pane is not showing moves nothing: not another remote
+    /// session, not settings, not a local terminal.
+    @Test func theAnswerToARestartOfARowThatIsNotShownMovesNothing() {
+        let router = PaneRouter()
+        router.remoteSession(session("old", on: connection), replacedBy: "new")
+        #expect(router.override == nil)
+        router.show(.remote(session("other", on: connection)))
+        router.remoteSession(session("old", on: connection), replacedBy: "new")
+        #expect(router.override == .remote(session("other", on: connection)))
+        router.show(.remote(session("old", on: UUID())))
+        router.remoteSession(session("old", on: connection), replacedBy: "new")
+        #expect(router.override != .remote(session("new", on: connection)))
+        router.toggleSettings()
+        router.remoteSession(session("old", on: connection), replacedBy: "new")
+        #expect(router.override == .settings)
+    }
+
+    /// An answer that names no session, which the action refuses before this is
+    /// asked, would leave the pane where it is.
+    @Test func anAnswerNamingNoSessionMovesNothing() {
+        let router = PaneRouter()
+        router.show(.remote(session("old", on: connection)))
+        router.remoteSession(session("old", on: connection), replacedBy: "")
+        #expect(router.override == .remote(session("old", on: connection)))
+    }
+
     /// The row is learnt from a snapshot that arrives after the selection too: a click
     /// on a row that had no session selects the id the other Mac answered with, before
     /// any snapshot carries it.

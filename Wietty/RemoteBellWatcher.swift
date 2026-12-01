@@ -19,12 +19,12 @@ struct RemoteBellDiff: Equatable {
     var isEmpty: Bool { ringing.isEmpty && cleared.isEmpty }
 }
 
-/// Turns a stream of whole snapshots into bell events.
+/// Turns a stream of whole states into bell events.
 ///
 /// A local bell arrives as an event, so it happens once by construction. A remote
-/// one does not: the protocol pushes the complete workspace list on every change
-/// (see `docs/remote-access.md`), so "a bell rang" is only visible as a
-/// `needs_attention` flag that was off in the previous snapshot and is on in this
+/// one does not: the control channel sends the complete workspace list on every
+/// change (see `docs/remote-access.md`), so "a bell rang" is only visible as a
+/// `needs_attention` flag that was off in the previous state and is on in this
 /// one. This keeps the previous answer per connection so that difference can be
 /// taken.
 ///
@@ -35,7 +35,7 @@ struct RemoteBellDiff: Equatable {
 /// just happened, and on app launch every connection delivers such a snapshot at
 /// once.
 ///
-/// What is known survives a drop. `RemoteWorkspaceStore` keeps its last snapshot
+/// What is known survives a drop. `WorkspaceStore` keeps its last state
 /// when a connection drops and replaces it on reconnect, so treating a reconnect as
 /// a first snapshot would re announce every waiting agent on every network blip,
 /// while forgetting nothing means a bell that rang while the link was down is still
@@ -59,14 +59,11 @@ struct RemoteBellWatcher {
         known.removeValue(forKey: connection)
     }
 
-    /// The sessions a snapshot says are asking for attention.
-    ///
-    /// Reads the wire model directly rather than going through
-    /// `RemoteProjectAdapter`, which maps it for the sidebar's card.
-    static func flagged(in workspaces: [RemoteWorkspace]) -> [RemoteRinger] {
+    /// The sessions a state says are asking for attention.
+    static func flagged(in workspaces: [Workspace]) -> [RemoteRinger] {
         workspaces.flatMap { workspace in
-            workspace.sessions.filter(\.needsAttention).map {
-                RemoteRinger(sessionId: $0.sessionId, label: $0.label, workspace: workspace.name)
+            workspace.terminals.filter(\.needsAttention).map {
+                RemoteRinger(sessionId: $0.session, label: $0.label, workspace: workspace.name)
             }
         }
     }

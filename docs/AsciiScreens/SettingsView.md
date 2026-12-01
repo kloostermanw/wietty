@@ -599,7 +599,7 @@ scheduler's next tick, no restart needed.
   (`SettingsView.addConnection`); "Add connection" is disabled until name, host,
   port, and token are all filled in. Every add/edit/delete calls the matching
   `RemoteConnectionsStore` method and then `remoteWorkspaces.sync()`, which starts or
-  stops the corresponding `RemoteWorkspaceStore` in `ContentView`'s sidebar.
+  stops the corresponding `WorkspaceStore` in `ContentView`'s sidebar.
 
 See docs/remote-access.md for the full feature description and the
 security caveat.

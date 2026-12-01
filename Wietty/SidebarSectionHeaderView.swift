@@ -9,6 +9,9 @@ struct SidebarSectionHeaderView: View {
     let collapsed: Bool
     let onToggle: () -> Void
     let buttons: [ButtonSpec]
+    /// An action of the section is awaited: a small spinner after the title, where it
+    /// is seen whichever of the section's cards is on screen.
+    var busy = false
 
     /// One icon button in a header or in the bar above the pane.
     ///
@@ -35,6 +38,9 @@ struct SidebarSectionHeaderView: View {
                     }
                 }
                 .buttonStyle(.plain)
+            }
+            if busy {
+                ProgressView().controlSize(.small)
             }
             Spacer()
             ForEach(buttons) { b in

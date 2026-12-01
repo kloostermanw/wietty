@@ -7,7 +7,7 @@ struct SettingsView: View {
     /// This Mac's own view of the settings. See `UIPreferences`.
     @Bindable var preferences: UIPreferences
     let remoteConnections: RemoteConnectionsStore
-    @ObservedObject var remoteWorkspaces: RemoteWorkspacesController
+    let remoteWorkspaces: WorkspaceStoresController
     /// The app's own notifier, not one built here: the permission the Notifications
     /// tab reports has to be the permission the bells are subject to.
     let bells: BellNotifier
@@ -56,7 +56,7 @@ struct SettingsView: View {
     init(store: ProjectStore,
          preferences: UIPreferences,
          remoteConnections: RemoteConnectionsStore,
-         remoteWorkspaces: RemoteWorkspacesController,
+         remoteWorkspaces: WorkspaceStoresController,
          bells: BellNotifier,
          desktopNotifications: DesktopNotificationSetting,
          ghosttyColors: GhosttyColorSettings,
@@ -66,7 +66,7 @@ struct SettingsView: View {
         _store = Bindable(wrappedValue: store)
         _preferences = Bindable(wrappedValue: preferences)
         self.remoteConnections = remoteConnections
-        _remoteWorkspaces = ObservedObject(wrappedValue: remoteWorkspaces)
+        self.remoteWorkspaces = remoteWorkspaces
         self.bells = bells
         self.desktopNotifications = desktopNotifications
         self.ghosttyColors = ghosttyColors
