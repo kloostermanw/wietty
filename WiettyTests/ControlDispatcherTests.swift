@@ -675,11 +675,6 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         #expect(fake.openShows == [false, false, false, false, false])
 
         #expect(shown.events.isEmpty)
-        // The two that replace a session say which, so the service can keep the
-        // pane on the row when that session is the one on screen. The others
-        // replace nothing.
-        #expect(fake.openReplacing == [nil, "sess-1", "sess-2", nil, nil])
-        #expect(fake.keepPlaceCalls == ["sess-1", "sess-2"])
     }
 
     /// The same store, asked the ways that exist today, still asks.
@@ -712,10 +707,6 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         fake.focusResult = FocusResult(found: false, jobName: nil, jobKnown: false)
         try await store.activateThrowing(store.projects[0].terminals[0], in: store.projects[0])
         #expect(fake.openShows == [true, true, true, true, true])
-        // None of them keeps a place or names what it replaces: the open's own
-        // request is what brings the pane back, as it always was.
-        #expect(fake.keepPlaceCalls.isEmpty)
-        #expect(fake.openReplacing.allSatisfy { $0 == nil })
     }
 
     /// The service as the app has it, with real terminals behind a host that draws
@@ -770,9 +761,10 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
 
     // MARK: - The terminal on screen
 
-    /// A store on the real service with two terminals, A and B, opened the way the
-    /// window opens them, and a frontend that does what `TerminalSelection` does:
-    /// honours every request and tells the service what is on screen.
+    /// A store on the real service with two terminals, A and B, opened with a show
+    /// asked, and a frontend that records every request and tells the service what
+    /// is on screen. What the app's own frontend then makes of a request and of a
+    /// state is `LocalRowSelectionTests`.
     private func makeDisplayed(second: Bool, host: FakeSurfaceHost = FakeSurfaceHost()) async throws
         -> (dispatcher: ControlDispatcher, store: ProjectStore, stack: GhosttyStack,
             service: GhosttyService, shown: Shown, a: TerminalRef, b: TerminalRef?) {
@@ -792,10 +784,11 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         return (ControlDispatcher(store: store), store, stack, service, shown, a, b)
     }
 
-    /// The serving Mac shows A. A restart of A's row asks once, for A's new session:
-    /// the pane stays on its row and is not sent to B in between.
+    /// The serving Mac shows A. A restart of A's row through the channel asks for
+    /// nothing: not for another terminal when A's session closes, and not for the
+    /// new session. The window's pane follows its row by itself.
     @Test(arguments: [true, false])
-    func restartOfTheDisplayedTerminalKeepsThePaneOnItsRow(second: Bool) async throws {
+    func restartOfTheDisplayedTerminalAsksNothing(second: Bool) async throws {
         let (dispatcher, store, stack, service, shown, a, _) = try await makeDisplayed(second: second)
         defer { stack.shutDown() }
         service.displayedSessionChanged(from: nil, to: a.sessionId)
@@ -803,26 +796,25 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         let session = try value(SessionResult.self, of: await dispatcher.handle(
             method: ControlMethod.terminalRestart, params: try params(TerminalParams(terminal: a.id)))).session
         #expect(session != a.sessionId)
-        #expect(shown.requests == [session])
+        #expect(shown.requests.isEmpty)
         #expect(shown.events.isEmpty)
         #expect(store.lastError == sentinel)
     }
 
-    /// The serving Mac shows A, whose program has ended. Starting it again asks
-    /// once, for the new session.
+    /// The serving Mac shows A, whose program has ended. Starting it again through
+    /// the channel asks for nothing either.
     @Test(arguments: [true, false])
-    func revivalOfTheDisplayedExitedTerminalKeepsThePaneOnItsRow(second: Bool) async throws {
+    func revivalOfTheDisplayedExitedTerminalAsksNothing(second: Bool) async throws {
         let (dispatcher, store, stack, service, shown, a, _) = try await makeDisplayed(second: second)
         defer { stack.shutDown() }
         service.displayedSessionChanged(from: nil, to: a.sessionId)
         let row = try params(TerminalParams(terminal: a.id))
 
         #expect(isEmptyObject(await dispatcher.handle(method: ControlMethod.terminalStop, params: row)))
-        #expect(shown.requests.isEmpty)
         let session = try value(SessionResult.self, of: await dispatcher.handle(
             method: ControlMethod.terminalActivate, params: row)).session
         #expect(session != a.sessionId)
-        #expect(shown.requests == [session])
+        #expect(shown.requests.isEmpty)
         #expect(shown.events.isEmpty)
         #expect(store.lastError == sentinel)
     }
@@ -846,54 +838,53 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         #expect(shown.events.isEmpty)
     }
 
-    /// Unchanged by any of this: a close of the terminal on screen makes the service
-    /// ask for another, here the only other one.
-    @Test func closeOfTheDisplayedTerminalStillAsksForAnother() async throws {
-        let (dispatcher, _, stack, service, shown, a, b) = try await makeDisplayed(second: true)
+    /// The core stops choosing: a close of the terminal on screen asks for no other
+    /// one, with another terminal open and with none. Which row takes the pane is
+    /// the choice of the client whose pane it is.
+    @Test(arguments: [true, false])
+    func closeOfTheDisplayedTerminalAsksForNoOther(second: Bool) async throws {
+        let (dispatcher, _, stack, service, shown, a, _) = try await makeDisplayed(second: second)
         defer { stack.shutDown() }
         service.displayedSessionChanged(from: nil, to: a.sessionId)
 
         #expect(isEmptyObject(await dispatcher.handle(
             method: ControlMethod.terminalClose, params: try params(TerminalParams(terminal: a.id)))))
-        #expect(shown.requests == [try #require(b).sessionId])
+        #expect(shown.requests.isEmpty)
+        // Nor does the service on its own, for a close that came from anywhere.
+        #expect(service.displayedSession == a.sessionId)
     }
 
-    /// Unchanged too: the store's own restart of the terminal on screen asks for
-    /// another terminal when the old session closes, and then for the new session.
-    @Test func theDefaultRestartOfTheDisplayedTerminalAsksAsItDid() async throws {
-        let (_, store, stack, service, shown, a, b) = try await makeDisplayed(second: true)
+    /// The store's own restart, which MCP uses, asks once: for the new session, by
+    /// the open. The close of the old session asks for no other terminal first.
+    @Test func theDefaultRestartOfTheDisplayedTerminalAsksOnceForItsNewSession() async throws {
+        let (_, store, stack, service, shown, a, _) = try await makeDisplayed(second: true)
         defer { stack.shutDown() }
         service.displayedSessionChanged(from: nil, to: a.sessionId)
 
         let restarted = try await store.restart(sessionId: a.sessionId)
-        #expect(shown.requests == [try #require(b).sessionId, restarted.sessionId])
+        #expect(shown.requests == [restarted.sessionId])
     }
 
-    /// A place that was kept is not kept for ever: once the replacement is on
-    /// screen, closing it asks for another terminal like any close.
-    @Test func afterAReplacementTheNextCloseAsksForAnother() async throws {
-        let (dispatcher, _, stack, service, shown, a, b) = try await makeDisplayed(second: true)
-        defer { stack.shutDown() }
+    /// Everything torn down still empties the pane: the one request that names no
+    /// session.
+    @Test func tearingEverythingDownAsksForThePaneToBeEmptied() async throws {
+        let (_, _, stack, service, shown, a, _) = try await makeDisplayed(second: true)
         service.displayedSessionChanged(from: nil, to: a.sessionId)
-        let row = try params(TerminalParams(terminal: a.id))
-
-        let session = try value(SessionResult.self, of: await dispatcher.handle(
-            method: ControlMethod.terminalRestart, params: row)).session
-        #expect(isEmptyObject(await dispatcher.handle(method: ControlMethod.terminalClose, params: row)))
-        #expect(shown.requests == [session, try #require(b).sessionId])
+        stack.shutDown()
+        #expect(shown.requests == [nil])
     }
 
     // MARK: - A replacement that cannot be opened
 
     private let noSurface = ControlError(code: "failed", message: "The terminal's surface could not be created.")
 
-    /// The restart closed A and could not open its replacement. The pane is not left
-    /// on a terminal that is gone: the request the close held back is raised, for
-    /// the other terminal, or to empty the pane when there is none.
+    /// The restart closed A and could not open its replacement. Nothing is asked
+    /// here either: the row is still there, with the session that is gone, and the
+    /// window that shows it stays on it.
     @Test(arguments: [true, false])
-    func aFailedRestartOfTheDisplayedTerminalAsksForAnother(second: Bool) async throws {
+    func aFailedRestartOfTheDisplayedTerminalAsksNothing(second: Bool) async throws {
         let host = FakeSurfaceHost()
-        let (dispatcher, store, stack, service, shown, a, b) = try await makeDisplayed(second: second, host: host)
+        let (dispatcher, store, stack, service, shown, a, _) = try await makeDisplayed(second: second, host: host)
         defer { stack.shutDown() }
         service.displayedSessionChanged(from: nil, to: a.sessionId)
         host.failNextCreate = true
@@ -901,13 +892,14 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         let result = await dispatcher.handle(method: ControlMethod.terminalRestart,
                                              params: try params(TerminalParams(terminal: a.id)))
         #expect(error(of: result) == noSurface)
-        #expect(shown.requests == [b?.sessionId])
+        #expect(shown.requests.isEmpty)
+        #expect(store.session(withRefId: a.id)?.ref.sessionId == a.sessionId)
         #expect(store.lastError == sentinel)
     }
 
-    @Test func aFailedRevivalOfTheDisplayedTerminalAsksForAnother() async throws {
+    @Test func aFailedRevivalOfTheDisplayedTerminalAsksNothing() async throws {
         let host = FakeSurfaceHost()
-        let (dispatcher, store, stack, service, shown, a, b) = try await makeDisplayed(second: true, host: host)
+        let (dispatcher, store, stack, service, shown, a, _) = try await makeDisplayed(second: true, host: host)
         defer { stack.shutDown() }
         service.displayedSessionChanged(from: nil, to: a.sessionId)
         let row = try params(TerminalParams(terminal: a.id))
@@ -916,30 +908,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
 
         let result = await dispatcher.handle(method: ControlMethod.terminalActivate, params: row)
         #expect(error(of: result) == noSurface)
-        #expect(shown.requests == [try #require(b).sessionId])
+        #expect(shown.requests.isEmpty)
         #expect(store.lastError == sentinel)
-    }
-
-    /// Nothing of the failed replacement is left behind: the next close of the
-    /// terminal on screen asks as any close does.
-    @Test func afterAFailedReplacementAnOrdinaryCloseStillAsks() async throws {
-        let host = FakeSurfaceHost()
-        let (dispatcher, store, stack, service, shown, a, b) = try await makeDisplayed(second: true, host: host)
-        defer { stack.shutDown() }
-        let third = try await store.openSessionThrowing(for: store.projects[0], kind: .terminal, show: false)
-        service.displayedSessionChanged(from: nil, to: a.sessionId)
-        host.failNextCreate = true
-        _ = await dispatcher.handle(method: ControlMethod.terminalRestart,
-                                    params: try params(TerminalParams(terminal: a.id)))
-        // The pane went to one of the two that are left, and the frontend said so.
-        let onScreen = try #require(shown.requests.last ?? nil)
-        let rows = [try #require(b), third]
-        let displayed = try #require(rows.first { $0.sessionId == onScreen })
-        let other = try #require(rows.first { $0.sessionId != onScreen })
-        #expect(shown.requests == [onScreen])
-
-        #expect(isEmptyObject(await dispatcher.handle(
-            method: ControlMethod.terminalClose, params: try params(TerminalParams(terminal: displayed.id)))))
-        #expect(shown.requests == [onScreen, other.sessionId])
     }
 }

@@ -19,14 +19,14 @@ import WiettyShared
     }
 
     @Test func theWorkspacePageCoversTheLocalTerminal() {
-        #expect(PaneSelection.resolve(local: "gt:1", override: .workspaceSettings(workspace))
+        #expect(PaneSelection.resolve(local: UUID(), override: .workspaceSettings(workspace))
             == .workspaceSettings(workspace))
     }
 
     /// Nothing local is shown while it is up, which is what keeps the pane from
     /// trying to draw a surface behind the page.
-    @Test func theWorkspacePageShowsNoLocalSession() {
-        #expect(PaneSelection.workspaceSettings(workspace).localSession == nil)
+    @Test func theWorkspacePageShowsNoLocalRow() {
+        #expect(PaneSelection.workspaceSettings(workspace).localRow == nil)
     }
 
     /// The bar names the workspace whose page is up. Without it the bar would be
@@ -136,7 +136,7 @@ import WiettyShared
             ghosttyColors: GhosttyColorSettings(host: FakeSurfaceHost(), file: .temporary()),
             promptTemplates: PromptTemplateStore(file: .temporary()),
             selection: .workspaceSettings(workspace),
-            onRestartTerminal: { _ in })
+            onRestartRow: { _ in })
         #expect(ImageRenderer(content: pane.frame(width: 600, height: 800)).nsImage != nil)
     }
 }

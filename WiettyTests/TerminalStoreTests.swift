@@ -51,20 +51,12 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
     private var openIndex = 0
 
     /// Whether each open that reached this service asked for its terminal to be
-    /// shown, and which session it said it replaces, in order. Recorded before the
-    /// open itself, so a refused one counts.
+    /// shown, in order. Recorded before the open itself, so a refused one counts.
     var openShows: [Bool] = []
-    var openReplacing: [String?] = []
-    var keepPlaceCalls: [String] = []
-
-    func keepPlace(of sessionId: String) async {
-        keepPlaceCalls.append(sessionId)
-    }
 
     func open(folder: URL, existingWindowId: String?, command: String?,
-              show: Bool, replacing: String?) async throws -> TerminalHandle {
+              show: Bool) async throws -> TerminalHandle {
         openShows.append(show)
-        openReplacing.append(replacing)
         if let error = errorToThrow ?? openErrorToThrow { throw error }
         openCalls.append((folder, existingWindowId, command))
         discardAndOpenOrder.append("open")

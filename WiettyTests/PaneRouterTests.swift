@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import WiettyShared
 @testable import Wietty
 
 /// What uncovers the local terminal.
@@ -74,23 +75,69 @@ import Foundation
         #expect(router.override == nil)
     }
 
-    /// A selection made anywhere else (another row, the MCP server, a remote client)
-    /// takes the pane too.
-    @Test func aLocalSelectionElsewhereUncoversThePane() {
-        let router = PaneRouter()
-        router.show(.settings)
-        router.localSelectionChanged(to: "gt:1")
-        #expect(router.override == nil)
+    // MARK: - Putting a row in the pane
+
+    private func localStore(with rows: [UUID]) -> TerminalSelection {
+        let selection = TerminalSelection()
+        let terminals = rows.map {
+            TerminalRow(id: $0, session: "sess-\($0.uuidString.prefix(4))", label: "Terminal",
+                        kind: RowKind.terminal, running: true, exited: false, needsAttention: false)
+        }
+        selection.saw([Workspace(id: project, name: "demo", terminals: terminals)], connected: true)
+        return selection
     }
 
-    /// Deliberately not on a nil selection. The service selects nil when the last
-    /// local terminal closes, and blanking a panel someone is reading would be a bug
-    /// rather than an intent.
-    @Test func losingTheLastTerminalLeavesThePaneAlone() {
+    /// A row of another Mac covers the local terminal, and the local selection
+    /// underneath is left as it is.
+    @Test func aRowOfAnotherMacIsShownAsAnOverride() {
+        let router = PaneRouter()
+        let mine = UUID()
+        let local = localStore(with: [mine])
+        local.select(row: mine)
+        router.show(remote(on: connection), local: local)
+        #expect(router.override == .remote(remote(on: connection)))
+        #expect(local.row == mine)
+    }
+
+    /// A row of this Mac is never an override: it becomes the local selection. The
+    /// selection's own callback is what takes the cover away
+    /// (`TerminalSelectionWiring`), wired here as the app wires it.
+    @Test func aRowOfThisMacBecomesTheLocalSelectionAndIsNeverAnOverride() {
+        let router = PaneRouter()
+        let mine = UUID()
+        let local = localStore(with: [mine])
+        local.onSelected = { router.localTerminalActivated() }
+        router.show(.settings)
+        router.show(.local(mine), local: local)
+        #expect(router.override == nil)
+        #expect(local.row == mine)
+        #expect(PaneSelection.resolve(local: local.row, override: router.override) == .local(mine))
+    }
+
+    /// A row of this Mac that the local section's state lacks is not selected, and
+    /// what covers the terminal stays.
+    @Test func aRowOfThisMacThatIsNotThereChangesNothing() {
+        let router = PaneRouter()
+        let mine = UUID()
+        let local = localStore(with: [mine])
+        local.onSelected = { router.localTerminalActivated() }
+        local.select(row: mine)
+        router.show(.settings)
+        router.show(.local(UUID()), local: local)
+        #expect(router.override == .settings)
+        #expect(local.row == mine)
+    }
+
+    /// A row that left its section moves an override only. A row of this Mac is
+    /// never one, so the router has nothing to do for it.
+    @Test func aLocalRowThatLeftIsNotTheRoutersToReplace() {
         let router = PaneRouter()
         router.show(.settings)
-        router.localSelectionChanged(to: nil)
+        router.rowGone(.local(terminal), replacement: UUID())
         #expect(router.override == .settings)
+        router.clear()
+        router.rowGone(.local(terminal), replacement: UUID())
+        #expect(router.override == nil)
     }
 
     /// A connection removed while one of its rows is on screen takes the row with it,

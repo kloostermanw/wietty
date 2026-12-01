@@ -239,7 +239,8 @@ enum SectionActionFailure: Error, Equatable {
     case busy
 }
 
-/// What an awaited action means for the pane once it answers.
+/// What an awaited action means for the pane once it answers, in every section:
+/// this Mac's own and another Mac's.
 enum RemoteActivation {
     /// Whether the row an awaited action answered for is put in the pane: the row
     /// that was activated, or the row an open made.
@@ -274,12 +275,24 @@ extension SectionActions {
     /// Whatever is selected after an answer is selected only when the pane still
     /// shows what it showed when the action was started (`RemoteActivation.shows`).
     ///
+    /// **A tap while the section is busy touches nothing.** Its `activate` would not
+    /// be sent, so the pane does not move for it either. It throws `busy`, which
+    /// nothing shows.
+    ///
+    /// The same for every section. For this Mac's own, `show` makes the row the
+    /// local selection, which also takes away what covers the terminal
+    /// (`PaneRouter.show(_:local:)`): for a row with a running session at once,
+    /// before anything is awaited, and so also for the row the pane had all along.
+    ///
     /// - Parameter source: the section the rows belong to.
+    /// - Parameter isBusy: whether an action of the section is under way
+    ///   (`SectionBusy.isBusy`).
     /// - Parameter selection: what the pane shows, asked when it is needed.
     /// - Parameter storeIsCurrent: whether the section still acts on the store these
     ///   actions were made on.
     /// - Parameter show: puts a row in the pane.
     func selecting(in source: SectionSource,
+                   isBusy: @escaping @MainActor () -> Bool,
                    selection: @escaping @MainActor () -> PaneSelection,
                    storeIsCurrent: @escaping @MainActor () -> Bool,
                    show: @escaping @MainActor (RowAddress) -> Void) -> SectionActions {
@@ -300,6 +313,7 @@ extension SectionActions {
         var actions = self
         let activate = self.activate
         actions.activate = { row, workspace in
+            guard !isBusy() else { throw SectionActionFailure.busy }
             switch RowTap.rule(for: row) {
             case .showThenActivate:
                 show(RowAddress(source: source, terminal: row.id))
@@ -318,90 +332,29 @@ extension SectionActions {
 }
 
 extension SectionActions {
-    /// These actions, with what four of them mean for the pane when the rows are
-    /// this Mac's own. A local terminal is still selected by its session
-    /// (`PaneSelection.local`), so this is not `selecting(in:)`, which selects a row.
-    ///
-    /// The rules are the ones the local section had while its actions called
-    /// `ProjectStore`, where the core asked for the terminal to be shown. The control
-    /// channel shows nothing on the Mac that serves, so the window now asks itself:
-    ///
-    /// **Activate.** Whatever covers the terminal is taken away at once, before
-    /// anything is awaited: the row tapped may be the one the pane had all along, and
-    /// then no selection changes to uncover it. A row with a running session is shown
-    /// at once as well (`RowTap.rule`). The session the answer names is shown when it
-    /// arrives, which for a row that had to be started is the first there is to show.
-    ///
-    /// **Open.** The session the answer names is shown.
-    ///
-    /// **Restart.** The session the answer names is shown, whichever terminal the
-    /// pane had: a restart always ended with the pane on the restarted row.
-    ///
-    /// A stop and a close mean nothing here. What the pane shows after a close of
-    /// the terminal on screen is still the core's choice.
-    ///
-    /// Nothing is shown for an action that threw. And a tap that comes while the
-    /// section is busy touches nothing at all: its `activate` would not be sent, so
-    /// the pane must not move for it either. It throws `busy`, which nothing shows.
-    ///
-    /// What is shown after an answer is shown whatever the pane has by then, as it
-    /// was when the core asked for it. The rule a remote section has
-    /// (`RemoteActivation.shows`) comes to local rows with selection by row.
-    ///
-    /// - Parameter isBusy: whether an action of the section is under way
-    ///   (`SectionBusy.isBusy`).
-    /// - Parameter uncover: takes away what covers the local terminal
-    ///   (`PaneRouter.localTerminalActivated`).
-    /// - Parameter show: puts a session of this Mac in the pane
-    ///   (`TerminalSelection.show`).
-    func showingLocally(isBusy: @escaping @MainActor () -> Bool,
-                        uncover: @escaping @MainActor () -> Void,
-                        show: @escaping @MainActor (String) -> Void) -> SectionActions {
-        @MainActor func opening(_ open: @escaping (Workspace) async throws -> TerminalOpenResult)
-            -> (Workspace) async throws -> TerminalOpenResult {
-            { workspace in
-                let opened = try await open(workspace)
-                show(opened.session)
-                return opened
-            }
-        }
-        var actions = self
-        let activate = self.activate
-        let restart = self.restart
-        actions.activate = { row, workspace in
-            guard !isBusy() else { throw SectionActionFailure.busy }
-            uncover()
-            if RowTap.rule(for: row) == .showThenActivate { show(row.session) }
-            let session = try await activate(row, workspace)
-            show(session)
-            return session
-        }
-        actions.restart = { row, workspace in
-            let session = try await restart(row, workspace)
-            show(session)
-            return session
-        }
-        actions.openTerminal = opening(openTerminal)
-        actions.openClaude = opening(openClaude)
-        return actions
-    }
-
     /// The six actions of this Mac's own section: requests on the local store
-    /// (`six`), with what they mean for this window's pane (`showingLocally`).
-    /// Nothing here knows `ProjectStore`: the core is asked over the channel, and
-    /// answers there.
+    /// (`six`), with what they mean for this window's pane (`selecting`), by the
+    /// rules a section of another Mac has. Nothing here knows `ProjectStore`: the
+    /// core is asked over the channel, and answers there.
+    ///
+    /// The local store is never replaced, so it is always the current one.
+    ///
+    /// - Parameter selection: what the pane shows, asked when it is needed.
+    /// - Parameter show: puts a row of this Mac in the pane
+    ///   (`PaneRouter.show(_:local:)`).
     static func local(on store: WorkspaceStore, busy: SectionBusy,
                       failed: @escaping @MainActor (SectionAction, any Error) -> Void,
-                      uncover: @escaping @MainActor () -> Void,
-                      show: @escaping @MainActor (String) -> Void) -> SectionActions {
+                      selection: @escaping @MainActor () -> PaneSelection,
+                      show: @escaping @MainActor (RowAddress) -> Void) -> SectionActions {
         six(on: store, busy: busy, failed: failed)
-            .showingLocally(isBusy: { busy.isBusy }, uncover: uncover, show: show)
+            .selecting(in: .local, isBusy: { busy.isBusy }, selection: selection,
+                       storeIsCurrent: { true }, show: show)
     }
 }
 
-/// Rows of this Mac's own section, for the two things that reach a row from outside
-/// its card: the pane's stopped screen, which knows a session, and a tapped
-/// notification, which knows a row's id.
+/// Rows of this Mac's own section, for what reaches a row from outside its card: a
+/// request from the core to show a session (`TerminalSelection.show`), the pane's
+/// stopped screen, and a tapped notification.
 enum LocalRows {
     /// The row that has a session, and its workspace, or nil when no row of the
     /// state has it. Never for an empty session, which is every row that was not
@@ -426,8 +379,8 @@ enum LocalRows {
          Workspace(id: workspace, name: name, terminals: []))
     }
 
-    /// What the stopped screen's Restart says when the session it names is no row's
-    /// in the local store's state.
+    /// What the stopped screen's Restart says when the row it is for is in no state
+    /// of the local store.
     static let noRow = ControlError(code: ControlErrorCode.notFound,
                                     message: "The terminal is not in the sidebar's list. Try again in a moment.")
 }

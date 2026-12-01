@@ -580,8 +580,14 @@ its id through a restart, and a row that was never opened has no session to name
 | `terminal.close` | `terminal` | `{}` | Stops and removes the row, also one with no session. |
 | `git.refresh` | none | `{}` | Starts a refresh of the git state of every workspace and answers at once. What the refresh finds arrives as state. One pass runs at a time, for all clients. A request that arrives while a pass runs answers the same and starts none beside it, and exactly one further pass follows when the running one ends, however many requests arrived. Known limit: the lookups run commands with no time limit, so one that never returns keeps its pass running, and later requests start nothing until it ends (the periodic refresh has the same limit). |
 
-No method moves the pane of the Mac that serves to a terminal it was not showing.
-The client that asked shows the terminal in its own pane.
+No method moves anybody's pane, the pane of the Mac that serves included. The client
+that asked shows the terminal in its own pane. A client's selection names a row, so
+its pane follows a restart of that row (by anyone) through the session the row has in
+the next `workspaces` part. When the selected row leaves the part (closed, by anyone),
+the client picks what takes its place: the nearest row below it in its workspace that
+has a running session, then the nearest above, then the first such row of the section,
+then nothing. The serving Mac asks for nothing after a close, and its own window is a
+client like the others in this.
 
 Requests of one connection are handled one at a time, in the order they arrived.
 Two clients acting on one row are served in the order their requests reach the main
@@ -854,9 +860,9 @@ answers the row's new session in the same way, and when the pane was showing
 the old session it then shows the new one. An answer that names no session is
 a failure like any other and is shown in the alert.
 
-Opening a terminal or a claude session from a remote card adds the row to the
-card and leaves the pane where it is. Selecting the new row is part of the
-selection by row that follows this change.
+Opening a terminal or a claude session from a remote card selects the row the
+answer names, unless the user has put something else in the pane while the
+answer was awaited.
 
 ### Live state: the old control socket
 

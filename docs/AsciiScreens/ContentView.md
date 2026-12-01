@@ -77,8 +77,11 @@ to `ProcessLogView`, which is text this app already holds; settings to
 (see `WorkspaceSettingsView.md`).
 
 `PaneSelection` decides which, from two pieces of state that live apart and stay
-apart: the local selection belongs to `TerminalSelection`, owned by `WiettyApp`, and
-`PaneRouter.override` holds whatever covers it. That override is one value (`PaneOverride`: a remote
+apart: the local selection, which is a row of this Mac, belongs to `TerminalSelection`,
+owned by `WiettyApp`, and `PaneRouter.override` holds whatever covers it. A terminal
+row in the pane is one case whichever Mac it is on (`PaneSelection.row`, with a
+`RowAddress`): a row of this Mac comes from `TerminalSelection.row`, a row of another
+from the override. That override is one value (`PaneOverride`: a remote
 session, a log, settings, or a workspace page) rather than four, because no two of
 them can be on screen at once: held apart, every place that set one would have to
 remember to clear the others, and the one that forgot would leave the sidebar
@@ -117,21 +120,23 @@ An override covers the local selection rather than replacing it, so nothing abou
 the local terminal changes while a remote session, a log, or settings is on screen,
 and clearing the override puts the local terminal back. Three things clear it.
 
-Activating a terminal row clears it directly (`SectionActions.showingLocally`, which
-calls `PaneRouter.localTerminalActivated` before anything is awaited). This is not
-redundant with the callback below, it is the main path: because an override *covers*
-the local selection, the terminal a user clicks to get back is usually the one that is
-still selected, and `TerminalSelection.show` returns early when the session is already
-the displayed one, so nothing is reported. Relying on the callback alone left that click dead
-and left the settings panel, which has no close button, with no exit at all.
+A row of this Mac put in the pane clears it (`TerminalSelection.onSelected`, wired to
+`PaneRouter.localTerminalActivated`): a tap on a local row, the answer of an open or
+of an activation, and a request from MCP. It is said for every such selection, also
+when the row was the selected one already, and that is the main path: because an
+override *covers* the local selection, the row a user clicks to get back is usually the
+one that is still selected, and a rule keyed on the selection changing left that click
+dead and left the settings panel, which has no close button, with no exit at all. A
+row with a running session is selected, and the cover taken away, before anything is
+awaited. A row that has to be started first is selected when its activation has
+answered, so its cover goes then.
 
-A change `TerminalSelection` reports clears it too, which is what makes a click on a
-different row, the MCP server, or a remote client show that terminal even while
-something else is on screen. That is deliberately keyed on a non-nil selection: the
-pane is also emptied when the last local terminal closes, and blanking a pane someone
-is reading would be a bug rather than an intent. Closing one local terminal
-while another remains does take the pane, because the service selects that other
-terminal and nothing here can tell that apart from a click.
+A selection that only follows clears nothing. The selected row got another session (a
+restart, by anyone), or it was closed and a neighbour took its place, or the last row
+was closed and nothing is selected: nobody asked for a terminal, and blanking a panel
+someone is reading would be a bug rather than an intent. So a restart or a close by
+another client of the control channel leaves Settings, a log or a row of another Mac
+on screen.
 
 The gear toggles, so it is also a way out, and the only one when no local terminal is
 selected: a fresh install has no row to activate.
@@ -186,12 +191,19 @@ is in the window's view hierarchy at a time; every other one stays alive and kee
 receiving its terminal's stream, which is how Ghostty's own tabs behave and is why
 a terminal keeps running while another is on screen. Selecting a row moves that one view rather
 than building a new one, and a surface is never rebuilt: rebuilding is what would
-lose the scrollback. The pane reads `TerminalSelection.current`, which every path
-that can move it reaches through a request: the service raises one when a terminal is
-opened or the displayed one is closed, and `ProjectStore` raises
-`StoreEvent.showTerminal` when a row is asked for. `TerminalSelectionWiring` joins
-them when the app builds its object graph, so a click, the MCP server and a remote
-client all redraw the pane the same way. The pane's
+lose the scrollback. The pane reads `TerminalSelection.current`: the session the
+selected row has in the local store's state, read again for every state, so a row
+that was restarted is drawn with its new session. The window's own actions select a
+row (`TerminalSelection.select(row:)`). The core can ask for a session to be shown
+(`TerminalSelection.show(session:)`): the service raises a request when a terminal is
+opened by a caller that asked for it, and `ProjectStore` raises
+`StoreEvent.showTerminal` when a session is asked for, which is MCP, the old remote
+routes and Add Agent. The row that has the session is then selected, and a request
+for a session no row has yet is held for up to 2 seconds. Closing the terminal on
+screen raises nothing: the window picks the row that takes its place, the nearest
+running row below it in its workspace, then the nearest above, then the first running
+row of the section, then nothing. `TerminalSelectionWiring` joins all of it when the
+app builds its object graph. The pane's
 four states are `GhosttyPaneState`: the terminal's setup error, the selected
 terminal, a stopped screen when the selected terminal has ended, or a placeholder
 when nothing is selected. See `LocalTerminalView`.
@@ -250,14 +262,16 @@ sets, so an agent that quit back to its live shell keeps its terminal on screen.
 └────────────────────────────────────────┘
 ```
 
-Restart goes the way of the row's restart button. The pane names a session, so
-`ContentView.restartTerminal(sessionId:)` looks up the row that has it in the local
-store (`LocalRows.find(session:in:)`) and makes the section's `restart` for that row:
-a request on the control channel, awaited, with the sidebar busy until it answers. The
-row reopens with its own command, the new session is selected, and the pane shows its
-terminal again. A second press while the first is awaited is not started. A session
-that no row of the store's state has cannot be named on the channel, and the alert
-says so. Clicking the stopped row in the sidebar reopens it too, as it always did.
+Restart goes the way of the row's restart button. The pane shows a row, so
+`ContentView.restartRow(_:)` looks that row up in the local store and makes the
+section's `restart` for it: a request on the control channel, awaited, with the sidebar
+busy until it answers. The row reopens with its own command and gets a new session,
+and the pane, which shows the row, shows that session's terminal with nothing selected
+again. A second press while the first is awaited is not started. A row that the store's
+state lacks (the store is not connected) cannot be named on the channel, and the alert
+says so. Clicking the stopped row in the sidebar reopens it too, as it always did. The
+same function serves the stopped screen of a row on another Mac, on that connection's
+store.
 
 The screen is `TerminalStoppedView`, which the pane of a terminal on another Mac
 draws too for a session that ended there, so the two cannot drift apart.
@@ -267,8 +281,8 @@ quoted and space separated, the standard macOS terminal gesture for handing a fi
 to a running CLI. The surface itself is the drop target; see "Dropping files onto
 the pane" in `docs/terminal.md`.
 
-The same `PaneSelection` marks the row, through `WorkspaceCardView.selectedSession`
-for a local terminal row, `selectedRow` for a row of another Mac and `selectedProcess`
+The same `PaneSelection` marks the row, through `WorkspaceCardView.selectedRow` for a
+terminal row, of this Mac or of another, and `selectedProcess`
 for a process row: a row is marked when
 it is what the pane is drawn from, so the highlighted row and the thing on screen
 cannot disagree, whichever path made the selection. Exactly one row is ever
@@ -541,7 +555,8 @@ Legend:
   terminal row (`actions.activate`, built by `remoteActions` with
   `SectionActions.selecting`) goes one of two ways (`RowTap.rule`). A row whose
   `running` is true and whose `session` is not empty is selected at once, through
-  `showRemote` to `router.show(.remote(RowAddress(source: .connection(id), terminal:)))`,
+  `router.show(_:local:)`, which makes a row of another Mac the override
+  (`.remote(RowAddress(source: .connection(id), terminal:))`),
   and `WorkspaceStore.activate(terminal:)` is sent after it. Any other row has
   nothing to show yet, so the activation is awaited, which makes the serving Mac open
   a session for the row, and the row is selected when it has answered. What is
@@ -556,14 +571,18 @@ Legend:
   Tapping a local terminal row (`actions.activate`, built by `localActions` with
   `SectionActions.local`) sends `WorkspaceStore.activate(terminal:)` on the local
   store, so the core opens the terminal if it was gone and starts an agent that had
-  stopped. The channel shows nothing on the Mac that serves, so the window does it
-  (`SectionActions.showingLocally`): whatever covers the terminal is taken away at
-  once, a row with a running session is selected at once
-  (`TerminalSelection.show`), and the session the answer names is selected when it
-  arrives. Opening a terminal or Claude from a local card, and restarting a row,
-  select the session their answer names. A local selection is still a session, not
-  a row. What the pane shows after the terminal on screen is closed is still the
-  core's choice.
+  stopped. The channel shows nothing on the Mac that serves, so the window does it,
+  by the rules of a remote row and through the same function
+  (`SectionActions.selecting`, with the local section as the source): a row with a
+  running session is selected at once, which also takes away whatever covers the
+  terminal, and any other row when its activation has answered. Opening a terminal or
+  Claude from a local card selects the row the answer names. Restarting a row selects
+  nothing: a row on screen stays on screen with its new session, and a row that is not
+  on screen is restarted where it is. A selection after an answer is dropped when the
+  user has selected something else meanwhile. A local selection is a row
+  (`TerminalSelection.row`), marked in the card by its id. When the row on screen is
+  closed, by anyone, the window picks the row that takes its place
+  (`SelectionAfterRemoval`).
 - `Divider`: drawn between cards, not after the last one, in both Local and
   Remote sections.
 - Drop zone: a `Color.clear` region at the bottom of the Local section that

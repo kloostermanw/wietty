@@ -8,7 +8,8 @@ struct ContentView: View {
     /// The MCP and LAN servers, owned by the app rather than this view. See
     /// `ServerRuntime`.
     let runtime: ServerRuntime
-    /// Which local terminal the pane shows. Owned by the app. See `TerminalSelection`.
+    /// Which row of this Mac the pane shows, and the session it has. Owned by the
+    /// app. See `TerminalSelection`.
     let selection: TerminalSelection
     /// This Mac's own view of the settings: sidebar width and colours, the active
     /// group, and the notification sound. See `UIPreferences`.
@@ -123,8 +124,8 @@ struct ContentView: View {
                                       ghosttyColors: terminals.ghosttyColors,
                                       promptTemplates: promptTemplates,
                                       selection: paneSelection,
-                                      onRestartTerminal: { restartTerminal(sessionId: $0) },
-                                      onRestartRemoteTerminal: { restartRemoteTerminal($0) },
+                                      localSession: selection.current,
+                                      onRestartRow: { restartRow($0) },
                                       remoteBusy: remoteBusy,
                                       onRemoteRowGone: { router.rowGone($0, replacement: $1) },
                                       onRestartMCPServer: { runtime.restartMCP() })
@@ -307,12 +308,12 @@ struct ContentView: View {
     ///
     /// Gated on the terminal actually being on screen, not merely selected: the popup is
     /// reachable from the app menu while the pane shows settings, a remote session or a
-    /// log, and `GhosttyService.selected` still names a local terminal underneath that
-    /// cover. Typing into a terminal the user cannot see would drop the text out of
-    /// sight, so this says to bring one forward rather than writing to the hidden one.
+    /// log, and `TerminalSelection` still names a local row underneath that cover.
+    /// Typing into a terminal the user cannot see would drop the text out of sight,
+    /// so this says to bring one forward rather than writing to the hidden one.
     private func injectTemplate(_ text: String) {
         promptTemplatePresentation.isPresented = false
-        guard let session = paneSelection.localSession else {
+        guard paneSelection.localRow != nil, let session = selection.current else {
             store.lastError = "Select one of this Mac's terminals first, then pick a prompt template."
             return
         }
@@ -348,10 +349,10 @@ struct ContentView: View {
     }
 
     /// What the pane shows and which row is marked, from the two pieces of state that
-    /// live apart: the local selection in `GhosttyService`, and whatever covers it in
-    /// `PaneRouter`.
+    /// live apart: the selected row of this Mac in `TerminalSelection`, and whatever
+    /// covers it in `PaneRouter`.
     private var paneSelection: PaneSelection {
-        .resolve(local: selection.current, override: router.override)
+        .resolve(local: selection.row, override: router.override)
     }
 
     /// The width to lay out and to drag: whatever this window's drag left, or the
@@ -410,7 +411,7 @@ struct ContentView: View {
                             sections: sections,
                             actions: remoteActions(on: remoteStore, connection: connection.id, busy: busy),
                             busy: busy,
-                            selectedRow: paneSelection.remoteRow(on: connection.id),
+                            selectedRow: paneSelection.row(in: .connection(connection.id)),
                             onRemoveConnection: {
                                 remoteConnections.remove(id: connection.id)
                                 remoteWorkspaces.sync()
@@ -495,7 +496,7 @@ struct ContentView: View {
                     }
                 }),
             sections: sections,
-            actions: localActions,
+            actions: localActions(),
             busy: localBusy)
     }
 
@@ -548,22 +549,35 @@ struct ContentView: View {
     /// is not where they report.
     ///
     /// What they mean for the pane is this window's to carry out, since the channel
-    /// shows nothing on the Mac that serves (`SectionActions.showingLocally`).
+    /// shows nothing on the Mac that serves, and it is what they mean in a section of
+    /// another Mac (`SectionActions.selecting`, see `remoteActions`): a tap selects
+    /// the row, an open selects the row its answer names, and a restart needs
+    /// nothing, because the selection names the row and follows its session. The
+    /// row selected is this Mac's, so it becomes the local selection and takes away
+    /// what covers the terminal (`PaneRouter.show(_:local:)`).
+    ///
     /// A failure is always said: nothing the user does here ends the local store.
+    /// The one exception is `reports`, for an activation nobody clicked a card for.
     ///
     /// Every other action has no method yet and still calls `ProjectStore`, looking
     /// its workspace or its row up there by id (`project(for:)`,
-    /// `store.session(withRefId:)`). Those report in `store.lastError`.
-    private var localActions: SectionActions {
+    /// `store.session(withRefId:)`). Those report in `store.lastError`. One of them
+    /// opens a terminal (`openAgent`), and the core then asks for its session to be
+    /// shown, as it does for MCP (`TerminalSelection.show`).
+    ///
+    /// - Parameter reports: whether a failure of one of the six is put in the alert.
+    private func localActions(reports: @escaping @MainActor (any Error) -> Bool = { _ in true })
+        -> SectionActions {
         var actions = SectionActions.local(
             on: localWorkspaces, busy: localBusy,
             failed: { action, error in
+                guard reports(error) else { return }
                 if let alert = ActionAlert.failed(action, on: nil, error: error) {
                     actionFailure = alert
                 }
             },
-            uncover: { router.localTerminalActivated() },
-            show: { selection.show($0) })
+            selection: { paneSelection },
+            show: { router.show($0, local: selection) })
         actions.renameTerminal = { row, _ in startRename(row) }
         actions.removeTerminal = { row, _ in
             guard let found = store.session(withRefId: row.id) else { return }
@@ -646,45 +660,44 @@ struct ContentView: View {
         agentArgumentsTarget = (project, agent)
     }
 
-    /// The stopped screen's Restart for a terminal of this Mac, which the pane
-    /// names by its session. The row that has that session is looked up in the local
-    /// store when the button is pressed, and its restart then goes the way of the
-    /// sidebar row's restart button (`localActions`): awaited, with the sidebar busy
-    /// until it answers, and a failure in the window's alert. That busy state is what
-    /// refuses a second press: the button is the window's default, and a second
-    /// Return while the first restart is still reopening would otherwise resolve the
-    /// same old session twice and leave an extra shell behind.
+    /// The stopped screen's Restart, for the row the pane shows: of this Mac or of
+    /// another. Refused while the sidebar is busy with a local action.
     ///
-    /// A session no row of the store's state has cannot be restarted through the
-    /// channel, which names rows. That is said, not passed over: the button was
-    /// pressed.
-    private func restartTerminal(sessionId: String) {
-        guard !sidebarIsBusy else { return }
-        guard let found = LocalRows.find(session: sessionId, in: localWorkspaces.workspaces) else {
-            actionFailure = ActionAlert.failed(.restart, on: nil, error: LocalRows.noRow)
-            return
-        }
-        let restart = localActions.restart
-        // The task belongs to nothing that can go away, as a card's does not.
-        Task { _ = try? await restart(found.row, found.workspace) }
-    }
-
-    /// The stopped screen's Restart for a row on another Mac. Refused while the
-    /// sidebar is busy with a local action, as the local one is.
-    ///
-    /// The row is looked up in the connection's store when the button is pressed, so
+    /// The row is looked up in its section's store when the button is pressed, so
     /// the restart is handed the live row, and it then goes the way of the sidebar
-    /// row's restart button (`remoteActions`): awaited, with the section busy until
-    /// it answers, and a failure in the same alert. That busy state is what refuses a
-    /// second press, here and in the sidebar, since both act through one
-    /// `SectionBusy`. A row no state carries any more cannot be restarted, and the
-    /// screen offers no button for one.
-    private func restartRemoteTerminal(_ address: RowAddress) {
-        guard !sidebarIsBusy, let connection = address.connection,
-              let remoteStore = remoteWorkspaces.stores[connection],
-              let busy = remoteBusy.state(for: connection),
-              let found = SelectedRow.find(address.terminal, in: remoteStore.workspaces) else { return }
-        let restart = remoteActions(on: remoteStore, connection: connection, busy: busy).restart
+    /// row's restart button (`localActions`, `remoteActions`): awaited, with the
+    /// section busy until it answers, and a failure in the window's alert. That busy
+    /// state is what refuses a second press, here and in the sidebar, since both act
+    /// through one `SectionBusy`: the button is the window's default, and a second
+    /// Return while the first restart is still reopening would otherwise restart the
+    /// row twice.
+    ///
+    /// Nothing is done to the pane. It shows the row, and follows the session the
+    /// row gets.
+    ///
+    /// A row of another Mac that no state carries any more cannot be restarted, and
+    /// its screen offers no button. A row of this Mac that the local store's state
+    /// lacks (the store is not connected) is said, not passed over: the button was
+    /// pressed.
+    private func restartRow(_ address: RowAddress) {
+        guard !sidebarIsBusy else { return }
+        let restart: (TerminalRow, Workspace) async throws -> String
+        let found: (row: TerminalRow, workspace: Workspace)
+        switch address.source {
+        case .local:
+            guard let row = SelectedRow.find(address.terminal, in: localWorkspaces.workspaces) else {
+                actionFailure = ActionAlert.failed(.restart, on: nil, error: LocalRows.noRow)
+                return
+            }
+            found = row
+            restart = localActions().restart
+        case .connection(let connection):
+            guard let remoteStore = remoteWorkspaces.stores[connection],
+                  let busy = remoteBusy.state(for: connection),
+                  let row = SelectedRow.find(address.terminal, in: remoteStore.workspaces) else { return }
+            found = row
+            restart = remoteActions(on: remoteStore, connection: connection, busy: busy).restart
+        }
         // The task belongs to nothing that can go away: the request is not withdrawn
         // by a cancel, and its end has to clear the section's busy state and report a
         // failure whatever the pane shows by then.
@@ -761,15 +774,10 @@ struct ContentView: View {
             }
         }
         return actions.selecting(in: .connection(connection),
+                                 isBusy: { busy.isBusy },
                                  selection: { paneSelection },
                                  storeIsCurrent: { storeIsCurrent() },
-                                 show: { showRemote($0) })
-    }
-
-    /// Shows a row of another Mac in the main window's pane, the same one the local
-    /// terminals use, so it arrives beside the sidebar with no second window.
-    private func showRemote(_ row: RowAddress) {
-        router.show(.remote(row))
+                                 show: { router.show($0, local: selection) })
     }
 
     // MARK: - Bells
@@ -792,7 +800,7 @@ struct ContentView: View {
             case let .bell(project, ref):
                 guard BellAlert.shouldPost(
                     appIsFrontmost: NSApp.isActive,
-                    terminalIsOnScreen: paneSelection.selects(localSession: ref.sessionId)) else { return }
+                    terminalIsOnScreen: paneSelection.selects(.local(ref.id))) else { return }
                 let notification = BellNotification.local(workspace: project.name,
                                                           label: ref.displayName, refId: ref.id,
                                                           sound: preferences.bellSound)
@@ -805,7 +813,7 @@ struct ContentView: View {
             case let .notification(project, ref, title, body):
                 guard BellAlert.shouldPost(
                     appIsFrontmost: NSApp.isActive,
-                    terminalIsOnScreen: paneSelection.selects(localSession: ref.sessionId)) else { return }
+                    terminalIsOnScreen: paneSelection.selects(.local(ref.id))) else { return }
                 let notification = BellNotification.sent(workspace: project.name, label: ref.displayName,
                                                          refId: ref.id, title: title, body: body,
                                                          sound: preferences.bellSound)
@@ -818,7 +826,7 @@ struct ContentView: View {
             case let .programStatus(project, ref, record):
                 guard BellAlert.shouldPost(
                     appIsFrontmost: NSApp.isActive,
-                    terminalIsOnScreen: paneSelection.selects(localSession: ref.sessionId)) else { return }
+                    terminalIsOnScreen: paneSelection.selects(.local(ref.id))) else { return }
                 let notification = BellNotification.programStatus(workspace: project.name,
                                                                   label: ref.displayName,
                                                                   refId: ref.id, record: record,
@@ -830,7 +838,8 @@ struct ContentView: View {
             case let .attentionCleared(ids):
                 bells.withdraw(ids.map { .local(refId: $0) })
 
-            // Handled by the subscription in `task` that owns the pane, not here.
+            // Handled by the subscription that owns the selection
+            // (`TerminalSelectionWiring`), not here.
             case .showTerminal:
                 break
             }
@@ -852,8 +861,7 @@ struct ContentView: View {
             let row = RowAddress(source: .connection(connection), terminal: ringer.terminal)
             guard BellAlert.shouldPost(
                 appIsFrontmost: NSApp.isActive,
-                terminalIsOnScreen: paneSelection.selects(remoteRow: ringer.terminal,
-                                                         on: connection)) else { continue }
+                terminalIsOnScreen: paneSelection.selects(row)) else { continue }
             let notification = BellNotification.remote(connection: name, workspace: ringer.workspace,
                                                        label: ringer.label, row: row,
                                                        sound: preferences.bellSound)
@@ -875,36 +883,42 @@ struct ContentView: View {
     private func showBell(_ target: BellTarget) {
         openWindow(id: WiettyApp.mainWindowID)
         NSApp.activate()
-        switch target {
-        case .local(let refId):
-            // Gone in the meantime: a notification outlives the row it is about, and a
-            // removed row has nothing to show.
-            guard let known = store.session(withRefId: refId) else { return }
-            // What a click on the row does, so through the channel. The row as the
-            // local store has it, or, when no state has carried it yet (a tap that
-            // launched the app), a row that says only which one: it is then activated
-            // first and shown when that has answered.
+        let row = target.row
+        switch row.source {
+        case .local:
+            // What a click on the row does, so through the channel, by the rule a
+            // click has (`RowTap`): a row with a running session is selected at once,
+            // any other when its activation has answered.
             //
             // A tap that comes while another local action is awaited waits for that
             // one to end. A tap always activated its row, and one made at a bad
             // moment must not be lost: the banner is gone once it was tapped. The
-            // row is looked up after the wait, as it is by then.
-            let activate = localActions.activate
+            // row is looked up after the wait, as it is by then: a notification
+            // outlives the row it is about, also a row the awaited action closed,
+            // and a row that is gone is nothing to activate and nothing to report
+            // (`BellTap.local`, `BellTap.reports`).
+            //
+            // Nothing suspends between the wait and the activation's own claim of the
+            // section, so two taps that waited are sent one after the other.
+            let activate = localActions(reports: BellTap.reports).activate
             Task {
                 await localBusy.whenIdle()
-                let found = SelectedRow.find(refId, in: localWorkspaces.workspaces)
-                    ?? LocalRows.unseen(refId, workspace: known.project.id, name: known.project.name)
+                let known = store.session(withRefId: row.terminal).map {
+                    (workspace: $0.project.id, name: $0.project.name)
+                }
+                guard let found = BellTap.local(row.terminal, known: known,
+                                                workspaces: localWorkspaces.workspaces) else { return }
                 _ = try? await activate(found.row, found.workspace)
             }
-        case .remote(let row):
-            // The same rule as the local case: a notification outlives the row it is
-            // about and the connection it came from, and a row that is in no state of
-            // its connection has nothing to show. A row that is there is selected,
+        case .connection(let connection):
+            // The same rule: a notification outlives the row it is about and the
+            // connection it came from, and a row that is in no state of its
+            // connection has nothing to show. A row that is there is selected,
             // whatever session it has by now.
             guard let shown = BellTap.selection(
-                for: row, workspaces: row.connection.flatMap { remoteWorkspaces.stores[$0]?.workspaces })
+                for: row, workspaces: remoteWorkspaces.stores[connection]?.workspaces)
             else { return }
-            showRemote(shown)
+            router.show(shown, local: selection)
         }
     }
 }

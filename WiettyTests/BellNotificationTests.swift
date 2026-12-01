@@ -52,12 +52,42 @@ import WiettyShared
                                       "wietty.bell.session": "%3"]) == nil)
     }
 
-    /// A remote target is a row's address: the row keeps it through a restart, so the
-    /// notification of a row that got another session since is still that row's.
-    @Test func aRemoteTargetIsTheRowsAddress() {
+    /// A target is a row's address, of whichever Mac: the row keeps it through a
+    /// restart, so the notification of a row that got another session since is still
+    /// that row's, and a tap selects exactly what the target names.
+    @Test func aTargetIsTheRowsAddress() {
         let terminal = UUID()
-        #expect(BellTarget.remote(connection: connection, terminal: terminal)
-                == .remote(RowAddress(source: .connection(connection), terminal: terminal)))
+        #expect(BellTarget.remote(connection: connection, terminal: terminal).row
+                == RowAddress(source: .connection(connection), terminal: terminal))
+        #expect(BellTarget.local(refId: terminal).row == RowAddress(source: .local, terminal: terminal))
+        #expect(BellTarget(.local(terminal)) == .local(refId: terminal))
+    }
+
+    /// One shape for both, and each still written as it was, so a notification an
+    /// earlier build posted decodes: a row of this Mac as `local` with its id, a row
+    /// of another Mac as `remote` with the connection and the row.
+    @Test func whatANotificationCarriesIsWhatItCarriedBefore() {
+        let terminal = UUID()
+        #expect(BellTarget.local(refId: terminal).userInfo
+                == ["wietty.bell.kind": "local", "wietty.bell.ref": terminal.uuidString])
+        #expect(BellTarget.remote(connection: connection, terminal: terminal).userInfo
+                == ["wietty.bell.kind": "remote", "wietty.bell.connection": connection.uuidString,
+                    "wietty.bell.terminal": terminal.uuidString])
+        #expect(BellTarget.local(refId: terminal).notificationIdentifier
+                == "bell.local.\(terminal.uuidString)")
+        #expect(BellTarget.remote(connection: connection, terminal: terminal).notificationIdentifier
+                == "bell.remote.\(connection.uuidString).\(terminal.uuidString)")
+    }
+
+    /// A row of this Mac and a row of another with the same id are two targets.
+    @Test func theSameIdOnThisMacAndOnAnotherAreTwoTargets() {
+        let terminal = UUID()
+        let mine = BellTarget.local(refId: terminal)
+        let theirs = BellTarget.remote(connection: connection, terminal: terminal)
+        #expect(mine != theirs)
+        #expect(mine.notificationIdentifier != theirs.notificationIdentifier)
+        #expect(BellTarget(userInfo: mine.userInfo) == mine)
+        #expect(BellTarget(userInfo: theirs.userInfo) == theirs)
     }
 
     /// The identifier is what makes a second bell replace the first rather than
@@ -202,11 +232,12 @@ import WiettyShared
                                                    label: "Claude Code", row: row)
         #expect(notification.title == "api / Claude Code")
         #expect(notification.subtitle == "mac-mini")
-        #expect(notification.target == .remote(row))
+        #expect(notification.target == BellTarget(row))
     }
 }
 
-/// What tapping the notification of a row of another Mac puts in the pane.
+/// What tapping a notification does: for a row of another Mac, what it puts in the
+/// pane, and for a row of this Mac, which row it activates.
 @Suite struct BellTapTests {
     private let connection = UUID()
     private let terminal = UUID()
@@ -251,6 +282,46 @@ import WiettyShared
     /// The connection was removed: it has no store, and so no state.
     @Test func aRowOfAConnectionThatIsGoneSelectsNothing() {
         #expect(BellTap.selection(for: row, workspaces: nil) == nil)
+    }
+
+    // MARK: A row of this Mac
+
+    private let known = (workspace: UUID(), name: "api")
+
+    /// The row as the local store has it is what the tap activates, as a click on
+    /// its card would.
+    @Test func aLocalRowThatIsThereIsActivatedAsItIs() throws {
+        let found = try #require(BellTap.local(terminal, known: known, workspaces: state(session: "%3")))
+        #expect(found.row.id == terminal)
+        #expect(found.row.session == "%3")
+        #expect(RowTap.rule(for: found.row) == .showThenActivate)
+    }
+
+    /// The core has the row and no state of the local store has carried it yet (a
+    /// tap that launched the app): it is activated first, and shown when that has
+    /// answered.
+    @Test func aLocalRowNoStateHasCarriedYetIsActivatedFirst() throws {
+        let found = try #require(BellTap.local(terminal, known: known, workspaces: []))
+        #expect(found.row.id == terminal)
+        #expect(found.workspace.id == known.workspace)
+        #expect(RowTap.rule(for: found.row) == .activateThenShow)
+    }
+
+    /// The row is gone by the time the tap is carried out, which is after the action
+    /// it waited for: closed by that action, or by anyone. Nothing is activated,
+    /// whatever the local store's state still says, so nothing can fail as not found.
+    @Test func aLocalRowTheCoreNoLongerHasActivatesNothing() {
+        #expect(BellTap.local(terminal, known: nil, workspaces: state(session: "%3")) == nil)
+        #expect(BellTap.local(terminal, known: nil, workspaces: []) == nil)
+    }
+
+    /// And a row closed in the moment between that look and the core's own answers
+    /// `not-found`, which a tap does not say. Every other failure is said.
+    @Test func aTapDoesNotSayThatItsRowWasNotFound() {
+        #expect(!BellTap.reports(ControlError(code: ControlErrorCode.notFound, message: "No such terminal.")))
+        #expect(BellTap.reports(ControlError(code: "failed", message: "no pty left")))
+        #expect(BellTap.reports(ControlError(code: "connection-lost", message: "gone")))
+        #expect(BellTap.reports(SectionActionFailure.busy))
     }
 }
 

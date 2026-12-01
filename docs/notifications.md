@@ -242,21 +242,31 @@ system hands it back after a relaunch and it has to survive being read by a late
 build. Anything that does not decode is ignored: a wrong guess would activate the
 wrong terminal.
 
+A target is a row's address (`BellTarget.row`, a `RowAddress`): the section the row is
+in, which is this Mac or a connection, and the row's id. One shape for both, and the
+shape the pane's selection has, so a tap selects what the notification names.
+
 A local target is the **row's id**, not its session id. The row id survives a
 restart that mints a new session, so a tap still reaches the right row, and it is
 also the key `attention` uses, so withdrawing a notification needs no lookup that a
 removed row could fail. A remote target is the same thing for a row of another Mac:
-the connection's id plus the row's id (`RowAddress`), the pair the pane's selection
-uses. The connection is part of it because a row id is only unique on the Mac that
-owns it. A notification posted by a build that addressed a remote terminal by its
+the connection's id plus the row's id. The connection is part of it because a row id
+is only unique on the Mac that owns it. What a notification carries on disk kept its
+two forms (`local` with the row's id, `remote` with the connection and the row), so
+one posted by the build before this still decodes. A notification posted by a build that addressed a remote terminal by its
 session id carries no row id, so it does not decode and its tap is ignored. It is
 also not withdrawn by this build, since its identifier was made from the session, and
 stays in Notification Center until it is dismissed there.
 
 The tap reopens the main window through `openWindow` (so it works even if that
 window was closed), brings the app forward, and then does exactly what clicking the
-row does: `ProjectStore.activate` for a local session, which selects it into the
-pane. For a remote one it selects the row into the same pane (`BellTap.selection`),
+row does. For a row of this Mac that is the local section's `activate` on the control
+channel, by the rule a click has: a row with a running session is selected at once, any
+other when its activation has answered. A tap that comes while another local action is
+awaited waits for that one to end, and the row is looked up after the wait: one that is
+gone by then (closed by that action, or by anyone) is not activated, and an activation
+that fails because the row was not found is not put in an alert (`BellTap.local`,
+`BellTap.reports`). For a remote one it selects the row into the same pane (`BellTap.selection`),
 with whatever session the row has by then, so a row restarted since the bell is shown
 as it is now. A row that is in no workspace of its connection's last state (closed
 since, or its connection removed) selects nothing and the pane stays as it is.

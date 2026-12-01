@@ -206,48 +206,26 @@ package final class GhosttyService: TerminalService {
     package var scrollbackLines: @MainActor () -> Int = { TerminalScrollback.defaultLines }
     private var terminals: [String: Terminal] = [:]
 
-    /// The terminal the frontend says is on screen, as it last told us.
+    /// The terminal the frontend says is on screen, as it last told us, or nil for
+    /// none.
     ///
-    /// Remembered rather than decided. The service used to own the selection and move
+    /// Remembered and nothing more. The service used to own the selection and move
     /// it, which meant an MCP tool call or a tap on an iPad moved the Mac's pane as a
     /// side effect of asking a question. The frontend decides and calls
-    /// `displayedSessionChanged`. The one thing left that reads this is `tearDown`,
-    /// which asks for another terminal to be shown when the one that went was the
-    /// one on screen. Nothing that can be read depends on it any more: a
-    /// terminal's screen is held by its model, displayed or not.
-    private var displayedSession: String?
-
-    /// The displayed session whose place on screen is kept for its replacement, and
-    /// whether it has been torn down since.
-    ///
-    /// It lives from `keepPlace(of:)`, which sets it only for the session on screen,
-    /// to the open that names that session as `replacing`. In between, `tearDown`
-    /// marks it vacated instead of asking for another terminal, and the open then
-    /// asks for the new terminal to be shown, if the pane is still on the old one.
-    ///
-    /// The invariant it rests on: nothing suspends between the store's `keepPlace`,
-    /// its close or discard, and its open. All three are calls from the main actor
-    /// into this main actor type, so they run in one turn of the main queue. That is
-    /// also what bounds it. `keepPlace` queues `expireKeptPlace` behind the turn it
-    /// is called in, so a place nobody took by then is given up: a kept place can
-    /// never swallow the request of a later, ordinary close, and one that was
-    /// vacated with no replacement following raises the request it held back.
-    /// Should a suspension ever come between the three calls, the expiry runs
-    /// first and the pane is sent to another terminal, as it was before any of
-    /// this, rather than left on a terminal that is gone.
-    ///
-    /// Interim: once the window selects by row there is no session to keep a place
-    /// for, and this goes.
-    private var keptPlace: (session: String, vacated: Bool, token: UInt64)?
-    private var lastKeptPlaceToken: UInt64 = 0
+    /// `displayedSessionChanged`. Nothing here acts on it: when the terminal on
+    /// screen is closed the service asks for no other one, because which row takes
+    /// the pane is the choice of the client whose pane it is
+    /// (`SelectionAfterRemoval` in the app). Nothing that can be read depends on it
+    /// either: a terminal's screen is held by its model, displayed or not.
+    package private(set) var displayedSession: String?
 
     /// The service would like a terminal shown, or the pane emptied.
     ///
     /// A request, not an instruction: a frontend may honour it, and with no frontend
     /// attached there is nobody to, which is the whole point of phase 5. Raised when a
-    /// terminal is opened (unless the open said not to and does not replace the
-    /// displayed one, see `open`), when the displayed one is closed and another
-    /// remains, and when everything is torn down.
+    /// terminal is opened, unless the open said not to (see `open`), and when
+    /// everything is torn down, which empties the pane. Never when a terminal is
+    /// closed.
     private let onDisplayRequest: @MainActor (String?) -> Void
 
     /// The registry as `PaneStreamHub` sees it, off the main actor.
@@ -350,62 +328,11 @@ package final class GhosttyService: TerminalService {
     ///   else: the terminal is opened, has its surface, and is read after the same
     ///   wait. The control channel's open passes false, because the client that asked
     ///   shows the terminal in its own pane and must not move the pane of this Mac.
-    /// - Parameter replacing: the session this terminal takes the place of. When
-    ///   that one was on screen and gave up its place for this open (`keepPlace(of:)`),
-    ///   the new terminal is asked to be shown whatever `show` says, so the pane
-    ///   stays on the row it showed. If the open fails instead, the request the close
-    ///   held back is raised after all.
     package func open(folder: URL, existingWindowId: String?, command: String?,
-                      show: Bool, replacing: String?) async throws -> TerminalHandle {
-        var takesPlace = false
-        if let replacing, let kept = keptPlace, kept.session == replacing {
-            keptPlace = nil
-            // Only while the pane is still on the terminal that went. If the user
-            // has put another one on screen meanwhile, that choice stands and the
-            // replacement is opened like any other that asks for no show.
-            takesPlace = kept.vacated && displayedSession == replacing
-        }
-        let handle: TerminalHandle
-        do {
-            handle = try spawn(folder: folder, existingWindowId: existingWindowId, command: command)
-        } catch {
-            // Nothing takes the place after all, so the pane is not left on a
-            // terminal that is gone.
-            if takesPlace { onDisplayRequest(terminals.keys.first) }
-            throw error
-        }
-        if show || takesPlace { onDisplayRequest(handle.sessionId) }
+                      show: Bool) async throws -> TerminalHandle {
+        let handle = try spawn(folder: folder, existingWindowId: existingWindowId, command: command)
+        if show { onDisplayRequest(handle.sessionId) }
         return handle
-    }
-
-    package func keepPlace(of sessionId: String) async {
-        guard displayedSession == sessionId else { return }
-        // Kept already: left as it is, so a place that has been vacated stays
-        // vacated and its replacement is still shown.
-        guard keptPlace?.session != sessionId else { return }
-        // Another session's place, which cannot be on screen any more.
-        expireKeptPlace()
-        lastKeptPlaceToken += 1
-        let token = lastKeptPlaceToken
-        keptPlace = (session: sessionId, vacated: false, token: token)
-        // Behind the turn this is called in, and the main queue is FIFO: the
-        // replacement's close and open, which follow without a suspension, come
-        // first. See `keptPlace`.
-        DispatchQueue.main.async { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self, self.keptPlace?.token == token else { return }
-                self.expireKeptPlace()
-            }
-        }
-    }
-
-    /// Gives up a kept place nobody took. If the session was torn down meanwhile
-    /// and the pane is still on it, the request that teardown held back is raised
-    /// now, so the pane is not left on a terminal that is gone.
-    private func expireKeptPlace() {
-        guard let kept = keptPlace else { return }
-        keptPlace = nil
-        if kept.vacated, displayedSession == kept.session { onDisplayRequest(terminals.keys.first) }
     }
 
     /// Everything an open does but the display request.
@@ -676,16 +603,9 @@ package final class GhosttyService: TerminalService {
         // `ended`, but a viewer that attached while it was alive is still here.
         // Ending a second time reaches nobody, since the first ended them all.
         onStreamEnded(sessionId)
-        // Only when the one that went was the one on screen, which is the rule the
-        // selection had when it lived here.
-        guard displayedSession == sessionId else { return }
-        if keptPlace?.session == sessionId {
-            // Its replacement is about to be opened and will be shown in its place,
-            // so the pane is not sent to another terminal in between.
-            keptPlace?.vacated = true
-        } else {
-            onDisplayRequest(terminals.keys.first)
-        }
+        // Nothing is asked to be shown in its place, also when it was the one on
+        // screen. The row leaves the state, or gets another session, and every
+        // client's pane follows its own selected row from there.
     }
 
     /// A terminal's screen model, from wherever it is asked for.
@@ -721,8 +641,7 @@ package final class GhosttyService: TerminalService {
 
     /// The frontend has put a different terminal on screen.
     ///
-    /// All that is left of what `select` did is remembering it, for `tearDown`.
-    /// This used to record the outgoing and the incoming terminal's screen,
+    /// All that is left of what `select` did is remembering it. This used to record the outgoing and the incoming terminal's screen,
     /// because a surface can only be read while it is displayed. A terminal's
     /// screen is held by its model now, so what can be read no longer depends on
     /// what is on screen and there is nothing to capture on the way past.
@@ -762,8 +681,6 @@ package final class GhosttyService: TerminalService {
             // the teardown a test performs while a viewer is attached.
             onStreamEnded(session)
         }
-        // Nothing is left to take a place, and the request below empties the pane.
-        keptPlace = nil
         terminals = [:]
         shared.note(live: [])
         onDisplayRequest(nil)

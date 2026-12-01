@@ -34,12 +34,12 @@ import WiettyShared
                       actions: SectionActions = .everything(),
                       extras: LocalWorkspaceExtras? = nil,
                       live: Bool = true,
-                      selectedSession: String? = nil, selectedRow: UUID? = nil,
+                      selectedRow: UUID? = nil,
                       selectedProcess: String? = nil,
                       syncEnabled: Bool = true) -> WorkspaceCardView {
         WorkspaceCardView(workspace: workspace, collapsed: collapsed, actions: actions,
                           extras: extras, liveRow: live ? { $0 } : nil,
-                          selectedSession: selectedSession, selectedRow: selectedRow,
+                          selectedRow: selectedRow,
                           selectedProcess: selectedProcess,
                           syncEnabled: syncEnabled, onToggleCollapsed: {})
     }
@@ -78,9 +78,8 @@ import WiettyShared
 
     /// A selection elsewhere marks nothing on this card, so the card is the same.
     @Test func aSelectionOfAnotherCardsRowIsNotAChange() {
-        #expect(card(workspace, selectedSession: "elsewhere") == card(workspace))
-        #expect(card(workspace, selectedSession: "elsewhere")
-            == card(workspace, selectedSession: "somewhere else"))
+        #expect(card(workspace, selectedRow: UUID()) == card(workspace))
+        #expect(card(workspace, selectedRow: UUID()) == card(workspace, selectedRow: UUID()))
     }
 
     // MARK: Not equal
@@ -124,21 +123,27 @@ import WiettyShared
     @Test func collapseSelectionAndTheSyncFlagAreCompared() {
         let base = card(workspace)
         #expect(card(workspace, collapsed: true) != base)
-        #expect(card(workspace, selectedSession: "sess-A") != base)
-        #expect(card(workspace, selectedSession: "sess-A") != card(workspace, selectedSession: "sess-T"))
+        #expect(card(workspace, selectedRow: workspace.terminals[0].id) != base)
+        #expect(card(workspace, selectedRow: workspace.terminals[0].id)
+            != card(workspace, selectedRow: workspace.terminals[1].id))
         #expect(card(workspace, selectedProcess: "npm") != base)
         #expect(card(workspace, selectedProcess: "npm") != card(workspace, selectedProcess: "queue"))
         #expect(card(workspace, syncEnabled: false) != base)
     }
 
-    /// A row that takes over the selected session is a change even though the
-    /// selection itself is the same: the mark moves to it.
+    /// Which row is marked is compared, and it is the row, not its session: two
+    /// rows that swap sessions keep the mark where it was, and the card differs
+    /// only by the sessions.
     @Test func whichRowIsMarkedIsCompared() {
+        let selected = workspace.terminals[0].id
         let moved = changed {
             $0.terminals[0].session = "sess-T"
             $0.terminals[1].session = "sess-A"
         }
-        #expect(card(moved, selectedSession: "sess-A") != card(workspace, selectedSession: "sess-A"))
+        #expect(card(moved, selectedRow: selected).compared.selectedRows == [selected])
+        #expect(card(workspace, selectedRow: selected).compared.selectedRows == [selected])
+        #expect(card(workspace, selectedRow: workspace.terminals[1].id).compared.selectedRows
+            == [workspace.terminals[1].id])
     }
 
     // MARK: The marked row, from a row address
@@ -170,17 +175,16 @@ import WiettyShared
         }
     }
 
-    /// The rule itself: by id, or by session for a section that still says a session.
-    /// No session selected marks no row, also not one that has no session.
+    /// The rule itself: by the row's id, whatever session it has. No row selected
+    /// marks none, also not one that has no session.
     @Test func whatMarksARow() {
         var row = workspace.terminals[0]
-        #expect(WorkspaceCardView.marks(row, selectedRow: row.id, selectedSession: nil))
-        #expect(WorkspaceCardView.marks(row, selectedRow: nil, selectedSession: row.session))
-        #expect(!WorkspaceCardView.marks(row, selectedRow: UUID(), selectedSession: "another"))
-        #expect(!WorkspaceCardView.marks(row, selectedRow: nil, selectedSession: nil))
+        #expect(WorkspaceCardView.marks(row, selectedRow: row.id))
+        #expect(!WorkspaceCardView.marks(row, selectedRow: UUID()))
+        #expect(!WorkspaceCardView.marks(row, selectedRow: nil))
         row.session = ""
-        #expect(!WorkspaceCardView.marks(row, selectedRow: nil, selectedSession: nil))
-        #expect(WorkspaceCardView.marks(row, selectedRow: row.id, selectedSession: nil))
+        #expect(!WorkspaceCardView.marks(row, selectedRow: nil))
+        #expect(WorkspaceCardView.marks(row, selectedRow: row.id))
     }
 
     @Test func whatTheSectionCanDoAndWhereTheExtrasComeFromAreCompared() {
@@ -268,30 +272,28 @@ import WiettyShared
     // MARK: What the sections hand the card for its marks
 
     /// The values the sections hand over mark what the pane's selection marks: a
-    /// local row by `PaneSelection.selects(localSession:)`, a row of another Mac by
-    /// `selects(remoteRow:on:)`, a process row by `selects(processLog:)`.
+    /// row of this Mac and a row of another by `PaneSelection.selects(_:)`, each in
+    /// its own section only, and a process row by `selects(processLog:)`.
     @Test func theMarksAreThoseOfThePaneSelection() {
         let workspace = UUID()
         let connection = UUID()
         let rowA = UUID(), rowT = UUID()
         let selections: [PaneSelection] = [
-            .none, .settings, .workspaceSettings(workspace), .local("sess-A"), .local(""),
-            .remote(RowAddress(source: .connection(connection), terminal: rowA)),
-            .remote(RowAddress(source: .connection(UUID()), terminal: rowA)),
-            .remote(RowAddress(source: .local, terminal: rowA)),
+            .none, .settings, .workspaceSettings(workspace), .local(rowA), .local(UUID()),
+            .row(RowAddress(source: .connection(connection), terminal: rowA)),
+            .row(RowAddress(source: .connection(UUID()), terminal: rowA)),
             .processLog(ProcessLogRef(projectId: workspace, name: "npm")),
             .processLog(ProcessLogRef(projectId: UUID(), name: "npm")),
             .processLog(ProcessLogRef(projectId: workspace, name: "npm", isTest: true)),
             .processLog(ProcessLogRef(projectId: workspace, name: "npm", isCheck: true)),
         ]
         for selection in selections {
-            for session in ["sess-A", "sess-T", ""] {
-                #expect((session == selection.localSession) == selection.selects(localSession: session),
-                        "\(selection) \(session)")
-            }
             for row in [rowA, rowT] {
-                #expect((row == selection.remoteRow(on: connection))
-                    == selection.selects(remoteRow: row, on: connection), "\(selection) \(row)")
+                #expect((row == selection.localRow) == selection.selects(.local(row)),
+                        "\(selection) \(row)")
+                let remote = RowAddress(source: .connection(connection), terminal: row)
+                #expect((row == selection.row(in: .connection(connection)))
+                    == selection.selects(remote), "\(selection) \(row)")
             }
             for name in ["npm", "queue"] {
                 #expect((name == ContentView.selectedProcess(selection, in: workspace))
@@ -479,7 +481,7 @@ import WiettyShared
         let model: Model
         let counts: Counts
         var extras: LocalWorkspaceExtras?
-        var selectedSession: String?
+        var selectedRow: UUID?
 
         var body: some View {
             let _ = model.tick
@@ -491,7 +493,7 @@ import WiettyShared
                     counts.rows += 1
                     return row
                 },
-                selectedSession: selectedSession,
+                selectedRow: selectedRow,
                 onToggleCollapsed: {})
                 .equatable()
                 .environment(\.sidebarColors, model.colors)
@@ -629,7 +631,8 @@ import WiettyShared
         model.colors = SidebarColors(activeWorkspaceBackground: Color(red: 1, green: 0, blue: 0))
         let counts = Counts()
         // The card owns the selected row, which is when the colour is drawn.
-        let section = Section(model: model, counts: counts, selectedSession: "sess-A")
+        let section = Section(model: model, counts: counts,
+                              selectedRow: model.workspace.terminals[0].id)
         let host = hosted(section)
         model.tick += 1
         #expect(await drawnAgain(host, counts, after: 1))

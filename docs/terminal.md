@@ -1174,8 +1174,8 @@ in the app target:
 | `SizeAnswerFilter` | `Wietty/SizeAnswerFilter.swift` | Takes the answers to the pane's own size queries out of the input before it reaches the other Mac. |
 | `RemoteReconnectPolicy` | `Wietty/RemoteReconnectPolicy.swift` | When the next link is made and what the pane shows meanwhile. Pure. |
 | `RemoteRowPane`, `RemoteRowContent` | `Wietty/RemoteSurfacePane.swift` | The view of a selected row of another Mac. It reads the row's session from the connection's `WorkspaceStore` each time it is drawn and shows a `RemoteSurfacePane` keyed by that session, so a row that got another session (a restart, by anyone) gets another pane with nothing told to do so. A row with no session gets the stopped screen and no pane. |
-| `RowAddress`, `SectionSource` | `Wietty/PaneSelection.swift` | What a remote selection is: the connection and the row's id, never a session. `RemoteSessionRef` is only what a pane is keyed by. |
-| `SelectionAfterRemoval`, `SelectedRowTrack`, `RowTap` | `Wietty/SelectionAfterRemoval.swift` | Pure. Which row takes the pane when the selected one left its section, what `RemoteRowPane` remembers of its row between states (nothing is decided while the connection is not connected), and whether a tap shows a row before or after `activate`. |
+| `RowAddress`, `SectionSource` | `Wietty/PaneSelection.swift` | What a selected terminal is, of this Mac or of another: its section (local, or a connection) and the row's id, never a session. `RemoteSessionRef` is only what a remote pane is keyed by. |
+| `SelectionAfterRemoval`, `SelectedRowTrack`, `RowTap` | `Wietty/SelectionAfterRemoval.swift` | Pure. Which row takes the pane when the selected one left its section, what is remembered of the selected row between states (nothing is decided while the section's store is not connected), and whether a tap shows a row before or after `activate`. Fed by `RemoteRowPane` for a row of another Mac and by `TerminalSelection` for a row of this Mac. |
 | `ViewerSurfaceGate` | `Wietty/RemotePane.swift` | Puts every create of a viewer surface on a main turn queued after every viewer destroy. |
 
 **It exists only while it is shown.** Showing the session makes the pane, which makes its surface, its
@@ -1467,10 +1467,44 @@ action behind it. One pass runs at a time for all clients: a `git.refresh` that 
 one runs starts none beside it, and one further pass follows when it ends.
 
 The control channel shows nothing in the pane of the Mac that serves, so the window selects for
-itself what its own actions mean (`SectionActions.showingLocally`): the session an open or a restart
-answers, and the row a tap activates. A local selection is still a session
-(`PaneSelection.local`). The terminal byte path is not part of any of this: the pane's surface is
-fed by `LocalStreamServer` as before.
+itself what its own actions mean, by the rules a section of another Mac has and through the same
+function (`SectionActions.selecting`): a tap selects the row (at once when it has a running
+session, and when `activate` has answered otherwise), an open selects the row its answer names, and
+a restart needs nothing. Whatever is selected after an answer is selected only when the pane still
+shows what it showed when the action was started. The terminal byte path is not part of any of
+this: the pane's surface is fed by `LocalStreamServer` as before.
+
+**A local selection is a row.** `TerminalSelection` holds the id of the selected row of this Mac,
+and the pane's selection is then a `RowAddress` with the local section as its source
+(`PaneSelection.row`), the same shape a row of another Mac has. The session the pane shows
+(`TerminalSelection.current`) is derived: it is the session that row has in the local store's
+state, read again for every state. So a restart or a revival of the selected row, from this
+window, from another client of the channel or from MCP, is followed with nothing asked and nothing
+kept, and what covers the terminal (Settings, a log, a row of another Mac) stays where it is. The
+selection follows the store by observation and not from a view, because the pane's view is not
+drawn while something covers the terminal. Only a row the local store's state has can be selected.
+
+A row of this Mac is the selection that is covered, never a cover: `PaneRouter.show(_:local:)` is
+the one way in for a row, and sends a row of another Mac to the override and a row of this Mac to
+`TerminalSelection`. A row put in the pane that way takes away what covers the terminal, also when
+it was the selected row already (`TerminalSelection.onSelected`). A selection that only follows
+does not.
+
+**When the selected row leaves** (closed, by anyone), `TerminalSelection` picks what takes its
+place by the rule a section of another Mac has (`SelectedRowTrack`, `SelectionAfterRemoval`): the
+nearest row below it in its workspace that has a running session, then the nearest above, then the
+first such row of the section, then nothing. While the local store is not connected nothing is
+decided, and the pane keeps the session the row last had.
+
+**A request from the core** names a session (`TerminalSelection.show(session:)`): the display
+request of an open that asked to be shown, and `StoreEvent.showTerminal`. Both come from MCP, from
+the old remote routes and from the window's own actions that have no method on the channel yet
+(Add Agent). The row that has the session is selected. When no row has it yet, because the state
+that carries it is still on its way, the request is held until a state has the row, and dropped
+after 2 seconds or when a later request or a selection takes its place (`docs/mcp.md`).
+
+A bell's target is the same address (`BellTarget.row`), for a row of this Mac and of another, so a
+tapped notification selects what it names. What a notification carries on disk kept its two forms.
 
 The same channel is served to other devices on `RemoteServer`'s `WS /control?protocol=1`
 (`ControlWebSocket`), while remote access is on. Both transports are handed the one
@@ -1806,35 +1840,29 @@ view through `TerminalStack.surfaceView(for:)`. `GhosttySurfaceHost` conforms to
 whether a session was alive and selected it while answering, so an MCP tool call or a
 tap on an iPad moved the Mac's pane as a side effect. `focus` is `probe` now and only
 answers. Showing a terminal is a request: the service raises one when a terminal is
-opened, when the displayed one is closed and another remains, and when everything is
-torn down, and `ProjectStore` raises `StoreEvent.showTerminal` when a row is asked for.
+opened and when everything is torn down (which empties the pane), and `ProjectStore`
+raises `StoreEvent.showTerminal` when a session is asked for.
 An open and an activation can leave the request out: `TerminalService.open` takes `show`
 (its one requirement, with a three argument form in an extension that passes true), and
 `ProjectStore.openSessionThrowing`, `activateThrowing` and `restart(sessionId:)` take
-`show` too, true by default. The window, MCP and the old `POST` routes of
-`RemoteServer` use the default. `ControlDispatcher`, which carries out the control
-channel's methods, passes false, because its client shows the terminal in its own pane and
-must not move the pane of the Mac that serves to a terminal it was not showing. Two things
-still reach that pane with `show` false, both about the terminal it already shows. A
-restart, or the revival of an exited terminal, replaces a session: when that session is the
-one on screen, the store calls `TerminalService.keepPlace(of:)` before ending it and names
-it as `replacing` in the open, and the service then raises one request, for the new
-session, in place of the one for another terminal, so the pane stays on its row (if that
-open fails, the request for another terminal is raised after all). And a close of the
-displayed terminal is not covered by `show`: the service asks for another to be shown.
+`show` too, true by default. MCP, the old `POST` routes of `RemoteServer` and the
+window's actions that have no method on the channel yet use the default.
+`ControlDispatcher`, which carries out the control channel's methods, passes false,
+because its client shows the terminal in its own pane and must not move anybody else's.
 
-The kept place lasts one turn of the main queue. Nothing suspends between the store's
-`keepPlace`, its close or discard and its open, and `keepPlace` queues an expiry behind
-that turn, so a place nobody took cannot swallow the request of a later close, and one
-that was vacated with no replacement raises the request it held back. The replacement is
-shown only if the pane is still on the session that went: if the user selected another
-terminal meanwhile, nothing is asked. Known and accepted for now: the replacement is an
-ordinary request to show a terminal, so it clears a pane override on the serving Mac (a
-user in Settings, in a log or in a remote pane is brought back to the terminal). The kept
-place as a whole is interim, until the window selects by row.
-`TerminalSelection`, owned by `WiettyApp` and wired by `TerminalSelectionWiring`,
-honours them synchronously, so with a window open the pane moves exactly when it did
-before. The service is still told which terminal is displayed, through
-`displayedSessionChanged(from:to:)`, and only remembers it: when the terminal that is
-closed is the one on screen, it asks for another to be shown. Nothing that can be read
+**The core does not choose after a close.** The service used to ask for another terminal
+to be shown when the one on screen was closed, and picked whichever its dictionary
+listed first. It asks for nothing now. The row leaves the state, and each client picks
+the row that takes its place in its own pane (`SelectionAfterRemoval`). For the same
+reason nothing is kept for a restart or a revival of the terminal on screen: the kept
+place (`TerminalService.keepPlace(of:)` and the `replacing` parameter of `open`) is
+gone, because the window selects a row and follows the session the row has, so there is
+no session to keep a place for.
+
+`TerminalSelection`, owned by `WiettyApp` and wired by `TerminalSelectionWiring`, turns
+a request, which names a session, into the row that has it (above, "A request from the
+core"). The service is still told which session is displayed, through
+`displayedSessionChanged(from:to:)`, for every change of the session the pane shows, a
+restart of the selected row included. It only remembers it
+(`GhosttyService.displayedSession`) and acts on it nowhere. Nothing that can be read
 depends on it, since a terminal's screen is held by its model.
