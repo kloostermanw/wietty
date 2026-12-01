@@ -235,6 +235,17 @@ controller holds another one there (an edited connection) the old one is forgott
 and the new one is found as a first one. `RemoteObserverTests` asserts both on the
 package's real stores.
 
+Known limits. Those rules leave two narrow gaps in which the first bell of a
+connection can be lost, at launch or after an edit of the connection:
+
+- A row that rings within the main actor turn in which the connection's first state
+  arrives is read together with that state, which is adopted in silence.
+- A store that already holds its first state when the watch first reads it has that
+  state skipped as the value of a store just made. The next state is then the one
+  adopted in silence, so a row that rang between the two is not announced.
+
+In both the 🔔 on the row is still drawn, since the row reads its flag from the state.
+
 ## Tapping one
 
 `BellTarget` is carried in the notification's `userInfo` as strings, because the

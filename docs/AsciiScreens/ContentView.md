@@ -96,8 +96,8 @@ asserted in CI, and one of them was wrong for exactly that reason (see below).
 `PaneRouterTests` covers them now.
 
 The Group submenu (`GroupCommand`) is the other `commands` type owned above the
-window for the same reason, but it reaches for the store rather than the router: the
-active group it sets (`store.selectedGroupId`) is read by the sidebar filter below, so
+window for the same reason, but it reaches for `UIPreferences` rather than the router: the
+active group it sets (`preferences.selectedGroupId`) is read by the sidebar filter below, so
 the menu and the sidebar have to share one app-owned object. Its shape is a pure type
 (`WorkspaceGroupMenu.items`) asserted in CI, and that the wiring landed one "Group"
 submenu in the menu bar is checked by `SettingsPaneTests` against the running app's
@@ -155,7 +155,7 @@ Ghostty `scrollback-limit` allows. A
 remote session that ends while it is on screen gets the stopped screen with Restart
 that a local terminal whose command exited gets (below), drawn by the same
 `TerminalStoppedView`. Its Restart is handed up to `ContentView` as the local one is,
-through `restartRemoteTerminal`, which looks the selected row up in the connection's
+through the same `restartRow(_:)`, which looks the selected row up in the connection's
 store and restarts it through the action a remote row's restart button uses
 (`remoteActions`). That restart is awaited: the connection's section is busy until it
 answers, and a second press is not started (`SectionBusy`). The row then has a new
@@ -324,9 +324,9 @@ it is what the pane is drawn from, so the highlighted row and the thing on scree
 cannot disagree, whichever path made the selection. Exactly one row is ever
 marked, because the pane holds one thing.
 
-Each kind's match is on everything that makes it unique. A remote row matches on
-the connection as well as the session id, since two Macs routinely hand out the
-same id. A process row matches on the workspace as well as the name, since two
+Each kind's match is on everything that makes it unique. A terminal row matches on
+its section as well as the row's id (`PaneSelection.selects(_:)`, with a
+`RowAddress`), since a row id is only unique on the Mac that owns it. A process row matches on the workspace as well as the name, since two
 workspaces routinely declare a process under the same name, and on `isTest`, since
 processes and tests are separate namespaces that may share one. No selection
 matches no row, which is what leaves every row unmarked before anything has been
@@ -393,12 +393,12 @@ absorbs every resize, and the width is a number the app owns and can persist.
 Three pieces, each with one job. `SidebarWidth` is the arithmetic (the 240 point
 sidebar floor, the 480 point pane floor, the 6 points the divider occupies, the
 320 point default, and the clamp), `SidebarDivider` is the hit area, the resize
-cursor and the drag, and `ProjectStore.sidebarWidth` is the persisted value, written
+cursor and the drag, and `UIPreferences.sidebarWidth` is the persisted value, written
 to `~/.config/wietty/config` under `sidebar-width` (see settings-storage.md). The
-live width while a drag is running is `@State` in `ContentView`, and the store is
+live width while a drag is running is `@State` in `ContentView`, and the preference is
 written once, on release, so one drag is one file write rather than one per frame.
 That state starts nil and falls
-back to the store, which is what makes the first frame after a launch the stored
+back to the preference, which is what makes the first frame after a launch the stored
 width rather than the default.
 
 Measured in a running window: a stored width of 320 gives halves of 320 and 774
@@ -495,10 +495,10 @@ filing and the channel does not carry it, so the section is handed the ids to dr
 (`LocalSection.visible`, from `WorkspaceGroupMenu.visibleIds(_:selected:)`) and draws
 the workspaces of its store that are among them, in the order they were served
 (`LocalSection.shown`): with no group
-active (`store.selectedGroupId == nil`, "All") every workspace shows; with one active
+active (`preferences.selectedGroupId == nil`, "All") every workspace shows; with one active
 only the workspaces filed under it do, and an unassigned workspace shows only under
 "All". The active group is picked in the app menu's Group submenu (`GroupCommand`),
-which is why the selection lives on `ProjectStore` rather than in this view: a submenu
+which is why the selection lives on `UIPreferences` rather than in this view: a submenu
 declared in the scene's `commands` cannot reach a view's `@State`, the same reason
 `PaneRouter` is app-owned. The shown list is computed once so the `Divider` between
 cards tests against the last card actually drawn rather than the last in the full list.
@@ -560,12 +560,12 @@ against.
 
 Legend:
 
-- Bells: `task` wires `store.onBell`, `store.onNotification` (the messages a
-  program sends with `OSC 9` or `OSC 777`), `store.onProgramStatus` (a program's
+- Bells: `task` subscribes to the store's events (`store.events`: a bell, a message
+  a program sends with `OSC 9` or `OSC 777`, and a program's
   `OSC 7501` status becoming blocked, done or failed, posted only when Settings ›
-  Notifications picks that as the source) and a `RemoteBellObserver` to
-  `BellNotifier`, and `bells.onTap` back to `showBell(_:)`, which brings this
-  window forward and then takes the same path a row click does. The 🔔 on a row is
+  Notifications picks that as the source) and starts a `RemoteBellObserver`, which
+  both post through `BellNotifier`, and wires `bells.onTap` back to `showBell(_:)`,
+  which brings this window forward and then takes the same path a row click does. The 🔔 on a row is
   unrelated plumbing (`store.attention`) and shows with or without notification
   permission. See `../notifications.md`.
 - `SidebarSectionHeaderView`: one per section, title, chevron, and trailing

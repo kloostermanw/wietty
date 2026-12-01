@@ -150,7 +150,8 @@ The pane still holds its surface, bridge and helper until it is hidden (see "End
 the last screen of a remote session that ended is not readable here, as a local one's
 is not.
 
-Restart is handed up to `ContentView.restartRemoteTerminal`, which refuses it while
+Restart is handed up to `ContentView.restartRow(_:)`, which serves the stopped
+screen of a row of this Mac too, and which refuses it while
 the sidebar is busy with a local action. Otherwise it looks the selected row up in
 the connection's `WorkspaceStore` and restarts that row
 (`WorkspaceStore.restart(terminal:)`), through the action the sidebar row's restart

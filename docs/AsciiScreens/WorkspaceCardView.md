@@ -189,24 +189,27 @@ Legend:
   because the control channel selects nothing. The pane then shows the session the
   row has.
 
-  A click on a row whose terminal has stopped reopens it. The service answers that
-  itself, because its record of a dead terminal survives so the last screen stays
-  readable; see `docs/terminal.md`. A terminal that stops while it is on screen
+  A click on a row whose terminal has stopped reopens it: `activate` starts a row
+  that has no running session, and the row is selected when it has answered. The
+  service says itself that the terminal is gone, because its record of a dead
+  terminal survives so the last screen stays readable; see `docs/terminal.md`. A terminal that stops while it is on screen
   leaves the pane on a stopped screen with its own Restart button; see
   `ContentView.md`.
   Terminal buttons are wired here to the section's `activate` (play), `stop` (stop),
   `restart` (restart), and `close` (trash). Stop and close are
   deliberately distinct: stop terminates the session but leaves the row so it can be
-  reopened (`ProjectStore.stopTerminal` via the service's `stop`, which keeps the last
-  screen), while trash removes the row and its terminal (`closeTerminal`). A remote
-  card wires the same three: stop to `WorkspaceStore.stop(terminal:)`, which ends
-  the session on the other Mac and keeps its row, restart to `restart(terminal:)`,
-  and trash to `close(terminal:)`, each naming the row by its id. The four are among the six actions every section has, and
+  reopened, while trash removes the row and its terminal. In every section, the
+  local one included, they are requests on the section's `WorkspaceStore`: stop is
+  `stop(terminal:)`, which ends the session on the serving Mac and keeps its row
+  (there `ProjectStore.stopTerminal`, through the service's `stop`, which keeps the
+  last screen), restart is `restart(terminal:)`, and trash is `close(terminal:)`
+  (there `ProjectStore.closeTerminalThrowing`), each naming the row by its id. The
+  four are among the six actions every section has, and
   not optional, because their buttons are drawn on every row. The card starts an
-  action and does not wait for it: the local actions keep the sidebar busy
-  themselves and report a failure in the window's alert. The remote ones are
-  awaited by the section's actions (`SectionActions.six`), which keep that
-  connection's section busy until the answer and put a failure in the same alert. See `ProcessRowView.md` and `TerminalRowView.md`.
+  action and does not wait for it. The section's actions await it
+  (`SectionActions.six`) and put a failure in the window's alert. Meanwhile a
+  connection's section is busy by itself, and for the Local section the whole
+  sidebar is. See `ProcessRowView.md` and `TerminalRowView.md`.
 - A terminal or Claude row's context menu offers "Rename" (terminal rows only),
   "Copy ID for agent", "Remove", and "Close terminal". Its items come from
   `TerminalRowMenu.items(kind:actions:)`, a pure type, so which of them a row offers is
