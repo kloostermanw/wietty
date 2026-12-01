@@ -82,10 +82,12 @@ The app is split in two, and the split is enforced by the compiler rather than b
   and what decides when the pane claims the grid (`PaneGrid`, carried out by `OwnPaneGrid`). The
   pane of a terminal on another Mac is frontend too: its link (`RemoteSocketLink`), its owner and
   registry (`RemotePane`, `RemotePanes`, with `ObservedLink` and `RemoteReconnectPolicy`), the
-  filter that keeps its size queries' answers from the other Mac (`SizeAnswerFilter`), and what
-  moves the selection to a restarted row's new session (`RemoteSelectionFollow`, fed by
-  `RemoteRowsObserver` and applied by `PaneRouter`), with what holds a second press of its
-  Restart (`RemoteRestartHolds`).
+  filter that keeps its size queries' answers from the other Mac (`SizeAnswerFilter`), and the
+  view that shows a selected row's session (`RemoteRowPane`). A remote selection names a row
+  (`RowAddress`), not a session, so a restarted row needs nothing to follow it: the view reads the
+  row's session each time it is drawn. The same view notices a selected row that left, and
+  `SelectionAfterRemoval` says which row takes the pane (`PaneRouter.rowGone`). A second press of
+  the stopped screen's Restart is refused by the section's busy state (`SectionBusy`).
 
 Members the app or the tests need are `package`, never `public`. The three targets share a
 `SWIFT_PACKAGE_NAME`, so `package` reaches all of them and nothing outside sees a line of it. A

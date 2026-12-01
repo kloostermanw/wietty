@@ -992,22 +992,40 @@ retried. Input typed while there is no link is dropped.
 
 **A session that ends** while it is on screen gets the stopped screen a local
 terminal gets: "Terminal stopped" (or "Agent stopped" for an agent row) and a
-Restart button, in place of the surface. Restart posts
-`/api/sessions/{sid}/restart`, as the row's own restart button does. The serving
+Restart button, in place of the surface. Restart sends `terminal.restart` for the
+row on the control channel, as the row's own restart button does. The serving
 Mac closes the session and opens a new one for the same row, so the row keeps
-its id and gets a new session id. The pane's selection follows the row: when a
-pushed snapshot shows that the row which carried the selected session now
-carries another one, that one is selected, and the pane shows the replacement
-(`PaneRouter.remoteRowsChanged`). That holds for a restart from the sidebar row,
-from another viewer and on the serving Mac itself too. A row that is gone
-(closed) is not followed, and the pane stays on the stopped screen, which has no
-Restart button while no row of the last snapshot carries its session. A session
-stopped from its sidebar row, by any viewer or on the serving Mac, ends this way
-too: its row stays and keeps the session id, so the stopped screen has its
-Restart. A restart
-is not awaited, so a second press for the same session (on the stopped screen
-or on the sidebar row) is dropped until the selection moves, the connection's
-action error changes or 5 seconds pass. A refusal,
+its id and gets a new session id.
+
+**The Mac selects a row, not a session.** A remote selection is the connection's
+id and the row's id (`RowAddress`). The pane's view (`RemoteRowPane`) reads the
+row's session from the connection's last state each time it is drawn and shows
+that session, so when a pushed state gives the row another session the pane
+shows the replacement, with nothing else involved. That holds for a restart from
+the stopped screen, from the sidebar row, from another viewer and on the serving
+Mac itself. A row that has no session shows the stopped screen with Restart,
+which starts it. A session stopped from its sidebar row, by any viewer or on the
+serving Mac, ends on the stopped screen too, and its row is still there, so the
+screen has its Restart.
+
+A row that is gone from the state (closed, by anyone) hands the pane to another
+row (`SelectionAfterRemoval`): the nearest row below it in its workspace that
+has a running session, then the nearest above, then the first such row of the
+connection, and with none of those nothing, which puts the local terminal back.
+A running session means `running` is true and `session` is not empty. Nothing is
+decided while the connection is not connected: its store keeps the last state
+through a drop, and a store that replaces an edited connection's starts empty,
+so the selection stays and the pane stays on the session the row last had. The
+first state after the connection is back decides.
+
+Tapping a row with a running session selects it at once and sends
+`terminal.activate` after it. Tapping any other row awaits `terminal.activate`
+and selects the row when it has answered, and `terminal.open` selects the row its
+answer names, both unless the user has selected something else meanwhile.
+
+A restart is awaited, and its connection's section is busy until it answers, so
+a second press (on the stopped screen
+or on the sidebar row) is not started. A refusal,
 and a serving Wietty that is too old or newer, show a message that fills the
 pane, and nothing is retried.
 

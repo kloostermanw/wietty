@@ -59,9 +59,17 @@ struct WorkspaceCardView: View, Equatable {
     let liveRow: ((TerminalRow) -> TerminalRow)?
     /// The session the pane is showing, when it is one of this card's section, so the
     /// sidebar says which row is on screen. A row is marked when this is its session.
+    /// How the local section says it, whose selection is still a session.
     ///
     /// Compared, as the rows it marks.
     let selectedSession: String?
+    /// The row the pane is showing, when it is one of this card's section. A row is
+    /// marked when this is its id, whatever session it has: a selection that names a
+    /// row (`RowAddress`) marks it through a restart, and while it has no session.
+    /// How a section of another Mac says it.
+    ///
+    /// Compared, as the rows it marks.
+    let selectedRow: UUID?
     /// The name of the process whose log the pane is showing, when it is a process of
     /// this workspace. Nil on a remote card, whose processes are not this app's to
     /// show.
@@ -122,7 +130,8 @@ struct WorkspaceCardView: View, Equatable {
     init(workspace: Workspace, collapsed: Bool, actions: SectionActions,
          extras: LocalWorkspaceExtras? = nil,
          liveRow: ((TerminalRow) -> TerminalRow)? = nil,
-         selectedSession: String? = nil, selectedProcess: String? = nil,
+         selectedSession: String? = nil, selectedRow: UUID? = nil,
+         selectedProcess: String? = nil,
          syncEnabled: Bool = true, actingOn: ObjectIdentifier? = nil,
          onToggleCollapsed: @escaping () -> Void) {
         self.workspace = workspace
@@ -131,6 +140,7 @@ struct WorkspaceCardView: View, Equatable {
         self.extras = extras
         self.liveRow = liveRow
         self.selectedSession = selectedSession
+        self.selectedRow = selectedRow
         self.selectedProcess = selectedProcess
         self.syncEnabled = syncEnabled
         self.actingOn = actingOn
@@ -139,7 +149,9 @@ struct WorkspaceCardView: View, Equatable {
             id: workspace.id, name: workspace.name, git: workspace.git, collapsed: collapsed,
             rows: workspace.terminals.map { .init(id: $0.id, session: $0.session, kind: $0.kind) },
             completeRows: liveRow == nil ? workspace.terminals : nil,
-            selectedRows: workspace.terminals.filter { $0.session == selectedSession }.map(\.id),
+            selectedRows: workspace.terminals
+                .filter { Self.marks($0, selectedRow: selectedRow, selectedSession: selectedSession) }
+                .map(\.id),
             selectedProcess: selectedProcess,
             syncEnabled: syncEnabled,
             extrasStore: extras.map { ObjectIdentifier($0.store) },
@@ -152,9 +164,14 @@ struct WorkspaceCardView: View, Equatable {
         lhs.compared == rhs.compared
     }
 
-    /// Whether a row is the terminal the pane is showing.
+    /// Whether a row is the terminal the pane is showing: the selected row by its
+    /// id, or the row that has the selected session.
+    static func marks(_ row: TerminalRow, selectedRow: UUID?, selectedSession: String?) -> Bool {
+        row.id == selectedRow || (selectedSession != nil && row.session == selectedSession)
+    }
+
     private func isSelected(_ row: TerminalRow) -> Bool {
-        row.session == selectedSession
+        Self.marks(row, selectedRow: selectedRow, selectedSession: selectedSession)
     }
 
     /// The row as it is now, for an action: the card is handed a local row without
@@ -189,7 +206,7 @@ struct WorkspaceCardView: View, Equatable {
     @State private var showingFreshness = false
 
     /// The card is active when it owns the terminal the pane is showing, which is what
-    /// the active-workspace colours highlight. Derived from the same `selectedSession` the
+    /// the active-workspace colours highlight. Derived from the same selection the
     /// rows use, so the card and its rows cannot disagree about which is on screen.
     private var isActive: Bool { workspace.terminals.contains(where: isSelected) }
 

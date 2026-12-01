@@ -1,5 +1,6 @@
 import Foundation
 import WiettyCore
+import WiettyShared
 
 /// Which terminal a bell notification is about, and therefore what tapping it
 /// should show.
@@ -10,11 +11,18 @@ import WiettyCore
 /// key `ProjectStore.attention` uses, so withdrawing a notification when the row
 /// is visited needs no lookup that a removed row could fail.
 ///
-/// A remote one is addressed the same way the pane addresses it, connection
-/// included, because two Macs routinely hand out the same session id.
+/// A remote one is addressed the same way the pane addresses it, by the row and the
+/// connection it lives on (`RowAddress`), for both reasons: a restart on the other Mac
+/// leaves the notification pointing at the row it was about, and two Macs can have a
+/// row with the same id.
 enum BellTarget: Equatable, Hashable {
     case local(refId: UUID)
-    case remote(RemoteSessionRef)
+    case remote(RowAddress)
+
+    /// The target for a row of another Mac.
+    static func remote(connection: UUID, terminal: UUID) -> BellTarget {
+        .remote(RowAddress(source: .connection(connection), terminal: terminal))
+    }
 
     /// The notification's identifier, stable per target so a second bell from one
     /// terminal replaces its notification instead of stacking another copy.
@@ -22,8 +30,9 @@ enum BellTarget: Equatable, Hashable {
         switch self {
         case .local(let refId):
             return "bell.local.\(refId.uuidString)"
-        case .remote(let session):
-            return "bell.remote.\(session.connectionId.uuidString).\(session.sessionId)"
+        case .remote(let row):
+            // A remote target is always a connection's row. A local row is `.local`.
+            return "bell.remote.\(row.connection?.uuidString ?? "local").\(row.terminal.uuidString)"
         }
     }
 
@@ -33,7 +42,9 @@ enum BellTarget: Equatable, Hashable {
         static let kind = "wietty.bell.kind"
         static let ref = "wietty.bell.ref"
         static let connection = "wietty.bell.connection"
-        static let session = "wietty.bell.session"
+        /// The row's id. Notifications of a build that addressed a remote terminal by
+        /// its session carry `wietty.bell.session` in its place, and do not decode.
+        static let terminal = "wietty.bell.terminal"
     }
 
     /// Everything needed to route a tap, as strings.
@@ -45,10 +56,10 @@ enum BellTarget: Equatable, Hashable {
         switch self {
         case .local(let refId):
             return [Key.kind: "local", Key.ref: refId.uuidString]
-        case .remote(let session):
+        case .remote(let row):
             return [Key.kind: "remote",
-                    Key.connection: session.connectionId.uuidString,
-                    Key.session: session.sessionId]
+                    Key.connection: row.connection?.uuidString ?? "",
+                    Key.terminal: row.terminal.uuidString]
         }
     }
 
@@ -63,9 +74,9 @@ enum BellTarget: Equatable, Hashable {
         case "remote":
             guard let rawConnection = userInfo[Key.connection] as? String,
                   let connectionId = UUID(uuidString: rawConnection),
-                  let sessionId = userInfo[Key.session] as? String,
-                  !sessionId.isEmpty else { return nil }
-            self = .remote(RemoteSessionRef(connectionId: connectionId, sessionId: sessionId))
+                  let rawTerminal = userInfo[Key.terminal] as? String,
+                  let terminal = UUID(uuidString: rawTerminal) else { return nil }
+            self = .remote(connection: connectionId, terminal: terminal)
         default:
             return nil
         }
@@ -141,9 +152,9 @@ struct BellNotification: Equatable {
     /// otherwise indistinguishable from a local one and "which Mac" is the first
     /// thing you need to know.
     static func remote(connection: String, workspace: String, label: String,
-                       session: RemoteSessionRef,
+                       row: RowAddress,
                        sound: BellSound = .systemDefault) -> BellNotification {
-        BellNotification(target: .remote(session),
+        BellNotification(target: .remote(row),
                          title: "\(workspace) / \(label)",
                          subtitle: connection,
                          body: Self.body,
@@ -183,5 +194,20 @@ enum BellAlert {
     /// a fact the app owns.
     static func shouldPost(appIsFrontmost: Bool, terminalIsOnScreen: Bool) -> Bool {
         !(appIsFrontmost && terminalIsOnScreen)
+    }
+}
+
+/// What tapping the notification of a row of another Mac puts in the pane.
+enum BellTap {
+    /// The row to select, or nil to select nothing: the connection has no store (it
+    /// was removed), or no workspace of its state has the row any more (it was
+    /// closed). The row is selected by its address, so one that was restarted since
+    /// the bell is shown with the session it has now.
+    ///
+    /// - Parameter workspaces: the state of the row's connection, or nil when the
+    ///   connection has no store.
+    static func selection(for row: RowAddress, workspaces: [Workspace]?) -> RowAddress? {
+        guard let workspaces, SelectedRow.find(row.terminal, in: workspaces) != nil else { return nil }
+        return row
     }
 }

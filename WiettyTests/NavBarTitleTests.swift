@@ -53,22 +53,23 @@ import WiettyCore
                                    remote: { _ in nil }) == nil)
     }
 
-    /// A remote session's name lives on the other Mac, so it is looked up rather
+    /// A remote row's workspace lives on the other Mac, so it is looked up rather
     /// than derived. The lookup is a closure because the answer comes from a live
-    /// snapshot, which this has no business knowing about.
-    @Test func aRemoteSessionIsNamedByItsLookup() {
-        let session = RemoteSessionRef(connectionId: connection, sessionId: "gt:7")
-        let origin = NavBarTitle.origin(for: .remote(session), projects: []) { asked in
-            asked == session ? PaneOrigin(workspace: "web-app", connection: "Office Mac") : nil
+    /// state, which this has no business knowing about. It is asked by the row's
+    /// address, so the answer is the same before and after a restart of the row.
+    @Test func aRemoteRowIsNamedByItsLookup() {
+        let row = RowAddress(source: .connection(connection), terminal: UUID())
+        let origin = NavBarTitle.origin(for: .remote(row), projects: []) { asked in
+            asked == row ? PaneOrigin(workspace: "web-app", connection: "Office Mac") : nil
         }
         #expect(origin == PaneOrigin(workspace: "web-app", connection: "Office Mac"))
     }
 
-    /// A connection that has not delivered a snapshot yet, or a session that has
-    /// left it, answers nothing. The bar is empty rather than showing a stale name.
-    @Test func aRemoteSessionWithNoSnapshotHasNoOrigin() {
-        let session = RemoteSessionRef(connectionId: connection, sessionId: "gt:7")
-        #expect(NavBarTitle.origin(for: .remote(session), projects: [], remote: { _ in nil }) == nil)
+    /// A connection that has not delivered a state yet, or a row that has left it,
+    /// answers nothing. The bar is empty rather than showing a stale name.
+    @Test func aRemoteRowWithNoStateHasNoOrigin() {
+        let row = RowAddress(source: .connection(connection), terminal: UUID())
+        #expect(NavBarTitle.origin(for: .remote(row), projects: [], remote: { _ in nil }) == nil)
     }
 
     // MARK: - How that reads
@@ -117,10 +118,10 @@ import WiettyCore
 
     /// `line` is what the view calls, so it has to forward the remote lookup as well
     /// as the workspace list. A `line` that dropped the closure would empty the bar for
-    /// every session on another Mac, and the local case above would not notice.
-    @Test func aRemoteSessionsLineNamesItsConnection() {
-        let session = RemoteSessionRef(connectionId: connection, sessionId: "gt:7")
-        #expect(NavBarTitle.line(for: .remote(session), projects: [],
+    /// every row of another Mac, and the local case above would not notice.
+    @Test func aRemoteRowsLineNamesItsConnection() {
+        let row = RowAddress(source: .connection(connection), terminal: UUID())
+        #expect(NavBarTitle.line(for: .remote(row), projects: [],
                                  remote: { _ in PaneOrigin(workspace: "web-app",
                                                            connection: "Office Mac") })
                 == "Office Mac / web-app")

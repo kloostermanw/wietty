@@ -232,20 +232,80 @@ enum SectionActionFailure: Error, Equatable {
     case failed
 }
 
-/// What an activation of a row on another Mac means for the pane once it answers.
+/// What an awaited action means for the pane once it answers.
 enum RemoteActivation {
-    /// Whether the session an activation answered with is put in the pane.
+    /// Whether the row an awaited action answered for is put in the pane: the row
+    /// that was activated, or the row an open made.
     ///
-    /// An activation can take seconds (a revival), and only its own connection's
-    /// cards are disabled meanwhile, so the user can have selected something else by
-    /// the time it answers. The pane then stays where they put it. Nor is a session
-    /// shown of a connection that was removed or edited while the answer was awaited.
+    /// An action can take seconds (a revival), and only its own section's cards are
+    /// disabled meanwhile, so the user can have selected something else by the time
+    /// it answers. The pane then stays where they put it. Nor is a row shown of a
+    /// connection that was removed or edited while the answer was awaited.
     ///
-    /// - Parameter before: what the pane showed when the row was tapped.
+    /// - Parameter before: what the pane showed when the action was started.
     /// - Parameter now: what it shows when the answer arrives.
     /// - Parameter storeIsCurrent: the store that answered is still the one the
     ///   controller holds for its connection.
     static func shows(before: PaneSelection, now: PaneSelection, storeIsCurrent: Bool) -> Bool {
         storeIsCurrent && before == now
+    }
+}
+
+extension SectionActions {
+    /// These actions, with what three of them mean for the pane of the window they
+    /// are used in. The other three mean nothing for it: a restart keeps the row, and
+    /// a row that was stopped or closed is seen in the section's state.
+    ///
+    /// **Activate.** A row with a running session is selected at once, and the action
+    /// is made after it: its answer is not needed to show the row. Any other row has
+    /// nothing to show yet, so the action is awaited and the row selected when it has
+    /// answered (`RowTap.rule`). A failed activation throws as it did, and after the
+    /// second kind selects nothing.
+    ///
+    /// **Open.** The row the answer names is selected.
+    ///
+    /// Whatever is selected after an answer is selected only when the pane still
+    /// shows what it showed when the action was started (`RemoteActivation.shows`).
+    ///
+    /// - Parameter source: the section the rows belong to.
+    /// - Parameter selection: what the pane shows, asked when it is needed.
+    /// - Parameter storeIsCurrent: whether the section still acts on the store these
+    ///   actions were made on.
+    /// - Parameter show: puts a row in the pane.
+    func selecting(in source: SectionSource,
+                   selection: @escaping @MainActor () -> PaneSelection,
+                   storeIsCurrent: @escaping @MainActor () -> Bool,
+                   show: @escaping @MainActor (RowAddress) -> Void) -> SectionActions {
+        @MainActor func showAfterAnswer(_ terminal: UUID, before: PaneSelection) {
+            guard RemoteActivation.shows(before: before, now: selection(),
+                                         storeIsCurrent: storeIsCurrent()) else { return }
+            show(RowAddress(source: source, terminal: terminal))
+        }
+        @MainActor func opening(_ open: @escaping (Workspace) async throws -> TerminalOpenResult)
+            -> (Workspace) async throws -> TerminalOpenResult {
+            { workspace in
+                let before = selection()
+                let opened = try await open(workspace)
+                showAfterAnswer(opened.terminal, before: before)
+                return opened
+            }
+        }
+        var actions = self
+        let activate = self.activate
+        actions.activate = { row, workspace in
+            switch RowTap.rule(for: row) {
+            case .showThenActivate:
+                show(RowAddress(source: source, terminal: row.id))
+                return try await activate(row, workspace)
+            case .activateThenShow:
+                let before = selection()
+                let session = try await activate(row, workspace)
+                showAfterAnswer(row.id, before: before)
+                return session
+            }
+        }
+        actions.openTerminal = opening(openTerminal)
+        actions.openClaude = opening(openClaude)
+        return actions
     }
 }

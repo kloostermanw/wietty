@@ -34,11 +34,13 @@ import WiettyShared
                       actions: SectionActions = .everything(),
                       extras: LocalWorkspaceExtras? = nil,
                       live: Bool = true,
-                      selectedSession: String? = nil, selectedProcess: String? = nil,
+                      selectedSession: String? = nil, selectedRow: UUID? = nil,
+                      selectedProcess: String? = nil,
                       syncEnabled: Bool = true) -> WorkspaceCardView {
         WorkspaceCardView(workspace: workspace, collapsed: collapsed, actions: actions,
                           extras: extras, liveRow: live ? { $0 } : nil,
-                          selectedSession: selectedSession, selectedProcess: selectedProcess,
+                          selectedSession: selectedSession, selectedRow: selectedRow,
+                          selectedProcess: selectedProcess,
                           syncEnabled: syncEnabled, onToggleCollapsed: {})
     }
 
@@ -139,6 +141,48 @@ import WiettyShared
         #expect(card(moved, selectedSession: "sess-A") != card(workspace, selectedSession: "sess-A"))
     }
 
+    // MARK: The marked row, from a row address
+
+    /// A section of another Mac says which row is selected by the row's id
+    /// (`RowAddress`). The row with that id is the marked one, and its card the
+    /// active one.
+    @Test func theSelectedRowIsMarkedByItsId() {
+        let rows = workspace.terminals
+        #expect(card(workspace, selectedRow: rows[0].id).compared.selectedRows == [rows[0].id])
+        #expect(card(workspace, selectedRow: rows[1].id).compared.selectedRows == [rows[1].id])
+        #expect(card(workspace, selectedRow: rows[0].id) != card(workspace))
+        #expect(card(workspace, selectedRow: rows[0].id) != card(workspace, selectedRow: rows[1].id))
+    }
+
+    /// A row of another card marks nothing here, so this card is the same.
+    @Test func aSelectedRowOfAnotherCardMarksNothing() {
+        #expect(card(workspace, selectedRow: UUID()).compared.selectedRows.isEmpty)
+        #expect(card(workspace, selectedRow: UUID()) == card(workspace))
+    }
+
+    /// The mark stays on the row through a restart, which gives it another session,
+    /// and while it has none: the selection names the row, not what it runs.
+    @Test func theSelectedRowStaysMarkedWhateverSessionItHas() {
+        let selected = workspace.terminals[0].id
+        for session in ["sess-restarted", ""] {
+            let restarted = changed { $0.terminals[0].session = session }
+            #expect(card(restarted, selectedRow: selected).compared.selectedRows == [selected])
+        }
+    }
+
+    /// The rule itself: by id, or by session for a section that still says a session.
+    /// No session selected marks no row, also not one that has no session.
+    @Test func whatMarksARow() {
+        var row = workspace.terminals[0]
+        #expect(WorkspaceCardView.marks(row, selectedRow: row.id, selectedSession: nil))
+        #expect(WorkspaceCardView.marks(row, selectedRow: nil, selectedSession: row.session))
+        #expect(!WorkspaceCardView.marks(row, selectedRow: UUID(), selectedSession: "another"))
+        #expect(!WorkspaceCardView.marks(row, selectedRow: nil, selectedSession: nil))
+        row.session = ""
+        #expect(!WorkspaceCardView.marks(row, selectedRow: nil, selectedSession: nil))
+        #expect(WorkspaceCardView.marks(row, selectedRow: row.id, selectedSession: nil))
+    }
+
     @Test func whatTheSectionCanDoAndWhereTheExtrasComeFromAreCompared() {
         let base = card(workspace)
         #expect(card(workspace, actions: .sixOnly()) != base)
@@ -223,16 +267,18 @@ import WiettyShared
 
     // MARK: What the sections hand the card for its marks
 
-    /// The two values the sections now hand over mark what the closures they replace
-    /// marked: a row by `PaneSelection.selects(localSession:)` or
-    /// `selects(remoteSession:on:)`, a process row by `selects(processLog:)`.
+    /// The values the sections hand over mark what the pane's selection marks: a
+    /// local row by `PaneSelection.selects(localSession:)`, a row of another Mac by
+    /// `selects(remoteRow:on:)`, a process row by `selects(processLog:)`.
     @Test func theMarksAreThoseOfThePaneSelection() {
         let workspace = UUID()
         let connection = UUID()
+        let rowA = UUID(), rowT = UUID()
         let selections: [PaneSelection] = [
             .none, .settings, .workspaceSettings(workspace), .local("sess-A"), .local(""),
-            .remote(RemoteSessionRef(connectionId: connection, sessionId: "sess-A")),
-            .remote(RemoteSessionRef(connectionId: UUID(), sessionId: "sess-A")),
+            .remote(RowAddress(source: .connection(connection), terminal: rowA)),
+            .remote(RowAddress(source: .connection(UUID()), terminal: rowA)),
+            .remote(RowAddress(source: .local, terminal: rowA)),
             .processLog(ProcessLogRef(projectId: workspace, name: "npm")),
             .processLog(ProcessLogRef(projectId: UUID(), name: "npm")),
             .processLog(ProcessLogRef(projectId: workspace, name: "npm", isTest: true)),
@@ -242,8 +288,10 @@ import WiettyShared
             for session in ["sess-A", "sess-T", ""] {
                 #expect((session == selection.localSession) == selection.selects(localSession: session),
                         "\(selection) \(session)")
-                #expect((session == ContentView.selectedRemoteSession(selection, on: connection))
-                    == selection.selects(remoteSession: session, on: connection), "\(selection) \(session)")
+            }
+            for row in [rowA, rowT] {
+                #expect((row == selection.remoteRow(on: connection))
+                    == selection.selects(remoteRow: row, on: connection), "\(selection) \(row)")
             }
             for name in ["npm", "queue"] {
                 #expect((name == ContentView.selectedProcess(selection, in: workspace))

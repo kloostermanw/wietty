@@ -58,21 +58,128 @@ struct RemotePaneLayout: Equatable {
     }
 }
 
-/// What the stopped screen of a session on another Mac says and offers, from the rows
-/// of the connection's last state.
+/// What the stopped screen of a row on another Mac says and offers.
 ///
-/// A session no row carries (its row was closed there, or the id is a stale one from a
-/// notification tapped later) cannot be restarted: the other Mac answers 404. So the
-/// screen then has no Restart, and the terminal wording, since nothing says what the
-/// row was.
+/// A row that is in the connection's state can be restarted, whether it has a
+/// session that ended or none at all: a restart names the row, and starts one that
+/// has no session. With no row (it was closed there, or no state has carried it) the
+/// other Mac would answer `not-found`, so the screen then has no Restart, and the
+/// terminal wording, since nothing says what the row was.
 struct RemoteStoppedContent: Equatable {
     let isAgent: Bool
     let canRestart: Bool
 
-    init(sessionId: String, rows: [RemoteRow]) {
-        let row = sessionId.isEmpty ? nil : rows.first { $0.sessionId == sessionId }
-        isAgent = row?.isAgent ?? false
+    init(row: TerminalRow?) {
+        isAgent = row?.kind == RowKind.claude
         canRestart = row != nil
+    }
+}
+
+/// What the pane shows for a selected row of another Mac, from the row as the
+/// connection's state has it now.
+///
+/// This is the whole of how a selection follows a restart: the selection names the
+/// row, the row's `session` is read here each time the pane is drawn, and a pane is
+/// keyed by its session. A row that got another session therefore gets another pane,
+/// and the one of the session that ended is closed, with nothing told to do so.
+enum RemoteRowContent: Equatable {
+    /// A pane attached to this session of the connection. The pane says the rest
+    /// itself: live, reconnecting, or ended, which draws the stopped screen.
+    case session(String)
+    /// No session to attach to, so the stopped screen at once and no pane.
+    case stopped(RemoteStoppedContent)
+
+    /// - Parameter row: the selected row in the connection's state, or nil when no
+    ///   workspace there has it.
+    /// - Parameter lastSession: the session the row had in the last state that had
+    ///   the row (`SelectedRowTrack.session`).
+    ///
+    /// A row with a session shows that session. A row with none shows the stopped
+    /// screen with Restart. A row that cannot be looked up shows the session it last
+    /// had, which is what keeps the pane where it is while the connection is down or
+    /// its store was replaced by an edit, and with none of that the stopped screen
+    /// with no Restart.
+    static func resolve(row: TerminalRow?, lastSession: String?) -> RemoteRowContent {
+        if let row {
+            return row.session.isEmpty ? .stopped(RemoteStoppedContent(row: row)) : .session(row.session)
+        }
+        if let lastSession, !lastSession.isEmpty { return .session(lastSession) }
+        return .stopped(RemoteStoppedContent(row: nil))
+    }
+}
+
+/// The selected row of another Mac, in the main window's pane.
+///
+/// The view that turns a row into the session to show. It reads the connection's
+/// store where it is drawn, so every state draws it again, and each time it shows the
+/// session the row has then (`RemoteRowContent.resolve`). The caller keys this view by
+/// the row's address, and this view keys the pane under it by the session.
+///
+/// It is also where a row that left is noticed. This view exists exactly as long as
+/// its row is the selection, wherever the sidebar is scrolled to, so it feeds each
+/// state to a `SelectedRowTrack` and hands on what that decides (`onRowGone`).
+struct RemoteRowPane: View {
+    let panes: RemotePanes
+    let connection: UUID
+    let terminal: UUID
+    /// The connection's store. Nil when the controller has none for it, which draws
+    /// the session the row last had, or the stopped screen with no Restart.
+    var store: WorkspaceStore?
+    /// Whether an action of the connection's section is awaited, which holds the
+    /// stopped screen's Restart: a press would not be started. Nil never holds it.
+    var busy: SectionBusy?
+    /// The stopped screen's Restart.
+    var onRestart: () -> Void = {}
+    /// The row left its section. Called with the row to select in its place, or nil
+    /// when none takes it.
+    var onRowGone: (UUID?) -> Void = { _ in }
+
+    /// What is remembered of the row between states. A reference, and not observed:
+    /// it is written after every state, and read only in a body the state itself has
+    /// already caused, so writing it must not cause another.
+    @State private var memory = Memory()
+
+    private final class Memory {
+        var track = SelectedRowTrack()
+    }
+
+    /// One state of the section, as far as the track needs it.
+    private struct Seen: Equatable {
+        let workspaces: [Workspace]
+        let connected: Bool
+    }
+
+    var body: some View {
+        let seen = Seen(workspaces: store?.workspaces ?? [], connected: store?.state == .connected)
+        let row = SelectedRow.find(terminal, in: seen.workspaces)?.row
+        Group {
+            switch RemoteRowContent.resolve(row: row, lastSession: memory.track.session) {
+            case let .session(sessionId):
+                let session = RemoteSessionRef(connectionId: connection, sessionId: sessionId)
+                RemoteSurfacePane(panes: panes, session: session,
+                                  stopped: RemoteStoppedContent(row: row), busy: busy,
+                                  onRestart: onRestart)
+                    // Load bearing. The pane opens its session in `onAppear` and closes
+                    // it in `onDisappear`, and one pane position does not get a new view
+                    // for a new session for free: without an id of its own, a row whose
+                    // session was replaced would keep this view, and with it the pane of
+                    // the session that ended. With the id the old view disappears
+                    // (closing its pane) and a new one appears (opening the new
+                    // session's).
+                    .id(session)
+            case let .stopped(content):
+                TerminalStoppedView(isAgent: content.isAgent,
+                                    onRestart: content.canRestart ? onRestart : nil,
+                                    restartDisabled: busy?.isBusy ?? false)
+            }
+        }
+        .onChange(of: seen, initial: true) { _, seen in
+            switch memory.track.saw(seen.workspaces, connected: seen.connected, row: terminal) {
+            case .keep: break
+            case let .select(next): onRowGone(next)
+            case .clear: onRowGone(nil)
+            }
+        }
     }
 }
 
@@ -104,21 +211,17 @@ struct RemoteStoppedContent: Equatable {
 ///
 /// A session that ended on the other Mac gets the stopped screen a terminal of this
 /// Mac gets, in place of the surface and with no bar. Its Restart asks the other Mac
-/// for a restart, which gives the row a new session; the selection follows the row to
-/// it (`PaneRouter.remoteRowsChanged`), so this view goes and one for the replacement
-/// comes.
+/// for a restart, which gives the row a new session. The view above this one
+/// (`RemoteRowPane`) then shows that session, so this view goes and one for the
+/// replacement comes.
 struct RemoteSurfacePane: View {
     let panes: RemotePanes
     let session: RemoteSessionRef
-    /// The connection's store, for the stopped screen: whether the session's row is
-    /// an agent, and whether a row carries the session at all. Nil when there is none,
-    /// which draws the stopped screen with the terminal wording and no Restart.
-    var store: WorkspaceStore?
-    /// The restarts asked for and not answered yet, which hold the stopped screen's
-    /// button. Nil never holds it.
-    var restarts: RemoteRestartHolds?
+    /// What the stopped screen says and offers, from the session's row. Without a row
+    /// it has the terminal wording and no Restart.
+    var stopped = RemoteStoppedContent(row: nil)
     /// Whether an action of the connection's section is awaited, which holds the
-    /// button too: a press would not be started. Nil never holds it.
+    /// stopped screen's button: a press would not be started. Nil never holds it.
     var busy: SectionBusy?
     /// The stopped screen's Restart.
     var onRestart: () -> Void = {}
@@ -140,12 +243,9 @@ struct RemoteSurfacePane: View {
                     Color.clear
                 }
             case .stopped:
-                if let store {
-                    RemoteStoppedScreen(store: store, session: session, restarts: restarts,
-                                        busy: busy, onRestart: onRestart)
-                } else {
-                    TerminalStoppedView(isAgent: false, onRestart: nil)
-                }
+                TerminalStoppedView(isAgent: stopped.isAgent,
+                                    onRestart: stopped.canRestart ? onRestart : nil,
+                                    restartDisabled: busy?.isBusy ?? false)
             case .refused(let message):
                 ContentUnavailableView {
                     Label(RemotePaneLayout.refusedTitle, systemImage: "bolt.slash")
@@ -172,30 +272,6 @@ struct RemoteSurfacePane: View {
             pane = nil
             panes.close(session)
         }
-    }
-}
-
-/// The stopped screen of a session on another Mac.
-///
-/// A view of its own so that what it reads from the connection's store draws this
-/// screen again and nothing above it: a state that arrives while the screen is up
-/// (the row closed on the other Mac, or the first state to carry a session just
-/// opened), and the section's action beginning and ending.
-private struct RemoteStoppedScreen: View {
-    let store: WorkspaceStore
-    let session: RemoteSessionRef
-    let restarts: RemoteRestartHolds?
-    let busy: SectionBusy?
-    let onRestart: () -> Void
-
-    var body: some View {
-        let content = RemoteStoppedContent(sessionId: session.sessionId,
-                                           rows: RemoteRow.rows(in: store.workspaces))
-        TerminalStoppedView(
-            isAgent: content.isAgent,
-            onRestart: content.canRestart ? onRestart : nil,
-            restartDisabled: (restarts?.isHeld(session, lastActionError: nil) ?? false)
-                || (busy?.isBusy ?? false))
     }
 }
 

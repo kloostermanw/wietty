@@ -162,18 +162,18 @@ extension SectionActions {
     }
 }
 
-/// Whether the session an activation answered with is put in the pane.
+/// Whether the row an awaited action answered for is put in the pane.
 @Suite struct RemoteActivationTests {
     private let connection = UUID()
 
-    private func remote(_ session: String) -> PaneSelection {
-        .remote(RemoteSessionRef(connectionId: connection, sessionId: session))
+    private func remote(_ terminal: UUID = UUID()) -> PaneSelection {
+        .remote(RowAddress(source: .connection(connection), terminal: terminal))
     }
 
     /// The pane shows what it showed at the tap: the answer is shown, whatever that
-    /// was (a local terminal, another remote session, settings, nothing).
+    /// was (a local terminal, another remote row, settings, nothing).
     @Test func anUnchangedPaneShowsTheAnswer() {
-        for selection in [PaneSelection.none, .local("sess-L"), remote("sess-R"), .settings] {
+        for selection in [PaneSelection.none, .local("sess-L"), remote(), .settings] {
             #expect(RemoteActivation.shows(before: selection, now: selection, storeIsCurrent: true))
         }
     }
@@ -182,8 +182,9 @@ extension SectionActions {
     /// stays where they put it.
     @Test func aPaneTheUserMovedIsLeftAlone() {
         #expect(!RemoteActivation.shows(before: .local("a"), now: .local("b"), storeIsCurrent: true))
-        #expect(!RemoteActivation.shows(before: remote("a"), now: .local("b"), storeIsCurrent: true))
-        #expect(!RemoteActivation.shows(before: .none, now: remote("other"), storeIsCurrent: true))
+        #expect(!RemoteActivation.shows(before: remote(), now: .local("b"), storeIsCurrent: true))
+        #expect(!RemoteActivation.shows(before: remote(), now: remote(), storeIsCurrent: true))
+        #expect(!RemoteActivation.shows(before: .none, now: remote(), storeIsCurrent: true))
         #expect(!RemoteActivation.shows(before: .local("a"), now: .settings, storeIsCurrent: true))
     }
 
@@ -192,6 +193,182 @@ extension SectionActions {
     @Test func aConnectionThatWentOrWasReplacedShowsNothing() {
         #expect(!RemoteActivation.shows(before: .local("a"), now: .local("a"), storeIsCurrent: false))
         #expect(!RemoteActivation.shows(before: .none, now: .none, storeIsCurrent: false))
+    }
+}
+
+/// What three of a section's actions mean for the pane (`SectionActions.selecting`):
+/// a tap on a row, in its two kinds, and an open.
+@MainActor
+@Suite struct SectionSelectingTests {
+    /// The pane of the test, and what happened in which order.
+    private final class Pane {
+        var selection: PaneSelection = .local("sess-L")
+        var storeIsCurrent = true
+        var events: [String] = []
+        /// Run inside the six's action, while its answer is awaited.
+        var whileAwaited: () -> Void = {}
+        var failing = false
+    }
+
+    private let connection = UUID()
+    private let workspace = Workspace(id: UUID(), name: "demo", terminals: [])
+    private let opened = UUID()
+
+    private func address(_ terminal: UUID) -> RowAddress {
+        RowAddress(source: .connection(connection), terminal: terminal)
+    }
+
+    private func row(session: String, running: Bool) -> TerminalRow {
+        TerminalRow(id: UUID(), session: session, label: "Terminal 1", kind: RowKind.terminal,
+                    running: running, exited: false, needsAttention: false)
+    }
+
+    private func actions(_ pane: Pane) -> SectionActions {
+        @MainActor func made(_ event: String) throws {
+            pane.events.append(event)
+            pane.whileAwaited()
+            if pane.failing { throw ControlError(code: "failed", message: "no") }
+        }
+        let opened = opened
+        let six = SectionActions(
+            openTerminal: { _ in try made("openTerminal"); return TerminalOpenResult(terminal: opened, session: "s") },
+            openClaude: { _ in try made("openClaude"); return TerminalOpenResult(terminal: opened, session: "s") },
+            activate: { _, _ in try made("activate"); return "sess-new" },
+            restart: { _, _ in try made("restart"); return "sess-new" },
+            stop: { _, _ in try made("stop") },
+            close: { _, _ in try made("close") })
+        return six.selecting(in: .connection(connection),
+                             selection: { pane.selection },
+                             storeIsCurrent: { pane.storeIsCurrent },
+                             show: { row in
+                                 pane.events.append("show")
+                                 pane.selection = .remote(row)
+                             })
+    }
+
+    // MARK: The tap rule
+
+    @Test func whichKindOfTapARowGets() {
+        #expect(RowTap.rule(for: row(session: "s", running: true)) == .showThenActivate)
+        #expect(RowTap.rule(for: row(session: "s", running: false)) == .activateThenShow)
+        #expect(RowTap.rule(for: row(session: "", running: false)) == .activateThenShow)
+        // Not a state the server sends, and nothing to show in any case.
+        #expect(RowTap.rule(for: row(session: "", running: true)) == .activateThenShow)
+    }
+
+    /// A row with a running session is in the pane before `activate` is sent: its
+    /// answer is not needed to show it.
+    @Test func aRunningRowIsShownAtOnceAndActivatedAfter() async throws {
+        let pane = Pane()
+        let tapped = row(session: "sess-R", running: true)
+        var shownWhenSent: PaneSelection?
+        pane.whileAwaited = { shownWhenSent = pane.selection }
+        let session = try await actions(pane).activate(tapped, workspace)
+        #expect(pane.events == ["show", "activate"])
+        #expect(shownWhenSent == .remote(address(tapped.id)))
+        #expect(pane.selection == .remote(address(tapped.id)))
+        #expect(session == "sess-new")
+    }
+
+    /// The activation of a row that was shown at once fails: the error is thrown on,
+    /// for the alert, and the row stays selected, since it has a session to show.
+    @Test func aRunningRowStaysSelectedWhenItsActivationFails() async {
+        let pane = Pane()
+        pane.failing = true
+        let tapped = row(session: "sess-R", running: true)
+        await #expect(throws: ControlError.self) { _ = try await actions(pane).activate(tapped, workspace) }
+        #expect(pane.selection == .remote(address(tapped.id)))
+    }
+
+    /// A row without a running session has nothing to show, so `activate` is awaited
+    /// and the row is selected when it has answered.
+    @Test func aRowThatIsNotRunningIsActivatedFirstAndShownAfter() async throws {
+        let pane = Pane()
+        let tapped = row(session: "", running: false)
+        var shownWhileAwaited: PaneSelection?
+        pane.whileAwaited = { shownWhileAwaited = pane.selection }
+        _ = try await actions(pane).activate(tapped, workspace)
+        #expect(pane.events == ["activate", "show"])
+        #expect(shownWhileAwaited == .local("sess-L"))
+        #expect(pane.selection == .remote(address(tapped.id)))
+    }
+
+    /// The user selected something else while the activation was awaited: the pane
+    /// stays where they put it.
+    @Test func aRowActivatedFirstIsNotShownWhenTheUserMovedOn() async throws {
+        let pane = Pane()
+        pane.whileAwaited = { pane.selection = .settings }
+        _ = try await actions(pane).activate(row(session: "", running: false), workspace)
+        #expect(pane.events == ["activate"])
+        #expect(pane.selection == .settings)
+    }
+
+    @Test func aRowActivatedFirstIsNotShownWhenItsStoreWasReplaced() async throws {
+        let pane = Pane()
+        pane.whileAwaited = { pane.storeIsCurrent = false }
+        _ = try await actions(pane).activate(row(session: "", running: false), workspace)
+        #expect(pane.selection == .local("sess-L"))
+    }
+
+    /// A failed activation of a row with nothing to show selects nothing.
+    @Test func aRowWhoseAwaitedActivationFailsIsNotShown() async {
+        let pane = Pane()
+        pane.failing = true
+        await #expect(throws: ControlError.self) {
+            _ = try await actions(pane).activate(row(session: "", running: false), workspace)
+        }
+        #expect(pane.selection == .local("sess-L"))
+    }
+
+    // MARK: An open
+
+    /// The row the answer names is selected, for a terminal and for an agent.
+    @Test func anOpenSelectsTheRowItsAnswerNames() async throws {
+        for open in [\SectionActions.openTerminal, \SectionActions.openClaude] {
+            let pane = Pane()
+            let result = try await actions(pane)[keyPath: open](workspace)
+            #expect(result.terminal == opened)
+            #expect(pane.events.last == "show")
+            #expect(pane.selection == .remote(address(opened)))
+        }
+    }
+
+    @Test func anOpenSelectsNothingWhenTheUserMovedOn() async throws {
+        for open in [\SectionActions.openTerminal, \SectionActions.openClaude] {
+            let pane = Pane()
+            pane.whileAwaited = { pane.selection = .local("sess-other") }
+            _ = try await actions(pane)[keyPath: open](workspace)
+            #expect(pane.selection == .local("sess-other"))
+        }
+    }
+
+    @Test func anOpenSelectsNothingWhenItsStoreWasReplaced() async throws {
+        let pane = Pane()
+        pane.whileAwaited = { pane.storeIsCurrent = false }
+        _ = try await actions(pane).openTerminal(workspace)
+        #expect(pane.selection == .local("sess-L"))
+    }
+
+    @Test func aFailedOpenSelectsNothing() async {
+        let pane = Pane()
+        pane.failing = true
+        await #expect(throws: ControlError.self) { _ = try await actions(pane).openTerminal(workspace) }
+        #expect(pane.selection == .local("sess-L"))
+    }
+
+    // MARK: The other three
+
+    /// A restart, a stop and a close select nothing: the selection names the row, and
+    /// what became of the row is read from the section's state.
+    @Test func aRestartAStopAndACloseSelectNothing() async throws {
+        let pane = Pane()
+        let acted = row(session: "sess-R", running: true)
+        let section = actions(pane)
+        _ = try await section.restart(acted, workspace)
+        try await section.stop(acted, workspace)
+        try await section.close(acted, workspace)
+        #expect(pane.events == ["restart", "stop", "close"])
+        #expect(pane.selection == .local("sess-L"))
     }
 }
 

@@ -1161,7 +1161,7 @@ with the real server, link, bridge and bundled helper.
 
 ## A terminal on another Mac
 
-A session of another Mac, selected in the sidebar's remote section, is drawn in the same pane by a
+A row of another Mac, selected in the sidebar's remote section, has its session drawn in the same pane by a
 libghostty surface of this Mac, fed through the same kind of bridge the own pane uses. The pieces, all
 in the app target:
 
@@ -1173,8 +1173,9 @@ in the app target:
 | `ObservedLink` | `Wietty/RemotePane.swift` | Wraps each link so the owner hears of its snapshot, its `resize` and its end, and holds a snapshot (below). |
 | `SizeAnswerFilter` | `Wietty/SizeAnswerFilter.swift` | Takes the answers to the pane's own size queries out of the input before it reaches the other Mac. |
 | `RemoteReconnectPolicy` | `Wietty/RemoteReconnectPolicy.swift` | When the next link is made and what the pane shows meanwhile. Pure. |
-| `RemoteSelectionFollow`, `RemoteRow` | `Wietty/RemoteSelectionFollow.swift` | Where a selected session goes when its row got another one (a restart). Pure. `RemoteRowsObserver` hands each state's rows to `PaneRouter.remoteRowsChanged`, which applies it. |
-| `RemoteRestartHold`, `RemoteRestartHolds` | `Wietty/RemoteRestartHold.swift` | Holds the stopped screen's Restart for a session whose restart is awaited, beside the section's busy state (`SectionBusy`), which is what refuses the second press. Released when the restart answers. The rule is pure, on a clock passed in. |
+| `RemoteRowPane`, `RemoteRowContent` | `Wietty/RemoteSurfacePane.swift` | The view of a selected row of another Mac. It reads the row's session from the connection's `WorkspaceStore` each time it is drawn and shows a `RemoteSurfacePane` keyed by that session, so a row that got another session (a restart, by anyone) gets another pane with nothing told to do so. A row with no session gets the stopped screen and no pane. |
+| `RowAddress`, `SectionSource` | `Wietty/PaneSelection.swift` | What a remote selection is: the connection and the row's id, never a session. `RemoteSessionRef` is only what a pane is keyed by. |
+| `SelectionAfterRemoval`, `SelectedRowTrack`, `RowTap` | `Wietty/SelectionAfterRemoval.swift` | Pure. Which row takes the pane when the selected one left its section, what `RemoteRowPane` remembers of its row between states (nothing is decided while the connection is not connected), and whether a tap shows a row before or after `activate`. |
 | `ViewerSurfaceGate` | `Wietty/RemotePane.swift` | Puts every create of a viewer surface on a main turn queued after every viewer destroy. |
 
 **It exists only while it is shown.** Showing the session makes the pane, which makes its surface, its
@@ -1236,17 +1237,33 @@ refuses the HTTP upgrade and the package cannot see why), so it is retried like 
 **Ends.** The session ending on the other Mac keeps the bridge, the helper and the surface until the
 pane is hidden, so libghostty draws no notice of its own. The pane does not show that surface: it
 draws the stopped screen with Restart in its place, the one view (`TerminalStoppedView`) the own pane
-draws for a terminal that has ended. It has no Restart when no row of the connection's last snapshot
-carries the session, since the other Mac could only answer 404. A session stopped from its sidebar row
+draws for a terminal that has ended. It has no Restart when no row of the connection's last state
+has the selected id, since the other Mac could only answer `not-found`. A session stopped from its sidebar row
 (`WorkspaceStore.stop(terminal:)`, the stop button a local row has) ends like any other: the other
-Mac keeps the row and its session id, so this screen has its Restart. Restart asks the other Mac to restart
-the row that carries the session (`WorkspaceStore.restart(terminal:)`), which is awaited: the
+Mac keeps the row, so this screen has its Restart. Restart asks the other Mac to restart
+the selected row (`WorkspaceStore.restart(terminal:)`), which is awaited: the
 connection's section is busy until the answer (`SectionBusy`), the button is drawn disabled, and a
-second press is not started. A restart that fails is shown in the window's alert. The restart gives
-the row a new session id, which the answer names, and the pane then shows it. The selection also
-follows the row to its new session when a state says so (`PaneRouter.remoteRowsChanged`), whoever
-restarted it. That
-closes the ended pane and opens one for the replacement. A row that is gone is not followed. A helper
+second press is not started. A restart that fails is shown in the window's alert.
+
+**The selection is a row.** A remote selection is a `RowAddress`: the connection and the row's id.
+`RemoteRowPane` reads the row's session from the connection's store each time it is drawn
+(`RemoteRowContent.resolve`) and keys the `RemoteSurfacePane` under it by that session. A restart
+gives the row a new session id in the next state, so the view of the ended session disappears, which
+closes its pane, and one for the replacement appears, which opens a new pane. Nothing follows the
+row, and it does not matter who restarted it. A row that has no session gets the stopped screen with
+Restart and no pane at all. While the connection is not connected the row is looked up in the last
+state the store was sent, and when the store itself was replaced (an edited connection) the pane
+stays on the session the row last had.
+
+**A row that left.** `RemoteRowPane` exists exactly as long as its row is the selection, wherever the
+sidebar is scrolled to, so it is also where a closed row is noticed. It feeds each state to a
+`SelectedRowTrack`, which keeps the last state that had the row. When a state of a connected store
+no longer has it, `SelectionAfterRemoval.next` picks the nearest row below it in its workspace that
+has a running session (`running` and a session that is not empty), then the nearest above, then the
+first such row of the connection, and `PaneRouter.rowGone` selects it. With none, the override is
+cleared and the local terminal is back. A row that no state has carried yet is not a row that left.
+
+A helper
 that goes away after the end stops the bridge and still keeps the surface. A refusal (the
 other Mac refused, runs an older or a newer Wietty, the connection was removed, this Mac could not make
 the surface or the bridge, or the helper went away before the session ended) keeps nothing: the bridge

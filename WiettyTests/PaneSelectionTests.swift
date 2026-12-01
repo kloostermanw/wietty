@@ -14,6 +14,13 @@ import Foundation
     private let project = UUID()
     private let otherProject = UUID()
 
+    private let terminal = UUID()
+
+    /// A row of another Mac, on `connection` unless told otherwise.
+    private func row(_ terminal: UUID? = nil, on id: UUID? = nil) -> RowAddress {
+        RowAddress(source: .connection(id ?? connection), terminal: terminal ?? self.terminal)
+    }
+
     private func log(_ name: String, isTest: Bool = false, in id: UUID? = nil) -> ProcessLogRef {
         ProcessLogRef(projectId: id ?? project, name: name, isTest: isTest)
     }
@@ -27,8 +34,7 @@ import Foundation
     }
 
     @Test func aRemoteOverrideAloneIsRemote() {
-        let session = RemoteSessionRef(connectionId: connection, sessionId: "%3")
-        #expect(PaneSelection.resolve(local: nil, override: .remote(session)) == .remote(session))
+        #expect(PaneSelection.resolve(local: nil, override: .remote(row())) == .remote(row()))
     }
 
     @Test func aLogOverrideAloneIsAProcessLog() {
@@ -44,8 +50,7 @@ import Foundation
     /// cleared: the pane holds one thing, so whatever was picked covers the local
     /// terminal instead of replacing it.
     @Test func anOverrideCoversALocalSelection() {
-        let session = RemoteSessionRef(connectionId: connection, sessionId: "%3")
-        #expect(PaneSelection.resolve(local: "gt:1", override: .remote(session)) == .remote(session))
+        #expect(PaneSelection.resolve(local: "gt:1", override: .remote(row())) == .remote(row()))
         #expect(PaneSelection.resolve(local: "gt:1", override: .log(log("npm")))
                 == .processLog(log("npm")))
         #expect(PaneSelection.resolve(local: "gt:1", override: .settings) == .settings)
@@ -66,9 +71,8 @@ import Foundation
     /// re-test `resolve`.
     @MainActor
     @Test func onlyOneThingCoversTheLocalTerminal() {
-        let session = RemoteSessionRef(connectionId: connection, sessionId: "%3")
         let router = PaneRouter()
-        router.show(.remote(session))
+        router.show(.remote(row()))
         router.show(.log(log("npm")))
         #expect(PaneSelection.resolve(local: "gt:1", override: router.override)
                 == .processLog(log("npm")))
@@ -81,8 +85,7 @@ import Foundation
     @Test func onlyALocalSelectionHasALocalSession() {
         #expect(PaneSelection.local("gt:1").localSession == "gt:1")
         #expect(PaneSelection.none.localSession == nil)
-        #expect(PaneSelection.remote(RemoteSessionRef(connectionId: connection,
-                                                      sessionId: "%3")).localSession == nil)
+        #expect(PaneSelection.remote(row()).localSession == nil)
         #expect(PaneSelection.processLog(log("npm")).localSession == nil)
         #expect(PaneSelection.settings.localSession == nil)
     }
@@ -97,32 +100,40 @@ import Foundation
     /// A remote selection must leave every local row unmarked, or the sidebar would
     /// claim two things are on screen at once.
     @Test func aRemoteSelectionMarksNoLocalRow() {
-        let selection = PaneSelection.remote(RemoteSessionRef(connectionId: connection,
-                                                             sessionId: "gt:1"))
-        #expect(!selection.selects(localSession: "gt:1"))
+        #expect(!PaneSelection.remote(row()).selects(localSession: "gt:1"))
     }
 
     @Test func aRemoteRowIsMarkedOnlyWhenItIsTheOneOnScreen() {
-        let selection = PaneSelection.remote(RemoteSessionRef(connectionId: connection,
-                                                             sessionId: "%3"))
-        #expect(selection.selects(remoteSession: "%3", on: connection))
-        #expect(!selection.selects(remoteSession: "%4", on: connection))
-        #expect(!PaneSelection.none.selects(remoteSession: "%3", on: connection))
+        let selection = PaneSelection.remote(row())
+        #expect(selection.selects(remoteRow: terminal, on: connection))
+        #expect(!selection.selects(remoteRow: UUID(), on: connection))
+        #expect(!PaneSelection.none.selects(remoteRow: terminal, on: connection))
     }
 
-    /// The connection is part of the match. Session ids are minted per Mac, so two
-    /// connections routinely hand out the same one, and matching on the id alone
+    /// The connection is part of the match. A row id is only unique on the Mac that
+    /// owns it (the same folder cloned onto two Macs), and matching on the id alone
     /// would mark a row on every connection at once.
     @Test func aRemoteRowOnAnotherConnectionIsNotMarked() {
-        let selection = PaneSelection.remote(RemoteSessionRef(connectionId: connection,
-                                                             sessionId: "%3"))
-        #expect(!selection.selects(remoteSession: "%3", on: otherConnection))
+        #expect(!PaneSelection.remote(row()).selects(remoteRow: terminal, on: otherConnection))
     }
 
     /// A local selection must leave every remote row unmarked, for the same reason
     /// as the reverse.
     @Test func aLocalSelectionMarksNoRemoteRow() {
-        #expect(!PaneSelection.local("%3").selects(remoteSession: "%3", on: connection))
+        #expect(!PaneSelection.local("%3").selects(remoteRow: terminal, on: connection))
+    }
+
+    /// What a connection's section marks: the selected row when it is one of that
+    /// connection's, and nothing for any other selection.
+    @Test func aSectionIsToldTheSelectedRowOfItsOwnConnectionOnly() {
+        #expect(PaneSelection.remote(row()).remoteRow(on: connection) == terminal)
+        #expect(PaneSelection.remote(row()).remoteRow(on: otherConnection) == nil)
+        #expect(PaneSelection.local("gt:1").remoteRow(on: connection) == nil)
+        #expect(PaneSelection.settings.remoteRow(on: connection) == nil)
+        #expect(PaneSelection.none.remoteRow(on: connection) == nil)
+        // A row of this Mac is not a row of any connection.
+        let local = PaneSelection.remote(RowAddress(source: .local, terminal: terminal))
+        #expect(local.remoteRow(on: connection) == nil)
     }
 
     @Test func aProcessRowIsMarkedOnlyWhenItsLogIsOnScreen() {
@@ -152,7 +163,7 @@ import Foundation
     /// screen must leave every process row unmarked.
     @Test func aLogAndATerminalNeverMarkEachOthersRows() {
         #expect(!PaneSelection.processLog(log("npm")).selects(localSession: "gt:1"))
-        #expect(!PaneSelection.processLog(log("npm")).selects(remoteSession: "%3", on: connection))
+        #expect(!PaneSelection.processLog(log("npm")).selects(remoteRow: terminal, on: connection))
         #expect(!PaneSelection.local("gt:1").selects(processLog: log("npm")))
     }
 
@@ -162,7 +173,7 @@ import Foundation
     @Test func settingsMarksNoRow() {
         let selection = PaneSelection.settings
         #expect(!selection.selects(localSession: "gt:1"))
-        #expect(!selection.selects(remoteSession: "%3", on: connection))
+        #expect(!selection.selects(remoteRow: terminal, on: connection))
         #expect(!selection.selects(processLog: log("npm")))
     }
 
@@ -173,16 +184,17 @@ import Foundation
         #expect(!PaneSelection.none.showsSettings)
         #expect(!PaneSelection.local("gt:1").showsSettings)
         #expect(!PaneSelection.processLog(log("npm")).showsSettings)
-        #expect(!PaneSelection.remote(RemoteSessionRef(connectionId: connection,
-                                                       sessionId: "%3")).showsSettings)
+        #expect(!PaneSelection.remote(row()).showsSettings)
     }
 
-    /// The selection key deliberately excludes the row's label. A remote row's
-    /// label follows the foreground job on the other Mac and changes while it is on
-    /// screen, and a selection keyed on it would unmark the row mid-command.
-    @Test func aRenamedRowIsStillTheSameSession() {
-        let before = RemoteSessionRef(connectionId: connection, sessionId: "%3")
-        let after = RemoteSessionRef(connectionId: connection, sessionId: "%3")
-        #expect(before == after)
+    /// The selection names the row and nothing that changes while the row lives: not
+    /// its label, which follows the foreground job on the other Mac, and not its
+    /// session, which a restart replaces. A selection keyed on either would unmark
+    /// the row while it is on screen.
+    @Test func aRowIsTheSameSelectionWhateverItsSessionOrLabelIsNow() {
+        #expect(PaneSelection.remote(row()) == PaneSelection.remote(row()))
+        #expect(row().connection == connection)
+        #expect(RowAddress(source: .local, terminal: terminal).connection == nil)
+        #expect(RowAddress(source: .local, terminal: terminal) != row())
     }
 }

@@ -7,7 +7,8 @@ import WiettyShared
 /// Five things can be drawn here and they are not interchangeable. A local
 /// terminal is a libghostty surface the app owns and keeps alive for the row's
 /// whole life (`LocalTerminalView`). A remote one is a libghostty surface fed from
-/// another Mac (`RemoteSurfacePane`) that exists only while it is on screen. A
+/// another Mac (`RemoteRowPane`, over `RemoteSurfacePane`) that exists only while it is
+/// on screen. A
 /// process log is text this app already holds (`ProcessLogView`). Settings is a
 /// form (`SettingsView`), here rather than in a window of its own, and one
 /// workspace's own page (`WorkspaceSettingsView`) is there beside it. This view is
@@ -16,7 +17,7 @@ struct RightTerminalView: View {
     let store: ProjectStore
     let preferences: UIPreferences
     let terminals: TerminalStack
-    /// For resolving a selected remote session to the connection that serves it.
+    /// For resolving a selected remote row to the connection that serves it.
     /// Observed rather than read once: removing a connection has to take its
     /// terminal off the screen.
     let remoteConnections: RemoteConnectionsStore
@@ -43,15 +44,16 @@ struct RightTerminalView: View {
     /// `ContentView` rather than calling the store here, so it shares the sidebar's
     /// busy flag with the row's own restart button and cannot run twice at once.
     let onRestartTerminal: (String) -> Void
-    /// The same for the stopped screen of a terminal on another Mac
-    /// (`RemoteSurfacePane.onRestart`): handed up, so it is refused while the sidebar
-    /// is busy, as the local one is.
-    var onRestartRemoteTerminal: (RemoteSessionRef) -> Void = { _ in }
-    /// The remote restarts asked for and not answered yet, which hold that button.
-    var remoteRestarts: RemoteRestartHolds?
+    /// The same for the stopped screen of a row on another Mac: handed up, so it
+    /// goes through the section's own awaited restart, which refuses a second press
+    /// while the first is not answered (`SectionBusy`).
+    var onRestartRemoteTerminal: (RowAddress) -> Void = { _ in }
     /// Whether an action of a connection's section is awaited, which holds that
-    /// button as well. Nil never holds it.
+    /// button. Nil never holds it.
     var remoteBusy: SectionBusyStates?
+    /// The selected row of another Mac left its section: the row to select in its
+    /// place, or nil for none (`PaneRouter.rowGone`).
+    var onRemoteRowGone: (RowAddress, UUID?) -> Void = { _, _ in }
     /// Settings' MCP Restart, handed up to `ContentView`, which owns the server.
     var onRestartMCPServer: () -> Void = {}
 
@@ -62,8 +64,8 @@ struct RightTerminalView: View {
         // the placeholder's container and re-parent a live surface into a fresh one
         // for no reason.
         switch selection {
-        case let .remote(session):
-            remote(session)
+        case let .remote(row):
+            remote(row)
         case let .processLog(log):
             ProcessLogView(store: store, log: log)
         case .settings:
@@ -107,22 +109,19 @@ struct RightTerminalView: View {
         }
     }
 
-    @ViewBuilder private func remote(_ session: RemoteSessionRef) -> some View {
-        if let panes = terminals.remotePanes,
-           remoteConnections.connections.contains(where: { $0.id == session.connectionId }) {
-            RemoteSurfacePane(panes: panes, session: session,
-                              store: remoteWorkspaces.stores[session.connectionId],
-                              restarts: remoteRestarts,
-                              busy: remoteBusy?.state(for: session.connectionId),
-                              onRestart: { onRestartRemoteTerminal(session) })
-                // Load bearing. The pane opens its session in `onAppear` and closes
-                // it in `onDisappear`, and one pane position does not get a new view
-                // for a new session for free: without an id of its own, switching
-                // from one remote session to another would keep this view, and with
-                // it the first session's pane, while claiming to show the second.
-                // With the id the old view disappears (closing its pane) and a new
-                // one appears (opening the new session's).
-                .id(session)
+    /// The pane of a row of another Mac. A row of this Mac is never addressed this
+    /// way yet (`SectionSource.local`), and would draw the last placeholder below.
+    @ViewBuilder private func remote(_ row: RowAddress) -> some View {
+        if let panes = terminals.remotePanes, let connection = row.connection,
+           remoteConnections.connections.contains(where: { $0.id == connection }) {
+            RemoteRowPane(panes: panes, connection: connection, terminal: row.terminal,
+                          store: remoteWorkspaces.stores[connection],
+                          busy: remoteBusy?.state(for: connection),
+                          onRestart: { onRestartRemoteTerminal(row) },
+                          onRowGone: { onRemoteRowGone(row, $0) })
+                // Another row is another view: what the view remembers of its row
+                // (`SelectedRowTrack`) must not pass to the next one.
+                .id(row)
                 .frame(minWidth: SidebarWidth.paneMinimum,
                        minHeight: SidebarWidth.paneMinimumHeight,
                        maxHeight: .infinity)

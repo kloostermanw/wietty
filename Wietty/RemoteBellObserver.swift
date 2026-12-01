@@ -7,8 +7,8 @@ import WiettyShared
 ///
 /// By observation and not from a view, and that is a correctness requirement rather
 /// than a preference: the sidebar is a `LazyVStack`, so a section scrolled out of view
-/// is not built, and a view that never runs would never notice a bell or a restarted
-/// row. Both have to work while nobody is looking.
+/// is not built, and a view that never runs would never notice a bell. That has to
+/// work while nobody is looking.
 ///
 /// **When it tells.** Observation announces a change before it is made, so the watch
 /// reads again one main actor turn later. Several changes within one turn are then
