@@ -578,7 +578,7 @@ its id through a restart, and a row that was never opened has no session to name
 | `terminal.restart` | `terminal` | `session` (the new one) | A row with no session is started. |
 | `terminal.stop` | `terminal` | `{}` | The row stays. A row that is not running answers success. |
 | `terminal.close` | `terminal` | `{}` | Stops and removes the row, also one with no session. |
-| `git.refresh` | none | `{}` | Starts a refresh of the git state of every workspace and answers at once. What the refresh finds arrives as state. A request that arrives while a refresh runs starts no second one and answers the same. |
+| `git.refresh` | none | `{}` | Starts a refresh of the git state of every workspace and answers at once. What the refresh finds arrives as state. One pass runs at a time, for all clients. A request that arrives while a pass runs answers the same and starts none beside it, and exactly one further pass follows when the running one ends, however many requests arrived. Known limit: the lookups run commands with no time limit, so one that never returns keeps its pass running, and later requests start nothing until it ends (the periodic refresh has the same limit). |
 
 No method moves the pane of the Mac that serves to a terminal it was not showing.
 The client that asked shows the terminal in its own pane.

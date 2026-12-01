@@ -40,7 +40,9 @@ package final class ControlDispatcher {
 
     /// The refresh of git state that `git.refresh` started and that still runs.
     private var refresh: Task<Void, Never>?
-    /// How many refreshes `git.refresh` has started. For tests and logs.
+    /// A `git.refresh` arrived while a pass was running, and one more pass is owed.
+    private var refreshRequestedAgain = false
+    /// How many passes of the refresh `git.refresh` has started. For tests and logs.
     package private(set) var refreshesStarted = 0
     /// Whether a refresh that `git.refresh` started still runs. For tests and logs.
     package var isRefreshing: Bool { refresh != nil }
@@ -49,26 +51,41 @@ package final class ControlDispatcher {
         self.store = store
     }
 
-    /// Starts a refresh of every workspace's git state, unless one this dispatcher
-    /// started still runs. `git.refresh` answers at once and the state carries the
-    /// result, part by part as the lookups come in. A session answers its requests
-    /// one at a time, so a refresh that was awaited would hold every terminal action
-    /// of the same connection for as long as the lookups take, network ones included.
+    /// Starts a refresh of every workspace's git state. `git.refresh` answers at
+    /// once and the state carries the result, part by part as the lookups come in. A
+    /// session answers its requests one at a time, so a refresh that was awaited
+    /// would hold every terminal action of the same connection for as long as the
+    /// lookups take, network ones included.
     ///
-    /// The one refresh is the dispatcher's, so it is shared by every client of both
-    /// transports: a second `git.refresh` while it runs starts none. The guard is
-    /// here and not in `ProjectStore.refreshAllGitInfo()`, whose other callers await
-    /// a run of their own and would otherwise return before anything was looked up.
+    /// One pass runs at a time, and it is the dispatcher's, so it is shared by every
+    /// client of both transports. A request that arrives while a pass runs starts
+    /// none, and is not dropped either: the pass may already be past the workspace
+    /// the request was made for (a press right after a push). So one more pass is
+    /// owed, and it starts when the running one ends: one, however many requests
+    /// arrived meanwhile.
+    ///
+    /// This is here and not in `ProjectStore.refreshAllGitInfo()`, whose other
+    /// callers await a run of their own and would otherwise return before anything
+    /// was looked up.
     ///
     /// The task holds the store and nothing of a transport. It ends when the
     /// lookups do, also after the servers were stopped: it then changes a store
-    /// nobody is sent, and nothing waits for it.
+    /// nobody is sent, and nothing waits for it. A lookup that never returns keeps
+    /// the pass running, and later requests then start nothing.
     private func startRefresh() {
-        guard refresh == nil else { return }
+        guard refresh == nil else {
+            refreshRequestedAgain = true
+            return
+        }
         refreshesStarted += 1
         refresh = Task { @MainActor [weak self, store] in
             await store.refreshAllGitInfo()
-            self?.refresh = nil
+            guard let self else { return }
+            self.refresh = nil
+            if self.refreshRequestedAgain {
+                self.refreshRequestedAgain = false
+                self.startRefresh()
+            }
         }
     }
 

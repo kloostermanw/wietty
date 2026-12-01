@@ -308,13 +308,17 @@ extension WorkspaceStore {
     ///   path fits a socket address) leaves the store `.unreachable` for good.
     ///   `LocalSocketPaths.control()` in the app.
     /// - Parameter requestTimeout: how long a request may go unanswered, and a link
-    ///   without its first state. The package's own (15 seconds) in the app.
+    ///   without its first state. Nil in the app, which leaves it to the package's
+    ///   own default. A test passes one.
     /// - Parameter retryDelay: see `LocalWorkspaces.retryDelay`. A test passes its
     ///   own, short to see a reconnect and long to see that none is made before it.
     static func local(path: @escaping @MainActor () -> String?,
-                      requestTimeout: Duration = .seconds(15),
+                      requestTimeout: Duration? = nil,
                       retryDelay: Duration = LocalWorkspaces.retryDelay) -> WorkspaceStore {
-        WorkspaceStore(makeLink: { path().map { LocalControlLink(path: $0) } },
-                       requestTimeout: requestTimeout, retryDelay: retryDelay)
+        let makeLink: @MainActor () -> (any ControlLink)? = { path().map { LocalControlLink(path: $0) } }
+        guard let requestTimeout else {
+            return WorkspaceStore(makeLink: makeLink, retryDelay: retryDelay)
+        }
+        return WorkspaceStore(makeLink: makeLink, requestTimeout: requestTimeout, retryDelay: retryDelay)
     }
 }

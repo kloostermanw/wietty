@@ -1463,8 +1463,8 @@ another link is asked for every second (`LocalWorkspaces.retryDelay`). A request
 seconds a store of another Mac gives. `git.refresh` does not come near that: `ControlDispatcher`
 starts the refresh and answers at once, and what the refresh finds arrives as state. Requests of
 one connection are answered one at a time, so an awaited refresh would have held every terminal
-action behind it. One refresh runs at a time for all clients: a `git.refresh` that arrives while
-one runs starts none.
+action behind it. One pass runs at a time for all clients: a `git.refresh` that arrives while
+one runs starts none beside it, and one further pass follows when it ends.
 
 The control channel shows nothing in the pane of the Mac that serves, so the window selects for
 itself what its own actions mean (`SectionActions.showingLocally`): the session an open or a restart
