@@ -126,7 +126,7 @@ struct ContentView: View {
                                       selection: paneSelection,
                                       localSession: selection.current,
                                       localWorkspaces: localWorkspaces,
-                                      localBusy: localBusy.isBusy,
+                                      localActingOn: localBusy.actingOn,
                                       onRestartRow: { restartRow($0) },
                                       remoteBusy: remoteBusy,
                                       onRemoteRowGone: { router.rowGone($0, replacement: $1) },

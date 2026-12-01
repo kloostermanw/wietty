@@ -19,6 +19,8 @@ import WiettyShared
 @MainActor
 final class LocalWindow {
     let terminals: TerminalStack
+    /// The host behind the stack, which draws nothing and can refuse a surface.
+    let host = FakeSurfaceHost()
     let store: ProjectStore
     let server: LocalControlServer
     let path: String
@@ -44,7 +46,7 @@ final class LocalWindow {
     init() async throws {
         folder = TestScratch.root.appendingPathComponent("window-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        terminals = TerminalStack.testing(host: FakeSurfaceHost())
+        terminals = TerminalStack.testing(host: host)
         store = ProjectStore(defaults: UserDefaults(suiteName: suite)!,
                              config: WiettyConfigFile.temporary(), service: terminals.service,
                              gitProvider: FakeGitInfoProvider())
@@ -71,6 +73,20 @@ final class LocalWindow {
         stack.shutDown()
         UserDefaults().removePersistentDomain(forName: suite)
         try? FileManager.default.removeItem(at: folder)
+    }
+
+    /// What the pane draws for the selected row, put together as `RightTerminalView`
+    /// does it: from the store's state, the selection, the section's busy state and
+    /// the stack's surfaces.
+    var drawn: GhosttyPaneState {
+        let content = LocalRowContent.resolve(
+            selected: pane.localRow, workspaces: local.workspaces, last: selection.current,
+            actingOn: busy.actingOn,
+            agentOfSession: { [store] in store.terminal(paneId: $0)?.ref.kind == .claude })
+        return content.state(
+            setupError: terminals.setupError,
+            hasSurface: content.session.flatMap { terminals.surfaceView(for: $0) } != nil,
+            exited: content.session.map { store.isSessionExited(sessionId: $0) } ?? false)
     }
 
     /// The local section's six actions, as `ContentView.localActions` makes them.
@@ -367,6 +383,12 @@ final class LocalWindow {
     }
 }
 
+/// How often an observation announced a change. A box, because the announcement is
+/// a sendable closure. Only ever touched on the main actor here.
+private final class Announced: @unchecked Sendable {
+    var count = 0
+}
+
 /// Selection by row for the rows of this Mac: the pane follows its row through a
 /// restart by anyone, is moved by no other client, and is still moved by MCP.
 @MainActor
@@ -475,6 +497,90 @@ final class LocalWindow {
         await app.sees(shown.id, session: revived)
         #expect(app.pane == .local(shown.id))
         #expect(app.onScreen == revived)
+    }
+
+    // MARK: A surface that goes, with nothing else changing
+
+    /// A restart by MCP, or by another client, that closes the session and cannot
+    /// open the next: the row keeps its session, no state is sent, nothing of this
+    /// window was busy and the selection is what it was. The one thing that changed
+    /// is that the session has no surface. Whoever reads the pane's state inside
+    /// observation tracking is told of exactly that, and reads the stopped screen
+    /// with Restart, never the placeholder and never nothing.
+    @Test func aSurfaceThatGoesWithNothingElseChangingIsObservedByThePane() async throws {
+        let app = try await LocalWindow()
+        defer { app.end() }
+        _ = try await app.openQuietly()
+        let shown = try await app.openQuietly()
+        app.selection.select(row: shown.id)
+        #expect(app.drawn == .terminal)
+
+        let announced = Announced()
+        let before = withObservationTracking { app.drawn } onChange: { announced.count += 1 }
+        #expect(before == .terminal)
+        let state = app.local.workspaces
+        let surfaces = app.terminals.surfaceChanges.count
+
+        app.host.failNextCreate = true
+        await #expect(throws: (any Error).self) {
+            _ = try await app.mcp.call("restart_process",
+                                       arguments: ["session_id": .string(shown.sessionId)])
+        }
+        // Announced by the teardown itself, in the turn it happened in: nothing is
+        // waited for, and nothing else has changed.
+        #expect(announced.count == 1)
+        #expect(app.terminals.surfaceChanges.count == surfaces + 1)
+        #expect(app.terminals.surfaceView(for: shown.sessionId) == nil)
+        #expect(app.store.session(withRefId: shown.id)?.ref.sessionId == shown.sessionId)
+        #expect(app.local.workspaces == state)
+        #expect(app.selection.row == shown.id)
+        #expect(app.selection.current == shown.sessionId)
+        #expect(!app.busy.isBusy)
+        #expect(app.drawn == .ended(canRestart: true))
+    }
+
+    /// The other way round: a surface that is made is announced too, which is what
+    /// puts a restarted row's terminal on screen when the state that names its
+    /// session was read before the surface existed.
+    @Test func aSurfaceThatIsMadeIsObservedToo() async throws {
+        let app = try await LocalWindow()
+        defer { app.end() }
+        let announced = Announced()
+        _ = withObservationTracking { app.terminals.surfaceView(for: "none") } onChange: {
+            announced.count += 1
+        }
+        let opened = try await app.openQuietly()
+        #expect(announced.count == 1)
+        #expect(app.terminals.surfaceView(for: opened.sessionId) != nil)
+        // A create that is refused makes no surface and announces none.
+        let count = app.terminals.surfaceChanges.count
+        app.host.failNextCreate = true
+        await #expect(throws: (any Error).self) {
+            _ = try await app.store.openSessionThrowing(for: app.store.projects[0], kind: .terminal, show: false)
+        }
+        #expect(app.terminals.surfaceChanges.count == count)
+    }
+
+    /// This window's own restart of the row on screen, seen from the pane: while it
+    /// is awaited the section says which row it is for, which is what makes the pane
+    /// draw nothing once the old surface is gone, and when it has answered the pane
+    /// draws the terminal of the new session.
+    @Test func thisWindowsRestartIsNothingAndThenTheTerminal() async throws {
+        let app = try await LocalWindow()
+        defer { app.end() }
+        let shown = try await app.actions.openTerminal(try app.card())
+        #expect(app.drawn == .terminal)
+        let row = try app.row(shown.terminal)
+        let actions = app.actions
+        let restarting = Task { try await actions.restart(row.row, row.workspace) }
+        // The restart has claimed the section and its request is on its way.
+        await Task { @MainActor in }.value
+        #expect(app.busy.actingOn == shown.terminal)
+        let restarted = try await restarting.value
+        // Before the selection has read anything: the pane reads the store itself.
+        #expect(app.drawn == .terminal)
+        #expect(try app.row(shown.terminal).row.session == restarted)
+        #expect(app.busy.actingOn == nil)
     }
 
     // MARK: Another client does not move this window's pane

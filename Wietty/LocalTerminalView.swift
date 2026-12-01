@@ -30,16 +30,22 @@ enum GhosttyPaneState: Equatable {
     /// none is coming (a restart or a revival closed the session and could not open
     /// its replacement, so the row keeps the id of a session that is gone). The
     /// first lasts a few turns of the main actor and the second for good, so the
-    /// pane draws the stopped screen with Restart, and holds it back for
+    /// pane draws the stopped screen, and holds it back for
     /// `LocalTerminalView.endedDelay`: in transit nothing is seen of it, and at
     /// rest it is there.
-    case ended
-    /// A selected row with nothing to draw for a moment, and the pane draws
-    /// nothing: no placeholder and no stopped screen. An action of the local
-    /// section is awaited (this window's own restart, close or start of the row),
-    /// whose answer comes after the state it produced, or the row is in no state
-    /// of the local store, in which case the selection is about to move or the
-    /// store to connect.
+    ///
+    /// `canRestart` is whether that screen has its Restart: it has for a row the
+    /// local store's state has. A row no state has cannot be named on the channel,
+    /// so its screen has no button, as the screen of a row of another Mac that no
+    /// state carries has none (`RemoteStoppedContent`). That is a row that was
+    /// just closed, whose selection moves with the next reading of the state, so in
+    /// practice it is never seen either.
+    case ended(canRestart: Bool)
+    /// The pane draws nothing, for as long as this window's own action on the
+    /// selected row is awaited: its restart, its close, or its start. The surface
+    /// of the old session is gone, and the state that settles what the pane shows
+    /// arrives before the action's answer does. No other case draws nothing for a
+    /// selected row, apart from the moment `ended` is held back.
     case transit
     /// Nothing is selected. The pane shows its placeholder.
     case empty
@@ -52,11 +58,12 @@ enum GhosttyPaneState: Equatable {
     /// - Parameter hasSurface: whether that session has a surface view.
     /// - Parameter exited: `ProjectStore.isSessionExited` for that session.
     /// - Parameter rowKnown: whether the local store's state has the selected row.
-    /// - Parameter busy: whether an action of the local section is awaited
-    ///   (`SectionBusy.isBusy`).
+    /// - Parameter acting: whether an action of this window on the selected row is
+    ///   awaited (`SectionBusy.actingOn`). An action on any other row, or on none,
+    ///   says nothing about this one.
     static func resolve(setupError: String?, selected: Bool? = nil, session: String?,
                         hasSurface: Bool, exited: Bool = false,
-                        rowKnown: Bool = true, busy: Bool = false) -> GhosttyPaneState {
+                        rowKnown: Bool = true, acting: Bool = false) -> GhosttyPaneState {
         // The setup error wins over everything: a stack that could not be built
         // has no surfaces, so a selection would only ever reach the stopped screen
         // and the user would be offered a restart of a substrate that is broken.
@@ -64,26 +71,66 @@ enum GhosttyPaneState: Equatable {
         if let setupError { return .unavailable(setupError) }
         guard selected ?? (session != nil) else { return .empty }
         if session != nil, hasSurface { return exited ? .stopped : .terminal }
-        // From here the row has nothing to show. While this window's own action is
-        // awaited, the state that settles it is on its way, and arrives before the
-        // action's answer does.
-        if busy { return .transit }
-        // No state has the row: it left and the selection moves with the next
-        // reading, or the store has not connected.
-        guard rowKnown else { return .transit }
+        // From here the row has nothing to show. While this window's own action on
+        // it is awaited, the state that settles it is on its way, and arrives
+        // before the action's answer does.
+        if acting { return .transit }
+        // No state has the row, so nothing can restart it.
+        guard rowKnown else { return .ended(canRestart: false) }
         // The row has no session at all: nothing is on its way.
         guard session != nil else { return .stopped }
-        return .ended
+        return .ended(canRestart: true)
     }
 }
 
-/// Which session the pane shows for the selected row of this Mac.
-enum LocalRowContent {
+/// What the pane is drawn from for the selected row of this Mac, put together from
+/// what the window knows. A value made by one pure function, so the composition the
+/// window really does is what the tests of the pane's states go through.
+struct LocalRowContent: Equatable {
+    /// Whether a row of this Mac is selected.
+    let selected: Bool
+    /// The session the pane shows for it, or nil.
+    let session: String?
+    /// Whether the local store's state has the row.
+    let rowKnown: Bool
+    /// Whether an action of this window on the row is awaited.
+    let acting: Bool
+    /// Whether the row is an agent, which words the stopped screen.
+    let isAgent: Bool
+
+    /// - Parameter selected: `PaneSelection.localRow`: the selected row of this Mac
+    ///   when it is what the pane shows, or nil.
+    /// - Parameter workspaces: the local store's state.
+    /// - Parameter last: `TerminalSelection.current`, the session the row last had.
+    /// - Parameter actingOn: the row an awaited action of the local section is for
+    ///   (`SectionBusy.actingOn`), or nil.
+    /// - Parameter agentOfSession: whether a session is an agent's, asked only for a
+    ///   row no state has, whose kind the state cannot say.
+    static func resolve(selected: UUID?, workspaces: [Workspace], last: String?, actingOn: UUID?,
+                        agentOfSession: (String) -> Bool) -> LocalRowContent {
+        guard let selected else {
+            return LocalRowContent(selected: false, session: nil, rowKnown: false,
+                                   acting: false, isAgent: false)
+        }
+        let row = SelectedRow.find(selected, in: workspaces)?.row
+        let session = session(row: row, last: last)
+        return LocalRowContent(selected: true, session: session, rowKnown: row != nil,
+                               acting: actingOn == selected,
+                               isAgent: row.map { $0.kind == RowKind.claude }
+                                   ?? session.map(agentOfSession) ?? false)
+    }
+
+    /// What the pane draws for this content.
+    func state(setupError: String?, hasSurface: Bool, exited: Bool) -> GhosttyPaneState {
+        .resolve(setupError: setupError, selected: selected, session: session,
+                 hasSurface: hasSurface, exited: exited, rowKnown: rowKnown, acting: acting)
+    }
+
     /// The session the row has in the local store's state now, so the pane is on a
     /// restarted row's new session in the same draw the state arrives in. For a row
-    /// no state has (the store is not connected, or the row just left), the session
-    /// it last had, which keeps the pane where it is. Nil when there is neither. The
-    /// rule `RemoteRowContent.resolve` has for a row of another Mac.
+    /// no state has (it just left), the session it last had, which keeps the pane
+    /// where it is. Nil when there is neither. The rule `RemoteRowContent.resolve`
+    /// has for a row of another Mac.
     ///
     /// - Parameter row: the selected row in the local store's state, or nil.
     /// - Parameter last: `TerminalSelection.current`.
@@ -91,6 +138,47 @@ enum LocalRowContent {
         if let row { return row.session.isEmpty ? nil : row.session }
         if let last, !last.isEmpty { return last }
         return nil
+    }
+}
+
+/// When something that is held back may be drawn: after a time, and only for the
+/// key the wait was started for.
+///
+/// A model and not a sleep in a view, so the moment is a `HoldTimer`'s and a test
+/// fires it. The view that owns one draws its content only while `shows` its key.
+@MainActor
+@Observable
+final class HeldBackModel {
+    /// The key whose time has passed, or nil while a wait runs and before any.
+    private(set) var shown: String?
+    @ObservationIgnored private var waiting: (key: String, token: Int, cancel: @MainActor () -> Void)?
+    @ObservationIgnored private var lastToken = 0
+
+    /// Whether the content for `key` may be drawn.
+    func shows(_ key: String) -> Bool { shown == key }
+
+    /// Starts the wait for `key`, unless that is the key already waited for or
+    /// shown. A wait for another key is withdrawn, and what was shown for another
+    /// key is not shown for this one.
+    func wait(for key: String, delay: Duration, timer: HoldTimer) {
+        guard shown != key, waiting?.key != key else { return }
+        end()
+        lastToken += 1
+        let token = lastToken
+        let cancel = timer.schedule(delay) { [weak self] in
+            // A timer that fires although it was withdrawn shows nothing.
+            guard let self, self.waiting?.token == token else { return }
+            self.waiting = nil
+            self.shown = key
+        }
+        waiting = (key: key, token: token, cancel: cancel)
+    }
+
+    /// Withdraws the wait and shows nothing: the view went.
+    func end() {
+        waiting?.cancel()
+        waiting = nil
+        shown = nil
     }
 }
 
@@ -125,8 +213,8 @@ struct LocalTerminalView: View {
     var exited: Bool = false
     /// Whether the local store's state has the selected row.
     var rowKnown: Bool = true
-    /// Whether an action of the local section is awaited.
-    var busy: Bool = false
+    /// Whether an action of this window on the selected row is awaited.
+    var acting: Bool = false
     /// Whether the selected row is an agent, which only changes the wording of the
     /// stopped screen.
     var isAgent: Bool = false
@@ -141,6 +229,8 @@ struct LocalTerminalView: View {
     /// and be read, many times over, and short enough that a row that really ended
     /// offers its Restart without a wait anyone would notice as one.
     static let endedDelay: Duration = .milliseconds(250)
+    /// What ends that wait. The app's sleeps; a test passes one it fires itself.
+    var endedTimer: HoldTimer = .sleeping
 
     var body: some View {
         Group {
@@ -150,7 +240,7 @@ struct LocalTerminalView: View {
                                             hasSurface: surface != nil,
                                             exited: exited,
                                             rowKnown: rowKnown,
-                                            busy: busy) {
+                                            acting: acting) {
             case .unavailable(let error):
                 ContentUnavailableView {
                     Label("The internal terminal is unavailable", systemImage: "bolt.slash")
@@ -165,12 +255,11 @@ struct LocalTerminalView: View {
                 if let surface { SurfaceContainer(surface: surface) } else { EmptyView() }
             case .stopped:
                 TerminalStoppedView(isAgent: isAgent, onRestart: onRestart)
-            case .ended:
-                HeldBack(for: Self.endedDelay) {
-                    TerminalStoppedView(isAgent: isAgent, onRestart: onRestart)
+            case .ended(let canRestart):
+                // Keyed by the session, so a row that ends twice waits twice.
+                HeldBack(key: session ?? "", delay: Self.endedDelay, timer: endedTimer) {
+                    TerminalStoppedView(isAgent: isAgent, onRestart: canRestart ? onRestart : nil)
                 }
-                // Per session, so a row that ends twice waits twice.
-                .id(session)
             case .transit:
                 Color.clear
             case .empty:
@@ -208,24 +297,23 @@ struct LocalTerminalView: View {
 /// Draws nothing for a time and then its content. What `GhosttyPaneState.ended` is
 /// drawn with: nothing of the content exists until the time has passed, so a view
 /// that goes before then was never seen and its default button never took a Return.
+/// When and for which key is `HeldBackModel`'s; this view only starts the wait for
+/// its key and ends it when it goes.
 private struct HeldBack<Content: View>: View {
+    let key: String
     let delay: Duration
+    let timer: HoldTimer
     @ViewBuilder let content: () -> Content
-    @State private var shown = false
-
-    init(for delay: Duration, @ViewBuilder content: @escaping () -> Content) {
-        self.delay = delay
-        self.content = content
-    }
+    @State private var model = HeldBackModel()
 
     var body: some View {
         Group {
-            if shown { content() } else { Color.clear }
+            if model.shows(key) { content() } else { Color.clear }
         }
-        .task {
-            guard (try? await Task.sleep(for: delay)) != nil else { return }
-            shown = true
+        .onChange(of: key, initial: true) { _, key in
+            model.wait(for: key, delay: delay, timer: timer)
         }
+        .onDisappear { model.end() }
     }
 }
 
