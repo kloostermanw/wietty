@@ -448,9 +448,8 @@ package final class MCPToolRouter {
                                      jobName: store.jobNames[ref.id])
     }
 
-    /// A managed process or test is serialized only for the MCP surface (not the shared
-    /// `WorkspaceSerializer`, which is the LAN protocol's shape too), so it is defined
-    /// here rather than there.
+    /// A managed process or test, defined here rather than in `WorkspaceSerializer`,
+    /// which holds the shapes of a workspace, its git state and a terminal.
     ///
     /// `started` is carried only by the run tools, which need to say whether this
     /// call is what launched the test; the read-only tools leave it off.

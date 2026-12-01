@@ -236,22 +236,6 @@ final class LocalWindow {
         #expect(app.onScreen == first.sessionId)
     }
 
-    /// Case 3: a tap on the iPad, which still uses the old route.
-    /// `RemoteServer.activateOutcome` calls `ProjectStore.activateThrowing`, which
-    /// raises the request, and the serving Mac's own pane moves with it until the
-    /// iPad is on the control channel.
-    @Test func aRemoteActivateOnTheOldRouteShowsThatTerminalOnTheServingMac() async throws {
-        let app = try await LocalWindow()
-        defer { app.end() }
-        let first = try await app.openQuietly()
-        let second = try await app.openQuietly()
-        app.selection.select(row: second.id)
-
-        _ = await RemoteServer.activateOutcome(store: app.store, refId: first.id.uuidString)
-        #expect(app.pane == .local(first.id))
-        #expect(app.onScreen == first.sessionId)
-    }
-
     /// Case 4: closing the terminal on screen hands the pane to its neighbour,
     /// rather than leaving it empty with terminals still open. The window chooses,
     /// by `SelectionAfterRemoval`: the row below first, then the row above.

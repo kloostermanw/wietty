@@ -99,12 +99,6 @@ package final class ProjectStore: SettingsPairSource {
     /// Read for the banner rate limit. Injected so a test can move time by hand.
     private let now: @MainActor () -> ContinuousClock.Instant
 
-    /// Subscribers to `workspaceChanges()`, keyed by subscription id.
-    private var changeSubscribers: [UUID: AsyncStream<Void>.Continuation] = [:]
-    /// Whether `armChangeTracking()` currently has an active `withObservationTracking`
-    /// registration pending; avoids re-arming redundantly.
-    private var changeTrackingArmed = false
-
     /// Terminal ids that are tracked locally but absent from the on-disk config
     /// (kept alive after an external removal). Cleared when the config is written.
     package private(set) var localOnlyTerminals: Set<UUID> = []
@@ -685,45 +679,6 @@ package final class ProjectStore: SettingsPairSource {
         return result
     }
 
-    /// Registers a new subscriber for the coalesced workspace change signal. The
-    /// returned stream yields once per change to `projects`, `gitInfo`, `attention`,
-    /// or `jobNames`, letting a caller (e.g. the remote control channel) push a
-    /// fresh snapshot without polling. Call `cancelWorkspaceChanges(_:)` with the
-    /// returned id when done to release the subscription.
-    package func workspaceChanges() -> (id: UUID, stream: AsyncStream<Void>) {
-        let id = UUID()
-        let stream = AsyncStream<Void> { continuation in
-            changeSubscribers[id] = continuation
-        }
-        if !changeTrackingArmed { changeTrackingArmed = true; armChangeTracking() }
-        return (id, stream)
-    }
-
-    /// Unregisters a subscription previously created by `workspaceChanges()`.
-    package func cancelWorkspaceChanges(_ id: UUID) {
-        changeSubscribers[id]?.finish()
-        changeSubscribers[id] = nil
-    }
-
-    /// Observes the store's own sidebar-relevant properties. `withObservationTracking`
-    /// fires `onChange` once when any accessed property next mutates; re-arm to keep
-    /// observing. This turns Observation into a broadcast signal without editing
-    /// every mutation site.
-    private func armChangeTracking() {
-        withObservationTracking {
-            _ = projects
-            _ = gitInfo
-            _ = attention
-            _ = jobNames
-        } onChange: { [weak self] in
-            Task { @MainActor in
-                guard let self else { return }
-                for continuation in self.changeSubscribers.values { continuation.yield(()) }
-                if !self.changeSubscribers.isEmpty { self.armChangeTracking() } else { self.changeTrackingArmed = false }
-            }
-        }
-    }
-
     package func addProject(url: URL) {
         let standardized = url.standardizedFileURL
         guard !projects.contains(where: {
@@ -979,7 +934,8 @@ package final class ProjectStore: SettingsPairSource {
     ///
     /// The same split `restart`/`restartTerminal` has, for the same reason: a click has
     /// nobody to answer, so it reports into `lastError` and the alert shows it, while
-    /// the remote server turns the throw into a status for the viewer that asked.
+    /// the control channel's dispatcher turns the throw into an error for the client
+    /// that asked.
     package func activate(_ ref: TerminalRef, in project: Project) async {
         do {
             try await activateThrowing(ref, in: project)
@@ -1730,8 +1686,8 @@ package final class ProjectStore: SettingsPairSource {
 
     /// The window's entry point to the same restart, reporting rather than throwing.
     ///
-    /// `restart(sessionId:)` throws because the MCP server and the remote server turn
-    /// its error into a response for whoever asked. A click has nobody to answer, so
+    /// `restart(sessionId:)` throws because the MCP server and the control channel's
+    /// dispatcher turn its error into a response for whoever asked. A click has nobody to answer, so
     /// it reports into `lastError` and the alert shows it, which is what
     /// `openTerminal`, `activate` and `closeTerminal` already do for the same reason.
     /// Swallowing it instead left a restart that could not open its replacement

@@ -40,8 +40,10 @@ Which side of the remote protocol lives where decides which repo a bug belongs i
   connection through `RemoteSocketLink`. A section, this Mac's or another's, is a
   `WorkspaceSectionView` that draws its store's models as they are, so nothing maps them. The
   package's `RemoteWorkspaceStore`,
-  `RemoteWorkspacesController` and `RemoteSnapshotDecoder` are the iPad's until it moves to the
-  control channel, and this app no longer uses them.
+  `RemoteWorkspacesController` and `RemoteSnapshotDecoder`, where a version of the package still
+  has them, are clients of routes this app no longer serves (`GET /api/workspaces`, the `POST`
+  routes, `WS /control` with no `protocol`), so nothing can use them against this Mac, and this
+  app does not use them.
   The package's `RemoteTerminalConnection` is the iPad's, and this app no longer uses it. The
   store is the control channel's client (`WorkspaceStore` over a `ControlLink`, with
   `WebSocketControlLink` for another Mac). Every section is on it. The local section's store is
@@ -93,7 +95,7 @@ The app is split in two, and the split is enforced by the compiler rather than b
   takes the pane (`PaneRouter.rowGone`). For a row of this Mac `TerminalSelection` holds the row,
   derives the session the pane shows from the local store's state, and replaces a row that left
   by the same rule. The core chooses nothing after a close, and asks for a session to be shown
-  only for MCP, the old remote routes and the window's actions that have no method yet
+  only for MCP and the window's actions that have no method yet
   (`TerminalSelection.show(session:)`, which holds a request for a session no row has yet for up
   to 2 seconds). A row is put in the pane through `PaneRouter.show(_:local:)`. The core is
   handed its surface host wrapped in `ObservedSurfaceHost` (in `TerminalStack.swift`), which hands

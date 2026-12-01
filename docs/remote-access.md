@@ -47,14 +47,13 @@ port.
 ### Architecture
 
 Terminals and Claude sessions are pseudo-terminals Wietty spawned itself and
-libghostty renders; see `docs/terminal.md`. `WS /control` with no `protocol` in its
-query and the REST routes kept their shapes across the substrates this app used to
-ship, and are removed at the end of phase 4 step 1: `WS /control?protocol=1` is the
-control channel that replaces them (see "The control channel"). `WS /attach` did not
-keep its shape: it
-speaks version 2 of the terminal stream protocol, described below, and a client
-that does not ask for it is told to update. A session id on the wire is whatever
-the serving Mac calls a terminal, and is opaque to every client.
+libghostty renders; see `docs/terminal.md`. The workspace list and the terminal
+actions travel over the control channel, `WS /control?protocol=1` (see "The control
+channel"). A terminal's bytes travel over `WS /attach`, which speaks version 2 of
+the terminal stream protocol, described below, and a client that does not ask for
+it is told to update. A session id on the wire is whatever the serving Mac calls a
+terminal, and is opaque to every client. Every route the server has is listed under
+"The server's routes".
 
 The path from the browser back to the terminal, in order:
 
@@ -79,10 +78,9 @@ The path from the browser back to the terminal, in order:
   where the default of 1,000 lines stopped near 1.5 MB.
 - **`RemoteServer.swift`.** A Hummingbird HTTP plus WebSocket server bound to
   `0.0.0.0` on the remote port (7434 by default), separate from the loopback
-  MCP server. It serves the web client, the token gated session and workspace
-  listings, the token gated per session socket, the control channel
-  (`ControlWebSocket`, see "The control channel"), and the old control socket
-  described under "Controlling side".
+  MCP server. It serves the web client, the token gated session listing, the
+  token gated per session socket and the control channel (`ControlWebSocket`, see
+  "The control channel").
 - **`ScreenStreaming`.** The protocol `RemoteServer` and `LocalStreamServer`
   are built against. It declares only `attach`, `attachLocal`, `detach`, `send`,
   `resync`, `claim` and `stop`, so neither server knows what is behind it, which
@@ -196,7 +194,7 @@ WS /attach?session=<id>&token=<t>&protocol=2&resize=repaint
 ```
 
 - `token` is checked at the upgrade, as on every route. A wrong or missing one is
-  not upgraded (the answer on the wire is 400 Bad Request, see "Live state" below).
+  not upgraded (the answer on the wire is 400 Bad Request, never 401).
 - `protocol` missing: the client is an old one, recognised at the upgrade with no
   timer. The upgrade succeeds, and the server sends exactly two version 1 text
   frames: `{"type":"data","vt":"<text>"}`, then `{"type":"ended"}`, each with its
@@ -462,9 +460,10 @@ connection's over the WebSocket, and the Local section's over the Unix socket of
 Mac's own core (see "Transports"). The six terminal actions and the refresh of git
 state of every section are requests on that section's store. What the channel does not
 carry yet (processes, tests, checks, config, rename, agents) the Local section still
-reads from, and does on, `ProjectStore` in process (`LocalWorkspaceExtras`). The old
-control socket and the REST routes, described under "Controlling side" below, are
-still served for the iPad and removed at the end of this step.
+reads from, and does on, `ProjectStore` in process (`LocalWorkspaceExtras`). The
+channel is the only way a client reads the workspace list or acts on a terminal: the
+snapshot socket and the REST routes it replaced are gone (see "A client from before
+the control channel").
 
 ### Messages
 
@@ -533,7 +532,13 @@ both.
   not closed after ten seconds is sent a close frame. The server never resets the
   connection here: a client that sees only a drop takes the server for unreachable
   and tries again.
-- No `protocol` at all: the old snapshot push (removed at the end of this step).
+- No `protocol` at all: the server completes the upgrade and closes the socket with
+  an ordinary close frame (1000) and no message before it. Such a client is one from
+  before the channel, and nothing the channel says is in a form it reads. No session
+  is made for it.
+
+A server made with no control channel, which only a test makes, refuses the upgrade
+whatever the query says.
 
 A server sends a text above 32 KiB as one message in several frames (continuation
 frames) of 32 KiB. A client's WebSocket library puts them together, so a client sees
@@ -732,7 +737,7 @@ A local store has no probe: it is unreachable at once and tries again.
 
 The token is in the URL of the WebSocket and of the probe and nowhere else. No log
 line and no error text of either side carries it. CFNetwork itself logs the URL of a
-handshake that failed, as it does for the old socket.
+handshake that failed.
 
 ## Controlling side: connecting to another instance
 
@@ -887,99 +892,50 @@ becomes the local selection and takes away whatever covers the terminal
 such a cover. See "Where an attached session is drawn" below and
 `docs/terminal.md`, "The sockets, and what they cost".
 
-### Live state: the old control socket
+### A client from before the control channel
 
-Removed at the end of this step: `WS /control` with no `protocol` in its query,
-which is what this section describes, and with it `RemoteWorkspaceStore`. Its
-replacement is the control channel above. This app no longer uses it as a
-client. It still serves it, for the iPad until that moves too.
+Until phase 4 of issue #84 a client read the workspace list from a snapshot the
+server pushed over `WS /control` (with no `protocol` in the query) and from
+`GET /api/workspaces`, and acted through six `POST` routes
+(`/api/workspaces/{id}/terminal`, `/api/workspaces/{id}/claude`,
+`/api/terminals/{ref_id}/activate`, `/api/sessions/{sid}/restart`,
+`/api/sessions/{sid}/stop`, `/api/sessions/{sid}/close`). This Mac serves none of
+them. What such a client meets:
 
-A row's `run_state` in an old snapshot cannot be used to decide whether a row
-has a session. It reports the row's foreground job, not whether a session exists
-(for a plain terminal, where the shell is the terminal, it answers "exited" only
-once the terminal itself has ended), and it answers "running" whenever no job
-has been heard of, which is the case for a row that was never opened and for
-every row of an instance that has been relaunched. The control channel answers
-the two questions apart, in `running` and `exited`.
+| It asks | It gets |
+|---|---|
+| `WS /control` with no `protocol` | the upgrade, then an ordinary close (1000) with no message |
+| `GET /api/workspaces`, or one of the six `POST` routes | 404, with a good token or a wrong one, as for any path the server does not have |
+| `WS /attach` with `protocol=2` | the terminal stream, as before |
 
-Each `RemoteWorkspaceStore` opens one `WS /control` connection to its
-instance and keeps it open for as long as the connection exists in Settings.
-On connect, the server pushes a full snapshot,
-`{"type":"snapshot","workspaces":[...]}`, built by the same
-`WorkspaceSerializer` used for `GET /api/workspaces`. From then on, the
-server watches for workspace changes (`ProjectStore.workspaceChanges()`) and
-pushes a fresh, full snapshot, debounced by 250 milliseconds, whenever
-something changes; there is no polling and no incremental diff format, every
-push is the complete workspace list. The client applies each snapshot
-wholesale (`RemoteWorkspaceStore.apply(snapshotText:)`) and marks the
-connection `.connected` on the first one it decodes.
+A client built on the store of the package's 1.x releases
+(`RemoteWorkspaceStore`) reads the close as a dropped connection and asks
+`GET /api/workspaces` why. It takes the 404 for a host it cannot reach, so it
+shows this Mac as unreachable and tries again about every two seconds. Nothing on this Mac tells it more: the remedy is to update the client.
+A wrong token is no longer told apart by such a client either, since the route
+that answered 401 to it is gone. `GET /api/hello` is what answers 401 now.
 
-If the socket drops, the store asks `GET /api/workspaces` why. A 401 there means
-the token is wrong, so the connection is marked `.unauthorized` and stops
-retrying, since a retry cannot succeed until the token is corrected in Settings.
-Any other answer, including none at all, is treated as a transient drop: the
-connection is marked `.unreachable` and retried after a short backoff.
+### The server's routes
 
-The refused WebSocket upgrade itself cannot be used for this. A `.dontUpgrade`
-reaches the client as 400 Bad Request, not 401, so a bad
-token and a broken route look identical on the socket. The REST route is the only place a
-real 401 appears.
+Every route of `RemoteServer.swift`. All but the page and its two files are token
+gated (`?token=...`).
 
-### The control REST API
-
-The server (`RemoteServer.swift`) exposes, all token gated. `GET /api/workspaces`,
-the six `POST` routes and `WS /control` with no `protocol` are removed at the end of
-this step. The control channel's methods replace them. Known limit until then: unlike
-those methods, four of the `POST` routes (`terminal`, `claude`, `activate`, `restart`)
-still ask the window of the Mac that serves to show the terminal, so a client of
-them moves that Mac's pane (`docs/mcp.md`, "`select_process` and the Mac's pane").
-
+- `GET /`: the browser page (`remote_index.html`).
+- `GET /vendor/xterm.js`, `GET /vendor/xterm.css`: the page's terminal.
+- `GET /api/sessions`: the session list the browser page shows, one entry per
+  workspace with its sessions. 401 for a wrong token.
 - `GET /api/hello`: `{"protocol":1}`, the control channel's version. The probe of a
-  client of that channel (see "The control channel", "Transports").
-- `GET /api/workspaces` (removed at the end of this step): the full workspace list as JSON
-  (`{"workspaces":[...]}`), the same shape pushed over `WS /control`.
-- `POST /api/workspaces/{id}/terminal` (removed at the end of this step): opens a new terminal in the workspace
-  with that id.
-- `POST /api/workspaces/{id}/claude` (removed at the end of this step): opens a new claude session in the
-  workspace with that id.
-- `POST /api/terminals/{ref_id}/activate` (removed at the end of this step): gives the row with that id a live
-  session, opening one when it has none, and answers with the row's terminal
-  JSON. Keyed by the row's id rather than by a session id, unlike its two
-  neighbours below, because the rows that need it are exactly the rows whose
-  session id addresses nothing. `400` if `ref_id` is not a UUID, which no
-  snapshot could have named. `404` if no row has that id, meaning the caller's
-  snapshot is older than this instance's workspace list. `500` if the activation
-  itself failed, or left the row with no session to attach to. The two `500`
-  bodies carry the reason as `{"error": "..."}`, worded for a person and safe to
-  show; a client that reads only the status is unaffected. The reason is also
-  logged on the serving instance under the `remote` category.
-- `POST /api/sessions/{sid}/stop` (removed at the end of this step): stops the tracked session with that session
-  id and keeps its row. The child is terminated, the terminal's last screen is
-  kept, the row's bell and finished status are cleared, and every viewer of the
-  session gets `ended` on its stream. This is the work the stop button of a row
-  on the serving Mac does (`ProjectStore.stopTerminal`). Answers `200` with the
-  row's terminal JSON, the object `restart` and `activate` answer with. The row
-  keeps its `session_id`, so a later `restart` can name it. `run_state` in the
-  answer is the row as it is when the stop returns and may still read `running`;
-  the snapshot pushed afterwards is what reports `exited`. A session that has
-  already ended is answered `200` with its row as well, and nothing is stopped
-  twice. `404` with no body if no row carries that session id (the row was
-  closed, or restarted and so given another session), and for an empty id, which
-  never names a row that was not opened yet. `401` for a wrong token. Served
-  since the Wietty that pins `wietty-shared` 1.2.0, whose
-  `RemoteEndpoints.stop(sessionId:)` is the client side; an older serving
-  instance has no such route and answers `404` too, so a client cannot tell
-  "too old" from "no such session" by the status.
-- `POST /api/sessions/{sid}/restart` (removed at the end of this step): restarts the tracked session with that
-  session id.
-- `POST /api/sessions/{sid}/close` (removed at the end of this step): closes the tracked session with that
-  session id.
-- `WS /control` with no `protocol` (removed at the end of this step): the push
-  channel described above.
+  client of that channel (see "The control channel", "Transports"). 401 for a wrong
+  token.
 - `WS /control?protocol=1`: the control channel.
 - `WS /attach`: the live terminal stream, protocol version 2 (see "The
   terminal stream (protocol version 2)" above), also consumed by the native
-  client, described next.
+  clients, described next.
+
+The browser page uses the first three and `WS /attach`, and nothing of the control
+channel. No route moves the pane of the Mac that serves: the methods of the control
+channel ask nobody to show anything (`docs/mcp.md`, "`select_process` and the Mac's
+pane").
 
 ### Where an attached session is drawn
 

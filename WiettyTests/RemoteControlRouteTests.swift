@@ -693,28 +693,61 @@ final class RemoteControlFixture {
         #expect(after == UnreadingWebSocketClient.pong)
     }
 
-    // MARK: The old route, and a server with no channel
+    // MARK: A client from before the channel, and a server with no channel
 
-    /// With no `protocol` in the query the route is the old snapshot push.
-    @Test(arguments: [true, false])
-    func aClientWithNoProtocolStillGetsTheOldSnapshot(served: Bool) async throws {
-        let fixture = try await RemoteControlFixture(served: served)
+    /// With no `protocol` in the query the socket is closed, and the close frame is
+    /// the first frame the client reads: no message comes before it, and no session
+    /// is made that could send one later. The close does not wait for the grace,
+    /// which is a minute here.
+    @Test func aClientWithNoProtocolIsClosedWithNoMessage() async throws {
+        let fixture = try await RemoteControlFixture(closeGrace: .seconds(60))
+        defer { fixture.shutDown() }
+        let client = try UnreadingWebSocketClient(port: fixture.port,
+                                                  pathAndQuery: "/control?token=\(fixture.token.value)")
+        let first = await Task.detached { client.readFrame()?.opcode }.value
+        #expect(first == UnreadingWebSocketClient.closeFrame)
+        #expect(fixture.sessionsMade == 0)
+        #expect(fixture.source.subscriberCount == 0)
+    }
+
+    /// The same through `URLSession`, which is what such a client is built on: its
+    /// first receive fails, and the close it was sent is an ordinary one.
+    @Test func aClientWithNoProtocolSeesAnOrdinaryClose() async throws {
+        let fixture = try await RemoteControlFixture()
         defer { fixture.shutDown() }
         let client = ControlWebSocketClient(url: fixture.controlURL(""))
         defer { client.close() }
-
-        let text = try #require(try await client.text())
-        let object = try #require(try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
-        #expect(object["type"] as? String == "snapshot")
-        let workspaces = try #require(object["workspaces"] as? [[String: Any]])
-        #expect(workspaces.map { $0["id"] as? String } == [fixture.store.projects[0].id.uuidString])
+        #expect(await client.closeCode() == .normalClosure)
         #expect(fixture.sessionsMade == 0)
+    }
 
-        // A change is pushed as a whole snapshot, as before.
-        fixture.store.addTerminalRow(slot: "one", for: fixture.store.projects[0].id)
-        let pushed = try #require(try await client.text())
-        let again = try #require(try JSONSerialization.jsonObject(with: Data(pushed.utf8)) as? [String: Any])
-        #expect(again["type"] as? String == "snapshot")
+    /// The routes of the protocol before the channel are not there: a good token
+    /// is answered as any path the server does not have, and nothing is done.
+    @Test(arguments: [["GET", "api/workspaces"], ["POST", "api/workspaces/W/terminal"],
+                      ["POST", "api/workspaces/W/claude"], ["POST", "api/terminals/T/activate"],
+                      ["POST", "api/sessions/S/restart"], ["POST", "api/sessions/S/stop"],
+                      ["POST", "api/sessions/S/close"]])
+    func aRouteFromBeforeTheChannelIsNotFound(route: [String]) async throws {
+        let fixture = try await RemoteControlFixture()
+        defer { fixture.shutDown() }
+        let workspace = fixture.store.projects[0]
+        let row = try await fixture.store.openSessionThrowing(for: workspace, kind: .terminal)
+        let path = route[1].replacingOccurrences(of: "W", with: workspace.id.uuidString)
+            .replacingOccurrences(of: "T", with: row.id.uuidString)
+            .replacingOccurrences(of: "S", with: row.sessionId)
+        let before = (fixture.fake.openCalls.count, fixture.fake.stopCalls, fixture.fake.closeCalls)
+
+        var request = URLRequest(url: try #require(
+            URL(string: "http://127.0.0.1:\(fixture.port)/\(path)?token=\(fixture.token.value)")))
+        request.httpMethod = route[0]
+        request.timeoutInterval = 10
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.finishTasksAndInvalidate() }
+        let (_, response) = try await session.data(for: request)
+
+        #expect((response as? HTTPURLResponse)?.statusCode == 404)
+        #expect(fixture.store.projects[0].terminals.map(\.sessionId) == [row.sessionId])
+        #expect((fixture.fake.openCalls.count, fixture.fake.stopCalls, fixture.fake.closeCalls) == before)
     }
 
     @Test func aWrongTokenIsRefusedAtTheUpgrade() async throws {
@@ -748,14 +781,21 @@ final class RemoteControlFixture {
         #expect(statuses == [400, 400, 400, 400])
     }
 
-    /// A server made with no control channel refuses the upgrade, good token or not.
-    @Test func aServerWithNoChannelRefusesTheUpgrade() async throws {
+    /// A server made with no control channel refuses the upgrade, good token or not,
+    /// and whether or not the query names a `protocol`.
+    @Test(arguments: ["&protocol=1", ""])
+    func aServerWithNoChannelRefusesTheUpgrade(query: String) async throws {
         let fixture = try await RemoteControlFixture(served: false)
         defer { fixture.shutDown() }
-        let client = ControlWebSocketClient(url: fixture.controlURL())
+        let client = ControlWebSocketClient(url: fixture.controlURL(query))
         defer { client.close() }
         #expect(await client.ends())
         #expect(fixture.sessionsMade == 0)
+        let status = try await Task.detached { [port = fixture.port, token = fixture.token.value] in
+            try UnreadingWebSocketClient(port: port, pathAndQuery: "/control?token=\(token)\(query)",
+                                         upgraded: false).status
+        }.value
+        #expect(status == 400)
     }
 
     // MARK: GET /api/hello
