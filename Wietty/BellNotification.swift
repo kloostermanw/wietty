@@ -15,6 +15,13 @@ import WiettyShared
 /// connection it lives on (`RowAddress`), for both reasons: a restart on the other Mac
 /// leaves the notification pointing at the row it was about, and two Macs can have a
 /// row with the same id.
+///
+/// `remote` takes a `RowAddress`, which can also name a row of this Mac
+/// (`SectionSource.local`). Nothing produces such a target yet, and one would not
+/// survive the round trip: its identifier and its `userInfo` have no connection to
+/// write, so it decodes to nothing. A local row is `.local(refId:)` here. The task that
+/// makes local selection go by row has to settle this: one case for every row, or a
+/// `remote` that takes the connection and the row apart.
 enum BellTarget: Equatable, Hashable {
     case local(refId: UUID)
     case remote(RowAddress)

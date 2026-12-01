@@ -97,13 +97,17 @@ struct SelectedRowTrack: Equatable {
     /// The session the row had in that state, or nil when it had none. What the pane
     /// shows while the row cannot be looked up.
     private(set) var session: String?
+    /// The row has left and that has been said. It is said once: a later state that
+    /// still lacks the row says nothing, whether or not the selection has moved by
+    /// then. A state that has the row again starts over.
+    private(set) var reported = false
 
     enum Step: Equatable {
         /// The selection stays as it is.
         case keep
-        /// The row left: select this one in its place.
+        /// The row left: select this one in its place. Answered once per leaving.
         case select(UUID)
-        /// The row left and no row takes its place.
+        /// The row left and no row takes its place. Answered once per leaving.
         case clear
     }
 
@@ -115,9 +119,11 @@ struct SelectedRowTrack: Equatable {
         if let found = SelectedRow.find(row, in: workspaces) {
             before = workspaces
             session = found.row.session.isEmpty ? nil : found.row.session
+            reported = false
             return .keep
         }
-        guard connected, !before.isEmpty else { return .keep }
+        guard connected, !before.isEmpty, !reported else { return .keep }
+        reported = true
         if let next = SelectionAfterRemoval.next(removed: row, before: before, after: workspaces) {
             return .select(next)
         }
