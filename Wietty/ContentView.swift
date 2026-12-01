@@ -42,6 +42,12 @@ struct ContentView: View {
     @State private var agentArgumentsTarget: (project: Project, agent: AgentDefinition)?
     @State private var agentArgumentsText = ""
     @State private var sections = SectionCollapseState()
+    /// Counts the times "Enable config sync" was used. Whether a workspace syncs is
+    /// read from disk where the local section is built, and writing the file changes
+    /// nothing the section observes, so the item stayed in the card's menu until
+    /// something else drew the section again. The section reads this, and the action
+    /// raises it, so the section is drawn again and reads the disk right after.
+    @State private var syncEnabledAt = 0
     /// The sidebar's live width while the divider is being dragged, and nil until
     /// one has been.
     ///
@@ -429,6 +435,8 @@ struct ContentView: View {
             // one per visible project.
             let extras = LocalWorkspaceExtras(store: store)
             let actions = localActions
+            // Read so that turning sync on draws this section again: see `syncEnabledAt`.
+            let _ = syncEnabledAt
             ForEach(visible) { project in
                 WorkspaceCardView(
                     workspace: extras.workspace(for: project),
@@ -446,7 +454,7 @@ struct ContentView: View {
                     selectedProcess: Self.selectedProcess(paneSelection, in: project.id),
                     // Read from disk, so read here, each time the section is drawn.
                     syncEnabled: extras.isSyncEnabled(project.id),
-                    onToggleCollapsed: { store.toggleCollapsed(project) }
+                    onToggleCollapsed: { toggleCollapsed(project.id) }
                 )
                 // Compared on what does not tick, so a card whose own content is the
                 // same is not drawn again when this section is.
@@ -565,6 +573,7 @@ struct ContentView: View {
             enableConfigSync: { workspace in
                 guard let project = project(for: workspace) else { return }
                 store.enableConfigSync(for: project)
+                syncEnabledAt += 1
             },
             removeWorkspace: { workspace in
                 guard let project = project(for: workspace) else { return }
@@ -589,6 +598,13 @@ struct ContentView: View {
             },
             openCheckLog: { check, workspace in openCheckLog(check, in: workspace.id) }
         )
+    }
+
+    /// A tap on a card's header. By id, so the closure the card keeps holds no copy
+    /// of the workspace.
+    private func toggleCollapsed(_ workspace: UUID) {
+        guard let project = store.projects.first(where: { $0.id == workspace }) else { return }
+        store.toggleCollapsed(project)
     }
 
     /// The store's own value for a workspace the card names. Nil when it has been

@@ -33,12 +33,15 @@ themselves. It is `Equatable`, and a section builds it with `.equatable()`, so a
 card whose compared content is the same is not drawn again when its section is.
 Compared are the workspace's id, name and git state, each row's id, session and
 kind, which rows and which process row are marked, `collapsed`, `syncEnabled`,
-which optional actions the section has, and whether there are extras and a
-`liveRow`. Without a `liveRow` each row's label, run state and bell are compared
+which optional actions the section has, whether there are extras and a
+`liveRow`, and which store the card's actions act on (the extras' store, or
+`actingOn` for a remote section). Without a `liveRow` each row's label, run state and bell are compared
 too. That matters because drawing a card again closes its open context menu, and a
 section that draws from a `WorkspaceStore` is drawn again on every title change of
 any row. What the extras answer is read from the store inside the card, so a change
-there draws the card again by itself.
+there draws the card again by itself. Whether sync is on is read from disk, which
+nothing observes, so the section reads it and "Enable config sync" makes the local
+section draw again (`ContentView.syncEnabledAt`).
 
 For now both sections make the models themselves, where the section is built. The
 local one makes them from its store (`LocalWorkspaceExtras.workspace(for:)`): the

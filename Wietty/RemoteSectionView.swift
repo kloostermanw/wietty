@@ -89,6 +89,8 @@ struct RemoteSectionView: View {
             // No `liveRow`: the rows of the old snapshot are complete, so the card
             // compares all of each and is drawn again when any of it changes.
             selectedSession: selectedSession,
+            // The actions act on this store, so a card of another store is another card.
+            actingOn: ObjectIdentifier(store),
             onToggleCollapsed: { toggleCollapsed(workspace.id) }
         )
         .equatable()
