@@ -195,9 +195,10 @@ final class HeldBackModel {
 /// the key it asks for closes nothing useful here, so the pane shows a stopped
 /// screen with Restart instead (issue #70). The surface stays alive behind it, off
 /// screen. A selected row whose session has no surface at all gets that screen too,
-/// a moment later, and never the placeholder (`GhosttyPaneState.ended`). `readOutput` and the MCP server read the terminal's screen model, which
-/// the reap keeps until the row is closed, so they still get that last screen and
-/// the history before it.
+/// a moment later, and never the placeholder (`GhosttyPaneState.ended`).
+/// `readOutput` and the MCP server read the terminal's screen model, which the reap
+/// keeps until the row is closed, so they still get that last screen and the
+/// history before it.
 struct LocalTerminalView: View {
     /// `TerminalStack.setupError`: what is wrong with the terminal, if anything.
     let setupError: String?
