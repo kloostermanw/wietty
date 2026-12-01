@@ -220,3 +220,22 @@ no longer decides what is displayed: `probe` answers, and `ProjectStore.focus` r
 window open the pane therefore moves exactly when it did before. With no frontend
 listening nothing moves and the row is still answered for, which is what lets the
 server run without a window in phase 5.
+
+The window selects a row, not a session (`RowAddress`), so the request, which names a
+session, is turned into the row that has it, looked up in the window's own state of the
+local section. For `select_process` the row is always there. `spawn_process` and
+`restart_process` move the pane too: the service raises a request for the new session
+while it opens the terminal, which is before the row has that session and before the
+state that says so has reached the window over the control channel. A request for a
+session no row has yet is therefore held, and honoured by the first state in which a
+row has it. It is dropped after 2 seconds (`TerminalSelection.showHold`), and when a
+later request or a selection the user makes takes its place. A request that is honoured
+takes away what covers the terminal (Settings, a log, a row of another Mac), since MCP
+asked for a terminal to be shown.
+
+MCP is the only caller outside the window that moves the window's pane. A client of the
+control channel never does: its open, activate and restart ask for nothing. Closing the
+terminal on screen with `close_process` asks for nothing either. The row leaves the
+state, and the window picks the row that takes its place (the nearest running row below
+it in its workspace, then the nearest above, then the first running row of the section,
+then nothing). None of this changes what a tool answers.

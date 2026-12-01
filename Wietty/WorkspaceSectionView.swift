@@ -37,7 +37,8 @@ struct WorkspaceSectionView: View {
     let busy: SectionBusy
     /// The row of this connection the main window's pane is showing, or nil.
     /// Answered by `ContentView`, which is where the pane's selection lives. Nil for
-    /// the local section, whose selection is still a session (`LocalSection.selection`).
+    /// the local section, which reads its row from the whole selection it is handed
+    /// (`LocalSection.selection`), as it reads the marked process row.
     let selectedRow: UUID?
     /// Makes the `liveRow` of one card. Always `liveRow(in:workspace:)` in the app. A
     /// property so that a test can tell which build of a card a row was drawn by,
@@ -249,7 +250,7 @@ struct WorkspaceSectionView: View {
             liveRow: rowReader(store, id),
             // The same selection the pane is drawn from, so the highlighted row and
             // the terminal on screen cannot disagree.
-            selectedSession: local.selection.localSession,
+            selectedRow: local.selection.localRow,
             // A process row is marked while its log is in the pane, the same way a
             // terminal row is marked while its terminal is.
             selectedProcess: ContentView.selectedProcess(local.selection, in: id),

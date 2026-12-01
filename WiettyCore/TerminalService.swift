@@ -69,21 +69,8 @@ package protocol TerminalService: Sendable {
     ///   screen. True for the window and for MCP. False for the control channel,
     ///   whose client shows the terminal in its own pane and must not move anybody
     ///   else's.
-    /// - Parameter replacing: the session this terminal takes the place of, which
-    ///   the caller has just closed or discarded after `keepPlace(of:)`, or nil.
-    ///   When that session was on screen and its place was kept, the new terminal is
-    ///   shown there whatever `show` says: the pane stays on the row it showed.
     func open(folder: URL, existingWindowId: String?, command: String?,
-              show: Bool, replacing: String?) async throws -> TerminalHandle
-    /// The session is about to be closed or discarded and replaced by the next
-    /// `open(..., replacing:)` that names it. If it is on screen, its place is kept:
-    /// ending it asks for no other terminal to be shown, and the replacement is
-    /// shown instead.
-    ///
-    /// Called only for a replacement opened with `show: false`. One opened with
-    /// `show: true` needs none of it, since its own request brings the pane back. A
-    /// service that never asks for a terminal to be shown has nothing to keep.
-    func keepPlace(of sessionId: String) async
+              show: Bool) async throws -> TerminalHandle
     /// Answers whether a session is alive and what it is running.
     ///
     /// A question, not an instruction. It was called `focus` and showed the session in
@@ -123,10 +110,9 @@ package protocol TerminalService: Sendable {
 }
 
 package extension TerminalService {
-    /// The open of the window and of MCP: shown, and replacing nothing.
+    /// The open of the window and of MCP: shown.
     package func open(folder: URL, existingWindowId: String?, command: String?) async throws -> TerminalHandle {
-        try await open(folder: folder, existingWindowId: existingWindowId, command: command,
-                       show: true, replacing: nil)
+        try await open(folder: folder, existingWindowId: existingWindowId, command: command, show: true)
     }
     package func discard(sessionId: String) async {}
     package func stop(sessionId: String) async {}

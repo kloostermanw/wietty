@@ -57,16 +57,10 @@ struct WorkspaceCardView: View, Equatable {
     ///
     /// Whether there is one is compared. What it answers is tracked in the leaf.
     let liveRow: ((TerminalRow) -> TerminalRow)?
-    /// The session the pane is showing, when it is one of this card's section, so the
-    /// sidebar says which row is on screen. A row is marked when this is its session.
-    /// How the local section says it, whose selection is still a session.
-    ///
-    /// Compared, as the rows it marks.
-    let selectedSession: String?
-    /// The row the pane is showing, when it is one of this card's section. A row is
-    /// marked when this is its id, whatever session it has: a selection that names a
-    /// row (`RowAddress`) marks it through a restart, and while it has no session.
-    /// How a section of another Mac says it.
+    /// The row the pane is showing, when it is one of this card's section, so the
+    /// sidebar says which row is on screen. A row is marked when this is its id,
+    /// whatever session it has: a selection names a row (`RowAddress`), and marks it
+    /// through a restart and while it has no session.
     ///
     /// Compared, as the rows it marks.
     let selectedRow: UUID?
@@ -130,7 +124,7 @@ struct WorkspaceCardView: View, Equatable {
     init(workspace: Workspace, collapsed: Bool, actions: SectionActions,
          extras: LocalWorkspaceExtras? = nil,
          liveRow: ((TerminalRow) -> TerminalRow)? = nil,
-         selectedSession: String? = nil, selectedRow: UUID? = nil,
+         selectedRow: UUID? = nil,
          selectedProcess: String? = nil,
          syncEnabled: Bool = true, actingOn: ObjectIdentifier? = nil,
          onToggleCollapsed: @escaping () -> Void) {
@@ -139,7 +133,6 @@ struct WorkspaceCardView: View, Equatable {
         self.actions = actions
         self.extras = extras
         self.liveRow = liveRow
-        self.selectedSession = selectedSession
         self.selectedRow = selectedRow
         self.selectedProcess = selectedProcess
         self.syncEnabled = syncEnabled
@@ -150,7 +143,7 @@ struct WorkspaceCardView: View, Equatable {
             rows: workspace.terminals.map { .init(id: $0.id, session: $0.session, kind: $0.kind) },
             completeRows: liveRow == nil ? workspace.terminals : nil,
             selectedRows: workspace.terminals
-                .filter { Self.marks($0, selectedRow: selectedRow, selectedSession: selectedSession) }
+                .filter { Self.marks($0, selectedRow: selectedRow) }
                 .map(\.id),
             selectedProcess: selectedProcess,
             syncEnabled: syncEnabled,
@@ -164,14 +157,14 @@ struct WorkspaceCardView: View, Equatable {
         lhs.compared == rhs.compared
     }
 
-    /// Whether a row is the terminal the pane is showing: the selected row by its
-    /// id, or the row that has the selected session.
-    static func marks(_ row: TerminalRow, selectedRow: UUID?, selectedSession: String?) -> Bool {
-        row.id == selectedRow || (selectedSession != nil && row.session == selectedSession)
+    /// Whether a row is the terminal the pane is showing: the selected row, by its
+    /// id.
+    static func marks(_ row: TerminalRow, selectedRow: UUID?) -> Bool {
+        row.id == selectedRow
     }
 
     private func isSelected(_ row: TerminalRow) -> Bool {
-        Self.marks(row, selectedRow: selectedRow, selectedSession: selectedSession)
+        Self.marks(row, selectedRow: selectedRow)
     }
 
     /// The row as it is now, for an action: the card is handed a local row without

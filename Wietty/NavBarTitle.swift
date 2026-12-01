@@ -41,8 +41,8 @@ enum NavBarTitle {
 
     /// The workspace the pane's content belongs to, if it can still be named.
     ///
-    /// Nil is a real answer at every branch and never a crash: a session id can
-    /// outlive the row that carried it, a workspace can be removed while its log is
+    /// Nil is a real answer at every branch and never a crash: a selection can
+    /// outlive its row for a moment, a workspace can be removed while its log is
     /// on screen, and a connection may not have delivered a snapshot yet. An empty
     /// bar is right in all three cases, and a stale name would be worse than none.
     /// Settings answers nil too, for a different reason: it belongs to no workspace,
@@ -56,19 +56,20 @@ enum NavBarTitle {
         switch selection {
         case .none, .settings:
             return nil
-        case let .local(sessionId):
-            let owner = projects.first { project in
-                project.terminals.contains { $0.sessionId == sessionId }
-            }
-            return owner.map { PaneOrigin(workspace: $0.name) }
         case let .processLog(log):
             return projects.first { $0.id == log.projectId }
                 .map { PaneOrigin(workspace: $0.name) }
         case let .workspaceSettings(project):
             return projects.first { $0.id == project }
                 .map { PaneOrigin(workspace: $0.name) }
-        case let .remote(row):
-            return remote(row)
+        case let .row(row):
+            // A row of this Mac is found by its id, so the bar keeps its line
+            // through a restart, and while the row has no session.
+            guard row.source == .local else { return remote(row) }
+            let owner = projects.first { project in
+                project.terminals.contains { $0.id == row.terminal }
+            }
+            return owner.map { PaneOrigin(workspace: $0.name) }
         }
     }
 

@@ -5,41 +5,44 @@ import WiettyShared
 /// Which terminal a bell notification is about, and therefore what tapping it
 /// should show.
 ///
-/// A local terminal is addressed by its row's id rather than its session id, which
-/// is deliberate on both halves of the job: the row id survives a restart that
-/// mints a new session, so a tap still reaches the right row, and it is also the
-/// key `ProjectStore.attention` uses, so withdrawing a notification when the row
-/// is visited needs no lookup that a removed row could fail.
+/// One shape for every terminal: the row's address (`RowAddress`), which is what the
+/// pane's selection is too. A tap then selects what the notification names, with
+/// nothing to translate, for a row of this Mac and for a row of another.
 ///
-/// A remote one is addressed the same way the pane addresses it, by the row and the
-/// connection it lives on (`RowAddress`), for both reasons: a restart on the other Mac
-/// leaves the notification pointing at the row it was about, and two Macs can have a
-/// row with the same id.
+/// The row's id rather than its session id, which is deliberate on both halves of
+/// the job: the row id survives a restart that mints a new session, so a tap still
+/// reaches the right row, and for a row of this Mac it is also the key
+/// `ProjectStore.attention` uses, so withdrawing a notification when the row is
+/// visited needs no lookup that a removed row could fail. The section is part of
+/// the address because two Macs can have a row with the same id.
 ///
-/// `remote` takes a `RowAddress`, which can also name a row of this Mac
-/// (`SectionSource.local`). Nothing produces such a target yet, and one would not
-/// survive the round trip: its identifier and its `userInfo` have no connection to
-/// write, so it decodes to nothing. A local row is `.local(refId:)` here. The task that
-/// makes local selection go by row has to settle this: one case for every row, or a
-/// `remote` that takes the connection and the row apart.
-enum BellTarget: Equatable, Hashable {
-    case local(refId: UUID)
-    case remote(RowAddress)
+/// What a notification carries on disk keeps the two forms it had (`userInfo`), so
+/// one posted by an earlier build still decodes.
+struct BellTarget: Equatable, Hashable {
+    let row: RowAddress
+
+    init(_ row: RowAddress) {
+        self.row = row
+    }
+
+    /// The target for a row of this Mac.
+    static func local(refId: UUID) -> BellTarget {
+        BellTarget(RowAddress(source: .local, terminal: refId))
+    }
 
     /// The target for a row of another Mac.
     static func remote(connection: UUID, terminal: UUID) -> BellTarget {
-        .remote(RowAddress(source: .connection(connection), terminal: terminal))
+        BellTarget(RowAddress(source: .connection(connection), terminal: terminal))
     }
 
     /// The notification's identifier, stable per target so a second bell from one
     /// terminal replaces its notification instead of stacking another copy.
     var notificationIdentifier: String {
-        switch self {
-        case .local(let refId):
-            return "bell.local.\(refId.uuidString)"
-        case .remote(let row):
-            // A remote target is always a connection's row. A local row is `.local`.
-            return "bell.remote.\(row.connection?.uuidString ?? "local").\(row.terminal.uuidString)"
+        switch row.source {
+        case .local:
+            return "bell.local.\(row.terminal.uuidString)"
+        case .connection(let connection):
+            return "bell.remote.\(connection.uuidString).\(row.terminal.uuidString)"
         }
     }
 
@@ -47,10 +50,12 @@ enum BellTarget: Equatable, Hashable {
 
     private enum Key {
         static let kind = "wietty.bell.kind"
+        /// The id of a row of this Mac.
         static let ref = "wietty.bell.ref"
         static let connection = "wietty.bell.connection"
-        /// The row's id. Notifications of a build that addressed a remote terminal by
-        /// its session carry `wietty.bell.session` in its place, and do not decode.
+        /// The id of a row of another Mac. Notifications of a build that addressed a
+        /// remote terminal by its session carry `wietty.bell.session` in its place,
+        /// and do not decode.
         static let terminal = "wietty.bell.terminal"
     }
 
@@ -60,12 +65,12 @@ enum BellTarget: Equatable, Hashable {
     /// relaunch, so what goes in has to survive being written to disk and read by a
     /// later build. Strings and nothing else, for that reason.
     var userInfo: [String: String] {
-        switch self {
-        case .local(let refId):
-            return [Key.kind: "local", Key.ref: refId.uuidString]
-        case .remote(let row):
+        switch row.source {
+        case .local:
+            return [Key.kind: "local", Key.ref: row.terminal.uuidString]
+        case .connection(let connection):
             return [Key.kind: "remote",
-                    Key.connection: row.connection?.uuidString ?? "",
+                    Key.connection: connection.uuidString,
                     Key.terminal: row.terminal.uuidString]
         }
     }
@@ -161,7 +166,7 @@ struct BellNotification: Equatable {
     static func remote(connection: String, workspace: String, label: String,
                        row: RowAddress,
                        sound: BellSound = .systemDefault) -> BellNotification {
-        BellNotification(target: .remote(row),
+        BellNotification(target: BellTarget(row),
                          title: "\(workspace) / \(label)",
                          subtitle: connection,
                          body: Self.body,
@@ -204,17 +209,45 @@ enum BellAlert {
     }
 }
 
-/// What tapping the notification of a row of another Mac puts in the pane.
+/// What tapping a notification does.
 enum BellTap {
-    /// The row to select, or nil to select nothing: the connection has no store (it
-    /// was removed), or no workspace of its state has the row any more (it was
-    /// closed). The row is selected by its address, so one that was restarted since
-    /// the bell is shown with the session it has now.
+    /// The row of another Mac to select, or nil to select nothing: the connection
+    /// has no store (it was removed), or no workspace of its state has the row any
+    /// more (it was closed). The row is selected by its address, so one that was
+    /// restarted since the bell is shown with the session it has now.
     ///
     /// - Parameter workspaces: the state of the row's connection, or nil when the
     ///   connection has no store.
     static func selection(for row: RowAddress, workspaces: [Workspace]?) -> RowAddress? {
         guard let workspaces, SelectedRow.find(row.terminal, in: workspaces) != nil else { return nil }
         return row
+    }
+
+    /// The row of this Mac a tap activates, as a click on it would, or nil to do
+    /// nothing: the row is gone. Asked when the tap is carried out, which is after
+    /// any action it had to wait for, so a row that action closed is nothing to
+    /// activate and nothing to report.
+    ///
+    /// - Parameter known: the row's workspace as the core has it now, its id and
+    ///   its name, or nil when the core has no such row (`ProjectStore.session`).
+    ///   The core is asked because a notification can be tapped before the local
+    ///   store has a state at all: a tap can launch the app.
+    /// - Parameter workspaces: the local store's state. The row as it has it, or,
+    ///   when no state has carried it yet, a row that says only which one
+    ///   (`LocalRows.unseen`): that one is activated first and shown when that has
+    ///   answered.
+    static func local(_ terminal: UUID, known: (workspace: UUID, name: String)?,
+                      workspaces: [Workspace]) -> (row: TerminalRow, workspace: Workspace)? {
+        guard let known else { return nil }
+        return SelectedRow.find(terminal, in: workspaces)
+            ?? LocalRows.unseen(terminal, workspace: known.workspace, name: known.name)
+    }
+
+    /// Whether a failed activation that a tap made is said. Not when the row was
+    /// not found: it was closed between the look above and the core's own, the
+    /// notification outlived its row, and that is no news to whoever tapped it. A
+    /// click on a card says it, since the card was there to be clicked.
+    static func reports(_ error: any Error) -> Bool {
+        (error as? ControlError)?.code != ControlErrorCode.notFound
     }
 }

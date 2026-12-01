@@ -46,7 +46,8 @@ Which side of the remote protocol lives where decides which repo a bug belongs i
   `WebSocketControlLink` for another Mac). Every section is on it. The local section's store is
   made by this app on its own link for the Unix socket, `LocalControlLink` (`WorkspaceStore.local`,
   in the frontend), with no probe, and what the channel does not carry yet reaches that section
-  through `LocalWorkspaceExtras`. A local selection is still a session, not a row.
+  through `LocalWorkspaceExtras`. A local selection is a row, as a remote one is
+  (`TerminalSelection`, below).
 
 - **The control channel's messages, in `wietty-shared` for both sides.** `ControlMessage`,
   `ControlCodec` and the models of the `workspaces` part (`Workspace`, `TerminalRow`, `GitState`)
@@ -84,10 +85,16 @@ The app is split in two, and the split is enforced by the compiler rather than b
   pane of a terminal on another Mac is frontend too: its link (`RemoteSocketLink`), its owner and
   registry (`RemotePane`, `RemotePanes`, with `ObservedLink` and `RemoteReconnectPolicy`), the
   filter that keeps its size queries' answers from the other Mac (`SizeAnswerFilter`), and the
-  view that shows a selected row's session (`RemoteRowPane`). A remote selection names a row
-  (`RowAddress`), not a session, so a restarted row needs nothing to follow it: the view reads the
-  row's session each time it is drawn. The same view notices a selected row that left, and
-  `SelectionAfterRemoval` says which row takes the pane (`PaneRouter.rowGone`). A second press of
+  view that shows a selected row's session (`RemoteRowPane`). A selection names a row
+  (`RowAddress`), not a session, for a row of this Mac and for a row of another, so a restarted
+  row needs nothing to follow it. For a row of another Mac the view reads the row's session each
+  time it is drawn, notices a selected row that left, and `SelectionAfterRemoval` says which row
+  takes the pane (`PaneRouter.rowGone`). For a row of this Mac `TerminalSelection` holds the row,
+  derives the session the pane shows from the local store's state, and replaces a row that left
+  by the same rule. The core chooses nothing after a close, and asks for a session to be shown
+  only for MCP, the old remote routes and the window's actions that have no method yet
+  (`TerminalSelection.show(session:)`, which holds a request for a session no row has yet for up
+  to 2 seconds). A row is put in the pane through `PaneRouter.show(_:local:)`. A second press of
   the stopped screen's Restart is refused by the section's busy state (`SectionBusy`).
 
 Members the app or the tests need are `package`, never `public`. The three targets share a

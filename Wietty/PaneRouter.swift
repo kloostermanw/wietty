@@ -41,22 +41,35 @@ final class PaneRouter {
         override = (override == .settings) ? nil : .settings
     }
 
-    /// A local terminal the user activated takes the pane back.
+    /// A row of this Mac was put in the pane, and takes the pane back
+    /// (`TerminalSelection.onSelected`): a tap on a row, the answer of an open or an
+    /// activation, or a request from MCP.
     ///
-    /// Called from the row's own action rather than only from the service's
-    /// selection callback, because activating the terminal that is already selected
-    /// changes no selection and so produces no callback. That is exactly the row a
-    /// user reaches for to leave whatever is covering it.
+    /// Also for the row that was selected already, which changes no selection. That
+    /// is exactly the row a user reaches for to leave whatever is covering it.
+    ///
+    /// Not called when the selection only follows: the selected row got another
+    /// session, or left and a neighbour took its place, or the last row was closed
+    /// and nothing is selected. None of those is somebody asking for a terminal, and
+    /// taking Settings or a log away under whoever reads it would be a bug.
     func localTerminalActivated() {
         override = nil
     }
 
-    /// A local selection made anywhere else: a click on another row, the MCP server,
-    /// a remote client. Only a real selection: the service also selects nil when the
-    /// last local terminal is closed, and blanking a pane someone is reading would be
-    /// a bug rather than an intent.
-    func localSelectionChanged(to session: String?) {
-        if session != nil { override = nil }
+    /// Puts a terminal row in the pane, wherever the row lives. The one way in for a
+    /// row, so that a row of this Mac is never held as an override.
+    ///
+    /// A row of another Mac covers the local terminal (`PaneOverride.remote`). A row
+    /// of this Mac is what is covered: it becomes the local selection, and takes
+    /// away what covers it. One the local section's state lacks is not selected
+    /// (`TerminalSelection.select`), and nothing changes.
+    func show(_ row: RowAddress, local: TerminalSelection) {
+        switch row.source {
+        case .local:
+            local.select(row: row.terminal)
+        case .connection:
+            override = .remote(row)
+        }
     }
 
     /// A connection removed while one of its rows was on screen takes the row with
@@ -73,9 +86,13 @@ final class PaneRouter {
         }
     }
 
-    /// The row the pane shows has left its section (closed, by anyone), and
-    /// `SelectionAfterRemoval` has said what takes its place: another row of the same
-    /// section, or nothing, which uncovers the local terminal.
+    /// The row of another Mac the pane shows has left its section (closed, by
+    /// anyone), and `SelectionAfterRemoval` has said what takes its place: another
+    /// row of the same section, or nothing, which uncovers the local terminal.
+    ///
+    /// Only for an override, so only for a row of another Mac. A row of this Mac is
+    /// the local selection, and `TerminalSelection` replaces one that left by the
+    /// same rule.
     ///
     /// Only while that row is still what the pane shows. The user may have put
     /// something else there in the meantime, and that stays.

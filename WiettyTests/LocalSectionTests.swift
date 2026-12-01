@@ -147,8 +147,9 @@ import WiettyShared
 @Suite @MainActor struct LocalSectionActionsTests {
     /// What the window saw of its actions.
     private final class Window {
-        var shown: [String] = []
-        var uncovered = 0
+        /// The rows the actions put in the pane, and what the pane shows.
+        var shown: [RowAddress] = []
+        var selection: PaneSelection = .none
         var failures: [(action: SectionAction, error: ControlError?)] = []
     }
 
@@ -172,8 +173,11 @@ import WiettyShared
         let actions = SectionActions.local(
             on: store, busy: busy,
             failed: { action, error in window.failures.append((action, error as? ControlError)) },
-            uncover: { window.uncovered += 1 },
-            show: { window.shown.append($0) })
+            selection: { window.selection },
+            show: {
+                window.shown.append($0)
+                window.selection = .row($0)
+            })
         return World(fixture: fixture, store: store, busy: busy, window: window, actions: actions)
     }
 
@@ -184,9 +188,9 @@ import WiettyShared
 
     /// An open is the dispatcher's open: the core's service is asked without a show
     /// (the store's own open, which the window called before, asks with one), the
-    /// row is in the store's state when the answer arrives, and the window shows the
-    /// session the answer names.
-    @Test func anOpenGoesThroughTheChannelAndTheWindowShowsItsSession() async throws {
+    /// row is in the store's state when the answer arrives, and the window selects
+    /// the row the answer names, as a row of this Mac.
+    @Test func anOpenGoesThroughTheChannelAndTheWindowSelectsItsRow() async throws {
         let world = try await world()
         defer { end(world) }
         let workspace = try #require(world.store.workspaces.first)
@@ -197,12 +201,12 @@ import WiettyShared
         #expect(row.id == opened.terminal)
         #expect(row.session == opened.session)
         #expect(row.kind == RowKind.terminal)
-        #expect(world.window.shown == [opened.session])
+        #expect(world.window.shown == [.local(opened.terminal)])
 
         let agent = try await world.actions.openClaude(workspace)
         #expect(world.fixture.fake.openShows == [false, false])
         #expect(world.store.workspaces.first?.terminals.last?.kind == RowKind.claude)
-        #expect(world.window.shown == [opened.session, agent.session])
+        #expect(world.window.shown == [.local(opened.terminal), .local(agent.terminal)])
         #expect(world.window.failures.isEmpty)
         #expect(!world.busy.isBusy)
     }
@@ -224,17 +228,20 @@ import WiettyShared
         var (current, shownIn) = try row()
         #expect(try await world.actions.activate(current, shownIn) == opened.session)
         #expect(fake.focusCalls == [opened.session])
-        #expect(world.window.uncovered == 1)
+        // The open selected the row, and the tap selected it again.
+        #expect(world.window.shown == [.local(opened.terminal), .local(opened.terminal)])
 
         // A restart closes the session and opens the row's next, with no show asked
-        // of the core: the window shows the session the answer names.
+        // of the core, and the window selects nothing for it: the row it shows is
+        // the same row, with another session.
         (current, shownIn) = try row()
         let restarted = try await world.actions.restart(current, shownIn)
         #expect(fake.closeCalls == [opened.session])
         #expect(fake.openShows == [false, false])
         #expect(restarted != opened.session)
         #expect(try row().0.session == restarted)
-        #expect(world.window.shown.last == restarted)
+        #expect(world.window.shown.count == 2)
+        #expect(world.window.selection == .local(opened.terminal))
 
         (current, shownIn) = try row()
         try await world.actions.stop(current, shownIn)
@@ -320,15 +327,14 @@ import WiettyShared
     }
 }
 
-/// What the local section's actions mean for the pane (`showingLocally`): the rules
-/// the section had while its actions called `ProjectStore`, now carried out by the
-/// window because the channel shows nothing.
+/// A tap on a row of this Mac while an action of the local section is awaited, on
+/// the package's real store. What the six actions mean for the pane is one function
+/// for every section (`SectionActions.selecting`), asserted for this Mac's own and
+/// for another's in `SectionSelectingTests`.
 @MainActor
 @Suite struct LocalShowingTests {
     private final class Pane {
         var events: [String] = []
-        var failing = false
-        var busy = false
     }
 
     private let workspace = Workspace(id: UUID(), name: "demo", terminals: [])
@@ -338,32 +344,23 @@ import WiettyShared
                     running: running, exited: false, needsAttention: false)
     }
 
-    /// A tap while the section is busy touches nothing: its `activate` would not be
-    /// sent, so nothing is uncovered and nothing is shown for it, for a row with a
-    /// running session and for one without.
-    @Test func aTapWhileTheSectionIsBusyTouchesNothing() async {
-        for tapped in [row(session: "sess-old", running: true), row(session: "", running: false)] {
-            let pane = Pane()
-            pane.busy = true
-            await #expect(throws: SectionActionFailure.busy) {
-                _ = try await actions(pane).activate(tapped, workspace)
-            }
-            #expect(pane.events.isEmpty)
-        }
+    private func actions(on served: ServedStore, busy: SectionBusy, _ pane: Pane) -> SectionActions {
+        SectionActions.local(
+            on: served.store, busy: busy,
+            failed: { _, _ in pane.events.append("failed") },
+            selection: { .none },
+            show: { pane.events.append("show \($0.terminal)") })
     }
 
-    /// The same on a real local store with an action under way: no request is sent
-    /// for the tap, nothing is reported, and the window is left alone.
+    /// With an action under way no request is sent for the tap, nothing is
+    /// reported, and the window is left alone, also for a row with a running
+    /// session, which is otherwise selected before anything is sent.
     @Test func aTapWhileAnActionIsAwaitedSendsNothingAndMovesNothing() async throws {
         let served = ServedStore()
         await served.connect()
         let busy = SectionBusy()
         let pane = Pane()
-        let actions = SectionActions.local(
-            on: served.store, busy: busy,
-            failed: { _, _ in pane.events.append("failed") },
-            uncover: { pane.events.append("uncover") },
-            show: { pane.events.append("show \($0)") })
+        let actions = actions(on: served, busy: busy, pane)
         let tapped = row(session: "sess-old", running: true)
 
         let closing = Task { try await actions.close(tapped, workspace) }
@@ -388,10 +385,7 @@ import WiettyShared
         await served.connect()
         let busy = SectionBusy()
         let pane = Pane()
-        let actions = SectionActions.local(
-            on: served.store, busy: busy,
-            failed: { _, _ in pane.events.append("failed") },
-            uncover: {}, show: { _ in })
+        let actions = actions(on: served, busy: busy, pane)
         let first = row(session: "", running: false)
         let second = row(session: "", running: false)
         let workspace = workspace
@@ -425,95 +419,14 @@ import WiettyShared
         #expect(sessions.sorted() == ["sess-1", "sess-2"])
         let asked = Set(served.requests.dropFirst().map(\.params))
         #expect(asked == [#"{"terminal":"\#(first.id.uuidString)"}"#, #"{"terminal":"\#(second.id.uuidString)"}"#])
-        #expect(pane.events.isEmpty)
+        // Each was shown when its activation answered, and nothing failed.
+        #expect(pane.events.sorted() == ["show \(first.id)", "show \(second.id)"].sorted())
         #expect(!busy.isBusy)
         served.store.stop()
     }
-
-    private func actions(_ pane: Pane) -> SectionActions {
-        @MainActor func made(_ event: String) throws {
-            pane.events.append(event)
-            if pane.failing { throw ControlError(code: "failed", message: "no") }
-        }
-        let six = SectionActions(
-            openTerminal: { _ in try made("openTerminal"); return TerminalOpenResult(terminal: UUID(), session: "sess-opened") },
-            openClaude: { _ in try made("openClaude"); return TerminalOpenResult(terminal: UUID(), session: "sess-agent") },
-            activate: { _, _ in try made("activate"); return "sess-answered" },
-            restart: { _, _ in try made("restart"); return "sess-restarted" },
-            stop: { _, _ in try made("stop") },
-            close: { _, _ in try made("close") })
-        return six.showingLocally(isBusy: { pane.busy },
-                                  uncover: { pane.events.append("uncover") },
-                                  show: { pane.events.append("show \($0)") })
-    }
-
-    /// A row with a running session: whatever covers the terminal goes and the row
-    /// is in the pane before anything is asked, and the answer's session is shown.
-    @Test func aRunningRowIsUncoveredAndShownBeforeItIsActivated() async throws {
-        let pane = Pane()
-        let session = try await actions(pane).activate(row(session: "sess-old", running: true), workspace)
-        #expect(session == "sess-answered")
-        #expect(pane.events == ["uncover", "show sess-old", "activate", "show sess-answered"])
-    }
-
-    /// A row with nothing to show yet is uncovered at once all the same, and shown
-    /// when its activation has answered.
-    @Test func aRowThatIsNotRunningIsShownWhenItsActivationAnswers() async throws {
-        for stopped in [row(session: "", running: false), row(session: "sess-dead", running: false)] {
-            let pane = Pane()
-            _ = try await actions(pane).activate(stopped, workspace)
-            #expect(pane.events == ["uncover", "activate", "show sess-answered"])
-        }
-    }
-
-    /// A failed activation still uncovered the terminal, as a click always did, and
-    /// shows nothing more.
-    @Test func aFailedActivationShowsNothingAfterIt() async {
-        let pane = Pane()
-        pane.failing = true
-        await #expect(throws: ControlError.self) {
-            _ = try await actions(pane).activate(row(session: "", running: false), workspace)
-        }
-        #expect(pane.events == ["uncover", "activate"])
-    }
-
-    @Test func anOpenShowsTheSessionItsAnswerNames() async throws {
-        let pane = Pane()
-        _ = try await actions(pane).openTerminal(workspace)
-        _ = try await actions(pane).openClaude(workspace)
-        #expect(pane.events == ["openTerminal", "show sess-opened", "openClaude", "show sess-agent"])
-    }
-
-    /// A restart ends with the pane on the restarted row, whichever terminal it had:
-    /// what a local restart always did.
-    @Test func aRestartShowsTheRowsNewSession() async throws {
-        let pane = Pane()
-        let session = try await actions(pane).restart(row(session: "sess-old", running: true), workspace)
-        #expect(session == "sess-restarted")
-        #expect(pane.events == ["restart", "show sess-restarted"])
-    }
-
-    @Test func aFailedOpenOrRestartShowsNothing() async {
-        let pane = Pane()
-        pane.failing = true
-        await #expect(throws: ControlError.self) { _ = try await actions(pane).openTerminal(workspace) }
-        await #expect(throws: ControlError.self) {
-            _ = try await actions(pane).restart(row(session: "sess-old", running: true), workspace)
-        }
-        #expect(pane.events == ["openTerminal", "restart"])
-    }
-
-    /// What the pane shows after a close is not the window's choice yet.
-    @Test func aStopAndACloseShowNothing() async throws {
-        let pane = Pane()
-        let shown = row(session: "sess-old", running: true)
-        try await actions(pane).stop(shown, workspace)
-        try await actions(pane).close(shown, workspace)
-        #expect(pane.events == ["stop", "close"])
-    }
 }
 
-/// The two ways a local row is reached from outside its card.
+/// The ways a row of this Mac is reached from outside its card.
 @Suite struct LocalRowsTests {
     private let first = TerminalRow(id: UUID(), session: "sess-A", label: "Terminal 1", kind: RowKind.terminal,
                                     running: true, exited: false, needsAttention: false)
@@ -527,7 +440,7 @@ import WiettyShared
          Workspace(id: UUID(), name: "two", terminals: [second])]
     }
 
-    /// The stopped screen names a session, and the channel a row.
+    /// A request from the core to show names a session, and a selection a row.
     @Test func aSessionFindsItsRowAndItsWorkspace() {
         let found = LocalRows.find(session: "sess-B", in: workspaces)
         #expect(found?.row == second)
@@ -552,8 +465,8 @@ import WiettyShared
         #expect(RowTap.rule(for: unseen.row) == .activateThenShow)
     }
 
-    /// What the stopped screen's Restart says when its session is no row's.
-    @Test func aRestartOfASessionWithNoRowSaysSo() {
+    /// What the stopped screen's Restart says when its row is in no state.
+    @Test func aRestartOfARowNoStateHasSaysSo() {
         let alert = ActionAlert.failed(.restart, on: nil, error: LocalRows.noRow)
         #expect(alert?.title == "Could not restart the terminal")
         #expect(alert?.message == LocalRows.noRow.message)

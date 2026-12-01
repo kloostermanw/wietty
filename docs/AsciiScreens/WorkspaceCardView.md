@@ -24,10 +24,9 @@ takes:
   exited, and its bell. Only the row's own leaf view calls it, so a title change
   draws that one row again and nothing above it. A section whose rows are complete as
   they are handed over passes none.
-- `collapsed`, `onToggleCollapsed`, `selectedSession` (the session the pane shows,
-  which marks its row, as the local section says it), `selectedRow` (the id of the row
-  the pane shows, as a section of another Mac says it: the row stays marked through a
-  restart and while it has no session), `selectedProcess` (the process whose log the
+- `collapsed`, `onToggleCollapsed`, `selectedRow` (the id of the row the pane shows,
+  for the local section and for a section of another Mac alike: the row stays marked
+  through a restart and while it has no session), `selectedProcess` (the process whose log the
   pane shows) and
   `syncEnabled`, which belong to the window the card is drawn in.
 
@@ -186,8 +185,9 @@ Legend:
   click on a process row is a no-op, while a plain click on a terminal or Claude row
   activates it (`actions.activate`), which shows it in the terminal pane beside the sidebar.
   For a local row the action is a request on the local store, and the window selects
-  the session itself (`SectionActions.showingLocally`), because selecting the session
-  is what puts its surface in the pane and the control channel selects nothing.
+  the row itself (`SectionActions.selecting`), as it does for a row of another Mac,
+  because the control channel selects nothing. The pane then shows the session the
+  row has.
 
   A click on a row whose terminal has stopped reopens it. The service answers that
   itself, because its record of a dead terminal survives so the last screen stays

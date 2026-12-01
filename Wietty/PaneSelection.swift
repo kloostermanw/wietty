@@ -2,9 +2,7 @@ import Foundation
 
 /// Which section a row belongs to.
 ///
-/// `local` is this Mac's own section. Nothing makes a local `RowAddress` yet: a local
-/// terminal is still selected by its session (`PaneSelection.local`), although its
-/// section is drawn from a store as every other is.
+/// `local` is this Mac's own section, drawn from a store as every other is.
 enum SectionSource: Equatable, Hashable {
     case local
     /// A connection to another Mac, by the connection's id.
@@ -24,6 +22,11 @@ enum SectionSource: Equatable, Hashable {
 struct RowAddress: Equatable, Hashable {
     let source: SectionSource
     let terminal: UUID
+
+    /// A row of this Mac.
+    static func local(_ terminal: UUID) -> RowAddress {
+        RowAddress(source: .local, terminal: terminal)
+    }
 
     /// The connection the row lives on, or nil for a row of this Mac.
     var connection: UUID? {
@@ -70,6 +73,10 @@ struct ProcessLogRef: Equatable, Hashable {
 enum PaneOverride: Equatable {
     /// A row of another Mac. By row, so the override stays what it is when the row is
     /// restarted and gets another session.
+    ///
+    /// Never a row of this Mac, which covers nothing: it is the local selection
+    /// (`TerminalSelection.row`). `PaneRouter.show(_:local:)` is the way in for a
+    /// row and sends each kind to its place.
     case remote(RowAddress)
     case log(ProcessLogRef)
     case settings
@@ -85,8 +92,9 @@ enum PaneOverride: Equatable {
 ///
 /// The pane holds one thing at a time, three of which the sidebar lists and one of
 /// which (settings) belongs to no workspace, so this is the one place that says which
-/// won. It is derived rather than stored: `GhosttyService` owns the local selection
-/// and `PaneRouter` holds the override, and neither has to know about the other.
+/// won. It is derived rather than stored: `TerminalSelection` holds the selected row
+/// of this Mac and `PaneRouter` holds the override, and neither has to know about
+/// the other.
 ///
 /// An override covers the local selection instead of replacing it. Nothing about
 /// the local terminal changes while a remote session, a log or settings is on screen,
@@ -96,10 +104,10 @@ enum PaneOverride: Equatable {
 enum PaneSelection: Equatable {
     /// Nothing selected. The pane shows its placeholder.
     case none
-    /// A local terminal on this Mac, by session id.
-    case local(String)
-    /// A row of another Mac. The pane shows the session the row has at that moment.
-    case remote(RowAddress)
+    /// A terminal row, of this Mac (`SectionSource.local`) or of another. The pane
+    /// shows the session the row has at that moment, so a restart by anyone is
+    /// followed with the selection unchanged.
+    case row(RowAddress)
     /// A supervised process's output.
     case processLog(ProcessLogRef)
     /// The app's own settings. The one thing here that belongs to no workspace, so
@@ -108,11 +116,16 @@ enum PaneSelection: Equatable {
     /// One workspace's own page, by workspace id.
     case workspaceSettings(UUID)
 
-    /// - Parameter local: `GhosttyService.selected`, mirrored into SwiftUI state.
+    /// A row of this Mac.
+    static func local(_ terminal: UUID) -> PaneSelection {
+        .row(.local(terminal))
+    }
+
+    /// - Parameter local: the selected row of this Mac (`TerminalSelection.row`).
     /// - Parameter override: whatever a sidebar row put in front of it, if any.
-    static func resolve(local: String?, override: PaneOverride?) -> PaneSelection {
+    static func resolve(local: UUID?, override: PaneOverride?) -> PaneSelection {
         switch override {
-        case let .remote(row): return .remote(row)
+        case let .remote(row): return .row(row)
         case let .log(process): return .processLog(process)
         case .settings: return .settings
         case let .workspaceSettings(project): return .workspaceSettings(project)
@@ -122,31 +135,23 @@ enum PaneSelection: Equatable {
         return .none
     }
 
-    /// The local session the pane should show, which is nil for everything else.
-    /// A covered local terminal and no terminal at all put the same view on screen,
-    /// so the pane has one branch for them rather than two: switching between them
-    /// must not re-parent a live surface.
-    var localSession: String? {
-        if case let .local(session) = self { return session }
-        return nil
+    /// The row of this Mac the pane shows, which is nil for everything else: for a
+    /// row of another Mac too, and while something covers the local terminal.
+    var localRow: UUID? {
+        row(in: .local)
     }
 
-    /// Whether a local sidebar row is the one on screen.
-    func selects(localSession sessionId: String) -> Bool {
-        self == .local(sessionId)
+    /// Whether a row is the one on screen. The section is part of the question: two
+    /// Macs can have a row with the same id, and matching on the id alone would mark
+    /// a row of the wrong section.
+    func selects(_ row: RowAddress) -> Bool {
+        self == .row(row)
     }
 
-    /// Whether a row of another Mac is the one on screen. The connection is part of
-    /// the question: two Macs can have a row with the same id, and matching on the id
-    /// alone would mark a row on the wrong connection.
-    func selects(remoteRow terminal: UUID, on connectionId: UUID) -> Bool {
-        self == .remote(RowAddress(source: .connection(connectionId), terminal: terminal))
-    }
-
-    /// The row of a connection the pane is showing, or nil: what marks a row in that
-    /// connection's section.
-    func remoteRow(on connectionId: UUID) -> UUID? {
-        guard case let .remote(row) = self, row.source == .connection(connectionId) else { return nil }
+    /// The row of a section the pane is showing, or nil: what marks a row in that
+    /// section.
+    func row(in source: SectionSource) -> UUID? {
+        guard case let .row(row) = self, row.source == source else { return nil }
         return row.terminal
     }
 

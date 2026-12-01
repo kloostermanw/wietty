@@ -40,14 +40,16 @@ struct RightTerminalView: View {
     /// the same reason the others are: the popup lists what that tab edits.
     let promptTemplates: PromptTemplateStore
     let selection: PaneSelection
-    /// The stopped screen's Restart (`LocalTerminalView.onRestart`), handed up to
-    /// `ContentView` rather than calling the store here, so it shares the sidebar's
-    /// busy flag with the row's own restart button and cannot run twice at once.
-    let onRestartTerminal: (String) -> Void
-    /// The same for the stopped screen of a row on another Mac: handed up, so it
-    /// goes through the section's own awaited restart, which refuses a second press
-    /// while the first is not answered (`SectionBusy`).
-    var onRestartRemoteTerminal: (RowAddress) -> Void = { _ in }
+    /// The session the selected row of this Mac has (`TerminalSelection.current`),
+    /// which is the surface the pane shows for it. Nil when it has none. Read only
+    /// while the selection is a row of this Mac, or nothing.
+    var localSession: String?
+    /// The stopped screen's Restart, for the row the pane shows, of this Mac or of
+    /// another. Handed up to `ContentView` rather than calling a store here, so it
+    /// goes through the section's own awaited restart, which the sidebar row's
+    /// restart button uses too and which refuses a second press while the first is
+    /// not answered (`SectionBusy`).
+    let onRestartRow: (RowAddress) -> Void
     /// Whether an action of a connection's section is awaited, which holds that
     /// button. Nil never holds it.
     var remoteBusy: SectionBusyStates?
@@ -64,7 +66,7 @@ struct RightTerminalView: View {
         // the placeholder's container and re-parent a live surface into a fresh one
         // for no reason.
         switch selection {
-        case let .remote(row):
+        case let .row(row) where row.source != .local:
             remote(row)
         case let .processLog(log):
             ProcessLogView(store: store, log: log)
@@ -98,26 +100,33 @@ struct RightTerminalView: View {
                 .frame(minWidth: SidebarWidth.paneMinimum,
                        minHeight: SidebarWidth.paneMinimumHeight,
                        maxHeight: .infinity)
-        case .local, .none:
-            let session = selection.localSession
+        case .row, .none:
+            // A row of this Mac, by the session it has now. The surface is the
+            // session's, so a row that was restarted is drawn with its new one as
+            // soon as the selection has read it.
+            let session = selection.localRow == nil ? nil : localSession
             LocalTerminalView(setupError: terminals.setupError,
                               surfaceView: { terminals.surfaceView(for: $0) },
                               session: session,
                               exited: session.map { store.isSessionExited(sessionId: $0) } ?? false,
                               isAgent: session.flatMap { store.terminal(paneId: $0) }?.ref.kind == .claude,
-                              onRestart: { if let session { onRestartTerminal(session) } })
+                              onRestart: {
+                                  if let row = selection.localRow {
+                                      onRestartRow(RowAddress(source: .local, terminal: row))
+                                  }
+                              })
         }
     }
 
-    /// The pane of a row of another Mac. A row of this Mac is never addressed this
-    /// way yet (`SectionSource.local`), and would draw the last placeholder below.
+    /// The pane of a row of another Mac. A row of this Mac is not drawn here: it is
+    /// the branch above.
     @ViewBuilder private func remote(_ row: RowAddress) -> some View {
         if let panes = terminals.remotePanes, let connection = row.connection,
            remoteConnections.connections.contains(where: { $0.id == connection }) {
             RemoteRowPane(panes: panes, connection: connection, terminal: row.terminal,
                           store: remoteWorkspaces.stores[connection],
                           busy: remoteBusy?.state(for: connection),
-                          onRestart: { onRestartRemoteTerminal(row) },
+                          onRestart: { onRestartRow(row) },
                           onRowGone: { onRemoteRowGone(row, $0) })
                 // No id here: `RemoteRowPane` keys what it draws by its row itself,
                 // so another row never inherits what was remembered of this one.

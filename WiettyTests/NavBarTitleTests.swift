@@ -28,16 +28,38 @@ import WiettyCore
 
     @Test func aLocalTerminalNamesTheWorkspaceHoldingItsRow() {
         let projects = [project("api", sessions: ["gt:1"]), project("web", sessions: ["gt:2"])]
-        #expect(NavBarTitle.origin(for: .local("gt:2"), projects: projects, remote: { _ in nil })
+        let row = projects[1].terminals[0].id
+        #expect(NavBarTitle.origin(for: .local(row), projects: projects, remote: { _ in nil })
                 == PaneOrigin(workspace: "web"))
     }
 
-    /// A session id no row carries has no workspace to name. Reachable in the frame
-    /// between a terminal being opened and the row being written, and while a row is
+    /// By the row and not by its session: a row that was restarted, or one that has
+    /// no session at all, is named as before.
+    @Test func aLocalRowIsNamedWhateverItsSessionIs() {
+        var projects = [project("api", sessions: ["gt:1"])]
+        let row = projects[0].terminals[0].id
+        projects[0].terminals[0].sessionId = "gt:restarted"
+        #expect(NavBarTitle.line(for: .local(row), projects: projects, remote: { _ in nil }) == "api")
+        projects[0].terminals[0].sessionId = ""
+        #expect(NavBarTitle.line(for: .local(row), projects: projects, remote: { _ in nil }) == "api")
+    }
+
+    /// A row of this Mac is never asked of the lookup for another Mac's rows, also
+    /// not when a row there has the same id.
+    @Test func aLocalRowIsNotLookedUpOnAnotherMac() {
+        let projects = [project("api", sessions: ["gt:1"])]
+        let row = projects[0].terminals[0].id
+        let origin = NavBarTitle.origin(for: .local(row), projects: projects) { _ in
+            PaneOrigin(workspace: "web-app", connection: "Office Mac")
+        }
+        #expect(origin == PaneOrigin(workspace: "api"))
+    }
+
+    /// A row no workspace has, has no workspace to name. Reachable while a row is
     /// being removed, so it must not be a crash or a wrong name.
     @Test func aLocalTerminalNoRowHoldsHasNoOrigin() {
         let projects = [project("api", sessions: ["gt:1"])]
-        #expect(NavBarTitle.origin(for: .local("gt:9"), projects: projects, remote: { _ in nil }) == nil)
+        #expect(NavBarTitle.origin(for: .local(UUID()), projects: projects, remote: { _ in nil }) == nil)
     }
 
     @Test func aProcessLogNamesItsOwnWorkspace() {
@@ -59,7 +81,7 @@ import WiettyCore
     /// address, so the answer is the same before and after a restart of the row.
     @Test func aRemoteRowIsNamedByItsLookup() {
         let row = RowAddress(source: .connection(connection), terminal: UUID())
-        let origin = NavBarTitle.origin(for: .remote(row), projects: []) { asked in
+        let origin = NavBarTitle.origin(for: .row(row), projects: []) { asked in
             asked == row ? PaneOrigin(workspace: "web-app", connection: "Office Mac") : nil
         }
         #expect(origin == PaneOrigin(workspace: "web-app", connection: "Office Mac"))
@@ -69,7 +91,7 @@ import WiettyCore
     /// answers nothing. The bar is empty rather than showing a stale name.
     @Test func aRemoteRowWithNoStateHasNoOrigin() {
         let row = RowAddress(source: .connection(connection), terminal: UUID())
-        #expect(NavBarTitle.origin(for: .remote(row), projects: [], remote: { _ in nil }) == nil)
+        #expect(NavBarTitle.origin(for: .row(row), projects: [], remote: { _ in nil }) == nil)
     }
 
     // MARK: - How that reads
@@ -108,7 +130,7 @@ import WiettyCore
 
     @Test func aLocalTerminalsLineIsItsWorkspace() {
         let projects = [project("api", sessions: ["gt:1"])]
-        #expect(NavBarTitle.line(for: .local("gt:1"), projects: projects,
+        #expect(NavBarTitle.line(for: .local(projects[0].terminals[0].id), projects: projects,
                                  remote: { _ in nil }) == "api")
     }
 
@@ -121,7 +143,7 @@ import WiettyCore
     /// every row of another Mac, and the local case above would not notice.
     @Test func aRemoteRowsLineNamesItsConnection() {
         let row = RowAddress(source: .connection(connection), terminal: UUID())
-        #expect(NavBarTitle.line(for: .remote(row), projects: [],
+        #expect(NavBarTitle.line(for: .row(row), projects: [],
                                  remote: { _ in PaneOrigin(workspace: "web-app",
                                                            connection: "Office Mac") })
                 == "Office Mac / web-app")

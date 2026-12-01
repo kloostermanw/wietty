@@ -15,21 +15,15 @@ package extension ControlLog {
 /// A row is named by its id, never by a session id, because a row keeps its id
 /// through a restart and a row that was never opened has no session to name.
 ///
-/// No method moves the pane of the Mac that serves to a terminal it was not
-/// showing. The client that asked shows the terminal in its own pane, so the
-/// store's open, activate and restart are called with `show: false`. Two things
-/// still reach that pane, and both are about the terminal it shows already. A
-/// restart or a revival of the terminal on screen replaces it there with the row's
-/// new session, so the pane stays on its row. And a close of the terminal on screen
-/// makes the service ask for another to be shown, as every close does today.
-///
-/// Known and accepted for now: that replacement is an ordinary request to show a
-/// terminal, so on the Mac that serves it also clears a pane override. A user who
-/// is looking at Settings, a log or a remote pane while the terminal behind it is
-/// restarted by a client is brought back to the terminal. The kept place
-/// (`TerminalService.keepPlace(of:)`) is interim as a whole: once the window
-/// selects by row, a row whose session changes stays selected and nothing has to
-/// be asked.
+/// No method moves anybody's pane. The client that asked shows the terminal in its
+/// own pane, so the store's open, activate and restart are called with `show:
+/// false`, and the service asks for nothing when a terminal is closed. What a pane
+/// shows after a restart, a revival or a close is each client's own business, the
+/// window of the Mac that serves included: a selection names a row, the pane
+/// follows the session the row has, and when the row leaves, the client picks
+/// another (`SelectionAfterRemoval` in the app). So a restart by a client leaves
+/// that window on the row it showed, with whatever covered it (Settings, a log, a
+/// row of another Mac) still in front.
 ///
 /// A failure goes back to the client that asked and nowhere else: this type never
 /// writes `store.lastError`, which is the alert of the Mac that serves, and calls

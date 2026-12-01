@@ -14,7 +14,7 @@ struct WiettyApp: App {
     /// The MCP and LAN servers, and the teardown that closes every terminal when
     /// the app quits. Owned here rather than by `ContentView`, because what runs
     /// is the app's business and phase 5 makes it outlive any window.
-    /// Which local terminal the pane shows. Owned here rather than by `ContentView`
+    /// Which row of this Mac the pane shows. Owned here rather than by `ContentView`
     /// for the reason `router` is. See `TerminalSelection`.
     @State private var selection: TerminalSelection
     @State private var runtime = ServerRuntime()
@@ -77,16 +77,20 @@ struct WiettyApp: App {
         _router = State(wrappedValue: paneRouter)
         // Before any scene exists, so nothing a request is raised for can be dropped
         // for want of somewhere to send it. See `TerminalSelectionWiring`.
+        //
+        // The local section's store is made first, because the selection names one
+        // of its rows. The path names this process, as the server's does
+        // (`ServerRuntime.startControl`).
+        let local = WorkspaceStore.local(path: { try? LocalSocketPaths.control() })
+        _localWorkspaces = State(wrappedValue: local)
         TerminalSelectionWiring.connect(selection: paneSelection, terminals: stack,
-                                        store: projects, router: paneRouter)
+                                        store: projects, router: paneRouter, local: local)
         _preferences = State(wrappedValue: UIPreferences(
             launch: projects.launch,
             writer: projects.settingsWriter,
             knownGroupIds: { [weak projects] in Set(projects?.groups.map(\.id) ?? []) }))
         _remoteConnections = State(wrappedValue: connections)
         _remoteWorkspaces = State(wrappedValue: WorkspaceStoresController(connections: connections))
-        // The path names this process, as the server's does (`ServerRuntime.startControl`).
-        _localWorkspaces = State(wrappedValue: WorkspaceStore.local(path: { try? LocalSocketPaths.control() }))
     }
 
     var body: some Scene {
