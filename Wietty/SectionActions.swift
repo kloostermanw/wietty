@@ -103,6 +103,11 @@ enum SectionAction: Equatable, CaseIterable, Sendable {
 @Observable
 final class SectionBusy {
     private(set) var isBusy = false
+    /// The row the action under way is for, or nil: no action runs, or the one that
+    /// does is for no row (an open). What the pane reads to know that the row it
+    /// shows is being restarted, closed or started by this window
+    /// (`GhosttyPaneState.transit`).
+    private(set) var actingOn: UUID?
     /// The user ended the connection under the last action that ran, or the one
     /// that runs, by pressing Reconnect. That action then fails with
     /// `connection-lost`, which is what they asked for and no news. Read by whoever
@@ -114,12 +119,16 @@ final class SectionBusy {
 
     /// Runs `work` unless an action of this section is under way, and is busy until
     /// it returns or throws.
-    func run<T>(_ work: @MainActor () async throws -> T) async throws -> T {
+    ///
+    /// - Parameter row: the row the action is for, or nil for one that is for none.
+    func run<T>(on row: UUID? = nil, _ work: @MainActor () async throws -> T) async throws -> T {
         guard !isBusy else { throw SectionActionFailure.busy }
         isBusy = true
+        actingOn = row
         abandoned = false
         defer {
             isBusy = false
+            actingOn = nil
             let waiters = idleWaiters
             idleWaiters = []
             waiters.forEach { $0.resume() }
@@ -194,10 +203,10 @@ extension SectionActions {
     ///   action that was not started because the section was busy.
     static func six(on store: WorkspaceStore, busy: SectionBusy,
                     failed: @escaping @MainActor (SectionAction, any Error) -> Void) -> SectionActions {
-        @MainActor func run<T>(_ action: SectionAction,
+        @MainActor func run<T>(_ action: SectionAction, on row: UUID? = nil,
                                _ work: @MainActor () async throws -> T) async throws -> T {
             do {
-                return try await busy.run(work)
+                return try await busy.run(on: row, work)
             } catch SectionActionFailure.busy {
                 throw SectionActionFailure.busy
             } catch {
@@ -221,13 +230,15 @@ extension SectionActions {
                 }
             },
             activate: { row, _ in
-                try await run(.activate) { try named(await store.activate(terminal: row.id)) }
+                try await run(.activate, on: row.id) { try named(await store.activate(terminal: row.id)) }
             },
             restart: { row, _ in
-                try await run(.restart) { try named(await store.restart(terminal: row.id)) }
+                try await run(.restart, on: row.id) { try named(await store.restart(terminal: row.id)) }
             },
-            stop: { row, _ in try await run(.stop) { try await store.stop(terminal: row.id) } },
-            close: { row, _ in try await run(.close) { try await store.close(terminal: row.id) } })
+            stop: { row, _ in try await run(.stop, on: row.id) { try await store.stop(terminal: row.id) } },
+            close: { row, _ in
+                try await run(.close, on: row.id) { try await store.close(terminal: row.id) }
+            })
     }
 }
 

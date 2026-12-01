@@ -27,105 +27,306 @@ import WiettyShared
             == .stopped)
     }
 
-    /// A selected row never draws the placeholder, whatever its session and its
-    /// surface are: the placeholder says that nothing is selected.
-    @Test func aSelectedRowNeverDrawsThePlaceholder() {
-        for session in ["gt:1", nil] as [String?] {
-            for hasSurface in [true, false] where session != nil || !hasSurface {
-                for exited in [true, false] {
-                    for rowKnown in [true, false] {
-                        for busy in [true, false] {
-                            let state = GhosttyPaneState.resolve(
-                                setupError: nil, selected: true, session: session,
-                                hasSurface: hasSurface, exited: exited, rowKnown: rowKnown, busy: busy)
-                            #expect(state != .empty, "\(String(describing: session)) \(hasSurface) \(exited) \(rowKnown) \(busy)")
+    // MARK: What the window passes, and what the pane then draws
+
+    private let selectedRow = UUID()
+    private let otherRow = UUID()
+
+    private func state(of row: TerminalRow?) -> [Workspace] {
+        let other = TerminalRow(id: otherRow, session: "gt:other", label: "Terminal 2",
+                                kind: RowKind.terminal, running: true, exited: false, needsAttention: false)
+        return [Workspace(id: UUID(), name: "demo", terminals: [row, other].compactMap { $0 })]
+    }
+
+    private func selected(session: String, kind: String = RowKind.terminal) -> TerminalRow {
+        TerminalRow(id: selectedRow, session: session, label: "Terminal 1", kind: kind,
+                    running: true, exited: false, needsAttention: false)
+    }
+
+    /// Everything the window can know of a selected row, put together the way the
+    /// window does it (`LocalRowContent.resolve`), and what the pane then draws.
+    private struct Known: CustomStringConvertible {
+        var row: TerminalRow?
+        var last: String?
+        var actingOn: UUID?
+        var hasSurface: Bool
+        var exited: Bool
+        var description: String {
+            "row \(row?.session ?? "none") last \(last ?? "none") acting \(actingOn != nil) "
+                + "surface \(hasSurface) exited \(exited)"
+        }
+    }
+
+    private func drawn(_ known: Known) -> GhosttyPaneState {
+        LocalRowContent.resolve(selected: selectedRow, workspaces: state(of: known.row),
+                                last: known.last, actingOn: known.actingOn,
+                                agentOfSession: { _ in false })
+            .state(setupError: nil, hasSurface: known.hasSurface, exited: known.exited)
+    }
+
+    /// Every combination the window can pass for a selected row.
+    private var everything: [Known] {
+        var all: [Known] = []
+        let rows: [TerminalRow?] = [selected(session: "gt:1"), selected(session: ""), nil]
+        for row in rows {
+            for last in ["gt:1", "gt:before", nil] as [String?] {
+                for actingOn in [selectedRow, otherRow, nil] as [UUID?] {
+                    for hasSurface in [true, false] {
+                        for exited in [true, false] {
+                            all.append(Known(row: row, last: last, actingOn: actingOn,
+                                             hasSurface: hasSurface, exited: exited))
                         }
                     }
                 }
             }
         }
+        return all
+    }
+
+    /// A selected row never draws the placeholder, whatever else is true of it: the
+    /// placeholder says that nothing is selected.
+    @Test func aSelectedRowNeverDrawsThePlaceholder() {
+        for known in everything {
+            #expect(drawn(known) != .empty, "\(known)")
+        }
+    }
+
+    /// At rest, which is with no action of this window awaited on the row, a
+    /// selected row never resolves to the state that draws nothing. An action on
+    /// another row, or on none, is rest for this one.
+    @Test func atRestASelectedRowNeverDrawsNothing() {
+        for known in everything where known.actingOn != selectedRow {
+            #expect(drawn(known) != .transit, "\(known)")
+        }
+    }
+
+    /// And the only thing that draws nothing is this window's own action on the
+    /// selected row, for a row that has no surface to show.
+    @Test func onlyAnActionOnTheSelectedRowDrawsNothing() {
+        for known in everything where drawn(known) == .transit {
+            #expect(known.actingOn == selectedRow, "\(known)")
+        }
+        // A terminal that has a surface stays on screen while its row is acted on.
+        #expect(drawn(Known(row: selected(session: "gt:1"), last: "gt:1", actingOn: selectedRow,
+                            hasSurface: true, exited: false)) == .terminal)
     }
 
     // MARK: A selected row whose session has no surface, case by case
 
     /// A restart from this window, and its close, and the start of a row: the
-    /// surface went with the old session and the action is still awaited. The state
-    /// that settles it comes before the answer, so the pane draws nothing meanwhile:
-    /// no placeholder and no stopped screen.
-    @Test func whileThisWindowsOwnActionIsAwaitedThePaneDrawsNothing() {
-        #expect(GhosttyPaneState.resolve(setupError: nil, selected: true, session: "gt:old",
-                                         hasSurface: false, busy: true) == .transit)
+    /// surface went with the old session and the action on the row is still
+    /// awaited. The state that settles it comes before the answer, so the pane
+    /// draws nothing meanwhile: no placeholder and no stopped screen.
+    @Test func whileThisWindowsOwnActionOnTheRowIsAwaitedThePaneDrawsNothing() {
+        #expect(drawn(Known(row: selected(session: "gt:old"), last: "gt:old", actingOn: selectedRow,
+                            hasSurface: false, exited: false)) == .transit)
         // Also when the session it closed was one that had ended.
-        #expect(GhosttyPaneState.resolve(setupError: nil, selected: true, session: "gt:old",
-                                         hasSurface: false, exited: true, busy: true) == .transit)
+        #expect(drawn(Known(row: selected(session: "gt:old"), last: "gt:old", actingOn: selectedRow,
+                            hasSurface: false, exited: true)) == .transit)
         // And for a row that is being started and has no session yet.
-        #expect(GhosttyPaneState.resolve(setupError: nil, selected: true, session: nil,
-                                         hasSurface: false, busy: true) == .transit)
+        #expect(drawn(Known(row: selected(session: ""), last: nil, actingOn: selectedRow,
+                            hasSurface: false, exited: false)) == .transit)
     }
 
-    /// And when that action has answered, the state it produced is there: the row's
-    /// new session has a surface, and the pane shows it.
+    /// An awaited action on another row, or one that is for no row (an open, a tap
+    /// elsewhere, a tapped notification), takes nothing off the screen: a stopped
+    /// screen that is at rest stays while it runs.
+    @Test func anActionOnAnotherRowLeavesAStoppedScreenWhereItIs() {
+        for actingOn in [otherRow, nil] as [UUID?] {
+            #expect(drawn(Known(row: selected(session: ""), last: nil, actingOn: actingOn,
+                                hasSurface: false, exited: false)) == .stopped)
+            #expect(drawn(Known(row: selected(session: "gt:old"), last: "gt:old", actingOn: actingOn,
+                                hasSurface: false, exited: false)) == .ended(canRestart: true))
+            #expect(drawn(Known(row: selected(session: "gt:1"), last: "gt:1", actingOn: actingOn,
+                                hasSurface: true, exited: true)) == .stopped)
+        }
+    }
+
+    /// And when the restart has answered, the state it produced is there: the row's
+    /// new session has a surface, and the pane shows it, before the selection has
+    /// read the state.
     @Test func afterARestartTheRowsNewSessionIsShown() {
-        #expect(GhosttyPaneState.resolve(setupError: nil, selected: true, session: "gt:new",
-                                         hasSurface: true) == .terminal)
+        let content = LocalRowContent.resolve(selected: selectedRow,
+                                              workspaces: state(of: selected(session: "gt:new")),
+                                              last: "gt:old", actingOn: nil, agentOfSession: { _ in false })
+        #expect(content.session == "gt:new")
+        #expect(content.state(setupError: nil, hasSurface: true, exited: false) == .terminal)
     }
 
     /// A restart or a close by another client, or by MCP: nothing in this window is
     /// awaited, the row is still in the state with the session that just went. The
-    /// window cannot tell that from a restart that failed, so it is the stopped
-    /// screen that is held back (`ended`), which in transit is never seen.
+    /// window cannot tell that from a restart that closed the session and could not
+    /// open the next, after which nothing is coming. So both are the stopped screen
+    /// with Restart, held back (`ended`): in transit it is never seen, and at rest
+    /// it is there.
     @Test func aSessionThatWentWithNothingAwaitedIsTheHeldBackStoppedScreen() {
-        #expect(GhosttyPaneState.resolve(setupError: nil, selected: true, session: "gt:old",
-                                         hasSurface: false) == .ended)
-        #expect(GhosttyPaneState.resolve(setupError: nil, selected: true, session: "gt:old",
-                                         hasSurface: false, exited: true) == .ended)
-    }
-
-    /// A restart that closed the session and could not open its replacement: the
-    /// action has ended, the row keeps the id of a session that is gone, and no
-    /// state is coming. The same answer, and at rest it is the stopped screen with
-    /// Restart, never the placeholder.
-    @Test func aFailedRestartLeavesTheStoppedScreen() {
-        let state = GhosttyPaneState.resolve(setupError: nil, selected: true, session: "gt:old",
-                                             hasSurface: false, rowKnown: true, busy: false)
-        #expect(state == .ended)
-        #expect(LocalTerminalView.endedDelay == .milliseconds(250))
+        #expect(drawn(Known(row: selected(session: "gt:old"), last: "gt:old", actingOn: nil,
+                            hasSurface: false, exited: false)) == .ended(canRestart: true))
+        #expect(drawn(Known(row: selected(session: "gt:old"), last: "gt:old", actingOn: nil,
+                            hasSurface: false, exited: true)) == .ended(canRestart: true))
     }
 
     /// A child that exited by itself keeps its surface, and the stopped screen is
     /// drawn at once: the state says it ended.
     @Test func aChildThatExitedByItselfIsStoppedAtOnce() {
-        #expect(GhosttyPaneState.resolve(setupError: nil, selected: true, session: "gt:1",
-                                         hasSurface: true, exited: true) == .stopped)
-        // Whatever else is going on in the section.
-        #expect(GhosttyPaneState.resolve(setupError: nil, selected: true, session: "gt:1",
-                                         hasSurface: true, exited: true, busy: true) == .stopped)
+        #expect(drawn(Known(row: selected(session: "gt:1"), last: "gt:1", actingOn: nil,
+                            hasSurface: true, exited: true)) == .stopped)
+        // Also while its own restart is awaited and its surface is still there.
+        #expect(drawn(Known(row: selected(session: "gt:1"), last: "gt:1", actingOn: selectedRow,
+                            hasSurface: true, exited: true)) == .stopped)
     }
 
     /// A row that was never started has no session, and nothing is on its way: the
     /// stopped screen at once, whose Restart starts it.
     @Test func aSelectedRowThatWasNeverStartedIsStoppedAtOnce() {
-        #expect(GhosttyPaneState.resolve(setupError: nil, selected: true, session: nil,
-                                         hasSurface: false) == .stopped)
+        #expect(drawn(Known(row: selected(session: ""), last: nil, actingOn: nil,
+                            hasSurface: false, exited: false)) == .stopped)
+        // Whatever session it had before.
+        #expect(drawn(Known(row: selected(session: ""), last: "gt:before", actingOn: nil,
+                            hasSurface: false, exited: false)) == .stopped)
     }
 
-    /// The row is in no state of the local store: it was closed and the selection
-    /// moves with the next reading, or the store is not connected. With a surface
-    /// for the session it last had the pane stays on it, and without one it draws
-    /// nothing.
-    @Test func aRowNoStateHasKeepsItsSurfaceOrDrawsNothing() {
-        #expect(GhosttyPaneState.resolve(setupError: nil, selected: true, session: "gt:last",
-                                         hasSurface: true, rowKnown: false) == .terminal)
-        #expect(GhosttyPaneState.resolve(setupError: nil, selected: true, session: "gt:last",
-                                         hasSurface: false, rowKnown: false) == .transit)
-        #expect(GhosttyPaneState.resolve(setupError: nil, selected: true, session: nil,
-                                         hasSurface: false, rowKnown: false) == .transit)
+    /// The row is in no state of the local store: it was just closed, and the
+    /// selection moves with the next reading. With a surface for the session it last
+    /// had the pane stays on it. Without one it is the held back stopped screen with
+    /// no Restart, since nothing can name the row, as for a row of another Mac that
+    /// no state carries. It does not draw nothing.
+    @Test func aRowNoStateHasKeepsItsSurfaceOrIsStoppedWithNoRestart() {
+        #expect(drawn(Known(row: nil, last: "gt:last", actingOn: nil,
+                            hasSurface: true, exited: false)) == .terminal)
+        #expect(drawn(Known(row: nil, last: "gt:last", actingOn: nil,
+                            hasSurface: false, exited: false)) == .ended(canRestart: false))
+        #expect(drawn(Known(row: nil, last: nil, actingOn: nil,
+                            hasSurface: false, exited: false)) == .ended(canRestart: false))
+        #expect(RemoteStoppedContent(row: nil).canRestart == false)
     }
 
     /// Nothing selected is the placeholder, whatever the section is doing.
     @Test func nothingSelectedIsThePlaceholderWhateverElseIsTrue() {
-        #expect(GhosttyPaneState.resolve(setupError: nil, selected: false, session: nil,
-                                         hasSurface: false, rowKnown: false, busy: true) == .empty)
+        let content = LocalRowContent.resolve(selected: nil, workspaces: state(of: selected(session: "gt:1")),
+                                              last: "gt:1", actingOn: selectedRow,
+                                              agentOfSession: { _ in true })
+        #expect(content == LocalRowContent(selected: false, session: nil, rowKnown: false,
+                                           acting: false, isAgent: false))
+        #expect(content.state(setupError: nil, hasSurface: false, exited: false) == .empty)
+    }
+
+    /// A setup error is what the pane says, with a row selected too.
+    @Test func aSetupErrorWinsWithARowSelected() {
+        let content = LocalRowContent.resolve(selected: selectedRow, workspaces: state(of: selected(session: "gt:1")),
+                                              last: nil, actingOn: nil, agentOfSession: { _ in false })
+        #expect(content.state(setupError: "no libghostty", hasSurface: true, exited: false)
+            == .unavailable("no libghostty"))
+    }
+
+    /// The wording of the stopped screen: the row's kind when a state has the row,
+    /// and otherwise what the core says of the session it last had.
+    @Test func whetherTheRowIsAnAgent() {
+        func agent(_ row: TerminalRow?, last: String?, coreSaysAgent: Bool) -> Bool {
+            LocalRowContent.resolve(selected: selectedRow, workspaces: state(of: row), last: last,
+                                    actingOn: nil, agentOfSession: { _ in coreSaysAgent }).isAgent
+        }
+        #expect(agent(selected(session: "gt:1", kind: RowKind.claude), last: nil, coreSaysAgent: false))
+        #expect(!agent(selected(session: "gt:1"), last: nil, coreSaysAgent: true))
+        #expect(agent(nil, last: "gt:last", coreSaysAgent: true))
+        #expect(!agent(nil, last: "gt:last", coreSaysAgent: false))
+        #expect(!agent(nil, last: nil, coreSaysAgent: true))
+    }
+
+    // MARK: The held back stopped screen
+
+    /// A timer whose withdrawal does nothing, so a test can fire one that was
+    /// withdrawn, which a real timer does when the two cross.
+    @MainActor
+    private final class DeafTimer {
+        var fires: [@MainActor () -> Void] = []
+        var timer: HoldTimer {
+            HoldTimer { [self] _, fire in
+                fires.append(fire)
+                return {}
+            }
+        }
+    }
+
+    /// Nothing of the content exists before the time has passed, and it exists
+    /// after.
+    @Test func whatIsHeldBackIsShownOnlyWhenItsTimeHasPassed() {
+        let timer = ManualHoldTimer()
+        let model = HeldBackModel()
+        #expect(!model.shows("gt:1"))
+        model.wait(for: "gt:1", delay: LocalTerminalView.endedDelay, timer: timer.timer)
+        #expect(timer.delays == [LocalTerminalView.endedDelay])
+        #expect(!model.shows("gt:1"))
+        timer.fire()
+        #expect(model.shows("gt:1"))
+        // Asked again for the same key, as a view is with every draw: no new wait.
+        model.wait(for: "gt:1", delay: LocalTerminalView.endedDelay, timer: timer.timer)
+        #expect(timer.delays.count == 1)
+        #expect(model.shows("gt:1"))
+    }
+
+    /// Asking again while the wait runs does not start it over.
+    @Test func askingAgainWhileWaitingStartsNoNewWait() {
+        let timer = ManualHoldTimer()
+        let model = HeldBackModel()
+        model.wait(for: "gt:1", delay: .seconds(1), timer: timer.timer)
+        model.wait(for: "gt:1", delay: .seconds(1), timer: timer.timer)
+        #expect(timer.delays.count == 1)
+        #expect(timer.cancelled == 0)
+    }
+
+    /// Another session starts a new wait: what was shown for the first is not shown
+    /// for the second, and the first's wait is withdrawn.
+    @Test func anotherSessionStartsANewWait() {
+        let timer = ManualHoldTimer()
+        let model = HeldBackModel()
+        model.wait(for: "gt:1", delay: .seconds(1), timer: timer.timer)
+        timer.fire()
+        model.wait(for: "gt:2", delay: .seconds(1), timer: timer.timer)
+        #expect(!model.shows("gt:1"))
+        #expect(!model.shows("gt:2"))
+        #expect(timer.delays.count == 2)
+        timer.fire()
+        #expect(model.shows("gt:2"))
+
+        // And while the first still waits: it is withdrawn.
+        let second = ManualHoldTimer()
+        let other = HeldBackModel()
+        other.wait(for: "gt:1", delay: .seconds(1), timer: second.timer)
+        other.wait(for: "gt:2", delay: .seconds(1), timer: second.timer)
+        #expect(second.cancelled == 1)
+        #expect(second.waiting == 1)
+    }
+
+    /// A timer that fires although it was withdrawn shows nothing, for the session
+    /// it was for and for the one that took its place.
+    @Test func aStaleTimerShowsNothing() {
+        let timer = DeafTimer()
+        let model = HeldBackModel()
+        model.wait(for: "gt:1", delay: .seconds(1), timer: timer.timer)
+        model.wait(for: "gt:2", delay: .seconds(1), timer: timer.timer)
+        timer.fires[0]()
+        #expect(!model.shows("gt:1"))
+        #expect(!model.shows("gt:2"))
+        timer.fires[1]()
+        #expect(model.shows("gt:2"))
+    }
+
+    /// The view went: its wait is withdrawn, nothing is shown, and a timer that
+    /// fires all the same shows nothing.
+    @Test func endingWithdrawsTheWaitAndShowsNothing() {
+        let timer = DeafTimer()
+        let model = HeldBackModel()
+        model.wait(for: "gt:1", delay: .seconds(1), timer: timer.timer)
+        model.end()
+        timer.fires[0]()
+        #expect(!model.shows("gt:1"))
+        // Shown, then gone, then back: it waits again.
+        model.wait(for: "gt:1", delay: .seconds(1), timer: timer.timer)
+        timer.fires[1]()
+        #expect(model.shows("gt:1"))
+        model.end()
+        #expect(!model.shows("gt:1"))
     }
 
     // MARK: Which session the pane shows
@@ -169,7 +370,7 @@ import WiettyShared
     /// selected: it is never the placeholder.
     @Test func aSelectionWithNoSurfaceIsNotEmpty() {
         #expect(GhosttyPaneState.resolve(setupError: nil, session: "gt:1", hasSurface: false)
-            == .ended)
+            == .ended(canRestart: true))
     }
 
     /// The setup error wins over the selection. A stack that could not be built has

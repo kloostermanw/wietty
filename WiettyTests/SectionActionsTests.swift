@@ -443,6 +443,64 @@ extension SectionActions {
     }
 }
 
+/// Which row an awaited action is for (`SectionBusy.actingOn`), which is what the
+/// pane reads to know that the row it shows is being acted on by this window.
+@MainActor
+@Suite struct SectionActingOnTests {
+    private let workspace = Workspace(id: UUID(), name: "demo", terminals: [])
+    private let row = TerminalRow(id: UUID(), session: "sess-old", label: "Terminal 1",
+                                  kind: RowKind.terminal, running: true, exited: false,
+                                  needsAttention: false)
+
+    /// A restart, a close, a stop and an activation name their row for as long as
+    /// they are awaited, and nothing after, whether they succeed or fail.
+    @Test func anActionOnARowNamesItWhileItIsAwaited() async throws {
+        let served = ServedStore()
+        await served.connect()
+        let busy = SectionBusy()
+        let actions = SectionActions.six(on: served.store, busy: busy) { _, _ in }
+        let row = row
+        let workspace = workspace
+        let made: [(String, @MainActor () async throws -> Void)] = [
+            (#"{"session":"s"}"#, { _ = try await actions.restart(row, workspace) }),
+            (#"{"session":"s"}"#, { _ = try await actions.activate(row, workspace) }),
+            ("{}", { try await actions.stop(row, workspace) }),
+            ("{}", { try await actions.close(row, workspace) }),
+        ]
+        #expect(busy.actingOn == nil)
+        for (index, (answer, action)) in made.enumerated() {
+            let running = Task { try await action() }
+            let request = await served.request(index + 1)
+            #expect(busy.isBusy)
+            #expect(busy.actingOn == row.id)
+            served.answer(request, answer)
+            try await running.value
+            #expect(!busy.isBusy)
+            #expect(busy.actingOn == nil)
+        }
+        served.store.stop()
+        // With the store stopped the action fails, and still names nothing after.
+        await #expect(throws: ControlError.self) { _ = try await actions.restart(row, workspace) }
+        #expect(busy.actingOn == nil)
+    }
+
+    /// An open is for no row, so a row on screen is not in transit for it.
+    @Test func anOpenNamesNoRow() async throws {
+        let served = ServedStore()
+        await served.connect()
+        let busy = SectionBusy()
+        let actions = SectionActions.six(on: served.store, busy: busy) { _, _ in }
+        let workspace = workspace
+        let opening = Task { try await actions.openTerminal(workspace) }
+        let request = await served.request(1)
+        #expect(busy.isBusy)
+        #expect(busy.actingOn == nil)
+        served.answer(request, #"{"terminal":"\#(UUID().uuidString)","session":"s"}"#)
+        _ = try await opening.value
+        served.store.stop()
+    }
+}
+
 /// What a section of another Mac can do: the six actions of its `WorkspaceStore`,
 /// against the package's real store on a link the test serves.
 @MainActor

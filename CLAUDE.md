@@ -94,7 +94,11 @@ The app is split in two, and the split is enforced by the compiler rather than b
   by the same rule. The core chooses nothing after a close, and asks for a session to be shown
   only for MCP, the old remote routes and the window's actions that have no method yet
   (`TerminalSelection.show(session:)`, which holds a request for a session no row has yet for up
-  to 2 seconds). A row is put in the pane through `PaneRouter.show(_:local:)`. A second press of
+  to 2 seconds). A row is put in the pane through `PaneRouter.show(_:local:)`. The core is
+  handed its surface host wrapped in `ObservedSurfaceHost` (in `TerminalStack.swift`), which hands
+  every call on unchanged and counts the surfaces made and destroyed, so the pane is drawn again
+  when a surface goes with nothing else changing. What the pane draws for a selected row is
+  `GhosttyPaneState.resolve`, never the placeholder. A second press of
   the stopped screen's Restart is refused by the section's busy state (`SectionBusy`).
 
 Members the app or the tests need are `package`, never `public`. The three targets share a

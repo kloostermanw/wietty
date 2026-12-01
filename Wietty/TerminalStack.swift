@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import Observation
 import WiettyCore
 import WiettyShared
 
@@ -43,12 +44,26 @@ struct TerminalStack {
     /// place that builds the concrete host is the one place that knows it is both.
     private let surfaces: any TerminalSurfaceViewing
 
+    /// Counts the surfaces of this Mac's own terminals that came and went, so that
+    /// whoever reads a surface is told when the answer may have changed.
+    let surfaceChanges = SurfaceChanges()
+
     /// The view a session's surface renders into, for the pane. Nil for a session
     /// with no surface, which is every session on a stack that failed to build.
     ///
     /// The pane goes through here rather than holding the host itself: the host is
     /// the seam onto an unstable API, and one owner is the point of the seam.
-    func surfaceView(for session: String) -> NSView? { surfaces.view(id: session) }
+    ///
+    /// Observed. The host's table of surfaces is a plain dictionary, and a surface
+    /// goes without anything a view observes changing: a restart that closed the
+    /// session and could not open the next leaves the row, the selection and the
+    /// section's busy state as they were. So this reads `surfaceChanges` first, and
+    /// a view that asks for a surface in its body is drawn again when one is made or
+    /// destroyed.
+    func surfaceView(for session: String) -> NSView? {
+        _ = surfaceChanges.count
+        return surfaces.view(id: session)
+    }
 
     /// The panes of terminals on other Macs, nil when there is no real surface host or
     /// no helper (a stack that failed to build, or one a test built on a fake host), or
@@ -110,7 +125,9 @@ struct TerminalStack {
         // too, so reporting the helper first would bury the real cause; the socket
         // comes last, since without a helper no surface would reach it anyway.
         let failure = built.error ?? (helper == nil ? .ghosttyHelperMissing : socketFailure)
-        let stack = GhosttyStack(host: built.host,
+        // The core makes and destroys the surfaces of its terminals through this, so
+        // each one is counted where it happens.
+        let stack = GhosttyStack(host: ObservedSurfaceHost(built.host, changes: surfaceChanges),
                                  localSocketPath: serverPath,
                                  startupFailure: failure,
                                  readDelay: readDelay)
@@ -169,5 +186,83 @@ struct TerminalStack {
         } catch {
             return (InertSurfaceHost(), .ghosttyInitFailed(error.localizedDescription))
         }
+    }
+}
+
+/// How many surfaces of this Mac's own terminals were made or destroyed. A number
+/// that only goes up: what it is does not matter, that it changed does.
+@MainActor
+@Observable
+final class SurfaceChanges {
+    private(set) var count = 0
+
+    func changed() { count += 1 }
+}
+
+/// A surface host that says when one of its surfaces was made or destroyed, and is
+/// otherwise the host it wraps: every call and every callback is handed straight on,
+/// in the same turn and the same order.
+///
+/// What the core is given as its host, so that the count is raised by the two calls
+/// themselves, whichever host is behind (the real one, an inert one, a test's). The
+/// app's own uses of the host (its views, its settings, the panes of other Macs) keep
+/// the host itself.
+@MainActor
+final class ObservedSurfaceHost: TerminalSurfaceHosting {
+    private let host: any TerminalSurfaceHosting
+    private let changes: SurfaceChanges
+
+    init(_ host: any TerminalSurfaceHosting, changes: SurfaceChanges) {
+        self.host = host
+        self.changes = changes
+    }
+
+    /// Counted when the surface exists, so not for a create that threw.
+    func createSurface(id: String, directory: URL) throws {
+        try host.createSurface(id: id, directory: directory)
+        changes.changed()
+    }
+
+    /// Counted after the host has let go of the surface, so a view drawn for the
+    /// count finds none.
+    func destroySurface(id: String) {
+        host.destroySurface(id: id)
+        changes.changed()
+    }
+
+    func size(id: String) -> TerminalSize? { host.size(id: id) }
+    func metrics(id: String) -> SurfaceMetrics? { host.metrics(id: id) }
+    func impose(grid: TerminalSize?, on id: String) { host.impose(grid: grid, on: id) }
+    func reloadConfig() { host.reloadConfig() }
+    var desktopNotifications: (effective: Bool, userConfig: Bool) { host.desktopNotifications }
+    var graphemeClustering: Bool { host.graphemeClustering }
+
+    var onTitle: (@MainActor (String, String) -> Void)? {
+        get { host.onTitle }
+        set { host.onTitle = newValue }
+    }
+    var onBell: (@MainActor (String) -> Void)? {
+        get { host.onBell }
+        set { host.onBell = newValue }
+    }
+    var onDesktopNotification: (@MainActor (String, String, String) -> Void)? {
+        get { host.onDesktopNotification }
+        set { host.onDesktopNotification = newValue }
+    }
+    var onResized: (@MainActor (String, TerminalSize) -> Void)? {
+        get { host.onResized }
+        set { host.onResized = newValue }
+    }
+    var onMetricsChanged: (@MainActor (String) -> Void)? {
+        get { host.onMetricsChanged }
+        set { host.onMetricsChanged = newValue }
+    }
+    var onCloseRequested: (@MainActor (String) -> Void)? {
+        get { host.onCloseRequested }
+        set { host.onCloseRequested = newValue }
+    }
+    var onInput: (@MainActor (String) -> Void)? {
+        get { host.onInput }
+        set { host.onInput = newValue }
     }
 }

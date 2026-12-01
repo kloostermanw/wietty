@@ -46,13 +46,13 @@ struct RightTerminalView: View {
     var localSession: String?
     /// This Mac's own section, for the session the selected row has now and for
     /// whether the row is there at all. Read where the pane is drawn, so the pane is
-    /// drawn again with every state, as the pane of a row on another Mac is. Nil
-    /// draws from `localSession` alone.
+    /// drawn again with every state, as the pane of a row on another Mac is. Nil is
+    /// a store with no state: only a view built without the window has none.
     var localWorkspaces: WorkspaceStore?
-    /// Whether an action of the local section is awaited, which says that a selected
-    /// row with nothing to show is on its way to something
-    /// (`GhosttyPaneState.transit`).
-    var localBusy: Bool = false
+    /// The row an awaited action of the local section is for
+    /// (`SectionBusy.actingOn`), or nil. When it is the selected row, a row with
+    /// nothing to show is on its way to something (`GhosttyPaneState.transit`).
+    var localActingOn: UUID?
     /// The stopped screen's Restart, for the row the pane shows, of this Mac or of
     /// another. Handed up to `ContentView` rather than calling a store here, so it
     /// goes through the section's own awaited restart, which the sidebar row's
@@ -114,22 +114,26 @@ struct RightTerminalView: View {
             // is drawn, so a row that was restarted is on its new session in the draw
             // that state causes. `TerminalSelection.current` is the same session a
             // main actor turn later, and what is left when no state has the row.
-            let selected = selection.localRow
-            let row = selected.flatMap { id in
-                localWorkspaces.flatMap { SelectedRow.find(id, in: $0.workspaces)?.row }
-            }
-            let session = selected == nil ? nil : LocalRowContent.session(row: row, last: localSession)
+            // Put together by `LocalRowContent.resolve`, which is what is tested.
+            let content = LocalRowContent.resolve(
+                selected: selection.localRow,
+                workspaces: localWorkspaces?.workspaces ?? [],
+                last: localSession,
+                actingOn: localActingOn,
+                agentOfSession: { store.terminal(paneId: $0)?.ref.kind == .claude })
             LocalTerminalView(setupError: terminals.setupError,
+                              // Observed: `TerminalStack.surfaceView` reads the
+                              // stack's `surfaceChanges`, so a surface that comes
+                              // or goes draws the pane again by itself.
                               surfaceView: { terminals.surfaceView(for: $0) },
-                              session: session,
-                              selected: selected != nil,
-                              exited: session.map { store.isSessionExited(sessionId: $0) } ?? false,
-                              rowKnown: row != nil || localWorkspaces == nil,
-                              busy: localBusy,
-                              isAgent: row.map { $0.kind == RowKind.claude }
-                                  ?? (session.flatMap { store.terminal(paneId: $0) }?.ref.kind == .claude),
+                              session: content.session,
+                              selected: content.selected,
+                              exited: content.session.map { store.isSessionExited(sessionId: $0) } ?? false,
+                              rowKnown: content.rowKnown,
+                              acting: content.acting,
+                              isAgent: content.isAgent,
                               onRestart: {
-                                  if let selected { onRestartRow(.local(selected)) }
+                                  if let row = selection.localRow { onRestartRow(.local(row)) }
                               })
         }
     }

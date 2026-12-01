@@ -1485,13 +1485,18 @@ selection follows the store by observation and not from a view, because the pane
 drawn while something covers the terminal. Only a row the local store's state has can be selected.
 
 The pane's view reads the row's session from the store where it is drawn
-(`LocalRowContent.session`, the rule `RemoteRowContent.resolve` has), so it is on a restarted row's
-new session in the draw the state causes. A selected row never draws the "No terminal selected"
-placeholder. When its session has no surface (the core closed it), `GhosttyPaneState.resolve` draws
-nothing while an action of the local section is awaited or while no state has the row, and
-otherwise the stopped screen with Restart, held back for 250 ms: a restart or a close by another
-client is settled by a state long before that, and a restart that could not open its replacement
-is left with a Restart to press. `docs/AsciiScreens/ContentView.md` has the table.
+(`LocalRowContent.resolve`, with the rule `RemoteRowContent.resolve` has for the session), so it is
+on a restarted row's new session in the draw the state causes. A selected row never draws the "No
+terminal selected" placeholder. When its session has no surface (the core closed it),
+`GhosttyPaneState.resolve` draws nothing while an action of this window on that row is awaited
+(`SectionBusy.actingOn`), and otherwise the stopped screen, held back for 250 ms
+(`HeldBackModel`): a restart or a close by another client is settled by a state long before that,
+and a restart that could not open its replacement is left with a Restart to press. A row no state
+has gets that screen without the button. An awaited action on another row changes nothing of this.
+The pane is drawn again when a surface comes or goes, with nothing else changing:
+`TerminalStack.surfaceView` reads `surfaceChanges`, which `ObservedSurfaceHost`, the host the core
+is handed, raises for every surface it makes or destroys while handing every call straight on.
+`docs/AsciiScreens/ContentView.md` has the table.
 
 A row of this Mac is the selection that is covered, never a cover: `PaneRouter.show(_:local:)` is
 the one way in for a row, and sends a row of another Mac to the override and a row of this Mac to
