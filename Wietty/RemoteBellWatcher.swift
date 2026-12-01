@@ -1,20 +1,25 @@
 import Foundation
 import WiettyShared
 
-/// A remote session that is asking for attention, with what a notification needs
+/// A row of another Mac that is asking for attention, with what a notification needs
 /// to say about it.
+///
+/// By the row's id, as its notification is addressed (`BellTarget.remote`). A row that
+/// is restarted while it asks keeps asking as the same row, and is not announced again
+/// for its new session.
 struct RemoteRinger: Equatable {
-    let sessionId: String
+    let terminal: UUID
     let label: String
     let workspace: String
 }
 
 /// What changed about one connection's bells since the last snapshot.
 struct RemoteBellDiff: Equatable {
-    /// Sessions whose flag just turned on, in snapshot order.
+    /// Rows whose flag just turned on, in snapshot order.
     var ringing: [RemoteRinger] = []
-    /// Session ids whose flag just turned off, whose notifications can be withdrawn.
-    var cleared: Set<String> = []
+    /// Ids of rows whose flag just turned off, or that left, whose notifications can
+    /// be withdrawn.
+    var cleared: Set<UUID> = []
 
     var isEmpty: Bool { ringing.isEmpty && cleared.isEmpty }
 }
@@ -41,15 +46,15 @@ struct RemoteBellDiff: Equatable {
 /// while forgetting nothing means a bell that rang while the link was down is still
 /// reported once the link is back. Both are what keeping the set gives.
 struct RemoteBellWatcher {
-    /// The flagged session ids per connection, as of the last snapshot seen. Absent
+    /// The flagged row ids per connection, as of the last snapshot seen. Absent
     /// means no snapshot has been seen yet, which is not the same as an empty set.
-    private var known: [UUID: Set<String>] = [:]
+    private var known: [UUID: Set<UUID>] = [:]
 
     mutating func diff(connection: UUID, flagged: [RemoteRinger]) -> RemoteBellDiff {
-        let ids = Set(flagged.map(\.sessionId))
+        let ids = Set(flagged.map(\.terminal))
         defer { known[connection] = ids }
         guard let before = known[connection] else { return RemoteBellDiff() }
-        return RemoteBellDiff(ringing: flagged.filter { !before.contains($0.sessionId) },
+        return RemoteBellDiff(ringing: flagged.filter { !before.contains($0.terminal) },
                               cleared: before.subtracting(ids))
     }
 
@@ -59,11 +64,11 @@ struct RemoteBellWatcher {
         known.removeValue(forKey: connection)
     }
 
-    /// The sessions a state says are asking for attention.
+    /// The rows a state says are asking for attention.
     static func flagged(in workspaces: [Workspace]) -> [RemoteRinger] {
         workspaces.flatMap { workspace in
             workspace.terminals.filter(\.needsAttention).map {
-                RemoteRinger(sessionId: $0.session, label: $0.label, workspace: workspace.name)
+                RemoteRinger(terminal: $0.id, label: $0.label, workspace: workspace.name)
             }
         }
     }

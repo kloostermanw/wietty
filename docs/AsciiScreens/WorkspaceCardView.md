@@ -25,7 +25,10 @@ takes:
   draws that one row again and nothing above it. A section whose rows are complete as
   they are handed over passes none.
 - `collapsed`, `onToggleCollapsed`, `selectedSession` (the session the pane shows,
-  which marks its row), `selectedProcess` (the process whose log the pane shows) and
+  which marks its row, as the local section says it), `selectedRow` (the id of the row
+  the pane shows, as a section of another Mac says it: the row stays marked through a
+  restart and while it has no session), `selectedProcess` (the process whose log the
+  pane shows) and
   `syncEnabled`, which belong to the window the card is drawn in.
 
 The card is compared on what does not tick, and rows read their live values

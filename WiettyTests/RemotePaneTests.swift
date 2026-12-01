@@ -1,5 +1,7 @@
 import AppKit
 import Foundation
+import Observation
+import SwiftUI
 import Testing
 import WiettyCore
 import WiettyShared
@@ -1840,6 +1842,178 @@ private final class Rig {
         #expect(rig.bridges.allSatisfy { $0.stops == 1 })
         #expect(first.surfaceId == nil)
         #expect(second.surfaceId == nil)
+    }
+}
+
+/// The selected row of another Mac as the window hosts it (`RemoteRowPane`): the view
+/// reads the row's session from the connection's store each time it is drawn and
+/// shows a pane for that session. The store is the package's, on a link the test
+/// serves, and the panes are the rig's.
+@MainActor
+@Suite struct RemoteRowPaneTests {
+    /// What the view is given, where the test can replace it.
+    @Observable
+    final class Shown {
+        var store: WorkspaceStore?
+        /// What `onRowGone` was called with, in order.
+        @ObservationIgnored var gone: [UUID?] = []
+    }
+
+    private struct Hosted: View {
+        let panes: RemotePanes
+        let terminal: UUID
+        let shown: Shown
+
+        var body: some View {
+            RemoteRowPane(panes: panes, connection: Rig.connectionId, terminal: terminal,
+                          store: shown.store, onRowGone: { shown.gone.append($0) })
+        }
+    }
+
+    private let rig = Rig()
+    private let selected = UUID()
+    private let neighbour = UUID()
+
+    private func session(_ id: String) -> RemoteSessionRef {
+        RemoteSessionRef(connectionId: Rig.connectionId, sessionId: id)
+    }
+
+    /// One workspace with the neighbour and, when it has a session to carry, the
+    /// selected row under it.
+    private func state(selected sessionId: String?) -> [Workspace] {
+        var rows = [TerminalRow(id: neighbour, session: "sess-n", label: "zsh", kind: RowKind.terminal,
+                                running: true, exited: false, needsAttention: false)]
+        if let sessionId {
+            rows.append(TerminalRow(id: selected, session: sessionId, label: "zsh", kind: RowKind.terminal,
+                                    running: true, exited: false, needsAttention: false))
+        }
+        return [Workspace(id: UUID(), name: "site", terminals: rows)]
+    }
+
+    private func hosted(_ shown: Shown) -> NSView {
+        let host = NSHostingView(rootView: Hosted(panes: rig.panes, terminal: selected, shown: shown))
+        host.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
+        host.layoutSubtreeIfNeeded()
+        return host
+    }
+
+    /// Lets the hosted view take a change in, until `done`. The limit only ends a run
+    /// in which it never does, and that run fails.
+    private func eventually(_ host: NSView, _ what: String, _ done: () -> Bool,
+                            sourceLocation: SourceLocation = #_sourceLocation) async {
+        for _ in 0..<1000 {
+            host.layoutSubtreeIfNeeded()
+            rig.main.drain()
+            if done() { return }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        Issue.record("never came: \(what)", sourceLocation: sourceLocation)
+    }
+
+    /// A restart gives the row a new session in the next state. Nothing is told to
+    /// the view and the selection is the same row: the pane of the old session is
+    /// closed and one for the new session is open.
+    @Test func thePaneMovesToTheRowsNewSessionAfterARestart() async {
+        let served = ServedStore()
+        await served.connect(state(selected: "old"))
+        let shown = Shown()
+        shown.store = served.store
+        let host = hosted(shown)
+        await eventually(host, "the pane of the first session") { rig.panes.opens(of: session("old")) == 1 }
+
+        await served.send(state(selected: "new"))
+        await eventually(host, "the pane of the new session") {
+            rig.panes.opens(of: session("new")) == 1 && rig.panes.opens(of: session("old")) == 0
+        }
+        #expect(rig.panes.count == 1)
+        #expect(shown.gone.isEmpty)
+
+        // And again, as often as the row is restarted.
+        await served.send(state(selected: "newer"))
+        await eventually(host, "the pane of the third session") {
+            rig.panes.opens(of: session("newer")) == 1 && rig.panes.count == 1
+        }
+        #expect(shown.gone.isEmpty)
+        served.store.stop()
+    }
+
+    /// The row was closed: it is in no workspace of the next state. The view hands
+    /// on the row that takes its place.
+    @Test func aRowThatLeftIsHandedOnWithItsReplacement() async {
+        let served = ServedStore()
+        await served.connect(state(selected: "old"))
+        let shown = Shown()
+        shown.store = served.store
+        let host = hosted(shown)
+        await eventually(host, "the pane") { rig.panes.opens(of: session("old")) == 1 }
+
+        await served.send(state(selected: nil))
+        await eventually(host, "the row being handed on") { !shown.gone.isEmpty }
+        #expect(shown.gone == [neighbour])
+        served.store.stop()
+    }
+
+    /// With no row left that runs, the view says that none takes its place.
+    @Test func aRowThatLeftAnEmptySectionIsHandedOnWithNone() async {
+        let served = ServedStore()
+        await served.connect(state(selected: "old"))
+        let shown = Shown()
+        shown.store = served.store
+        let host = hosted(shown)
+        await eventually(host, "the pane") { rig.panes.opens(of: session("old")) == 1 }
+
+        await served.send([])
+        await eventually(host, "the row being handed on") { !shown.gone.isEmpty }
+        #expect(shown.gone == [nil])
+        served.store.stop()
+    }
+
+    /// The connection was edited: another store under its id, which holds nothing
+    /// until it is connected. The pane stays on the session the row had and nothing
+    /// is handed on. When the new store has the row, the pane shows the session the
+    /// row has there.
+    @Test func thePaneAndTheSelectionAreKeptWhileTheConnectionsStoreIsReplaced() async {
+        let first = ServedStore()
+        await first.connect(state(selected: "old"))
+        let shown = Shown()
+        shown.store = first.store
+        let host = hosted(shown)
+        await eventually(host, "the pane") { rig.panes.opens(of: session("old")) == 1 }
+
+        let second = ServedStore()
+        shown.store = second.store
+        // The view has drawn the store that holds nothing when it has asked it for
+        // its rows: wait for a turn in which nothing of it is left to draw.
+        for _ in 0..<5 {
+            host.layoutSubtreeIfNeeded()
+            await Task { @MainActor in }.value
+        }
+        #expect(rig.panes.opens(of: session("old")) == 1)
+        #expect(shown.gone.isEmpty)
+
+        await second.connect(state(selected: "back"))
+        await eventually(host, "the pane of the row in the new store") {
+            rig.panes.opens(of: session("back")) == 1 && rig.panes.opens(of: session("old")) == 0
+        }
+        #expect(shown.gone.isEmpty)
+        first.store.stop()
+        second.store.stop()
+    }
+
+    /// A row with no session has no pane: the stopped screen is drawn in its place,
+    /// and nothing is attached to.
+    @Test func aRowWithNoSessionOpensNoPane() async {
+        let served = ServedStore()
+        await served.connect(state(selected: "old"))
+        let shown = Shown()
+        shown.store = served.store
+        let host = hosted(shown)
+        await eventually(host, "the pane") { rig.panes.opens(of: session("old")) == 1 }
+
+        await served.send(state(selected: ""))
+        await eventually(host, "the pane being closed") { rig.panes.count == 0 }
+        #expect(shown.gone.isEmpty)
+        served.store.stop()
     }
 }
 

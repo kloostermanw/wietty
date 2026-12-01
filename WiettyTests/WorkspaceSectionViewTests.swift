@@ -119,7 +119,7 @@ import WiettyShared
                                                            workspaceId: workspaceId), false)
         var section = WorkspaceSectionView(
             store: served.store, connection: connection, sections: sections,
-            actions: .sixOnly(), busy: SectionBusy(), selectedSession: nil,
+            actions: .sixOnly(), busy: SectionBusy(), selectedRow: nil,
             onRemoveConnection: {})
         section.rowReader = { store, workspace in
             drawn.builds += 1

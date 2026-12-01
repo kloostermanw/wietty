@@ -197,8 +197,9 @@ A local bell is an event, so it happens once by construction.
 A remote bell is not. The LAN remote protocol has no bell message: the server
 pushes the complete workspace list on every change and a ringing session is one
 with `needs_attention` set (see `remote-access.md`). `RemoteBellWatcher` therefore
-keeps the set of flagged sessions per connection and reports the difference, and two
-rules in it are load bearing:
+keeps the set of flagged rows per connection, by row id, and reports the difference.
+By row and not by session, so a row that is restarted while it asks is not announced a
+second time for its new session. Two rules in it are load bearing:
 
 - **The first snapshot from a connection is adopted in silence.** Connecting to a
   Mac whose agent has been waiting for an hour must not announce it as news, and on
@@ -244,13 +245,21 @@ wrong terminal.
 A local target is the **row's id**, not its session id. The row id survives a
 restart that mints a new session, so a tap still reaches the right row, and it is
 also the key `attention` uses, so withdrawing a notification needs no lookup that a
-removed row could fail. A remote target is the connection plus the session id, the
-same pair the pane uses, because two Macs routinely hand out the same session id.
+removed row could fail. A remote target is the same thing for a row of another Mac:
+the connection's id plus the row's id (`RowAddress`), the pair the pane's selection
+uses. The connection is part of it because a row id is only unique on the Mac that
+owns it. A notification posted by a build that addressed a remote terminal by its
+session id carries no row id, so it does not decode and its tap is ignored. It is
+also not withdrawn by this build, since its identifier was made from the session, and
+stays in Notification Center until it is dismissed there.
 
 The tap reopens the main window through `openWindow` (so it works even if that
 window was closed), brings the app forward, and then does exactly what clicking the
 row does: `ProjectStore.activate` for a local session, which selects it into the
-pane, and the same pane for a remote one.
+pane. For a remote one it selects the row into the same pane (`BellTap.selection`),
+with whatever session the row has by then, so a row restarted since the bell is shown
+as it is now. A row that is in no workspace of its connection's last state (closed
+since, or its connection removed) selects nothing and the pane stays as it is.
 
 `SystemNotificationSink` holds one tap that arrives before anyone is listening.
 That is required rather than defensive: tapping a notification can launch the app,

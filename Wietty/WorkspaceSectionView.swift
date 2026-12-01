@@ -26,9 +26,9 @@ struct WorkspaceSectionView: View {
     let actions: SectionActions
     /// Whether one of those actions is under way. See `SectionBusy`.
     let busy: SectionBusy
-    /// The session of this connection the main window's pane is showing, or nil.
+    /// The row of this connection the main window's pane is showing, or nil.
     /// Answered by `ContentView`, which is where the pane's selection lives.
-    let selectedSession: String?
+    let selectedRow: UUID?
     let onRemoveConnection: () -> Void
     /// Makes the `liveRow` of one card. Always `liveRow(in:workspace:)` in the app. A
     /// property so that a test can tell which build of a card a row was drawn by,
@@ -102,7 +102,7 @@ struct WorkspaceSectionView: View {
             collapsed: Self.isCardCollapsed(sections, cardKey),
             actions: actions,
             liveRow: rowReader(store, workspace.id),
-            selectedSession: selectedSession,
+            selectedRow: selectedRow,
             // The actions act on this store, so a card of another store is another card.
             actingOn: ObjectIdentifier(store),
             onToggleCollapsed: { [sections] in

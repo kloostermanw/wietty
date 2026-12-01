@@ -15,7 +15,7 @@ import WiettyShared
     }
 
     @Test func aRemoteTargetSurvivesTheRoundTrip() throws {
-        let target = BellTarget.remote(RemoteSessionRef(connectionId: connection, sessionId: "%3"))
+        let target = BellTarget.remote(connection: connection, terminal: UUID())
         #expect(BellTarget(userInfo: target.userInfo) == target)
     }
 
@@ -33,14 +33,31 @@ import WiettyShared
                                       "wietty.bell.ref": "not-a-uuid"]) == nil)
         // Remote, missing the connection.
         #expect(BellTarget(userInfo: ["wietty.bell.kind": "remote",
-                                      "wietty.bell.session": "%3"]) == nil)
-        // Remote, missing the session.
+                                      "wietty.bell.terminal": UUID().uuidString]) == nil)
+        // Remote, missing the row.
         #expect(BellTarget(userInfo: ["wietty.bell.kind": "remote",
                                       "wietty.bell.connection": connection.uuidString]) == nil)
-        // Remote, with an empty session id, which matches no row.
+        // Remote, with a row id that is not a uuid.
         #expect(BellTarget(userInfo: ["wietty.bell.kind": "remote",
                                       "wietty.bell.connection": connection.uuidString,
-                                      "wietty.bell.session": ""]) == nil)
+                                      "wietty.bell.terminal": "%3"]) == nil)
+    }
+
+    /// A build before selection by row addressed a remote terminal by its session.
+    /// Its notifications can still be in Notification Center, and a tap on one is
+    /// ignored: a session says nothing about which row it was.
+    @Test func aRemoteNotificationOfABuildThatNamedASessionDecodesToNothing() {
+        #expect(BellTarget(userInfo: ["wietty.bell.kind": "remote",
+                                      "wietty.bell.connection": connection.uuidString,
+                                      "wietty.bell.session": "%3"]) == nil)
+    }
+
+    /// A remote target is a row's address: the row keeps it through a restart, so the
+    /// notification of a row that got another session since is still that row's.
+    @Test func aRemoteTargetIsTheRowsAddress() {
+        let terminal = UUID()
+        #expect(BellTarget.remote(connection: connection, terminal: terminal)
+                == .remote(RowAddress(source: .connection(connection), terminal: terminal)))
     }
 
     /// The identifier is what makes a second bell replace the first rather than
@@ -53,13 +70,15 @@ import WiettyShared
         #expect(BellTarget.local(refId: refId).notificationIdentifier
                 != BellTarget.local(refId: UUID()).notificationIdentifier)
 
-        let session = RemoteSessionRef(connectionId: connection, sessionId: "%3")
-        #expect(BellTarget.remote(session).notificationIdentifier
-                == BellTarget.remote(session).notificationIdentifier)
-        // The same session id on another Mac is another terminal.
-        #expect(BellTarget.remote(session).notificationIdentifier
-                != BellTarget.remote(RemoteSessionRef(connectionId: UUID(), sessionId: "%3"))
-                    .notificationIdentifier)
+        let terminal = UUID()
+        let remote = BellTarget.remote(connection: connection, terminal: terminal)
+        #expect(remote.notificationIdentifier
+                == BellTarget.remote(connection: connection, terminal: terminal).notificationIdentifier)
+        #expect(remote.notificationIdentifier
+                != BellTarget.remote(connection: connection, terminal: UUID()).notificationIdentifier)
+        // The same row id on another Mac is another terminal.
+        #expect(remote.notificationIdentifier
+                != BellTarget.remote(connection: UUID(), terminal: terminal).notificationIdentifier)
     }
 }
 
@@ -178,12 +197,60 @@ import WiettyShared
     /// A remote bell is otherwise indistinguishable from a local one, and which Mac
     /// rang is the first thing you need.
     @Test func aRemoteBellNamesTheConnectionToo() {
-        let session = RemoteSessionRef(connectionId: UUID(), sessionId: "%3")
+        let row = RowAddress(source: .connection(UUID()), terminal: UUID())
         let notification = BellNotification.remote(connection: "mac-mini", workspace: "api",
-                                                   label: "Claude Code", session: session)
+                                                   label: "Claude Code", row: row)
         #expect(notification.title == "api / Claude Code")
         #expect(notification.subtitle == "mac-mini")
-        #expect(notification.target == .remote(session))
+        #expect(notification.target == .remote(row))
+    }
+}
+
+/// What tapping the notification of a row of another Mac puts in the pane.
+@Suite struct BellTapTests {
+    private let connection = UUID()
+    private let terminal = UUID()
+
+    private var row: RowAddress { RowAddress(source: .connection(connection), terminal: terminal) }
+
+    private func state(session: String, running: Bool = true) -> [Workspace] {
+        [Workspace(id: UUID(), name: "api", terminals: [
+            TerminalRow(id: UUID(), session: "other", label: "zsh", kind: RowKind.terminal,
+                        running: true, exited: false, needsAttention: false),
+            TerminalRow(id: terminal, session: session, label: "Claude Code", kind: RowKind.claude,
+                        running: running, exited: !running, needsAttention: true),
+        ])]
+    }
+
+    @Test func aRowThatIsStillThereIsSelected() {
+        #expect(BellTap.selection(for: row, workspaces: state(session: "%3")) == row)
+    }
+
+    /// The row was restarted between the bell and the tap. It is the same row, and
+    /// it is selected: the pane shows the session it has now.
+    @Test func aRowThatWasRestartedSinceIsSelectedAsTheSameRow() {
+        #expect(BellTap.selection(for: row, workspaces: state(session: "%9")) == row)
+    }
+
+    /// A row that stopped is still a row, and its stopped screen offers Restart.
+    @Test func aRowThatStoppedSinceIsSelected() {
+        #expect(BellTap.selection(for: row, workspaces: state(session: "", running: false)) == row)
+    }
+
+    /// A notification outlives the row it is about. A tap after the row was closed
+    /// selects nothing, so the pane stays on what it shows.
+    @Test func aRowThatIsGoneSelectsNothing() {
+        let others = [Workspace(id: UUID(), name: "api", terminals: [
+            TerminalRow(id: UUID(), session: "%3", label: "zsh", kind: RowKind.terminal,
+                        running: true, exited: false, needsAttention: false),
+        ])]
+        #expect(BellTap.selection(for: row, workspaces: others) == nil)
+        #expect(BellTap.selection(for: row, workspaces: []) == nil)
+    }
+
+    /// The connection was removed: it has no store, and so no state.
+    @Test func aRowOfAConnectionThatIsGoneSelectsNothing() {
+        #expect(BellTap.selection(for: row, workspaces: nil) == nil)
     }
 }
 
@@ -501,9 +568,16 @@ import WiettyShared
     private let connection = UUID()
     private let other = UUID()
 
-    private func ringer(_ sessionId: String, label: String = "Claude Code",
+    /// A row's id for a short name, the same id each time the name is asked.
+    private func id(_ name: String) -> UUID {
+        let digits = name.filter(\.isNumber)
+        return UUID(uuidString: "00000000-0000-0000-0000-" + String(repeating: "0", count: 12 - digits.count)
+                    + digits)!
+    }
+
+    private func ringer(_ name: String, label: String = "Claude Code",
                         workspace: String = "api") -> RemoteRinger {
-        RemoteRinger(sessionId: sessionId, label: label, workspace: workspace)
+        RemoteRinger(terminal: id(name), label: label, workspace: workspace)
     }
 
     /// Connecting to a Mac whose agent has been waiting for an hour must not announce
@@ -538,7 +612,7 @@ import WiettyShared
         _ = watcher.diff(connection: connection, flagged: [ringer("%1"), ringer("%2")])
         let diff = watcher.diff(connection: connection, flagged: [ringer("%2")])
         #expect(diff.ringing.isEmpty)
-        #expect(diff.cleared == ["%1"])
+        #expect(diff.cleared == [id("%1")])
     }
 
     /// Cleared and then set again is a new bell: the row was visited on the other Mac
@@ -579,7 +653,7 @@ import WiettyShared
         _ = watcher.diff(connection: connection, flagged: [])
         _ = watcher.diff(connection: other, flagged: [])
         _ = watcher.diff(connection: connection, flagged: [ringer("%1")])
-        // The same session id on the other Mac is a different terminal and still new.
+        // The same row id on the other Mac is a different terminal and still new.
         let diff = watcher.diff(connection: other, flagged: [ringer("%1")])
         #expect(diff.ringing == [ringer("%1")])
     }
@@ -596,13 +670,13 @@ import WiettyShared
 
     private func row(_ session: String, _ label: String, kind: String = RowKind.terminal,
                      attention: Bool) -> TerminalRow {
-        TerminalRow(id: UUID(), session: session, label: label, kind: kind, running: true,
+        TerminalRow(id: id(session), session: session, label: label, kind: kind, running: true,
                     exited: false, needsAttention: attention)
     }
 
-    /// Reads the control channel's models: the row's session and label, and the
-    /// name of the workspace it is in.
-    @Test func flaggedSessionsAreReadFromTheSnapshot() {
+    /// Reads the control channel's models: the row's id and label, and the name of
+    /// the workspace it is in.
+    @Test func flaggedRowsAreReadFromTheSnapshot() {
         let workspaces = [
             Workspace(id: UUID(), name: "api", terminals: [
                 row("%1", "Terminal 1", attention: false),
@@ -613,9 +687,30 @@ import WiettyShared
             ])
         ]
         #expect(RemoteBellWatcher.flagged(in: workspaces) == [
-            RemoteRinger(sessionId: "%2", label: "Claude Code", workspace: "api"),
-            RemoteRinger(sessionId: "%3", label: "Claude Code", workspace: "web")
+            RemoteRinger(terminal: id("%2"), label: "Claude Code", workspace: "api"),
+            RemoteRinger(terminal: id("%3"), label: "Claude Code", workspace: "web")
         ])
+    }
+
+    /// A row that is restarted while it asks for attention keeps its id, so its flag
+    /// is one that stayed on: the row is not announced a second time for its new
+    /// session.
+    @Test func aRowRestartedWhileItAsksIsNotAnnouncedAgain() {
+        let asking = id("%1")
+        func state(session: String) -> [Workspace] {
+            [Workspace(id: UUID(), name: "api", terminals: [
+                TerminalRow(id: asking, session: session, label: "Claude Code", kind: RowKind.claude,
+                            running: true, exited: false, needsAttention: true)
+            ])]
+        }
+        var watcher = RemoteBellWatcher()
+        _ = watcher.diff(connection: connection, flagged: [])
+        let first = watcher.diff(connection: connection,
+                                 flagged: RemoteBellWatcher.flagged(in: state(session: "old")))
+        #expect(first.ringing.map(\.terminal) == [asking])
+        let restarted = watcher.diff(connection: connection,
+                                     flagged: RemoteBellWatcher.flagged(in: state(session: "new")))
+        #expect(restarted.isEmpty)
     }
 
     @Test func aSnapshotWithNothingFlaggedIsEmpty() {

@@ -70,8 +70,8 @@ supervised process's log. The other two are pages: the app's own settings, which
 belongs to no workspace and so marks no row, and one workspace's own page, reached
 from that card's "Edit workspace…". `RightTerminalView` is only the seam. A local
 selection (or none at all) goes to `LocalTerminalView`, described next; a remote
-one to `RemoteSurfacePane`, a libghostty surface fed from that Mac (see
-`RemoteSurfacePane.md`); a log
+one to `RemoteRowPane`, which shows the session its row has in a `RemoteSurfacePane`,
+a libghostty surface fed from that Mac (see `RemoteSurfacePane.md`); a log
 to `ProcessLogView`, which is text this app already holds; settings to
 `SettingsView` (see `SettingsView.md`); a workspace to `WorkspaceSettingsView`
 (see `WorkspaceSettingsView.md`).
@@ -135,6 +135,10 @@ terminal and nothing here can tell that apart from a click.
 The gear toggles, so it is also a way out, and the only one when no local terminal is
 selected: a fresh install has no row to activate.
 
+A remote selection is a row, not a session: the connection's id and the row's id
+(`RowAddress`). `RemoteRowPane` looks the row up in the connection's store each time
+it is drawn and shows the session the row has then.
+
 Only the remote session on screen holds a connection and a surface. Its view carries
 an explicit `.id`, so switching sessions discards the view rather than reusing it: the
 old view's disappear closes its pane in `RemotePanes` and the new one's appear opens
@@ -145,16 +149,22 @@ Ghostty `scrollback-limit` allows. A
 remote session that ends while it is on screen gets the stopped screen with Restart
 that a local terminal whose command exited gets (below), drawn by the same
 `TerminalStoppedView`. Its Restart is handed up to `ContentView` as the local one is,
-through `restartRemoteTerminal`, which looks up the row that carries the session and
-restarts it through the action a remote row's restart button uses (`remoteActions`).
-That restart is awaited: the connection's section is busy until it answers, and a
-second press is not started (`SectionBusy`, and `RemoteRestartHolds` beside it, see
-`RemoteSurfacePane.md`). The row then
-carries a new session, which the answer names, and the pane shows it. The selection
-also follows the row there on its own
-(`PaneRouter.remoteRowsChanged`, fed by a `RemoteRowsObserver` that `task` starts), so
-the pane shows the replacement. The same happens when the row is restarted from the
-sidebar or on the other Mac. See `RemoteSurfacePane.md`.
+through `restartRemoteTerminal`, which looks the selected row up in the connection's
+store and restarts it through the action a remote row's restart button uses
+(`remoteActions`). That restart is awaited: the connection's section is busy until it
+answers, and a second press is not started (`SectionBusy`). The row then has a new
+session, and the pane shows it, because the pane shows whatever session its row has.
+The same happens when the row is restarted from the sidebar or on the other Mac. A row
+with no session at all gets the stopped screen with Restart too, and no pane. See
+`RemoteSurfacePane.md`.
+
+A selected remote row that is closed, by anyone, hands the pane to another row of
+its connection: the nearest below it in its workspace that has a running session,
+then the nearest above, then the first such row of the connection
+(`SelectionAfterRemoval`, applied by `PaneRouter.rowGone`). With none, the override is
+cleared and the local terminal is back. While the connection is down, or its store
+was replaced by an edit, nothing is decided and the pane stays on the session the row
+last had.
 
 A connection removed, from the sidebar or from the settings panel, takes its
 terminal off the screen and puts the local one back, because the rows went with it
@@ -253,7 +263,8 @@ to a running CLI. The surface itself is the drop target; see "Dropping files ont
 the pane" in `docs/terminal.md`.
 
 The same `PaneSelection` marks the row, through `WorkspaceCardView.selectedSession`
-for a terminal row and `selectedProcess` for a process row: a row is marked when
+for a local terminal row, `selectedRow` for a row of another Mac and `selectedProcess`
+for a process row: a row is marked when
 it is what the pane is drawn from, so the highlighted row and the thing on screen
 cannot disagree, whichever path made the selection. Exactly one row is ever
 marked, because the pane holds one thing.
@@ -496,17 +507,21 @@ Legend:
   `SectionActions` (`SectionActions.six`), so the card offers no item for them. Local cards get the same
   models from `LocalWorkspaceExtras.workspace(for:)`, and what the models do not
   carry from the `LocalWorkspaceExtras` itself. Tapping a remote
-  terminal row (`actions.activate`, built by `remoteActions`)
-  awaits `WorkspaceStore.activate(terminal:)` so the serving Mac opens a
-  session for the row when it has none, and then goes through `showRemote` to
-  `router.show(.remote(RemoteSessionRef(connectionId: sessionId:)))` with the
-  session that call answered, never with the one the row already carried (a
-  revived row gets a new one). A failed activation attaches nothing and shows
-  the reason in the window's alert, also an answer that names no session, so a
-  tap is never simply ignored. Opening a terminal or Claude from a remote card
-  adds the row and leaves the pane where it is. See "What the pane shows" above.
-  `WorkspaceSectionView` is also given `selectedSession`, so a remote row is marked
-  exactly like a local one.
+  terminal row (`actions.activate`, built by `remoteActions` with
+  `SectionActions.selecting`) goes one of two ways (`RowTap.rule`). A row whose
+  `running` is true and whose `session` is not empty is selected at once, through
+  `showRemote` to `router.show(.remote(RowAddress(source: .connection(id), terminal:)))`,
+  and `WorkspaceStore.activate(terminal:)` is sent after it. Any other row has
+  nothing to show yet, so the activation is awaited, which makes the serving Mac open
+  a session for the row, and the row is selected when it has answered. What is
+  selected is the row, never a session, so no answer has to name one for the pane. A
+  failed activation shows the reason in the window's alert, so a tap is never simply
+  ignored. Opening a terminal or Claude from a remote card selects the row the answer
+  names. Both selections after an answer are dropped when the user has selected
+  something else meanwhile. See "What the pane shows" above.
+  `WorkspaceSectionView` is also given `selectedRow`, the id of the connection's row
+  the pane shows, so a remote row is marked exactly like a local one, and stays marked
+  through a restart.
   Tapping a local terminal row (`actions.activate`) calls `activate(row)`, which
   finds the row in the store by its id and awaits `ProjectStore.activate`, so the terminal is opened if it was gone
   and an agent is started if it had stopped. Nothing else follows: selecting the
@@ -561,8 +576,9 @@ of that connection's terminal draws its Restart disabled meanwhile. The states a
 made and forgotten as connections come and go (`SectionBusyStates.keep`), never
 while a view is drawn.
 
-A tap on a remote row shows the session it answers with only if the pane still
-shows what it showed at the tap (`RemoteActivation.shows`). A revival can take
+A row selected after an awaited answer (a tap on a row with no running session, or
+an open) is selected only if the pane still shows what it showed when the action was
+started (`RemoteActivation.shows`). A revival can take
 seconds, and the rest of the sidebar stays usable meanwhile, so a user who has
 selected something else by then keeps it. The row is started all the same.
 

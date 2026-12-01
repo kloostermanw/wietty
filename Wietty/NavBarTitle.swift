@@ -25,7 +25,7 @@ enum NavBarTitle {
     /// empty bar over the panel would be a worse answer than naming it.
     static func line(for selection: PaneSelection,
                      projects: [Project],
-                     remote: (RemoteSessionRef) -> PaneOrigin?) -> String? {
+                     remote: (RowAddress) -> PaneOrigin?) -> String? {
         if case .settings = selection { return "Settings" }
         // A workspace's own page is named for the workspace and for what it is, so
         // it does not read as one of that workspace's terminals. Nil when the
@@ -48,11 +48,11 @@ enum NavBarTitle {
     /// Settings answers nil too, for a different reason: it belongs to no workspace,
     /// which is why `line` names it instead of asking here.
     ///
-    /// - Parameter remote: the lookup for a session on another Mac, which lives in
-    ///   a live snapshot this has no business knowing about.
+    /// - Parameter remote: the lookup for a row of another Mac, which lives in a
+    ///   live state this has no business knowing about.
     static func origin(for selection: PaneSelection,
                        projects: [Project],
-                       remote: (RemoteSessionRef) -> PaneOrigin?) -> PaneOrigin? {
+                       remote: (RowAddress) -> PaneOrigin?) -> PaneOrigin? {
         switch selection {
         case .none, .settings:
             return nil
@@ -67,8 +67,8 @@ enum NavBarTitle {
         case let .workspaceSettings(project):
             return projects.first { $0.id == project }
                 .map { PaneOrigin(workspace: $0.name) }
-        case let .remote(session):
-            return remote(session)
+        case let .remote(row):
+            return remote(row)
         }
     }
 

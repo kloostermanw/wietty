@@ -1,10 +1,42 @@
 import Foundation
 
-/// One remote session, by the connection it lives on and its id there.
+/// Which section a row belongs to.
+///
+/// `local` is this Mac's own section. Nothing makes a local `RowAddress` yet: a local
+/// terminal is still selected by its session (`PaneSelection.local`), until the local
+/// section is on a store of its own.
+enum SectionSource: Equatable, Hashable {
+    case local
+    /// A connection to another Mac, by the connection's id.
+    case connection(UUID)
+}
+
+/// A terminal row, wherever it lives: its section and the row's own id.
+///
+/// The row's id and not its session, because the row keeps its id for its whole life
+/// and its session is replaced by every restart and every revival. A selection that
+/// names the row needs nothing to follow it through those. The section is part of the
+/// address because a row id is only unique on the Mac that owns it: the same folder
+/// cloned onto two Macs gives both a row with one id.
 ///
 /// Deliberately excludes the row's label, which follows the foreground job on the
-/// other Mac and changes while the session is on screen: a selection keyed on it
-/// would unmark the row mid-command.
+/// other Mac and changes while the row is on screen.
+struct RowAddress: Equatable, Hashable {
+    let source: SectionSource
+    let terminal: UUID
+
+    /// The connection the row lives on, or nil for a row of this Mac.
+    var connection: UUID? {
+        if case let .connection(id) = source { return id }
+        return nil
+    }
+}
+
+/// One session of another Mac, by the connection it lives on and its id there.
+///
+/// What a pane is keyed by (`RemotePanes`): a pane attaches to one session and ends
+/// with it. It is not what is selected. A selection names a row (`RowAddress`), and
+/// the pane's view asks which session that row has each time it is drawn.
 struct RemoteSessionRef: Equatable, Hashable {
     let connectionId: UUID
     let sessionId: String
@@ -36,7 +68,9 @@ struct ProcessLogRef: Equatable, Hashable {
 /// panel has no close button: activating a terminal row clears the override, and the
 /// gear toggles it. `PaneRouter` owns both rules.
 enum PaneOverride: Equatable {
-    case remote(RemoteSessionRef)
+    /// A row of another Mac. By row, so the override stays what it is when the row is
+    /// restarted and gets another session.
+    case remote(RowAddress)
     case log(ProcessLogRef)
     case settings
     /// One workspace's own page, by workspace id. Reached from "Edit workspace…" in
@@ -64,8 +98,8 @@ enum PaneSelection: Equatable {
     case none
     /// A local terminal on this Mac, by session id.
     case local(String)
-    /// A session on another Mac, reached over the LAN remote protocol.
-    case remote(RemoteSessionRef)
+    /// A row of another Mac. The pane shows the session the row has at that moment.
+    case remote(RowAddress)
     /// A supervised process's output.
     case processLog(ProcessLogRef)
     /// The app's own settings. The one thing here that belongs to no workspace, so
@@ -78,7 +112,7 @@ enum PaneSelection: Equatable {
     /// - Parameter override: whatever a sidebar row put in front of it, if any.
     static func resolve(local: String?, override: PaneOverride?) -> PaneSelection {
         switch override {
-        case let .remote(session): return .remote(session)
+        case let .remote(row): return .remote(row)
         case let .log(process): return .processLog(process)
         case .settings: return .settings
         case let .workspaceSettings(project): return .workspaceSettings(project)
@@ -102,11 +136,18 @@ enum PaneSelection: Equatable {
         self == .local(sessionId)
     }
 
-    /// Whether a remote sidebar row is the one on screen. The connection is part of
-    /// the question: two Macs can hand out the same session id, and matching on the
-    /// id alone would mark a row on the wrong connection.
-    func selects(remoteSession sessionId: String, on connectionId: UUID) -> Bool {
-        self == .remote(RemoteSessionRef(connectionId: connectionId, sessionId: sessionId))
+    /// Whether a row of another Mac is the one on screen. The connection is part of
+    /// the question: two Macs can have a row with the same id, and matching on the id
+    /// alone would mark a row on the wrong connection.
+    func selects(remoteRow terminal: UUID, on connectionId: UUID) -> Bool {
+        self == .remote(RowAddress(source: .connection(connectionId), terminal: terminal))
+    }
+
+    /// The row of a connection the pane is showing, or nil: what marks a row in that
+    /// connection's section.
+    func remoteRow(on connectionId: UUID) -> UUID? {
+        guard case let .remote(row) = self, row.source == .connection(connectionId) else { return nil }
+        return row.terminal
     }
 
     /// Whether a process row's log is the one on screen.

@@ -18,7 +18,7 @@ import WiettyShared
 struct NavBarView: View {
     let store: ProjectStore
     /// `@Observable`, as its stores are, so the bar is drawn again when a remote
-    /// workspace's name arrives or changes while its session is on screen.
+    /// workspace's name arrives or changes while one of its rows is on screen.
     let remoteWorkspaces: WorkspaceStoresController
     let selection: PaneSelection
     let onOpenSettings: () -> Void
@@ -68,15 +68,15 @@ struct NavBarView: View {
         .background(WindowDragArea())
     }
 
-    /// The connection's name and the workspace holding that session, from the live
-    /// snapshot. Nil while a connection is still connecting, and for a session that
-    /// has left the snapshot, which is what leaves the bar empty rather than stale.
-    private func remoteOrigin(_ session: RemoteSessionRef) -> PaneOrigin? {
-        guard let remoteStore = remoteWorkspaces.stores[session.connectionId],
-              let connection = remoteStore.connection else { return nil }
-        guard let workspace = remoteStore.workspaces.first(where: { workspace in
-            workspace.terminals.contains { $0.session == session.sessionId }
-        }) else { return nil }
-        return PaneOrigin(workspace: workspace.name, connection: connection.name)
+    /// The connection's name and the workspace holding that row, from the live
+    /// state. Nil while a connection has no state yet, and for a row that has left
+    /// it, which is what leaves the bar empty rather than stale. A restart changes
+    /// nothing here: the row keeps its id and its workspace.
+    private func remoteOrigin(_ row: RowAddress) -> PaneOrigin? {
+        guard let connectionId = row.connection,
+              let remoteStore = remoteWorkspaces.stores[connectionId],
+              let connection = remoteStore.connection,
+              let found = SelectedRow.find(row.terminal, in: remoteStore.workspaces) else { return nil }
+        return PaneOrigin(workspace: found.workspace.name, connection: connection.name)
     }
 }

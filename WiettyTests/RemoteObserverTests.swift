@@ -4,8 +4,8 @@ import Testing
 import WiettyShared
 @testable import Wietty
 
-/// The two observers of connected Macs' states, on the package's real stores: which
-/// store each listens to as connections are added, edited and removed. The stores
+/// The observer of connected Macs' bells, on the package's real stores: which
+/// store it listens to as connections are added, edited and removed. The stores
 /// are on links the test serves, and are held in an observable set as the
 /// controller holds them.
 ///
@@ -45,71 +45,6 @@ import WiettyShared
         return served
     }
 
-    // MARK: - Rows
-
-    @Test func rowsOfEveryStateAreHandedOver() async {
-        let stores = Stores()
-        let calls = Calls<[RemoteRow]>()
-        let observer = RemoteRowsObserver { _, rows in calls.values.append(rows) }
-        observer.start(stores: { stores.stores })
-        let first = await served()
-        stores.stores[connection.id] = first.store
-        // What the store holds when it is first seen: nothing.
-        await controlUntil("the store being seen") { calls.values.last == [] }
-
-        await first.send(state(session: "old"))
-        await controlUntil("the rows") { calls.values.last == [RemoteRow(id: row, sessionId: "old")] }
-        await first.send(state(session: "new"))
-        await controlUntil("the new rows") { calls.values.last == [RemoteRow(id: row, sessionId: "new")] }
-        first.store.stop()
-    }
-
-    /// An edited connection gets a new store under its old id. The observer has to
-    /// listen to that one, or the selection stops following the connection's rows
-    /// until the app is launched again.
-    @Test func rowsOfAnEditedConnectionsNewStoreAreHandedOver() async {
-        let stores = Stores()
-        let calls = Calls<[RemoteRow]>()
-        let observer = RemoteRowsObserver { _, rows in calls.values.append(rows) }
-        observer.start(stores: { stores.stores })
-        let first = await served()
-        stores.stores[connection.id] = first.store
-        await first.send(state(session: "old"))
-        await controlUntil("the rows") { calls.values.last == [RemoteRow(id: row, sessionId: "old")] }
-
-        let second = await served()
-        stores.stores[connection.id] = second.store
-        await second.send(state(session: "new"))
-        await controlUntil("the new store's rows") {
-            calls.values.last == [RemoteRow(id: row, sessionId: "new")]
-        }
-        // The store that was replaced is no longer listened to.
-        let count = calls.values.count
-        await first.send(state(session: "stale"))
-        observer.read()
-        #expect(calls.values.count == count)
-        first.store.stop()
-        second.store.stop()
-    }
-
-    @Test func aRemovedConnectionsRowsAreNoLongerHandedOver() async {
-        let stores = Stores()
-        let calls = Calls<[RemoteRow]>()
-        let observer = RemoteRowsObserver { _, rows in calls.values.append(rows) }
-        observer.start(stores: { stores.stores })
-        let first = await served()
-        stores.stores[connection.id] = first.store
-        await controlUntil("the store being seen") { !calls.values.isEmpty }
-
-        stores.stores[connection.id] = nil
-        observer.read()
-        let count = calls.values.count
-        await first.send(state(session: "late"))
-        observer.read()
-        #expect(calls.values.count == count)
-        first.store.stop()
-    }
-
     // MARK: - Bells
 
     @Test func aBellOfAConnectionIsReported() async {
@@ -124,7 +59,7 @@ import WiettyShared
         await first.send(state(session: "s"))
         observer.read()
         await first.send(state(session: "s", attention: true))
-        await controlUntil("the bell") { calls.values.last?.ringing.map(\.sessionId) == ["s"] }
+        await controlUntil("the bell") { calls.values.last?.ringing.map(\.terminal) == [row] }
         #expect(calls.values.count == 1)
         first.store.stop()
     }
@@ -149,7 +84,7 @@ import WiettyShared
         observer.read()
         #expect(calls.values.isEmpty)
         await second.send(state(session: "s", attention: true))
-        await controlUntil("the bell") { calls.values.last?.ringing.map(\.sessionId) == ["s"] }
+        await controlUntil("the bell") { calls.values.last?.ringing.map(\.terminal) == [row] }
         #expect(calls.values.count == 1)
         // The store that was replaced is no longer listened to.
         await first.send(state(session: "s", attention: true))
@@ -175,7 +110,7 @@ import WiettyShared
         #expect(calls.values.isEmpty)
         // And it was adopted: the flag going off is news.
         await first.send(state(session: "s"))
-        await controlUntil("the cleared bell") { calls.values.last?.cleared == ["s"] }
+        await controlUntil("the cleared bell") { calls.values.last?.cleared == [row] }
         first.store.stop()
     }
 

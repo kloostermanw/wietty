@@ -23,8 +23,10 @@ import Foundation
         ProcessLogRef(projectId: project, name: name)
     }
 
-    private func remote(on id: UUID) -> RemoteSessionRef {
-        RemoteSessionRef(connectionId: id, sessionId: "%3")
+    private let terminal = UUID()
+
+    private func remote(on id: UUID) -> RowAddress {
+        RowAddress(source: .connection(id), terminal: terminal)
     }
 
     @Test func aNewRouterCoversNothing() {
@@ -62,7 +64,7 @@ import Foundation
         #expect(router.override == nil)
     }
 
-    @Test func activatingATerminalAlsoLeavesALogAndARemoteSession() {
+    @Test func activatingATerminalAlsoLeavesALogAndARemoteRow() {
         let router = PaneRouter()
         router.show(.log(log("npm")))
         router.localTerminalActivated()
@@ -91,17 +93,17 @@ import Foundation
         #expect(router.override == .settings)
     }
 
-    /// A connection removed while its session is on screen takes the session with it,
+    /// A connection removed while one of its rows is on screen takes the row with it,
     /// because the rows went with the connection and the pane would otherwise sit on a
     /// placeholder with nothing left to click out of it.
-    @Test func removingAConnectionUncoversItsSession() {
+    @Test func removingAConnectionUncoversItsRow() {
         let router = PaneRouter()
         router.show(.remote(remote(on: connection)))
         router.connectionsChanged(to: [otherConnection])
         #expect(router.override == nil)
     }
 
-    @Test func aConnectionStillPresentKeepsItsSession() {
+    @Test func aConnectionStillPresentKeepsItsRow() {
         let router = PaneRouter()
         router.show(.remote(remote(on: connection)))
         router.connectionsChanged(to: [otherConnection, connection])
@@ -125,217 +127,51 @@ import Foundation
         #expect(router.override == .log(log("npm")))
     }
 
-    // MARK: - A selected remote session follows its row
+    // MARK: - The selected row left its section
 
-    private func session(_ id: String, on connection: UUID) -> RemoteSessionRef {
-        RemoteSessionRef(connectionId: connection, sessionId: id)
+    private func row(_ terminal: UUID, on connection: UUID) -> RowAddress {
+        RowAddress(source: .connection(connection), terminal: terminal)
     }
 
-    /// A restart on the other Mac gives the row a new session. The selection moves to
-    /// it, which is what closes the ended pane and opens the replacement's.
-    @Test func aRestartedRowTakesTheSelectionToItsNewSession() {
+    /// The row the pane shows was closed, and a neighbour takes its place: the
+    /// selection moves to that row, on the same connection.
+    @Test func aRowThatLeftHandsThePaneToItsReplacement() {
         let router = PaneRouter()
-        let row = UUID()
-        router.remoteRowsChanged(on: connection, to: [RemoteRow(id: row, sessionId: "old")])
-        router.show(.remote(session("old", on: connection)))
-        router.remoteRowsChanged(on: connection, to: [RemoteRow(id: row, sessionId: "new")])
-        #expect(router.override == .remote(session("new", on: connection)))
-    }
-
-    // MARK: - A restart this Mac asked for has answered
-
-    /// The answer names the row's new session. The pane was showing the old one, so
-    /// it shows the new one, whether or not the state has been read yet.
-    @Test func theAnswerToARestartMovesThePaneToTheNewSession() {
-        let router = PaneRouter()
-        router.show(.remote(session("old", on: connection)))
-        router.remoteSession(session("old", on: connection), replacedBy: "new")
-        #expect(router.override == .remote(session("new", on: connection)))
-    }
-
-    /// The state came first and the selection has followed the row already: the
-    /// answer finds it moved and changes nothing.
-    @Test func theAnswerToARestartChangesNothingOnceTheSelectionHasFollowed() {
-        let router = PaneRouter()
-        let row = UUID()
-        router.remoteRowsChanged(on: connection, to: [RemoteRow(id: row, sessionId: "old")])
-        router.show(.remote(session("old", on: connection)))
-        router.remoteRowsChanged(on: connection, to: [RemoteRow(id: row, sessionId: "new")])
-        router.remoteSession(session("old", on: connection), replacedBy: "new")
-        #expect(router.override == .remote(session("new", on: connection)))
-        // And the selection still follows the row from there.
-        router.remoteRowsChanged(on: connection, to: [RemoteRow(id: row, sessionId: "newer")])
-        #expect(router.override == .remote(session("newer", on: connection)))
-    }
-
-    /// A restart of a row the pane is not showing moves nothing: not another remote
-    /// session, not settings, not a local terminal.
-    @Test func theAnswerToARestartOfARowThatIsNotShownMovesNothing() {
-        let router = PaneRouter()
-        router.remoteSession(session("old", on: connection), replacedBy: "new")
-        #expect(router.override == nil)
-        router.show(.remote(session("other", on: connection)))
-        router.remoteSession(session("old", on: connection), replacedBy: "new")
-        #expect(router.override == .remote(session("other", on: connection)))
-        router.show(.remote(session("old", on: UUID())))
-        router.remoteSession(session("old", on: connection), replacedBy: "new")
-        #expect(router.override != .remote(session("new", on: connection)))
-        router.toggleSettings()
-        router.remoteSession(session("old", on: connection), replacedBy: "new")
-        #expect(router.override == .settings)
-    }
-
-    /// An answer that names no session, which the action refuses before this is
-    /// asked, would leave the pane where it is.
-    @Test func anAnswerNamingNoSessionMovesNothing() {
-        let router = PaneRouter()
-        router.show(.remote(session("old", on: connection)))
-        router.remoteSession(session("old", on: connection), replacedBy: "")
-        #expect(router.override == .remote(session("old", on: connection)))
-    }
-
-    /// The row is learnt from a snapshot that arrives after the selection too: a click
-    /// on a row that had no session selects the id the other Mac answered with, before
-    /// any snapshot carries it.
-    @Test func theRowIsLearntFromASnapshotAfterTheSelection() {
-        let router = PaneRouter()
-        let row = UUID()
-        router.show(.remote(session("old", on: connection)))
-        router.remoteRowsChanged(on: connection, to: [RemoteRow(id: row, sessionId: "old")])
-        router.remoteRowsChanged(on: connection, to: [RemoteRow(id: row, sessionId: "new")])
-        #expect(router.override == .remote(session("new", on: connection)))
-    }
-
-    /// A snapshot between the two sessions, with the row carrying none, does not lose
-    /// the row: it is remembered from the last snapshot that had the selected session.
-    @Test func aRowBetweenTwoSessionsIsFollowedOnceItHasOne() {
-        let router = PaneRouter()
-        let row = UUID()
-        router.remoteRowsChanged(on: connection, to: [RemoteRow(id: row, sessionId: "old")])
-        router.show(.remote(session("old", on: connection)))
-        router.remoteRowsChanged(on: connection, to: [RemoteRow(id: row, sessionId: "")])
-        #expect(router.override == .remote(session("old", on: connection)))
-        router.remoteRowsChanged(on: connection, to: [RemoteRow(id: row, sessionId: "new")])
-        #expect(router.override == .remote(session("new", on: connection)))
-    }
-
-    /// A second restart is followed as the first was: the row is remembered for the
-    /// session the selection moved to.
-    @Test func aSecondRestartIsFollowedToo() {
-        let router = PaneRouter()
-        let row = UUID()
-        router.remoteRowsChanged(on: connection, to: [RemoteRow(id: row, sessionId: "one")])
-        router.show(.remote(session("one", on: connection)))
-        router.remoteRowsChanged(on: connection, to: [RemoteRow(id: row, sessionId: "two")])
-        router.remoteRowsChanged(on: connection, to: [RemoteRow(id: row, sessionId: "three")])
-        #expect(router.override == .remote(session("three", on: connection)))
-    }
-
-    /// A closed row has nothing to follow to. The selection stays on the session that
-    /// ended, and the pane says so.
-    @Test func aClosedRowIsNotFollowed() {
-        let router = PaneRouter()
-        let row = UUID()
-        let other = RemoteRow(id: UUID(), sessionId: "other")
-        router.remoteRowsChanged(on: connection, to: [RemoteRow(id: row, sessionId: "old"), other])
-        router.show(.remote(session("old", on: connection)))
-        router.remoteRowsChanged(on: connection, to: [other])
-        #expect(router.override == .remote(session("old", on: connection)))
-    }
-
-    @Test func aSnapshotThatStillHasTheSessionMovesNothing() {
-        let router = PaneRouter()
-        let row = UUID()
         let neighbour = UUID()
-        router.remoteRowsChanged(on: connection, to: [RemoteRow(id: row, sessionId: "old"),
-                                                      RemoteRow(id: neighbour, sessionId: "a")])
-        router.show(.remote(session("old", on: connection)))
-        router.remoteRowsChanged(on: connection, to: [RemoteRow(id: row, sessionId: "old"),
-                                                      RemoteRow(id: neighbour, sessionId: "b")])
-        #expect(router.override == .remote(session("old", on: connection)))
+        router.show(.remote(row(terminal, on: connection)))
+        router.rowGone(row(terminal, on: connection), replacement: neighbour)
+        #expect(router.override == .remote(row(neighbour, on: connection)))
     }
 
-    /// Session ids are only unique on the Mac that hands them out, and so are row ids
-    /// (the same folder cloned onto two Macs): another connection's snapshot moves
-    /// nothing, even with the same row carrying another session.
-    @Test func anotherConnectionsSnapshotMovesNothing() {
+    /// No row takes its place: nothing of the connection is selected, which puts the
+    /// local terminal back.
+    @Test func aRowThatLeftWithNoReplacementUncoversTheLocalTerminal() {
         let router = PaneRouter()
-        let row = UUID()
-        router.remoteRowsChanged(on: connection, to: [RemoteRow(id: row, sessionId: "old")])
-        router.show(.remote(session("old", on: connection)))
-        router.remoteRowsChanged(on: otherConnection, to: [RemoteRow(id: row, sessionId: "new")])
-        #expect(router.override == .remote(session("old", on: connection)))
-    }
-
-    /// The rows remembered for a session are those of its own connection: selecting
-    /// the same session id on another connection does not inherit them.
-    @Test func theSameSessionIdOnAnotherConnectionIsAnotherSelection() {
-        let router = PaneRouter()
-        let row = UUID()
-        router.remoteRowsChanged(on: connection, to: [RemoteRow(id: row, sessionId: "old")])
-        router.show(.remote(session("old", on: connection)))
-        router.show(.remote(session("old", on: otherConnection)))
-        router.remoteRowsChanged(on: otherConnection, to: [RemoteRow(id: row, sessionId: "new")])
-        #expect(router.override == .remote(session("old", on: otherConnection)))
-    }
-
-    /// Only a remote session on screen is moved. With a local terminal, a log or
-    /// settings in the pane there is no remote selection, and a snapshot must not put
-    /// one there.
-    @Test func aSnapshotNeverCoversWhatThePaneShowsInstead() {
-        let router = PaneRouter()
-        let row = UUID()
-        router.remoteRowsChanged(on: connection, to: [RemoteRow(id: row, sessionId: "old")])
-        router.show(.remote(session("old", on: connection)))
-        router.show(.settings)
-        router.remoteRowsChanged(on: connection, to: [RemoteRow(id: row, sessionId: "new")])
-        #expect(router.override == .settings)
-        router.localTerminalActivated()
-        router.remoteRowsChanged(on: connection, to: [RemoteRow(id: row, sessionId: "newer")])
+        router.show(.remote(row(terminal, on: connection)))
+        router.rowGone(row(terminal, on: connection), replacement: nil)
         #expect(router.override == nil)
     }
 
-    /// Selecting another session forgets the row of the one before it.
-    @Test func selectingAnotherSessionFollowsThatOnesRow() {
+    /// Only the row the pane shows. The user has put something else there since, or
+    /// the row that left was never shown, and that stays: not settings, not a log,
+    /// not another row, not the row with the same id on another connection.
+    @Test func aRowThatLeftMovesNothingItIsNotShownIn() {
         let router = PaneRouter()
-        let first = UUID()
-        let second = UUID()
-        router.remoteRowsChanged(on: connection, to: [RemoteRow(id: first, sessionId: "a"),
-                                                      RemoteRow(id: second, sessionId: "b")])
-        router.show(.remote(session("a", on: connection)))
-        router.show(.remote(session("b", on: connection)))
-        router.remoteRowsChanged(on: connection, to: [RemoteRow(id: first, sessionId: "a2"),
-                                                      RemoteRow(id: second, sessionId: "b")])
-        #expect(router.override == .remote(session("b", on: connection)))
-        router.remoteRowsChanged(on: connection, to: [RemoteRow(id: first, sessionId: "a2"),
-                                                      RemoteRow(id: second, sessionId: "b2")])
-        #expect(router.override == .remote(session("b2", on: connection)))
-    }
-
-    /// A removed connection's rows are forgotten with it, so a session selected later
-    /// under the same ids is not given a row from before.
-    @Test func aRemovedConnectionsRowsAreForgotten() {
-        let router = PaneRouter()
-        let row = UUID()
-        router.remoteRowsChanged(on: connection, to: [RemoteRow(id: row, sessionId: "old")])
-        router.connectionsChanged(to: [otherConnection])
-        router.show(.remote(session("old", on: connection)))
-        router.remoteRowsChanged(on: connection, to: [RemoteRow(id: row, sessionId: "new")])
-        #expect(router.override == .remote(session("old", on: connection)))
-    }
-
-    /// The rows remembered for a selection go with it. A session shown again after
-    /// the pane showed something else is given its row from the latest rows only, so
-    /// one that no row carries any more is not followed anywhere.
-    @Test func aSessionShownAgainIsNotFollowedFromRowsOfBefore() {
-        let router = PaneRouter()
-        let row = UUID()
-        router.remoteRowsChanged(on: connection, to: [RemoteRow(id: row, sessionId: "old")])
-        router.show(.remote(session("old", on: connection)))
+        let neighbour = UUID()
+        router.rowGone(row(terminal, on: connection), replacement: neighbour)
+        #expect(router.override == nil)
         router.show(.settings)
-        router.remoteRowsChanged(on: connection, to: [RemoteRow(id: row, sessionId: "new")])
-        router.show(.remote(session("old", on: connection)))
-        router.remoteRowsChanged(on: connection, to: [RemoteRow(id: row, sessionId: "newer")])
-        #expect(router.override == .remote(session("old", on: connection)))
+        router.rowGone(row(terminal, on: connection), replacement: neighbour)
+        #expect(router.override == .settings)
+        router.show(.log(log("npm")))
+        router.rowGone(row(terminal, on: connection), replacement: nil)
+        #expect(router.override == .log(log("npm")))
+        let other = UUID()
+        router.show(.remote(row(other, on: connection)))
+        router.rowGone(row(terminal, on: connection), replacement: neighbour)
+        #expect(router.override == .remote(row(other, on: connection)))
+        router.show(.remote(row(terminal, on: otherConnection)))
+        router.rowGone(row(terminal, on: connection), replacement: nil)
+        #expect(router.override == .remote(row(terminal, on: otherConnection)))
     }
 }
