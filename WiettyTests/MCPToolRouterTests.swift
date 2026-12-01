@@ -44,6 +44,59 @@ import WiettyCore
         #expect(result["terminals"]?.arrayValue?.count == 1)
     }
 
+    /// The whole of what `get_project` says about a workspace from a live store that
+    /// carries git state, a running agent row, a bell and a job name together: every
+    /// member of `git` and of the row, as MCP serves them.
+    @Test func getProjectCarriesGitAndTheRowOfALiveStore() async throws {
+        let checks = ChecksSummary(passing: 3, failing: 1, cancelled: 0, skipped: 2, pending: 1)
+        let provider = DetailGitInfoProvider(
+            sync: GitSync(branch: "feature/detail", behind: 2, ahead: 5, hasUpstream: true,
+                          upstreamRef: "origin/feature/detail", baseAhead: 1, baseBehind: 3,
+                          hasBase: true, baseRef: "main", owner: "acme", repo: "widgets",
+                          issueNumber: 29),
+            prNumber: 42, checks: checks)
+        let store = ProjectStore(defaults: makeDefaults(), service: FakeTerminalService(), gitProvider: provider)
+        store.addProject(url: makeTempFolder(named: "alpha"))
+        let project = store.projects[0]
+        await store.refreshAllGitInfo()
+        let ref = try await store.openSessionThrowing(for: project, kind: .claude)
+        store.handle(.job(sessionId: ref.sessionId, jobName: "2.1.203"))
+        store.handle(.bell(sessionId: ref.sessionId))
+
+        let result = try await MCPToolRouter(store: store)
+            .call("get_project", arguments: ["project_id": .string(project.id.uuidString)])
+
+        #expect(result["id"] == .string(project.id.uuidString))
+        #expect(result["name"] == .string("alpha"))
+        #expect(result["terminals"] == .array([.object([
+            "id": .string(ref.id.uuidString),
+            "session_id": .string(ref.sessionId),
+            "label": .string("Claude 1"),
+            "kind": .string("claude"),
+            "run_state": .string("running"),
+            "needs_attention": .bool(true),
+            "job_name": .string("2.1.203"),
+            "project_id": .string(project.id.uuidString),
+            "project_name": .string("alpha"),
+        ])]))
+        #expect(result["git"] == .object([
+            "branch": .string("feature/detail"),
+            "ahead": .int(5),
+            "behind": .int(2),
+            "has_upstream": .bool(true),
+            "base_ahead": .int(1),
+            "base_behind": .int(3),
+            "issue_number": .int(29),
+            "pr_number": .int(42),
+            "issue_url": .string("https://github.com/acme/widgets/issues/29"),
+            "pr_url": .string("https://github.com/acme/widgets/pull/42"),
+            "checks": .object([
+                "passing": .int(3), "failing": .int(1), "cancelled": .int(0),
+                "skipped": .int(2), "pending": .int(1), "summary": .string(checks.summaryText),
+            ]),
+        ]))
+    }
+
     @Test func getProjectUnknownIdThrows() async throws {
         let (router, _, _) = makeRouter(projectNames: ["alpha"])
         await #expect(throws: MCPToolError.self) {
@@ -686,4 +739,22 @@ import WiettyCore
             _ = try await router.call("run_all_tests", arguments: [:])
         }
     }
+}
+
+/// A git provider with an owner and a repository, so the issue and pull request
+/// links resolve, which `FakeGitInfoProvider` leaves out.
+private final class DetailGitInfoProvider: GitInfoProviding, @unchecked Sendable {
+    let sync: GitSync
+    let prNumber: Int?
+    let checks: ChecksSummary?
+
+    init(sync: GitSync, prNumber: Int?, checks: ChecksSummary?) {
+        self.sync = sync
+        self.prNumber = prNumber
+        self.checks = checks
+    }
+
+    func gitSync(for folder: URL) async -> GitSync? { sync }
+    func pullRequestNumber(for folder: URL, branch: String) async -> Int? { prNumber }
+    func ciChecks(for folder: URL, prNumber: Int) async -> ChecksSummary? { checks }
 }

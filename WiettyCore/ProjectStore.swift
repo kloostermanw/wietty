@@ -930,7 +930,10 @@ package final class ProjectStore: SettingsPairSource {
         emitConfig(for: projects[np].id)
     }
 
-    /// The window's entry point to activation, reporting rather than throwing.
+    /// Activation that reports rather than throws. It was the window's entry point.
+    /// Nothing in the app has called it since the local section moved to the control
+    /// channel, only tests, and with it goes the last caller of `activateThrowing`
+    /// that asks to show.
     ///
     /// The same split `restart`/`restartTerminal` has, for the same reason: a click has
     /// nobody to answer, so it reports into `lastError` and the alert shows it, while
@@ -1687,8 +1690,8 @@ package final class ProjectStore: SettingsPairSource {
     /// The window's entry point to the same restart, reporting rather than throwing.
     ///
     /// `restart(sessionId:)` throws because the MCP server and the control channel's
-    /// dispatcher turn its error into a response for whoever asked. A click has nobody to answer, so
-    /// it reports into `lastError` and the alert shows it, which is what
+    /// dispatcher turn its error into a response for whoever asked. A click has
+    /// nobody to answer, so it reports into `lastError` and the alert shows it, which is what
     /// `openTerminal`, `activate` and `closeTerminal` already do for the same reason.
     /// Swallowing it instead left a restart that could not open its replacement
     /// looking like a restart that worked.

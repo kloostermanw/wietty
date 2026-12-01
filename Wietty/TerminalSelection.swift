@@ -38,8 +38,9 @@ struct HoldTimer {
 /// **Two ways in.** `select(row:)` is the window's own: a tap, or the answer of an
 /// action. `show(session:)` is a request from the core, made in process for the
 /// callers that may move this pane: MCP's `select_process`, `spawn_process` and
-/// `restart_process`, and the old remote routes. It names a session, so the row
-/// that has it is looked up, and a session no row has yet is held (see `show`).
+/// `restart_process`, and the window's own actions that have no method on the
+/// channel yet. It names a session, so the row that has it is looked up, and a
+/// session no row has yet is held (see `show`).
 ///
 /// `current` is what `GhosttyService.displayedSessionChanged` is told, so "the
 /// session on screen" means what it meant while the selection was a session.

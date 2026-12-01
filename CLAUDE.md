@@ -15,7 +15,7 @@ in `wietty-shared`, so a protocol change must not be applied twice.
 
 Which side of the remote protocol lives where decides which repo a bug belongs in:
 
-- **Served side, only here.** `RemoteServer`, `LocalStreamServer`, `WorkspaceSerializer`,
+- **Served side, only here.** `RemoteServer`, `LocalStreamServer`,
   `RemoteAccessToken`, the control channel (`ControlDispatcher`, `ControlStateSource`,
   `ControlSession`, and its two transports, which share one source and one dispatcher:
   `LocalControlServer`, which serves it on a Unix socket of its own whether or not remote access
@@ -56,6 +56,10 @@ Which side of the remote protocol lives where decides which repo a bug belongs i
   `ControlCodec` and the models of the `workspaces` part (`Workspace`, `TerminalRow`, `GitState`)
   are what the served side encodes with and the client decodes with, so a change to the wire is
   made once, there. `docs/remote-access.md`, "The control channel", is its reference.
+
+- **`WorkspaceSerializer` is MCP's, not the remote protocol's.** It was the JSON of the routes
+  from before the control channel too. Those are gone, so a change to it reaches MCP's tools
+  only (`docs/mcp.md`), and the control channel's state is `ControlStateEncoder`'s.
 
 - **The stream's messages, in `wietty-shared` for both sides.** `StreamMessage` is the one type
   both ends of a terminal stream speak, so the served side uses the package too: `WiettyCore`

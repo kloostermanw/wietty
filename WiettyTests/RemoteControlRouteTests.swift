@@ -721,8 +721,10 @@ final class RemoteControlFixture {
         #expect(fixture.sessionsMade == 0)
     }
 
-    /// The routes of the protocol before the channel are not there: a good token
-    /// is answered as any path the server does not have, and nothing is done.
+    /// The routes of the protocol before the channel are not there: each is answered
+    /// as any path the server does not have, with a good token, a wrong one and
+    /// none, and nothing is done. Not one question to the service, and no request
+    /// to show a terminal, which is all an activate of a live row would have done.
     @Test(arguments: [["GET", "api/workspaces"], ["POST", "api/workspaces/W/terminal"],
                       ["POST", "api/workspaces/W/claude"], ["POST", "api/terminals/T/activate"],
                       ["POST", "api/sessions/S/restart"], ["POST", "api/sessions/S/stop"],
@@ -735,19 +737,34 @@ final class RemoteControlFixture {
         let path = route[1].replacingOccurrences(of: "W", with: workspace.id.uuidString)
             .replacingOccurrences(of: "T", with: row.id.uuidString)
             .replacingOccurrences(of: "S", with: row.sessionId)
-        let before = (fixture.fake.openCalls.count, fixture.fake.stopCalls, fixture.fake.closeCalls)
+        let fake = fixture.fake
+        let before = [fake.openCalls.count, fake.stopCalls.count, fake.closeCalls.count, fake.focusCalls.count]
+        var shown: [String] = []
+        fixture.store.events.subscribe { event in
+            if case let .showTerminal(session) = event { shown.append(session) }
+        }
 
-        var request = URLRequest(url: try #require(
-            URL(string: "http://127.0.0.1:\(fixture.port)/\(path)?token=\(fixture.token.value)")))
-        request.httpMethod = route[0]
-        request.timeoutInterval = 10
         let session = URLSession(configuration: .ephemeral)
         defer { session.finishTasksAndInvalidate() }
-        let (_, response) = try await session.data(for: request)
+        func status(_ method: String, _ path: String, token: String?) async throws -> Int? {
+            let query = token.map { "?token=\($0)" } ?? ""
+            var request = URLRequest(url: try #require(
+                URL(string: "http://127.0.0.1:\(fixture.port)/\(path)\(query)")))
+            request.httpMethod = method
+            request.timeoutInterval = 10
+            return (try await session.data(for: request).1 as? HTTPURLResponse)?.statusCode
+        }
 
-        #expect((response as? HTTPURLResponse)?.statusCode == 404)
+        for token in [fixture.token.value, "not-the-token", nil] {
+            #expect(try await status(route[0], path, token: token) == 404, "token \(token ?? "none")")
+        }
+        // The control: a route that is there still tells a wrong token.
+        #expect(try await status("GET", "api/sessions", token: "not-the-token") == 401)
+        #expect(try await status("GET", "api/sessions", token: fixture.token.value) == 200)
+
         #expect(fixture.store.projects[0].terminals.map(\.sessionId) == [row.sessionId])
-        #expect((fixture.fake.openCalls.count, fixture.fake.stopCalls, fixture.fake.closeCalls) == before)
+        #expect([fake.openCalls.count, fake.stopCalls.count, fake.closeCalls.count, fake.focusCalls.count] == before)
+        #expect(shown.isEmpty)
     }
 
     @Test func aWrongTokenIsRefusedAtTheUpgrade() async throws {
