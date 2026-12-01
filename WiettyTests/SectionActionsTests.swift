@@ -102,6 +102,31 @@ extension SectionActions {
         #expect(ran)
     }
 
+    /// `whenIdle` returns at once on a section that is not busy, and otherwise when
+    /// the action under way has ended. What a tapped notification waits with.
+    @Test func whoWaitsForAnIdleSectionIsLetGoWhenTheActionEnds() async throws {
+        let busy = SectionBusy()
+        await busy.whenIdle()
+
+        let gate = ControlOpenGate()
+        let action = Task { try await busy.run { await gate.passThrough() } }
+        await controlUntil("the action being under way") { gate.entered == 1 }
+        var order: [String] = []
+        let waiting = Task { @MainActor in
+            await busy.whenIdle()
+            order.append("idle, busy: \(busy.isBusy)")
+        }
+        // The waiter is parked behind the action: let it get that far.
+        await Task { @MainActor in }.value
+        #expect(order.isEmpty)
+
+        order.append("released")
+        gate.release()
+        try await action.value
+        await waiting.value
+        #expect(order == ["released", "idle, busy: false"])
+    }
+
     @Test func aThrownErrorEndsTheBusyState() async {
         let busy = SectionBusy()
         await #expect(throws: Boom.self) {

@@ -109,6 +109,8 @@ final class SectionBusy {
     /// reports the failure (`ActionAlert.reports`); false again when the next
     /// action starts.
     @ObservationIgnored private(set) var abandoned = false
+    /// Who waits for the action under way to end (`whenIdle`).
+    @ObservationIgnored private var idleWaiters: [CheckedContinuation<Void, Never>] = []
 
     /// Runs `work` unless an action of this section is under way, and is busy until
     /// it returns or throws.
@@ -116,8 +118,24 @@ final class SectionBusy {
         guard !isBusy else { throw SectionActionFailure.busy }
         isBusy = true
         abandoned = false
-        defer { isBusy = false }
+        defer {
+            isBusy = false
+            let waiters = idleWaiters
+            idleWaiters = []
+            waiters.forEach { $0.resume() }
+        }
         return try await work()
+    }
+
+    /// Returns when no action of the section is under way: at once when none is,
+    /// and otherwise when the one that is has ended, and any that got in before the
+    /// caller did. For an action that must not be dropped for a press that came at a
+    /// bad moment (a tapped notification). An action ends at the latest when its
+    /// request times out, so this does too.
+    func whenIdle() async {
+        while isBusy {
+            await withCheckedContinuation { idleWaiters.append($0) }
+        }
     }
 
     /// The user is about to end the connection themselves. Marks the action under
@@ -322,13 +340,22 @@ extension SectionActions {
     /// A stop and a close mean nothing here. What the pane shows after a close of
     /// the terminal on screen is still the core's choice.
     ///
-    /// Nothing is shown for an action that threw.
+    /// Nothing is shown for an action that threw. And a tap that comes while the
+    /// section is busy touches nothing at all: its `activate` would not be sent, so
+    /// the pane must not move for it either. It throws `busy`, which nothing shows.
     ///
+    /// What is shown after an answer is shown whatever the pane has by then, as it
+    /// was when the core asked for it. The rule a remote section has
+    /// (`RemoteActivation.shows`) comes to local rows with selection by row.
+    ///
+    /// - Parameter isBusy: whether an action of the section is under way
+    ///   (`SectionBusy.isBusy`).
     /// - Parameter uncover: takes away what covers the local terminal
     ///   (`PaneRouter.localTerminalActivated`).
     /// - Parameter show: puts a session of this Mac in the pane
     ///   (`TerminalSelection.show`).
-    func showingLocally(uncover: @escaping @MainActor () -> Void,
+    func showingLocally(isBusy: @escaping @MainActor () -> Bool,
+                        uncover: @escaping @MainActor () -> Void,
                         show: @escaping @MainActor (String) -> Void) -> SectionActions {
         @MainActor func opening(_ open: @escaping (Workspace) async throws -> TerminalOpenResult)
             -> (Workspace) async throws -> TerminalOpenResult {
@@ -342,6 +369,7 @@ extension SectionActions {
         let activate = self.activate
         let restart = self.restart
         actions.activate = { row, workspace in
+            guard !isBusy() else { throw SectionActionFailure.busy }
             uncover()
             if RowTap.rule(for: row) == .showThenActivate { show(row.session) }
             let session = try await activate(row, workspace)
@@ -366,7 +394,8 @@ extension SectionActions {
                       failed: @escaping @MainActor (SectionAction, any Error) -> Void,
                       uncover: @escaping @MainActor () -> Void,
                       show: @escaping @MainActor (String) -> Void) -> SectionActions {
-        six(on: store, busy: busy, failed: failed).showingLocally(uncover: uncover, show: show)
+        six(on: store, busy: busy, failed: failed)
+            .showingLocally(isBusy: { busy.isBusy }, uncover: uncover, show: show)
     }
 }
 

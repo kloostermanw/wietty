@@ -500,9 +500,10 @@ struct ContentView: View {
     }
 
     /// The top bar's refresh button: `git.refresh` on the local store, so through
-    /// the channel as a card's actions are. Not one of the section's awaited actions:
-    /// nothing is busy while it runs, as nothing was before, and it can take as long
-    /// as the lookups do. A failure goes into the window's alert.
+    /// the channel as a card's actions are. The core starts the refresh and answers
+    /// at once, and the cards change as the states come in. Not one of the section's
+    /// awaited actions: nothing is busy while the refresh runs, as nothing was
+    /// before. A request that fails (no connection) goes into the window's alert.
     private func refreshGit() {
         Task {
             do {
@@ -883,10 +884,18 @@ struct ContentView: View {
             // local store has it, or, when no state has carried it yet (a tap that
             // launched the app), a row that says only which one: it is then activated
             // first and shown when that has answered.
-            let found = SelectedRow.find(refId, in: localWorkspaces.workspaces)
-                ?? LocalRows.unseen(refId, workspace: known.project.id, name: known.project.name)
+            //
+            // A tap that comes while another local action is awaited waits for that
+            // one to end. A tap always activated its row, and one made at a bad
+            // moment must not be lost: the banner is gone once it was tapped. The
+            // row is looked up after the wait, as it is by then.
             let activate = localActions.activate
-            Task { _ = try? await activate(found.row, found.workspace) }
+            Task {
+                await localBusy.whenIdle()
+                let found = SelectedRow.find(refId, in: localWorkspaces.workspaces)
+                    ?? LocalRows.unseen(refId, workspace: known.project.id, name: known.project.name)
+                _ = try? await activate(found.row, found.workspace)
+            }
         case .remote(let row):
             // The same rule as the local case: a notification outlives the row it is
             // about and the connection it came from, and a row that is in no state of

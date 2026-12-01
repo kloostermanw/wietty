@@ -38,8 +38,38 @@ package extension ControlLog {
 package final class ControlDispatcher {
     private let store: ProjectStore
 
+    /// The refresh of git state that `git.refresh` started and that still runs.
+    private var refresh: Task<Void, Never>?
+    /// How many refreshes `git.refresh` has started. For tests and logs.
+    package private(set) var refreshesStarted = 0
+    /// Whether a refresh that `git.refresh` started still runs. For tests and logs.
+    package var isRefreshing: Bool { refresh != nil }
+
     package init(store: ProjectStore) {
         self.store = store
+    }
+
+    /// Starts a refresh of every workspace's git state, unless one this dispatcher
+    /// started still runs. `git.refresh` answers at once and the state carries the
+    /// result, part by part as the lookups come in. A session answers its requests
+    /// one at a time, so a refresh that was awaited would hold every terminal action
+    /// of the same connection for as long as the lookups take, network ones included.
+    ///
+    /// The one refresh is the dispatcher's, so it is shared by every client of both
+    /// transports: a second `git.refresh` while it runs starts none. The guard is
+    /// here and not in `ProjectStore.refreshAllGitInfo()`, whose other callers await
+    /// a run of their own and would otherwise return before anything was looked up.
+    ///
+    /// The task holds the store and nothing of a transport. It ends when the
+    /// lookups do, also after the servers were stopped: it then changes a store
+    /// nobody is sent, and nothing waits for it.
+    private func startRefresh() {
+        guard refresh == nil else { return }
+        refreshesStarted += 1
+        refresh = Task { @MainActor [weak self, store] in
+            await store.refreshAllGitInfo()
+            self?.refresh = nil
+        }
     }
 
     /// A JSON object on success. Never throws: every failure is a `ControlError`.
@@ -58,7 +88,7 @@ package final class ControlDispatcher {
                 return .success(try await close(try decode(TerminalParams.self, from: params)))
             case ControlMethod.gitRefresh:
                 // No params to read, so whatever came with it is not looked at.
-                await store.refreshAllGitInfo()
+                startRefresh()
                 return .success(ControlJSON.emptyObject)
             default:
                 // The method's name is not repeated: it is the client's own, and as

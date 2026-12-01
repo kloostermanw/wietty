@@ -171,11 +171,12 @@ final class ControlServerFixture {
     ///   part larger than a socket's buffers.
     init(writeDeadline: TimeInterval = 5, rows: Int = 0,
          maxConnections: Int = LocalControlServer.maxConnections,
-         maxMessagesWaiting: Int = LocalControlServer.maxMessagesWaiting) throws {
+         maxMessagesWaiting: Int = LocalControlServer.maxMessagesWaiting,
+         gitProvider: GitInfoProviding = FakeGitInfoProvider()) throws {
         let folder = TestScratch.root.appendingPathComponent(UUID().uuidString).appendingPathComponent("proj")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         store = ProjectStore(defaults: UserDefaults(suiteName: suite)!,
-                             service: fake, gitProvider: FakeGitInfoProvider())
+                             service: fake, gitProvider: gitProvider)
         store.addProject(url: folder)
         for index in 0..<rows {
             store.addTerminalRow(slot: String(repeating: "r", count: 2000) + "\(index)", for: store.projects[0].id)
