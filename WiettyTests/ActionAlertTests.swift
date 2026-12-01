@@ -57,6 +57,7 @@ import WiettyShared
             "Could not restart the terminal on Studio",
             "Could not stop the terminal on Studio",
             "Could not close the terminal on Studio",
+            "Could not refresh git status on Studio",
         ])
     }
 

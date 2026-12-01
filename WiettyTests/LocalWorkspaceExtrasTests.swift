@@ -10,8 +10,6 @@ import WiettyShared
 /// each of these from the store and handed it to the card.
 @MainActor
 @Suite struct LocalWorkspaceExtrasTests {
-    private final class Flag: @unchecked Sendable { var fired = false }
-
     private func makeFolder() -> URL {
         let url = TestScratch.root.appendingPathComponent(UUID().uuidString)
         try! FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -197,110 +195,6 @@ import WiettyShared
         let extras = LocalWorkspaceExtras(store: store)
         #expect(extras.isLocalOnly(row: dropped))
         #expect(extras.isLocalOnly(row: kept) == false)
-    }
-
-    // MARK: The models, mapped in process
-
-    /// The two halves together are what the control channel serves: the workspace
-    /// the section hands the card, with each row replaced by what the leaf asks for,
-    /// is the encoder's own value for the store.
-    @Test func theWorkspaceWithItsCurrentRowsIsWhatTheChannelServes() async throws {
-        let git = FakeGitInfoProvider()
-        let service = FakeTerminalService()
-        service.handles = [TerminalHandle(sessionId: "sess-A", windowId: "w1"),
-                           TerminalHandle(sessionId: "sess-T", windowId: "w1")]
-        let store = makeStore(service: service, git: git)
-        let folder = makeFolder()
-        store.addProject(url: folder)
-        store.addProject(url: makeFolder())
-        git.results[folder.standardizedFileURL.path] = GitInfo(
-            branch: "feature/x", behind: 2, ahead: 5, hasUpstream: true,
-            upstreamRef: "origin/feature/x", baseAhead: 1, baseBehind: 3, hasBase: true,
-            baseRef: "origin/develop", issueNumber: 29, prNumber: 42,
-            checks: ChecksSummary(passing: 3, failing: 1, cancelled: 0, skipped: 2, pending: 1))
-        await store.refreshAllGitInfo()
-        await store.openClaude(for: store.projects[0])
-        await store.openTerminal(for: store.projects[0])
-        store.handle(.job(sessionId: "sess-A", jobName: "2.1.203"))
-        store.handle(.title(sessionId: "sess-A", name: "running tests"))
-        store.handle(.bell(sessionId: "sess-A"))
-        try #require(store.gitInfo[store.projects[0].id] != nil)
-
-        let extras = LocalWorkspaceExtras(store: store)
-        let drawn = store.projects.map { project -> Workspace in
-            var workspace = extras.workspace(for: project)
-            workspace.terminals = workspace.terminals.map(extras.currentRow)
-            return workspace
-        }
-
-        let served = ControlStateEncoder.workspaces(from: store)
-        #expect(drawn == served)
-        // And the store really is in a state where the two halves differ.
-        let agent = try #require(served.first?.terminals.first)
-        #expect(agent.label == "running tests")
-        #expect(agent.running)
-        #expect(agent.needsAttention)
-        #expect(served.first?.git?.baseRef == "origin/develop")
-    }
-
-    /// What the section's half carries for a row: its identity and its stored name,
-    /// which is what the card needs to place the row, select it and copy its id.
-    @Test func theSectionsHalfCarriesTheRowsIdentity() async throws {
-        let store = try await makeBusyStore()
-        let project = store.projects[0]
-        let workspace = LocalWorkspaceExtras(store: store).workspace(for: project)
-
-        #expect(workspace.id == project.id)
-        #expect(workspace.name == project.name)
-        #expect(workspace.terminals.map(\.id) == project.terminals.map(\.id))
-        #expect(workspace.terminals.map(\.session) == ["sess-A", "sess-T"])
-        #expect(workspace.terminals.map(\.kind) == [RowKind.claude, RowKind.terminal])
-        #expect(workspace.terminals.map(\.label) == project.terminals.map(\.displayName))
-    }
-
-    /// Issue #60: a title, a job or a bell must not redraw the section, or an open
-    /// context menu closes under the pointer. So building the section's half reads
-    /// none of the three, and the leaf's half reads them.
-    @Test func buildingTheSectionsHalfDoesNotWatchWhatTicks() async throws {
-        let store = try await makeBusyStore()
-        let extras = LocalWorkspaceExtras(store: store)
-
-        let section = Flag()
-        withObservationTracking {
-            for project in store.projects { _ = extras.workspace(for: project) }
-        } onChange: { section.fired = true }
-
-        store.handle(.title(sessionId: "sess-A", name: "another title"))
-        store.handle(.job(sessionId: "sess-A", jobName: "zsh"))
-        store.handle(.bell(sessionId: "sess-T"))
-        #expect(section.fired == false)
-
-        let row = try #require(extras.workspace(for: store.projects[0]).terminals.first)
-        let leaf = Flag()
-        withObservationTracking { _ = extras.currentRow(row) } onChange: { leaf.fired = true }
-        store.handle(.title(sessionId: "sess-A", name: "a third title"))
-        #expect(leaf.fired)
-    }
-
-    /// A change the section does draw is still watched there.
-    @Test func buildingTheSectionsHalfWatchesTheRowsThemselves() async throws {
-        let store = try await makeBusyStore()
-        let extras = LocalWorkspaceExtras(store: store)
-        let section = Flag()
-        withObservationTracking {
-            for project in store.projects { _ = extras.workspace(for: project) }
-        } onChange: { section.fired = true }
-
-        store.removeTerminal(store.projects[0].terminals[1], in: store.projects[0])
-        #expect(section.fired)
-    }
-
-    /// A row that left the store between a draw and its leaf is answered as given.
-    @Test func aRowThatIsGoneIsAnsweredAsItWasGiven() {
-        let extras = LocalWorkspaceExtras(store: makeStore())
-        let row = TerminalRow(id: UUID(), session: "s", label: "gone", kind: RowKind.terminal,
-                              running: false, exited: false, needsAttention: false)
-        #expect(extras.currentRow(row) == row)
     }
 }
 

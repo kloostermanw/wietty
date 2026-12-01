@@ -6,8 +6,8 @@ import WiettyShared
 /// (`LocalControlServer`), one message per socket frame: four bytes of big endian
 /// length, the type byte `0x01`, the JSON.
 ///
-/// In the test target for now. Phase 4 step 1 moves it into the app, where the
-/// local section's `WorkspaceStore` is made on it.
+/// The link of this Mac's own section: its `WorkspaceStore` is made on it
+/// (`WorkspaceStore.local`).
 ///
 /// **Threads.** Nothing here runs on the caller's thread but the bookkeeping.
 /// `start()` puts the connect on the link's serial queue, and every `send` goes
@@ -281,5 +281,52 @@ final class LocalControlLink: ControlLink, Sendable {
             }
             return bytes
         }
+    }
+}
+
+/// How the local section's store is set up, apart from the link it is made on.
+enum LocalWorkspaces {
+    /// How long a request of the local section may go unanswered before the store
+    /// lets go of its link, and how long a link may take to hand over its first
+    /// state.
+    ///
+    /// Far longer than a store of another Mac allows itself (15 seconds). There the
+    /// limit is how a Mac that vanished without closing is noticed. Here the peer
+    /// is this process, whose socket the system closes when it ends, so the limit
+    /// only guards against a request this app never answers. And a local request can
+    /// honestly take long: `git.refresh` answers when every workspace has been
+    /// looked at, network lookups included. A limit shorter than that would drop
+    /// the link, and the whole section with it, for a refresh that was working.
+    static let requestTimeout: Duration = .seconds(120)
+
+    /// How long the store waits before it asks for another link after one closed.
+    ///
+    /// Never zero. A link closes at once when nothing listens (`ENOENT` and
+    /// `ECONNREFUSED`, which a stopped server leaves), and the server closes a link
+    /// it refuses at its connection cap without a word, so a retry with no delay
+    /// would spin.
+    static let retryDelay: Duration = .seconds(1)
+}
+
+extension WorkspaceStore {
+    /// The store of this Mac's own section: the control channel of this app's core,
+    /// over its Unix socket.
+    ///
+    /// It has no probe. There is no HTTP beside a Unix socket to ask why a link
+    /// closed, and nothing to learn: no token to be wrong, and no older server to be
+    /// talking to. So a link that closes makes the store `.unreachable` at once, and
+    /// it asks for another after `retryDelay`, for as long as it takes.
+    ///
+    /// - Parameter path: where the server listens, asked for every link. Nil (no
+    ///   path fits a socket address) leaves the store `.unreachable` for good.
+    ///   `LocalSocketPaths.control()` in the app.
+    /// - Parameter requestTimeout: see `LocalWorkspaces.requestTimeout`.
+    /// - Parameter retryDelay: see `LocalWorkspaces.retryDelay`. A test passes its
+    ///   own, short to see a reconnect and long to see that none is made before it.
+    static func local(path: @escaping @MainActor () -> String?,
+                      requestTimeout: Duration = LocalWorkspaces.requestTimeout,
+                      retryDelay: Duration = LocalWorkspaces.retryDelay) -> WorkspaceStore {
+        WorkspaceStore(makeLink: { path().map { LocalControlLink(path: $0) } },
+                       requestTimeout: requestTimeout, retryDelay: retryDelay)
     }
 }

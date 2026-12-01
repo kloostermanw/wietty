@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import WiettyCore
+import WiettyShared
 @testable import Wietty
 
 @MainActor @Suite struct ConfigSyncStoreTests {
@@ -487,7 +488,7 @@ import WiettyCore
         let project = store.projects[0]
         let extras = LocalWorkspaceExtras(store: store)
         let card = WorkspaceCardView(
-            workspace: extras.workspace(for: project),
+            workspace: ControlStateEncoder.workspaces(from: store)[0],
             collapsed: false,
             actions: .everything(),
             extras: extras,

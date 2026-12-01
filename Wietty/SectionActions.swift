@@ -82,10 +82,11 @@ struct SectionActions {
     }
 }
 
-/// One of the six actions the control channel has a method for, as far as a failure
-/// has to name it.
+/// One of the actions the control channel has a method for, as far as a failure has
+/// to name it: the six of a `SectionActions`, and the refresh of git state, which is
+/// the sidebar's own button and no card's.
 enum SectionAction: Equatable, CaseIterable, Sendable {
-    case openTerminal, openClaude, activate, restart, stop, close
+    case openTerminal, openClaude, activate, restart, stop, close, refreshGit
 }
 
 /// Whether one of a section's awaited actions is under way.
@@ -212,24 +213,12 @@ extension SectionActions {
     }
 }
 
-/// Why one of the six actions has no value to answer with.
-///
-/// `busy` is every section's: an action that was not started because another of the
-/// section is under way. Nothing shows it.
-///
-/// TEMPORARY in the other two. Until the local section calls a `WorkspaceStore`, its
-/// six are wrappers around the `ProjectStore` calls the card made before, and those
-/// report a failure themselves, in `ProjectStore.lastError`. So nothing shows these
-/// errors and the card drops them. Task 12 removes the wrappers, and `gone` and
-/// `failed` go with them.
+/// Why one of the six actions was not made at all. Every other failure is a
+/// `ControlError`, the server's or the store's.
 enum SectionActionFailure: Error, Equatable {
     /// The section is busy with another action, and this one was not started.
+    /// Nothing shows it.
     case busy
-    /// The workspace or the row is no longer in the store.
-    case gone
-    /// The action was made and left nothing to answer with. What went wrong has been
-    /// said in `ProjectStore.lastError`.
-    case failed
 }
 
 /// What an awaited action means for the pane once it answers.
@@ -308,4 +297,108 @@ extension SectionActions {
         actions.openClaude = opening(openClaude)
         return actions
     }
+}
+
+extension SectionActions {
+    /// These actions, with what four of them mean for the pane when the rows are
+    /// this Mac's own. A local terminal is still selected by its session
+    /// (`PaneSelection.local`), so this is not `selecting(in:)`, which selects a row.
+    ///
+    /// The rules are the ones the local section had while its actions called
+    /// `ProjectStore`, where the core asked for the terminal to be shown. The control
+    /// channel shows nothing on the Mac that serves, so the window now asks itself:
+    ///
+    /// **Activate.** Whatever covers the terminal is taken away at once, before
+    /// anything is awaited: the row tapped may be the one the pane had all along, and
+    /// then no selection changes to uncover it. A row with a running session is shown
+    /// at once as well (`RowTap.rule`). The session the answer names is shown when it
+    /// arrives, which for a row that had to be started is the first there is to show.
+    ///
+    /// **Open.** The session the answer names is shown.
+    ///
+    /// **Restart.** The session the answer names is shown, whichever terminal the
+    /// pane had: a restart always ended with the pane on the restarted row.
+    ///
+    /// A stop and a close mean nothing here. What the pane shows after a close of
+    /// the terminal on screen is still the core's choice.
+    ///
+    /// Nothing is shown for an action that threw.
+    ///
+    /// - Parameter uncover: takes away what covers the local terminal
+    ///   (`PaneRouter.localTerminalActivated`).
+    /// - Parameter show: puts a session of this Mac in the pane
+    ///   (`TerminalSelection.show`).
+    func showingLocally(uncover: @escaping @MainActor () -> Void,
+                        show: @escaping @MainActor (String) -> Void) -> SectionActions {
+        @MainActor func opening(_ open: @escaping (Workspace) async throws -> TerminalOpenResult)
+            -> (Workspace) async throws -> TerminalOpenResult {
+            { workspace in
+                let opened = try await open(workspace)
+                show(opened.session)
+                return opened
+            }
+        }
+        var actions = self
+        let activate = self.activate
+        let restart = self.restart
+        actions.activate = { row, workspace in
+            uncover()
+            if RowTap.rule(for: row) == .showThenActivate { show(row.session) }
+            let session = try await activate(row, workspace)
+            show(session)
+            return session
+        }
+        actions.restart = { row, workspace in
+            let session = try await restart(row, workspace)
+            show(session)
+            return session
+        }
+        actions.openTerminal = opening(openTerminal)
+        actions.openClaude = opening(openClaude)
+        return actions
+    }
+
+    /// The six actions of this Mac's own section: requests on the local store
+    /// (`six`), with what they mean for this window's pane (`showingLocally`).
+    /// Nothing here knows `ProjectStore`: the core is asked over the channel, and
+    /// answers there.
+    static func local(on store: WorkspaceStore, busy: SectionBusy,
+                      failed: @escaping @MainActor (SectionAction, any Error) -> Void,
+                      uncover: @escaping @MainActor () -> Void,
+                      show: @escaping @MainActor (String) -> Void) -> SectionActions {
+        six(on: store, busy: busy, failed: failed).showingLocally(uncover: uncover, show: show)
+    }
+}
+
+/// Rows of this Mac's own section, for the two things that reach a row from outside
+/// its card: the pane's stopped screen, which knows a session, and a tapped
+/// notification, which knows a row's id.
+enum LocalRows {
+    /// The row that has a session, and its workspace, or nil when no row of the
+    /// state has it. Never for an empty session, which is every row that was not
+    /// started.
+    static func find(session: String, in workspaces: [Workspace]) -> (row: TerminalRow, workspace: Workspace)? {
+        guard !session.isEmpty else { return nil }
+        for workspace in workspaces {
+            if let row = workspace.terminals.first(where: { $0.session == session }) {
+                return (row, workspace)
+            }
+        }
+        return nil
+    }
+
+    /// A row the core has and no state of the local store has carried yet, as far as
+    /// an action needs it: its id. It has no session to show, so a tap on it is one
+    /// that activates first (`RowTap.rule`).
+    static func unseen(_ terminal: UUID, workspace: UUID,
+                       name: String) -> (row: TerminalRow, workspace: Workspace) {
+        (TerminalRow(id: terminal, session: "", label: "", kind: RowKind.terminal,
+                     running: false, exited: false, needsAttention: false),
+         Workspace(id: workspace, name: name, terminals: []))
+    }
+
+    /// What the stopped screen's Restart says when the session it names is no row's
+    /// in the local store's state.
+    static let noRow = ControlError(code: ControlErrorCode.notFound,
+                                    message: "The terminal is not in the sidebar's list. Try again in a moment.")
 }

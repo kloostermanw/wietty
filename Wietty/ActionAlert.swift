@@ -5,10 +5,11 @@ import WiettyShared
 ///
 /// Two things reach it. A local action that has no method on the control channel yet
 /// reports in `ProjectStore.lastError`, a sentence, which is the alert's title with
-/// nothing under it, as it always was. One of the six awaited actions throws a
-/// `ControlError`, and the alert then names what was tried and where as its title,
-/// with the reason under it in the words of whoever gave it: the other Mac, or the
-/// store for a request that timed out or lost its connection.
+/// nothing under it, as it always was. An action that has a method (one of a
+/// section's six, or the refresh of git state) throws a `ControlError`, whichever
+/// section it was for, and the alert then names what was tried and where as its
+/// title, with the reason under it in the words of whoever gave it: the Mac that
+/// serves, or the store for a request that timed out or lost its connection.
 struct ActionAlert: Equatable {
     let title: String
     /// Nil draws the title alone.
@@ -44,6 +45,7 @@ struct ActionAlert: Equatable {
         case .restart: return "Could not restart the terminal"
         case .stop: return "Could not stop the terminal"
         case .close: return "Could not close the terminal"
+        case .refreshGit: return "Could not refresh git status"
         }
     }
 

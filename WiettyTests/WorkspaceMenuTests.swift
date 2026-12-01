@@ -172,7 +172,7 @@ import WiettyShared
     private func localCard(agents: [AgentDefinition], withCheck: Bool = false) -> WorkspaceCardView {
         let store = store(agents: agents, withCheck: withCheck)
         let extras = LocalWorkspaceExtras(store: store)
-        return WorkspaceCardView(workspace: extras.workspace(for: store.projects[0]),
+        return WorkspaceCardView(workspace: ControlStateEncoder.workspaces(from: store)[0],
                                  collapsed: false, actions: .everything(), extras: extras,
                                  onToggleCollapsed: {})
     }

@@ -36,4 +36,12 @@ enum WorkspaceGroupMenu {
         guard let selected else { return projects }
         return projects.filter { $0.groupId == selected }
     }
+
+    /// The ids of the workspaces the sidebar shows, or nil when no group is active
+    /// and it shows them all. What the local section is handed, since it draws its
+    /// workspaces from a `WorkspaceStore` and a workspace there has no group.
+    static func visibleIds(_ projects: [Project], selected: UUID?) -> Set<UUID>? {
+        guard selected != nil else { return nil }
+        return Set(visible(projects, selected: selected).map(\.id))
+    }
 }
