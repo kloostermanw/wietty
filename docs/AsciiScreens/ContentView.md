@@ -197,9 +197,9 @@ that was restarted is drawn with its new session. The window's own actions selec
 row (`TerminalSelection.select(row:)`). The core can ask for a session to be shown
 (`TerminalSelection.show(session:)`): the service raises a request when a terminal is
 opened by a caller that asked for it, and `ProjectStore` raises
-`StoreEvent.showTerminal` when a session is asked for, which is MCP, the old remote
-routes and Add Agent. The row that has the session is then selected, and a request
-for a session no row has yet is held for up to 2 seconds. Closing the terminal on
+`StoreEvent.showTerminal` when a session is asked for, which is MCP and Add Agent.
+The row that has the session is then selected, and a request for a session no row
+has yet is held for up to 2 seconds. Closing the terminal on
 screen raises nothing: the window picks the row that takes its place, the nearest
 running row below it in its workspace, then the nearest above, then the first running
 row of the section, then nothing. `TerminalSelectionWiring` joins all of it when the

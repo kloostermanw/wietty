@@ -339,6 +339,37 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         #expect(store.lastError == sentinel)
     }
 
+    /// The session is gone and its replacement cannot be opened. The reason goes
+    /// back, and the row is left as it was found, with the session that is gone
+    /// already given up.
+    @Test func anActivateWhoseReopenFailsIsFailedAndKeepsTheRow() async throws {
+        let (dispatcher, store, fake) = make()
+        let row = try await openRow(in: store)
+        fake.focusResult = FocusResult(found: false, jobName: nil, jobKnown: false)
+        fake.openErrorToThrow = .failed("no terminal")
+        let result = await dispatcher.handle(method: ControlMethod.terminalActivate,
+                                             params: try params(TerminalParams(terminal: row.id)))
+
+        #expect(error(of: result) == ControlError(code: "failed", message: "no terminal"))
+        #expect(store.projects[0].terminals[0].sessionId == row.sessionId)
+        #expect(fake.discardCalls == [row.sessionId])
+        #expect(store.lastError == sentinel)
+    }
+
+    /// A service that refuses before any reopen is tried: the question about the
+    /// live session fails, and its words go back the same way.
+    @Test func anActivateWhoseProbeFailsIsFailedWithTheStoresWords() async throws {
+        let (dispatcher, store, fake) = make()
+        let row = try await openRow(in: store)
+        fake.errorToThrow = .failed("terminal is not answering")
+        let result = await dispatcher.handle(method: ControlMethod.terminalActivate,
+                                             params: try params(TerminalParams(terminal: row.id)))
+
+        #expect(error(of: result) == ControlError(code: "failed", message: "terminal is not answering"))
+        #expect(store.projects[0].terminals == [row])
+        #expect(store.lastError == sentinel)
+    }
+
     /// The store reports success and the row still has nothing to attach to, which is
     /// what a service that hands back an empty session id makes of it.
     @Test func anActivateThatLeavesNoSessionIsFailed() async throws {
@@ -488,6 +519,20 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         #expect(isEmptyObject(second))
         #expect(store.projects[0].terminals == [row])
         #expect(store.lastError == sentinel)
+    }
+
+    /// A stop is the user dealing with the row, from whichever client (issue #80),
+    /// so the row's bell goes with it.
+    @Test func stopClearsTheRowsBell() async throws {
+        let (dispatcher, store, _) = make()
+        let row = try await openRow(in: store)
+        store.handle(.bell(sessionId: row.sessionId))
+        #expect(store.attention.contains(row.id))
+        let result = await dispatcher.handle(method: ControlMethod.terminalStop,
+                                             params: try params(TerminalParams(terminal: row.id)))
+
+        #expect(isEmptyObject(result))
+        #expect(!store.attention.contains(row.id))
     }
 
     @Test func stopOfARowWithNoSessionAnswersSuccess() async throws {
@@ -684,14 +729,14 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         shown.listen(to: store)
         let workspace = store.projects[0].id
 
-        // The default, which the window and `RemoteServer` use.
+        // The default.
         let row = try await openRow(in: store)
         #expect(fake.openShows == [true])
         try await store.activateThrowing(row, in: store.projects[0])
         #expect(shown.events == [row.sessionId])
         let restarted = try await store.restart(sessionId: row.sessionId)
         #expect(fake.openShows == [true, true])
-        _ = await RemoteServer.activateOutcome(store: store, refId: row.id.uuidString)
+        try await store.activateThrowing(try #require(store.session(withRefId: row.id)).ref, in: store.projects[0])
         #expect(shown.events == [row.sessionId, restarted.sessionId])
 
         // MCP.

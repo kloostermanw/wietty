@@ -14,8 +14,8 @@ package extension ControlLog {
 /// transports answer from the same two objects.
 ///
 /// A `RemoteServer` made without one has no control channel: it refuses the upgrade
-/// of `WS /control` with a `protocol` in its query and answers 404 to
-/// `GET /api/hello`, which is how a client tells a server from before the channel.
+/// of `WS /control` and answers 404 to `GET /api/hello`, which is how a client tells
+/// a server from before the channel.
 package struct RemoteControlChannel: Sendable {
     package var source: ControlStateSource
     package var dispatcher: ControlDispatcher

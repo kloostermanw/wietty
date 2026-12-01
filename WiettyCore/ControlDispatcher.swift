@@ -217,8 +217,7 @@ package final class ControlDispatcher {
 
     /// What a throw of the store becomes. Its own "not there" (a workspace or a row
     /// that went away while the work was awaited) is `not-found`. Anything else is a
-    /// refusal, in the store's words, read the way `RemoteServer.activateOutcome`
-    /// reads them.
+    /// refusal, in the store's words.
     private static func refusal(_ error: Error) -> ControlError {
         let words = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         switch error as? StoreError {

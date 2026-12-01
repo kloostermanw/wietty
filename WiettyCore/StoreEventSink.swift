@@ -32,8 +32,9 @@ package enum StoreEvent {
     /// bell that has been dealt with can be taken back.
     case attentionCleared(Set<UUID>)
 
-    /// A terminal should be put on screen: a row was clicked, an agent called
-    /// `select_process`, or an iPad activated a row.
+    /// A terminal should be put on screen: an agent called `select_process`, or the
+    /// store activated a row and was asked to show it. No client of the control
+    /// channel raises it.
     ///
     /// A request rather than an instruction. The frontend honours it synchronously, so
     /// with a window open the pane moves exactly when it used to. With no frontend

@@ -1,20 +1,10 @@
 import Foundation
 
-/// Single source of truth for the workspace/git/terminal JSON shape shared by
-/// the MCP surface and the LAN control API.
+/// The workspace, git and terminal JSON of the MCP surface. The control channel
+/// has its own encoder (`ControlStateEncoder`), so a change here reaches MCP only.
 @MainActor
 package struct WorkspaceSerializer {
     package let store: ProjectStore
-
-    /// Spelled out because the implicit memberwise one is internal and the remote
-    /// adapter's tests build one in the other module.
-    package init(store: ProjectStore) {
-        self.store = store
-    }
-
-    package func workspaces() -> JSONValue {
-        .object(["workspaces": .array(store.projects.map(workspace))])
-    }
 
     package func workspace(_ project: Project) -> JSONValue {
         var members: [String: JSONValue] = [

@@ -1511,9 +1511,8 @@ first such row of the section, then nothing. While the local store is not connec
 decided, and the pane keeps the session the row last had.
 
 **A request from the core** names a session (`TerminalSelection.show(session:)`): the display
-request of an open that asked to be shown, and `StoreEvent.showTerminal`. Both come from MCP, from
-the old remote routes and from the window's own actions that have no method on the channel yet
-(Add Agent). The row that has the session is selected. When no row has it yet, because the state
+request of an open that asked to be shown, and `StoreEvent.showTerminal`. Both come from MCP and
+from the window's own actions that have no method on the channel yet (Add Agent). The row that has the session is selected. When no row has it yet, because the state
 that carries it is still on its way, the request is held until a state has the row, and dropped
 after 2 seconds or when a later request or a selection takes its place (`docs/mcp.md`).
 
@@ -1859,8 +1858,8 @@ raises `StoreEvent.showTerminal` when a session is asked for.
 An open and an activation can leave the request out: `TerminalService.open` takes `show`
 (its one requirement, with a three argument form in an extension that passes true), and
 `ProjectStore.openSessionThrowing`, `activateThrowing` and `restart(sessionId:)` take
-`show` too, true by default. MCP, the old `POST` routes of `RemoteServer` and the
-window's actions that have no method on the channel yet use the default.
+`show` too, true by default. MCP and the window's actions that have no method on the
+channel yet use the default.
 `ControlDispatcher`, which carries out the control channel's methods, passes false,
 because its client shows the terminal in its own pane and must not move anybody else's.
 
