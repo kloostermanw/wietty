@@ -43,9 +43,10 @@ Which side of the remote protocol lives where decides which repo a bug belongs i
   control channel, and this app no longer uses them.
   The package's `RemoteTerminalConnection` is the iPad's, and this app no longer uses it. The
   store is the control channel's client (`WorkspaceStore` over a `ControlLink`, with
-  `WebSocketControlLink` for another Mac). The remote sections are on it. The local section is not
-  yet, so the link for the Unix socket, `LocalControlLink`, is in the test target until it is, and
-  only `ControlChannelEndToEndTests` runs that transport.
+  `WebSocketControlLink` for another Mac). Every section is on it. The local section's store is
+  made by this app on its own link for the Unix socket, `LocalControlLink` (`WorkspaceStore.local`,
+  in the frontend), with no probe, and what the channel does not carry yet reaches that section
+  through `LocalWorkspaceExtras`. A local selection is still a session, not a row.
 
 - **The control channel's messages, in `wietty-shared` for both sides.** `ControlMessage`,
   `ControlCodec` and the models of the `workspaces` part (`Workspace`, `TerminalRow`, `GitState`)

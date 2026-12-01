@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import SwiftUI
 import Testing
+import WiettyCore
 import WiettyShared
 @testable import Wietty
 
@@ -185,6 +186,112 @@ import WiettyShared
 
         await served.send(workspaces(name: "renamed", label: "running tests"))
         #expect(await eventually(host) { drawn.last.map { $0.build > build } ?? false })
+        served.store.stop()
+    }
+
+    // MARK: The local section
+
+    /// This Mac's own section as the sidebar hosts it: the same view on the local
+    /// store, with the extras of a core that has no such workspace, which answers
+    /// every question with nothing.
+    private func hostedLocal(_ served: ServedStore, _ drawn: Drawn) -> NSView {
+        let defaults = UserDefaults(suiteName: "test.\(UUID().uuidString)")!
+        let core = ProjectStore(defaults: defaults, service: FakeTerminalService(),
+                                gitProvider: FakeGitInfoProvider())
+        let local = LocalSection(
+            header: .resolve(hasRemoteConnections: false, storedCollapsed: false),
+            extras: LocalWorkspaceExtras(store: core), visible: nil, selection: .none,
+            syncEnabledAt: 0, dropTarget: .constant(.none),
+            onToggleCollapsed: { _ in }, onMove: { _, _ in })
+        var section = WorkspaceSectionView(
+            store: served.store, local: local, sections: SectionCollapseState(defaults: defaults),
+            actions: .everything(), busy: SectionBusy())
+        section.rowReader = { store, workspace in
+            drawn.builds += 1
+            let build = drawn.builds
+            let read = WorkspaceSectionView.liveRow(in: store, workspace: workspace)
+            return { row in
+                let live = read(row)
+                drawn.last = (build, live.label)
+                return live
+            }
+        }
+        let host = NSHostingView(rootView: VStack(spacing: 0) { section })
+        host.appearance = NSAppearance(named: .darkAqua)
+        host.frame = NSRect(x: 0, y: 0, width: 300, height: 300)
+        host.layoutSubtreeIfNeeded()
+        return host
+    }
+
+    /// Issue #60 for the local section on its store: an agent that retitles its row
+    /// sends a state that replaces the whole list. The title must reach the row, and
+    /// the card must not be built again, or its open context menu closes under the
+    /// pointer. A local card is not collapsed until someone collapses it, so its
+    /// rows are drawn from the first state.
+    ///
+    /// The change of the workspace's name at the end is the control, as in the test
+    /// of a remote section above.
+    @Test func aTitleChangeOnTheLocalStoreLeavesTheLocalCardAlone() async throws {
+        let served = ServedStore()
+        await served.connect(workspaces())
+        let drawn = Drawn()
+        let host = hostedLocal(served, drawn)
+        #expect(await eventually(host) { drawn.last?.label == "Claude 1" })
+
+        await served.send(workspaces(label: "thinking"))
+        #expect(await eventually(host) { drawn.last?.label == "thinking" })
+
+        let build = try #require(drawn.last?.build)
+        let builds = drawn.builds
+        await served.send(workspaces(label: "running tests"))
+        #expect(await eventually(host) { drawn.last?.label == "running tests" })
+        #expect(drawn.builds > builds)
+        #expect(drawn.last?.build == build)
+
+        await served.send(workspaces(name: "renamed", label: "running tests"))
+        #expect(await eventually(host) { drawn.last.map { $0.build > build } ?? false })
+        served.store.stop()
+    }
+
+    /// The local section is empty until its store's first state: while the store is
+    /// connecting it draws no line and builds no card, so it takes no room at all.
+    /// That holds for a store that is connecting again and still holds its last
+    /// state, which is not current.
+    @Test func theLocalSectionIsEmptyWhileItsStoreIsConnecting() async {
+        let served = ServedStore()
+        let drawn = Drawn()
+        let host = hostedLocal(served, drawn)
+        #expect(drawn.builds == 0)
+        #expect(host.fittingSize.height == 0)
+
+        await served.connect(workspaces())
+        #expect(await eventually(host) { drawn.last != nil })
+        #expect(host.fittingSize.height > 0)
+
+        // A new link, with the old state still held.
+        served.store.stop()
+        served.store.start()
+        #expect(served.store.state == .connecting)
+        #expect(!served.store.workspaces.isEmpty)
+        #expect(await eventually(host) { host.fittingSize.height == 0 })
+        served.store.stop()
+    }
+
+    /// A local store that lost its core says so, in a line, and draws no card.
+    @Test func theLocalSectionSaysThatItsStoreIsUnreachable() async {
+        let served = ServedStore()
+        let drawn = Drawn()
+        let host = hostedLocal(served, drawn)
+        await served.connect(workspaces())
+        #expect(await eventually(host) { drawn.last != nil })
+        let withCard = host.fittingSize.height
+
+        // Unreachable at once: a local store has no probe. Its retry is an hour away.
+        served.drop()
+        await controlUntil("the store noticing") { served.store.state == .unreachable }
+        #expect(!served.store.workspaces.isEmpty)
+        // The line takes room, and less than the card with its row and drop zone did.
+        #expect(await eventually(host) { host.fittingSize.height > 0 && host.fittingSize.height < withCard })
         served.store.stop()
     }
 

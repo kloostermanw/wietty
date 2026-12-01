@@ -235,9 +235,8 @@ struct WorkspaceCardView: View, Equatable {
     ///
     /// The card does not wait and drops what is thrown, because the action has seen
     /// to both by then: it keeps its section busy until the answer, and it has put a
-    /// failure in the window's alert before it throws. See `SectionActions.six` for a
-    /// section on a `WorkspaceStore`, and `ContentView.localActions` for the local
-    /// one, whose wrappers report in `ProjectStore.lastError` until task 12.
+    /// failure in the window's alert before it throws. See `SectionActions.six`, which
+    /// every section's six are made by, on its `WorkspaceStore`.
     ///
     /// The task is not the card's: it is not cancelled when the card goes, so an
     /// action started here ends, and clears its section's busy state, whatever has

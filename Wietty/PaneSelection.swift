@@ -3,8 +3,8 @@ import Foundation
 /// Which section a row belongs to.
 ///
 /// `local` is this Mac's own section. Nothing makes a local `RowAddress` yet: a local
-/// terminal is still selected by its session (`PaneSelection.local`), until the local
-/// section is on a store of its own.
+/// terminal is still selected by its session (`PaneSelection.local`), although its
+/// section is drawn from a store as every other is.
 enum SectionSource: Equatable, Hashable {
     case local
     /// A connection to another Mac, by the connection's id.

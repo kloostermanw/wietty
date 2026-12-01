@@ -1450,6 +1450,26 @@ peer as the stream's server does, it is swept by the same rule, and each of its 
 the app one descriptor and one thread. A write to a client that reads nothing for 5 seconds ends
 that client's connection, and never holds the main actor, which only queues what it writes.
 
+The app's own window is a client of that socket. Its Local section is drawn from a
+`WorkspaceStore` on `LocalControlLink` (`WorkspaceStore.local`), started by `ContentView` as soon as
+`ServerRuntime.start` has the server listening (`whenControlIsUp`), and the terminal actions that
+have a method go over it: open terminal, open Claude, activate, restart, stop, close and the refresh
+of git state. Their failures come back as a `ControlError` and are shown in the window's alert.
+`ProjectStore.lastError` is left for the actions that have no method yet. The link reads on a thread
+of its own, so the server's 5 second rule never meets a main actor that is busy. The store has no
+probe: a link that closes (the server stopped, `ENOENT` or `ECONNREFUSED` on the connect, or a
+refusal at the server's cap of 256 connections) makes the section say that it is unreachable, and
+another link is asked for every second. A request is given 120 seconds
+(`LocalWorkspaces.requestTimeout`), because `git.refresh` answers only when every workspace has been
+looked at. Requests of one connection are answered one at a time, so a terminal action made while a
+refresh runs waits for the refresh.
+
+The control channel shows nothing in the pane of the Mac that serves, so the window selects for
+itself what its own actions mean (`SectionActions.showingLocally`): the session an open or a restart
+answers, and the row a tap activates. A local selection is still a session
+(`PaneSelection.local`). The terminal byte path is not part of any of this: the pane's surface is
+fed by `LocalStreamServer` as before.
+
 The same channel is served to other devices on `RemoteServer`'s `WS /control?protocol=1`
 (`ControlWebSocket`), while remote access is on. Both transports are handed the one
 `ControlStateSource` and the one `ControlDispatcher` that `ServerRuntime` makes, so they differ

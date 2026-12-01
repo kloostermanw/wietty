@@ -21,6 +21,11 @@ struct WiettyApp: App {
     @State private var updates = UpdateService()
     @State private var remoteConnections: RemoteConnectionsStore
     @State private var remoteWorkspaces: WorkspaceStoresController
+    /// This Mac's own workspaces, as a client of its own core: a `WorkspaceStore` on
+    /// the control channel's Unix socket (`LocalControlLink`), which the local
+    /// section is drawn from. Made here and started by the window once
+    /// `ServerRuntime` has the socket listening.
+    @State private var localWorkspaces: WorkspaceStore
     /// Built here rather than in `ContentView` because of what tapping a
     /// notification does when the app is not running: the system delivers that tap as
     /// soon as a notification delegate exists, which is during launch, and a delegate
@@ -80,6 +85,8 @@ struct WiettyApp: App {
             knownGroupIds: { [weak projects] in Set(projects?.groups.map(\.id) ?? []) }))
         _remoteConnections = State(wrappedValue: connections)
         _remoteWorkspaces = State(wrappedValue: WorkspaceStoresController(connections: connections))
+        // The path names this process, as the server's does (`ServerRuntime.startControl`).
+        _localWorkspaces = State(wrappedValue: WorkspaceStore.local(path: { try? LocalSocketPaths.control() }))
     }
 
     var body: some Scene {
@@ -87,7 +94,7 @@ struct WiettyApp: App {
             ContentView(store: store, runtime: runtime, selection: selection,
                         preferences: preferences, terminals: terminals,
                         remoteConnections: remoteConnections, remoteWorkspaces: remoteWorkspaces,
-                        bells: bells, router: router, promptTemplates: promptTemplates,
+                        localWorkspaces: localWorkspaces, bells: bells, router: router, promptTemplates: promptTemplates,
                         promptTemplatePresentation: promptTemplatePresentation)
                 .preferredColorScheme(.dark)
                 .updateAlerts(updates)

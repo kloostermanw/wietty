@@ -52,8 +52,16 @@ final class ServerRuntime {
     /// Idempotent on the MCP host: one host for the app's life, because a port change
     /// or a Restart restarts this one rather than building another, so only one
     /// server ever reports into `store.mcpStatus`.
-    func start(store: ProjectStore, terminals: TerminalStack) async {
+    ///
+    /// - Parameter whenControlIsUp: called once the control channel's local server
+    ///   has been started, before anything here is awaited. The window starts its
+    ///   local section's store in it, so that store finds a socket that listens and
+    ///   does not wait for the other servers. Called also when the socket could not
+    ///   be bound: the store then says so, as an unreachable section.
+    func start(store: ProjectStore, terminals: TerminalStack,
+               whenControlIsUp: @MainActor () -> Void = {}) async {
         startControl(store: store)
+        whenControlIsUp()
         if quitTeardown == nil {
             // A stack that failed to build has no terminal to close, and still a
             // control socket to unlink.
@@ -75,8 +83,8 @@ final class ServerRuntime {
     /// its local server. Not a matter of `store.remoteEnabled`: that setting is about
     /// the LAN. Does nothing when the server is there already.
     ///
-    /// A socket that cannot be bound is logged and leaves the server nil. Nothing
-    /// connects to it yet, and its client will show an unreachable local section.
+    /// A socket that cannot be bound is logged and leaves the server nil. The
+    /// window's local section is its client, and then shows that it is unreachable.
     ///
     /// - Parameter path: where the socket is. Nil on the real launch:
     ///   `LocalSocketPaths.control()`, a path that names this process. A test passes

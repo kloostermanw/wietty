@@ -46,21 +46,15 @@ there draws the card again by itself. Whether sync is on is read from disk, whic
 nothing observes, so the section reads it and "Enable config sync" makes the local
 section draw again (`ContentView.syncEnabledAt`).
 
-For now the local section makes the models itself, where the section is built. It
-makes them from its store (`LocalWorkspaceExtras.workspace(for:)`): the
-rows by hand, with what does not tick (id, session, kind and stored name), and the
-git state with the encoder the control channel serves it with. Its `liveRow` is
-`LocalWorkspaceExtras.currentRow`, which answers the row as that encoder serves it.
-That mapping goes when the local section draws from a `WorkspaceStore`.
-
-A remote section draws from a `WorkspaceStore` already (`WorkspaceSectionView`). The
-models are the store's `workspaces` as the other Mac sent them. Its `liveRow` looks
+Every section draws from a `WorkspaceStore` (`WorkspaceSectionView`), the local
+one from the store of this Mac's own core. The
+models are the store's `workspaces` as the serving Mac sent them. Its `liveRow` looks
 the row up by id in the store's current `workspaces`
 (`WorkspaceSectionView.liveRow`), so a title, a run state or a bell that changed
 reaches the row's leaf and leaves the card alone, although the state that carried it
 replaced the store's whole list. `actingOn` is the store, so a connection that was
 edited, which gets a new store, gets new cards. `WorkspaceSectionCardTests` asserts
-both in a hosted section on a real store.
+both in a hosted section on a real store, for a remote section and for the local one.
 
 ## Expanded card
 
@@ -191,8 +185,9 @@ Legend:
   start/stop/restart set (see `ProcessRowView.md`). A plain
   click on a process row is a no-op, while a plain click on a terminal or Claude row
   activates it (`actions.activate`), which shows it in the terminal pane beside the sidebar.
-  `ContentView.activate` returns after the store call, because selecting the session
-  is what puts its surface in the pane and nothing else has to happen.
+  For a local row the action is a request on the local store, and the window selects
+  the session itself (`SectionActions.showingLocally`), because selecting the session
+  is what puts its surface in the pane and the control channel selects nothing.
 
   A click on a row whose terminal has stopped reopens it. The service answers that
   itself, because its record of a dead terminal survives so the last screen stays

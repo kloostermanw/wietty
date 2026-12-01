@@ -512,7 +512,7 @@ and the store goes the way of any drop (see "Limits").
 | Framing | one message per WebSocket text message | four bytes of big endian length (the type byte plus the JSON), the type byte `0x01`, the JSON |
 | Runs | while remote access is on | always |
 | Server | the `control` route of `RemoteServer` (`ControlWebSocket`) | `LocalControlServer` |
-| Client | `WebSocketControlLink`, in the package | `LocalControlLink`, written and in the test target for now, in the app from the step that puts the local section on the channel |
+| Client | `WebSocketControlLink`, in the package | `LocalControlLink`, in the app. The local section's `WorkspaceStore` is made on it (`WorkspaceStore.local`), with no probe: a link that closes is retried after a second |
 
 Both transports are handed the same `ControlStateSource` and `ControlDispatcher`,
 which `ServerRuntime` makes once, so a change is encoded once for every client of

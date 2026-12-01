@@ -18,6 +18,11 @@ struct ContentView: View {
     /// One `WorkspaceStore` per connection. `@Observable`, as each store is, so the
     /// sidebar reads a store's state where it draws it.
     let remoteWorkspaces: WorkspaceStoresController
+    /// This Mac's own workspaces, as its core serves them on the control channel's
+    /// Unix socket. The local section is drawn from it, and the actions the channel
+    /// has a method for are made on it. Owned by the app, and started here once the
+    /// core's server listens.
+    let localWorkspaces: WorkspaceStore
     let bells: BellNotifier
     /// What is covering the local terminal in the pane, and the rules that uncover
     /// it. See `PaneRouter`, which is where both live and why it is the app that owns
@@ -31,6 +36,8 @@ struct ContentView: View {
     @Environment(\.openWindow) private var openWindow
     /// The app's own memory for the status bar, sampled for the window's life.
     @State private var memory = AppMemoryMonitor()
+    /// A local action that has no method on the control channel yet is under way
+    /// (starting an agent). The awaited ones keep `localBusy`.
     @State private var isBusy = false
     @State private var renameTarget: (project: Project, ref: TerminalRef)?
     @State private var renameText = ""
@@ -47,8 +54,8 @@ struct ContentView: View {
     /// Counts the times "Enable config sync" was used. Whether a workspace syncs is
     /// read from disk where the local section is built, and writing the file changes
     /// nothing the section observes, so the item stayed in the card's menu until
-    /// something else drew the section again. The section reads this, and the action
-    /// raises it, so the section is drawn again and reads the disk right after.
+    /// something else drew the section again. The section is handed this, and the
+    /// action raises it, so the section is drawn again and reads the disk right after.
     @State private var syncEnabledAt = 0
     /// The sidebar's live width while the divider is being dragged, and nil until
     /// one has been.
@@ -76,6 +83,9 @@ struct ContentView: View {
     /// lazy and an action outlives a section scrolled away, and because the pane's
     /// stopped screen acts through the same section's state.
     @State private var remoteBusy = SectionBusyStates()
+    /// The same for the local section. While it is busy the whole sidebar is
+    /// disabled, as it is for a local action that has no method yet (`isBusy`).
+    @State private var localBusy = SectionBusy()
     /// The alert that is up, for a dismissal that names none. See `dismissAlert`.
     @State private var presentedAlert = PresentedAlert()
     /// One of the six awaited actions threw, and this is what the alert says of it.
@@ -165,7 +175,11 @@ struct ContentView: View {
             }
             startBellNotifications()
             terminals.monitor.start { event in store.handle(event) }
-            await runtime.start(store: store, terminals: terminals)
+            // The local section's store is started as soon as the core's control
+            // server listens, and before the other servers are awaited, so the
+            // sidebar fills without waiting for a port to be bound.
+            await runtime.start(store: store, terminals: terminals,
+                                whenControlIsUp: { localWorkspaces.start() })
             // Before the stores exist, so every section is drawn with its state.
             remoteBusy.keep(remoteConnections.connections.map(\.id))
             remoteWorkspaces.sync()
@@ -415,17 +429,23 @@ struct ContentView: View {
         .foregroundStyle(preferences.sidebarColors.foreground ?? Color.primary)
         .background(preferences.sidebarColors.background ?? Color.clear)
         .environment(\.sidebarColors, preferences.sidebarColors)
-        .disabled(isBusy)
+        .disabled(sidebarIsBusy)
         .overlay {
-            if isBusy {
+            if sidebarIsBusy {
                 ProgressView().controlSize(.small)
             }
         }
     }
 
+    /// A local action is under way, of either kind. The whole sidebar waits for it,
+    /// the sections of other Macs too, as it always did for a local action.
+    private var sidebarIsBusy: Bool {
+        isBusy || localBusy.isBusy
+    }
+
     private var localSectionButtons: [SidebarSectionHeaderView.ButtonSpec] {
         Self.localSectionButtons(
-            refresh: { Task { await store.refreshAllGitInfo() } },
+            refresh: refreshGit,
             add: addProject)
     }
 
@@ -446,103 +466,54 @@ struct ContentView: View {
     /// while there is a remote section to tell it apart from; see `LocalSectionHeader`.
     private var localHeader: LocalSectionHeader {
         .resolve(hasRemoteConnections: !remoteConnections.connections.isEmpty,
-                 storedCollapsed: sections.isCollapsed("local"))
+                 storedCollapsed: sections.isCollapsed(WorkspaceSectionView.localKey))
     }
 
-    /// The workspaces the sidebar shows: every one when no group is active, otherwise
-    /// only those filed under the selected group (unassigned workspaces show only under
-    /// "All"). Computed once so the last-card divider below tests against what is
-    /// actually drawn. Filtering hides rows without removing anything, so a hidden
+    /// This Mac's own section: a `WorkspaceSectionView` on the store of its own
+    /// core, as a section of another Mac is one on that Mac's store. What the
+    /// channel does not carry reaches it beside the store (`LocalSection`).
+    ///
+    /// The group filter hides rows without removing anything, so a hidden
     /// workspace's terminal keeps running and the pane is left undisturbed.
-    private var visibleProjects: [Project] {
-        WorkspaceGroupMenu.visible(store.projects, selected: preferences.selectedGroupId)
+    private var localSection: some View {
+        WorkspaceSectionView(
+            store: localWorkspaces,
+            local: LocalSection(
+                header: localHeader,
+                extras: LocalWorkspaceExtras(store: store),
+                visible: WorkspaceGroupMenu.visibleIds(store.projects,
+                                                       selected: preferences.selectedGroupId),
+                selection: paneSelection,
+                syncEnabledAt: syncEnabledAt,
+                dropTarget: $dropTarget,
+                onToggleCollapsed: { toggleCollapsed($0) },
+                onMove: { dragged, before in
+                    if let before {
+                        store.move(id: dragged, before: before)
+                    } else {
+                        store.moveToEnd(id: dragged)
+                    }
+                }),
+            sections: sections,
+            actions: localActions,
+            busy: localBusy)
     }
 
-    @ViewBuilder
-    private var localSection: some View {
-        let header = localHeader
-        let visible = visibleProjects
-        // Drawn only when titled: its buttons live in `SidebarTopBar`, so an untitled
-        // header would be an empty row.
-        if let title = header.title {
-            SidebarSectionHeaderView(
-                title: title,
-                collapsed: header.collapsed,
-                onToggle: { sections.setCollapsed("local", !sections.isCollapsed("local")) },
-                buttons: []
-            )
-        }
-        if !header.collapsed {
-            // The card draws from the control channel's models. Until task 12 the
-            // local section has no `WorkspaceStore` to get them from, so they are
-            // made here from the store's own values (`LocalWorkspaceExtras.workspace`),
-            // one per visible project.
-            let extras = LocalWorkspaceExtras(store: store)
-            let actions = localActions
-            // Read so that turning sync on draws this section again: see `syncEnabledAt`.
-            let _ = syncEnabledAt
-            ForEach(visible) { project in
-                WorkspaceCardView(
-                    workspace: extras.workspace(for: project),
-                    collapsed: extras.isCollapsed(project.id),
-                    actions: actions,
-                    extras: extras,
-                    // What ticks for a row is read in the row's own leaf view.
-                    liveRow: extras.currentRow,
-                    // The same selection the pane is drawn from, so the highlighted
-                    // row and the terminal on screen cannot disagree.
-                    selectedSession: paneSelection.localSession,
-                    // A process row is marked while its log is in the pane, the same
-                    // way a terminal row is marked while its terminal is. Only the
-                    // local card: a remote card's processes are not shown here.
-                    selectedProcess: Self.selectedProcess(paneSelection, in: project.id),
-                    // Read from disk, so read here, each time the section is drawn.
-                    syncEnabled: extras.isSyncEnabled(project.id),
-                    onToggleCollapsed: { toggleCollapsed(project.id) }
-                )
-                // Compared on what does not tick, so a card whose own content is the
-                // same is not drawn again when this section is.
-                .equatable()
-                .overlay(alignment: .top) {
-                    WorkspaceInsertionIndicator()
-                        .opacity(dropTarget.indicatesBefore(project.id) ? 1 : 0)
-                }
-                .draggable(project.id.uuidString)
-                .dropDestination(for: String.self) { items, _ in
-                    dropTarget = .none
-                    guard let first = items.first, let dragged = UUID(uuidString: first) else { return false }
-                    store.move(id: dragged, before: project.id)
-                    return true
-                } isTargeted: { targeted in
-                    if targeted {
-                        dropTarget = .before(project.id)
-                    } else if dropTarget.indicatesBefore(project.id) {
-                        dropTarget = .none
-                    }
-                }
-                if project.id != visible.last?.id {
-                    Divider()
+    /// The top bar's refresh button: `git.refresh` on the local store, so through
+    /// the channel as a card's actions are. Not one of the section's awaited actions:
+    /// nothing is busy while it runs, as nothing was before, and it can take as long
+    /// as the lookups do. A failure goes into the window's alert.
+    private func refreshGit() {
+        Task {
+            do {
+                try await localWorkspaces.refreshGit()
+            } catch {
+                if let alert = ActionAlert.failed(.refreshGit, on: nil, error: error) {
+                    actionFailure = alert
                 }
             }
-            Color.clear
-                .frame(maxWidth: .infinity, minHeight: 40)
-                .contentShape(Rectangle())
-                .overlay(alignment: .top) {
-                    WorkspaceInsertionIndicator()
-                        .opacity(dropTarget.indicatesEnd ? 1 : 0)
-                }
-                .dropDestination(for: String.self) { items, _ in
-                    dropTarget = .none
-                    guard let first = items.first, let dragged = UUID(uuidString: first) else { return false }
-                    store.moveToEnd(id: dragged)
-                    return true
-                } isTargeted: { targeted in
-                    dropTarget = targeted ? .end : (dropTarget.indicatesEnd ? .none : dropTarget)
-                }
         }
     }
-
-
 
     private func addProject() {
         let panel = NSOpenPanel()
@@ -569,72 +540,76 @@ struct ContentView: View {
 
     /// What the local section can do: everything.
     ///
-    /// TEMPORARY in two ways, both ending with task 12, which puts the local section
-    /// on a `WorkspaceStore`. The six actions of the control channel are wrappers
-    /// around the `ProjectStore` calls the card made before, so they keep the sidebar
-    /// busy themselves and report a failure in `store.lastError`, which the window's
-    /// alert shows. And a workspace or a row is looked up in the store by its id
-    /// (`project(for:)`, `store.session(withRefId:)`), which is where the model
-    /// values the card hands back become the store's own again.
+    /// The six actions of the control channel are requests on the local store, as a
+    /// remote section's are on its own (`SectionActions.local`): awaited one at a time,
+    /// with the sidebar busy meanwhile, and a thrown `ControlError` put in the
+    /// window's alert. `ProjectStore` is not called for them, and `store.lastError`
+    /// is not where they report.
+    ///
+    /// What they mean for the pane is this window's to carry out, since the channel
+    /// shows nothing on the Mac that serves (`SectionActions.showingLocally`).
+    /// A failure is always said: nothing the user does here ends the local store.
+    ///
+    /// Every other action has no method yet and still calls `ProjectStore`, looking
+    /// its workspace or its row up there by id (`project(for:)`,
+    /// `store.session(withRefId:)`). Those report in `store.lastError`.
     private var localActions: SectionActions {
-        SectionActions(
-            openTerminal: { workspace in
-                try await open(in: workspace) { await store.openTerminal(for: $0) }
+        var actions = SectionActions.local(
+            on: localWorkspaces, busy: localBusy,
+            failed: { action, error in
+                if let alert = ActionAlert.failed(action, on: nil, error: error) {
+                    actionFailure = alert
+                }
             },
-            openClaude: { workspace in
-                try await open(in: workspace) { await store.openClaude(for: $0) }
-            },
-            activate: { row, _ in try await activate(row) },
-            restart: { row, _ in try await restartTerminal(row) },
-            stop: { row, _ in try await stopTerminal(row) },
-            close: { row, _ in try await closeTerminal(row) },
-            renameTerminal: { row, _ in startRename(row) },
-            removeTerminal: { row, _ in
-                guard let found = store.session(withRefId: row.id) else { return }
-                store.removeTerminal(found.ref, in: found.project)
-            },
-            addAgent: { agent, workspace in
-                guard let project = project(for: workspace) else { return }
-                openAgent(agent, in: project)
-            },
-            addAgentWithArgs: { agent, workspace in
-                guard let project = project(for: workspace) else { return }
-                startAgentArguments(agent, in: project)
-            },
-            addWorkspace: addProject,
-            editWorkspace: { router.show(.workspaceSettings($0.id)) },
-            renameWorkspace: { workspace in
-                guard let project = project(for: workspace) else { return }
-                startWorkspaceRename(for: project)
-            },
-            enableConfigSync: { workspace in
-                guard let project = project(for: workspace) else { return }
-                store.enableConfigSync(for: project)
-                syncEnabledAt += 1
-            },
-            removeWorkspace: { workspace in
-                guard let project = project(for: workspace) else { return }
-                store.remove(project)
-            },
-            applyConfig: { workspace in
-                guard let project = project(for: workspace) else { return }
-                store.applyConfigChanges(for: project)
-            },
-            startProcess: { process, _ in process.start() },
-            stopProcess: { process, _ in process.stop() },
-            restartProcess: { process, _ in process.restart() },
-            killProcess: { process, _ in process.kill() },
-            openProcessLog: { process, workspace in openProcessLog(process, in: workspace.id) },
-            runTest: { test, workspace in
-                store.testSupervisor.run(projectId: workspace.id, name: test.name)
-            },
-            runAllTests: { store.testSupervisor.runAll(projectId: $0.id) },
-            openTestLog: { test, workspace in openTestLog(test, in: workspace.id) },
-            runCheck: { check, workspace in
-                store.checkSupervisor.run(projectId: workspace.id, name: check.name)
-            },
-            openCheckLog: { check, workspace in openCheckLog(check, in: workspace.id) }
-        )
+            uncover: { router.localTerminalActivated() },
+            show: { selection.show($0) })
+        actions.renameTerminal = { row, _ in startRename(row) }
+        actions.removeTerminal = { row, _ in
+            guard let found = store.session(withRefId: row.id) else { return }
+            store.removeTerminal(found.ref, in: found.project)
+        }
+        actions.addAgent = { agent, workspace in
+            guard let project = project(for: workspace) else { return }
+            openAgent(agent, in: project)
+        }
+        actions.addAgentWithArgs = { agent, workspace in
+            guard let project = project(for: workspace) else { return }
+            startAgentArguments(agent, in: project)
+        }
+        actions.addWorkspace = addProject
+        actions.editWorkspace = { router.show(.workspaceSettings($0.id)) }
+        actions.renameWorkspace = { workspace in
+            guard let project = project(for: workspace) else { return }
+            startWorkspaceRename(for: project)
+        }
+        actions.enableConfigSync = { workspace in
+            guard let project = project(for: workspace) else { return }
+            store.enableConfigSync(for: project)
+            syncEnabledAt += 1
+        }
+        actions.removeWorkspace = { workspace in
+            guard let project = project(for: workspace) else { return }
+            store.remove(project)
+        }
+        actions.applyConfig = { workspace in
+            guard let project = project(for: workspace) else { return }
+            store.applyConfigChanges(for: project)
+        }
+        actions.startProcess = { process, _ in process.start() }
+        actions.stopProcess = { process, _ in process.stop() }
+        actions.restartProcess = { process, _ in process.restart() }
+        actions.killProcess = { process, _ in process.kill() }
+        actions.openProcessLog = { process, workspace in openProcessLog(process, in: workspace.id) }
+        actions.runTest = { test, workspace in
+            store.testSupervisor.run(projectId: workspace.id, name: test.name)
+        }
+        actions.runAllTests = { store.testSupervisor.runAll(projectId: $0.id) }
+        actions.openTestLog = { test, workspace in openTestLog(test, in: workspace.id) }
+        actions.runCheck = { check, workspace in
+            store.checkSupervisor.run(projectId: workspace.id, name: check.name)
+        }
+        actions.openCheckLog = { check, workspace in openCheckLog(check, in: workspace.id) }
+        return actions
     }
 
     /// A tap on a card's header. By id, so the closure the card keeps holds no copy
@@ -648,23 +623,6 @@ struct ContentView: View {
     /// removed since the card was drawn.
     private func project(for workspace: Workspace) -> Project? {
         store.projects.first { $0.id == workspace.id }
-    }
-
-    /// Opens a row in a workspace and answers which one.
-    ///
-    /// The store's open answers nothing, so the new row is the one the workspace did
-    /// not have before. A failed open leaves none, and has said why in
-    /// `store.lastError`.
-    private func open(in workspace: Workspace,
-                      with opening: (Project) async -> Void) async throws -> TerminalOpenResult {
-        guard let project = project(for: workspace) else { throw SectionActionFailure.gone }
-        let before = Set(project.terminals.map(\.id))
-        isBusy = true
-        await opening(project)
-        isBusy = false
-        guard let opened = self.project(for: workspace)?.terminals
-            .first(where: { !before.contains($0.id) }) else { throw SectionActionFailure.failed }
-        return TerminalOpenResult(terminal: opened.id, session: opened.sessionId)
     }
 
     /// Starts a row for one of the configured agents.
@@ -687,77 +645,27 @@ struct ContentView: View {
         agentArgumentsTarget = (project, agent)
     }
 
-    /// Opens the row's terminal if it was gone, starts its agent if it had
-    /// stopped, and shows it.
-    ///
-    /// Selecting a session is what puts its surface in the pane, and `store.activate`
-    /// does that. The override is cleared here rather than left to the selection
-    /// callback because `GhosttyService.select` returns early when the session is
-    /// already the selected one, and that is precisely the row a user clicks to get
-    /// out of whatever is covering it: the terminal the pane was showing a moment ago.
-    /// Relying on the callback alone left the click dead and, with settings on screen,
-    /// left the panel with no exit at all.
-    ///
-    /// Before the await, so the pane switches on the click rather than after a
-    /// reopen that may take a moment.
-    private func activate(_ ref: TerminalRef, in project: Project) {
-        router.localTerminalActivated()
-        Task {
-            isBusy = true
-            await store.activate(ref, in: project)
-            isBusy = false
-        }
-    }
-
-    /// The same for a row the card names, answering the session the row has once it
-    /// is started. The override is cleared before the row is looked up, so a click on
-    /// a row that has just gone still uncovers the terminal, as it did.
-    private func activate(_ row: TerminalRow) async throws -> String {
-        router.localTerminalActivated()
-        guard let found = store.session(withRefId: row.id) else { throw SectionActionFailure.gone }
-        isBusy = true
-        await store.activate(found.ref, in: found.project)
-        isBusy = false
-        return try session(of: row)
-    }
-
-    /// The session a row has now. A row with none after an action that should have
-    /// given it one means the action failed, which `store.lastError` has said.
-    private func session(of row: TerminalRow) throws -> String {
-        guard let session = store.session(withRefId: row.id)?.ref.sessionId, !session.isEmpty else {
-            throw SectionActionFailure.failed
-        }
-        return session
-    }
-
-    private func closeTerminal(_ row: TerminalRow) async throws {
-        guard let found = store.session(withRefId: row.id) else { throw SectionActionFailure.gone }
-        isBusy = true
-        await store.closeTerminal(found.ref, in: found.project)
-        isBusy = false
-    }
-
-    /// A row's restart button. By the session the row was drawn with, as before, and
-    /// through the same guard as the pane's stopped screen.
-    private func restartTerminal(_ row: TerminalRow) async throws -> String {
-        guard !isBusy else { throw SectionActionFailure.busy }
-        isBusy = true
-        await store.restartTerminal(sessionId: row.session)
-        isBusy = false
-        return try session(of: row)
-    }
-
-    /// The row's restart button and the pane's stopped screen both land here, so
-    /// both are covered by `isBusy`. The pane's button is the window's default, and
-    /// a second Return while the first restart is still reopening would resolve the
+    /// The stopped screen's Restart for a terminal of this Mac, which the pane
+    /// names by its session. The row that has that session is looked up in the local
+    /// store when the button is pressed, and its restart then goes the way of the
+    /// sidebar row's restart button (`localActions`): awaited, with the sidebar busy
+    /// until it answers, and a failure in the window's alert. That busy state is what
+    /// refuses a second press: the button is the window's default, and a second
+    /// Return while the first restart is still reopening would otherwise resolve the
     /// same old session twice and leave an extra shell behind.
+    ///
+    /// A session no row of the store's state has cannot be restarted through the
+    /// channel, which names rows. That is said, not passed over: the button was
+    /// pressed.
     private func restartTerminal(sessionId: String) {
-        guard !isBusy else { return }
-        Task {
-            isBusy = true
-            await store.restartTerminal(sessionId: sessionId)
-            isBusy = false
+        guard !sidebarIsBusy else { return }
+        guard let found = LocalRows.find(session: sessionId, in: localWorkspaces.workspaces) else {
+            actionFailure = ActionAlert.failed(.restart, on: nil, error: LocalRows.noRow)
+            return
         }
+        let restart = localActions.restart
+        // The task belongs to nothing that can go away, as a card's does not.
+        Task { _ = try? await restart(found.row, found.workspace) }
     }
 
     /// The stopped screen's Restart for a row on another Mac. Refused while the
@@ -771,7 +679,7 @@ struct ContentView: View {
     /// `SectionBusy`. A row no state carries any more cannot be restarted, and the
     /// screen offers no button for one.
     private func restartRemoteTerminal(_ address: RowAddress) {
-        guard !isBusy, let connection = address.connection,
+        guard !sidebarIsBusy, let connection = address.connection,
               let remoteStore = remoteWorkspaces.stores[connection],
               let busy = remoteBusy.state(for: connection),
               let found = SelectedRow.find(address.terminal, in: remoteStore.workspaces) else { return }
@@ -780,13 +688,6 @@ struct ContentView: View {
         // by a cancel, and its end has to clear the section's busy state and report a
         // failure whatever the pane shows by then.
         Task { _ = try? await restart(found.row, found.workspace) }
-    }
-
-    private func stopTerminal(_ row: TerminalRow) async throws {
-        guard let found = store.session(withRefId: row.id) else { throw SectionActionFailure.gone }
-        isBusy = true
-        await store.stopTerminal(found.ref, in: found.project)
-        isBusy = false
     }
 
     /// Opens the rename dialog pre-filled with the row's stored name, not the name
@@ -977,8 +878,15 @@ struct ContentView: View {
         case .local(let refId):
             // Gone in the meantime: a notification outlives the row it is about, and a
             // removed row has nothing to show.
-            guard let found = store.session(withRefId: refId) else { return }
-            activate(found.ref, in: found.project)
+            guard let known = store.session(withRefId: refId) else { return }
+            // What a click on the row does, so through the channel. The row as the
+            // local store has it, or, when no state has carried it yet (a tap that
+            // launched the app), a row that says only which one: it is then activated
+            // first and shown when that has answered.
+            let found = SelectedRow.find(refId, in: localWorkspaces.workspaces)
+                ?? LocalRows.unseen(refId, workspace: known.project.id, name: known.project.name)
+            let activate = localActions.activate
+            Task { _ = try? await activate(found.row, found.workspace) }
         case .remote(let row):
             // The same rule as the local case: a notification outlives the row it is
             // about and the connection it came from, and a row that is in no state of
