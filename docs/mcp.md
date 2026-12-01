@@ -233,8 +233,11 @@ later request or a selection the user makes takes its place. A request that is h
 takes away what covers the terminal (Settings, a log, a row of another Mac), since MCP
 asked for a terminal to be shown.
 
-MCP is the only caller outside the window that moves the window's pane. A client of the
-control channel never does: its open, activate and restart ask for nothing. Closing the
+A client of the control channel never moves the window's pane: its open, activate and
+restart ask for nothing. Besides MCP and the window itself, the old `POST` routes of
+`RemoteServer` (the iPad's, until it is on the control channel) still do: an activate
+or a restart there asks for the session to be shown, the same way and with the same
+hold. They go with those routes. Closing the
 terminal on screen with `close_process` asks for nothing either. The row leaves the
 state, and the window picks the row that takes its place (the nearest running row below
 it in its workspace, then the nearest above, then the first running row of the section,

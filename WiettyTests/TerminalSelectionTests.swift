@@ -332,6 +332,40 @@ final class ManualHoldTimer {
         #expect(selection.row == c)
     }
 
+    /// Two activations of one idle row, each asked to show (`ProjectStore.activateThrowing`):
+    /// the second one's shell was asked to be shown as it opened, and is closed
+    /// again because the row already has the first one's session. No row will ever
+    /// have it. The store then asks for the row's own session, which takes the
+    /// place of the held request, whether its row is there already or arrives after.
+    @Test func aHeldRequestForAShellThatWasClosedAgainGivesWayToTheRowsOwnSession() {
+        for rowIsThereAlready in [true, false] {
+            let timer = ManualHoldTimer()
+            let (selection, heard) = make(timer)
+            let before = state(row(a, "sess-A"), row(b, ""))
+            let after = state(row(a, "sess-A"), row(b, "sess-first"))
+            selection.saw(before, connected: true)
+            selection.select(row: a)
+
+            selection.show(session: "sess-second-shell")
+            #expect(selection.heldSession == "sess-second-shell")
+            if rowIsThereAlready { selection.saw(after, connected: true) }
+            #expect(selection.row == a)
+            selection.show(session: "sess-first")
+            if !rowIsThereAlready {
+                #expect(selection.heldSession == "sess-first")
+                selection.saw(after, connected: true)
+            }
+            #expect(selection.row == b)
+            #expect(selection.current == "sess-first")
+            #expect(selection.heldSession == nil)
+            #expect(heard.selected == 2)
+            // Nothing of the shell that went is left to fire.
+            #expect(timer.waiting == 0)
+            timer.fire()
+            #expect(selection.row == b)
+        }
+    }
+
     /// A request for nothing ends a held one too.
     @Test func emptyingThePaneEndsAHeldRequest() {
         let timer = ManualHoldTimer()
