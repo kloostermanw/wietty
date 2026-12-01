@@ -9,7 +9,7 @@ import WiettyCore
 ///
 /// One map for both, since they differ only in how a key is built: a section
 /// passes `"local"` or `"remote-<connectionId>"`, a card passes
-/// `RemoteSectionView.cardKey(connectionId:workspaceId:)`. Local workspace cards
+/// `WorkspaceSectionView.cardKey(connectionId:workspaceId:)`. Local workspace cards
 /// are the exception and are not here at all; their collapse belongs to the
 /// workspace itself and is saved with it by `ProjectStore.toggleCollapsed`.
 @MainActor

@@ -121,6 +121,19 @@ final class PaneRouter {
         remoteOwner = (followed, rows)
     }
 
+    /// A restart this Mac asked for has answered with the row's new session. When the
+    /// pane still shows the session that was restarted, it shows the new one.
+    ///
+    /// The state that carries the new session arrives before the answer, and
+    /// `remoteRowsChanged` moves the selection for it, but a turn after the state
+    /// (`WorkspaceStoresWatch`), with nothing that says the answer waits for that.
+    /// So the answer moves the selection too, and whichever comes second finds it
+    /// moved and does nothing.
+    func remoteSession(_ old: RemoteSessionRef, replacedBy session: String) {
+        guard override == .remote(old), !session.isEmpty, session != old.sessionId else { return }
+        show(.remote(RemoteSessionRef(connectionId: old.connectionId, sessionId: session)))
+    }
+
     /// A workspace removed while its page was on screen takes the page with it, for
     /// the same reason a removed connection takes its session: the card and its rows
     /// went with the workspace, so the page would be a dead end with nothing left in

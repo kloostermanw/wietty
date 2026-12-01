@@ -552,7 +552,7 @@ import WiettyShared
         #expect(diff.ringing == [ringer("%1")])
     }
 
-    /// `RemoteWorkspaceStore` keeps its last snapshot through a drop and replaces it
+    /// `WorkspaceStore` keeps its last state through a drop and replaces it
     /// on reconnect, so a reconnect resending the same state must not re-announce
     /// every waiting agent. This is the network blip case.
     @Test func aReconnectResendingTheSameStateIsSilent() {
@@ -594,19 +594,22 @@ import WiettyShared
         #expect(diff.isEmpty)
     }
 
-    /// Reads the wire model, including the workspace name, which the sidebar's
-    /// adapter drops.
+    private func row(_ session: String, _ label: String, kind: String = RowKind.terminal,
+                     attention: Bool) -> TerminalRow {
+        TerminalRow(id: UUID(), session: session, label: label, kind: kind, running: true,
+                    exited: false, needsAttention: attention)
+    }
+
+    /// Reads the control channel's models: the row's session and label, and the
+    /// name of the workspace it is in.
     @Test func flaggedSessionsAreReadFromTheSnapshot() {
         let workspaces = [
-            RemoteWorkspace(id: UUID(), name: "api", sessions: [
-                RemoteSession(id: UUID(), sessionId: "%1", label: "Terminal 1",
-                              isRunning: true, needsAttention: false),
-                RemoteSession(id: UUID(), sessionId: "%2", label: "Claude Code",
-                              kind: .claude, isRunning: true, needsAttention: true)
+            Workspace(id: UUID(), name: "api", terminals: [
+                row("%1", "Terminal 1", attention: false),
+                row("%2", "Claude Code", kind: RowKind.claude, attention: true)
             ]),
-            RemoteWorkspace(id: UUID(), name: "web", sessions: [
-                RemoteSession(id: UUID(), sessionId: "%3", label: "Claude Code",
-                              kind: .claude, isRunning: true, needsAttention: true)
+            Workspace(id: UUID(), name: "web", terminals: [
+                row("%3", "Claude Code", kind: RowKind.claude, attention: true)
             ])
         ]
         #expect(RemoteBellWatcher.flagged(in: workspaces) == [
@@ -616,9 +619,8 @@ import WiettyShared
     }
 
     @Test func aSnapshotWithNothingFlaggedIsEmpty() {
-        let workspaces = [RemoteWorkspace(id: UUID(), name: "api", sessions: [
-            RemoteSession(id: UUID(), sessionId: "%1", label: "Terminal 1",
-                          isRunning: true, needsAttention: false)
+        let workspaces = [Workspace(id: UUID(), name: "api", terminals: [
+            row("%1", "Terminal 1", attention: false)
         ])]
         #expect(RemoteBellWatcher.flagged(in: workspaces).isEmpty)
     }

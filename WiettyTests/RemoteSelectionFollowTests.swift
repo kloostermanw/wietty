@@ -87,14 +87,18 @@ import WiettyShared
 
     @Test func everySessionOfEveryWorkspaceIsARowInOrder() {
         let a = UUID(), b = UUID(), c = UUID()
+        func terminal(_ id: UUID, _ session: String, kind: String = RowKind.terminal) -> TerminalRow {
+            TerminalRow(id: id, session: session, label: "zsh", kind: kind, running: false,
+                        exited: false, needsAttention: false)
+        }
         let workspaces = [
-            RemoteWorkspace(id: UUID(), name: "one", sessions: [
-                RemoteSession(id: a, sessionId: "s-a", label: "zsh"),
-                RemoteSession(id: b, sessionId: "s-b", label: "claude", kind: .claude)
+            Workspace(id: UUID(), name: "one", terminals: [
+                terminal(a, "s-a"),
+                terminal(b, "s-b", kind: RowKind.claude)
             ]),
-            RemoteWorkspace(id: UUID(), name: "empty"),
-            RemoteWorkspace(id: UUID(), name: "two", sessions: [
-                RemoteSession(id: c, sessionId: "", label: "zsh")
+            Workspace(id: UUID(), name: "empty", terminals: []),
+            Workspace(id: UUID(), name: "two", terminals: [
+                terminal(c, "")
             ])
         ]
         #expect(RemoteRow.rows(in: workspaces) == [

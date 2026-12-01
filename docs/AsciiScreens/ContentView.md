@@ -145,11 +145,13 @@ Ghostty `scrollback-limit` allows. A
 remote session that ends while it is on screen gets the stopped screen with Restart
 that a local terminal whose command exited gets (below), drawn by the same
 `TerminalStoppedView`. Its Restart is handed up to `ContentView` as the local one is,
-and so is a remote row's restart button (`RemoteSectionView.onRestart`). Both land in
-`restartRemoteTerminal`, which asks the other Mac for a restart unless the sidebar is
-busy or a restart of that session is still held (`RemoteRestartHolds`, see
+through `restartRemoteTerminal`, which looks up the row that carries the session and
+restarts it through the action a remote row's restart button uses (`remoteActions`).
+That restart is awaited: the connection's section is busy until it answers, and a
+second press is not started (`SectionBusy`, and `RemoteRestartHolds` beside it, see
 `RemoteSurfacePane.md`). The row then
-carries a new session, and the selection follows it there
+carries a new session, which the answer names, and the pane shows it. The selection
+also follows the row there on its own
 (`PaneRouter.remoteRowsChanged`, fed by a `RemoteRowsObserver` that `task` starts), so
 the pane shows the replacement. The same happens when the row is restarted from the
 sidebar or on the other Mac. See `RemoteSurfacePane.md`.
@@ -369,25 +371,36 @@ has already sized keeps its saved frame.
 
 The sidebar is a vertical scroll view made of one **Local** section followed
 by one **Remote** section per connection in `remoteConnections.connections`
-(each backed by a live `RemoteWorkspaceStore` from `remoteWorkspaces.stores`).
-Each Remote section is rendered by `RemoteSectionView`, which holds its store as
-its own `@ObservedObject`. That is required, not stylistic: the store is a nested
-`ObservableObject` inside `RemoteWorkspacesController`, so a view observing only
-the controller never redraws when a snapshot arrives on the socket.
+(each backed by a running `WorkspaceStore` from `remoteWorkspaces.stores`, a
+`WorkspaceStoresController`).
+Each Remote section is rendered by `WorkspaceSectionView`, which reads its store's
+`state` and `workspaces` in its body. The store and the controller are
+`@Observable`, so the section is drawn again for every state the store is sent,
+and each card is built so that it stays as it is when only a title, a run state
+or a bell changed (`WorkspaceCardView.md`).
 Each section starts with a `SidebarSectionHeaderView` and, unless collapsed
 (`sections: SectionCollapseState`, keyed `"local"` / `"remote-<connection id>"`,
 and for the Local section resolved by `LocalSectionHeader`),
 lists one `WorkspaceCardView` per project with a `Divider` between cards. Only
 the Local section has the trailing drop zone and drag-to-reorder support; a
-Remote section instead shows a state line ("Connecting…", "Unreachable.
-Retrying…", "Unauthorized: check the connection's token.") in place of cards
-whenever that connection isn't `.connected`. A running row of a remote card has
-the three hover buttons a local row has (stop, restart, trash), wired to
-`store.stopSession`, the held restart and `store.close`. When a remote action
-(open, stop, restart, or close) is rejected by the server, that section also shows a small
-red caption from `store.lastActionError`, so the failure is visible. A stop sent
-to a serving Mac that is too old to have the route shows there as
-"Action failed (404).".
+Remote section instead shows a status line in place of cards whenever that
+connection isn't `.connected` (`WorkspaceSectionView.statusText`):
+
+| State of the store | Line |
+| --- | --- |
+| connecting | Connecting… |
+| unreachable | Unreachable. Retrying… |
+| unauthorized | Unauthorized: check the connection's token. |
+| incompatible, the other Mac has no control channel | Incompatible: Home Mac has no control channel, and this Mac speaks version 1 of it. Update Wietty on Home Mac. |
+| incompatible, the other Mac is newer | Incompatible: Home Mac speaks version 2 of the control channel, and this Mac version 1. Update Wietty on this Mac. |
+| incompatible, the other Mac is older | Incompatible: Home Mac speaks version 1 of the control channel, and this Mac version 2. Update Wietty on Home Mac. |
+
+A running row of a remote card has the three hover buttons a local row has (stop,
+restart, trash), wired to the store's `stop(terminal:)`, `restart(terminal:)` and
+`close(terminal:)`. Every remote action is awaited. While one is, that
+connection's cards are disabled and its header shows a small spinner after the
+title (see "Overlays and alerts"). An action the other Mac refuses, or that gets
+no answer, is shown in the window's alert. There is no caption under a section.
 
 The Local section's cards are filtered by the active group. `ContentView.visibleProjects`
 runs `store.projects` through `WorkspaceGroupMenu.visible(_:selected:)`: with no group
@@ -433,16 +446,26 @@ none, so it shows the other one.
 │                                                                     │
 │                       (drop zone: drag a card here to move to end)  │
 ├───────────────────────────────────────────────────────────────────┤
-│ ▾ Office Mac                                         ( ⟳ )  ( - )  │  SidebarSectionHeaderView (remote)
+│ ▾ Office Mac  ◌                                      ( ⟳ )  ( - )  │  SidebarSectionHeaderView (remote)
 ├───────────────────────────────────────────────────────────────────┤
 │ ▾ web-app                                                           │  WorkspaceCardView (remote)
-│                                              origin/main     ↑0 ↓2 │
+│                                           origin/develop     ↑3 ↓0 │
+│   2                                          origin/main     ↑0 ↓2 │
 │   │  > Terminal 1                                                   │
 ├───────────────────────────────────────────────────────────────────┤
-│ ▾ Home Mac                                                          │
+│ ▾ Home Mac                                           ( ⟳ )  ( - )  │
 │   Unreachable. Retrying…                                            │
+├───────────────────────────────────────────────────────────────────┤
+│ ▾ Old Mac                                            ( ⟳ )  ( - )  │
+│   Incompatible: Old Mac has no control channel, and this Mac        │
+│   speaks version 1 of it. Update Wietty on Old Mac.                 │
 └───────────────────────────────────────────────────────────────────┘
 ```
+
+The `◌` after "Office Mac" is the spinner of an awaited action, there only while
+one is. The remote card shows what a local one shows of git: the uncommitted count
+(`2`) and the ahead and behind rows under the names of the refs they are counted
+against.
 
 Legend:
 
@@ -462,26 +485,27 @@ Legend:
   (`remoteConnections.remove(id:)` then `remoteWorkspaces.sync()`).
   See `SidebarSectionHeaderView`.
 - `WorkspaceCardView`: one per project, expanded or collapsed. See
-  `WorkspaceCardView.md`. Remote cards feed data from
-  `RemoteWorkspaceStore.workspaces` (`[RemoteWorkspace]` from the shared
-  package), mapped onto the control channel's models (`Workspace`, `TerminalRow`,
-  `GitState`) by `RemoteProjectAdapter.workspaces(_:)`; actions that
+  `WorkspaceCardView.md`. Remote cards are fed from
+  `WorkspaceStore.workspaces`, which are the control channel's models (`Workspace`,
+  `TerminalRow`, `GitState`) as the other Mac sent them, with nothing mapped in
+  between. Each remote card gets a `liveRow` that looks its row up by id in the
+  store's current `workspaces` (`WorkspaceSectionView.liveRow`), and
+  `actingOn` the store. Actions that
   have no remote equivalent (rename, remove terminal, remove project, enable
   sync, apply config, process controls) do not exist in a remote section's
-  `SectionActions`, so the card offers no item for them. Local cards get the same
+  `SectionActions` (`SectionActions.six`), so the card offers no item for them. Local cards get the same
   models from `LocalWorkspaceExtras.workspace(for:)`, and what the models do not
   carry from the `LocalWorkspaceExtras` itself. Tapping a remote
-  terminal row (`actions.activate`) calls `openRemoteTerminal(remoteStore, row)`, which
-  awaits `RemoteWorkspaceStore.activate(refId:)` so the serving Mac opens a
+  terminal row (`actions.activate`, built by `remoteActions`)
+  awaits `WorkspaceStore.activate(terminal:)` so the serving Mac opens a
   session for the row when it has none, and then goes through `showRemote` to
   `router.show(.remote(RemoteSessionRef(connectionId: sessionId:)))` with the
-  session id that call answered, never with the one the row already carried (a
-  revived row gets a new one). A failed activation attaches nothing and leaves
-  the reason in the section's red caption, except for the one reply that leaves
-  that caption empty (a success status naming no session), which
-  `remoteActivationFailureMessage` turns into the same alert a local failure
-  raises, so a tap is never simply ignored. See "What the pane shows" above.
-  `RemoteSectionView` is also given `selectedSession`, so a remote row is marked
+  session that call answered, never with the one the row already carried (a
+  revived row gets a new one). A failed activation attaches nothing and shows
+  the reason in the window's alert, also an answer that names no session, so a
+  tap is never simply ignored. Opening a terminal or Claude from a remote card
+  adds the row and leaves the pane where it is. See "What the pane shows" above.
+  `WorkspaceSectionView` is also given `selectedSession`, so a remote row is marked
   exactly like a local one.
   Tapping a local terminal row (`actions.activate`) calls `activate(row)`, which
   finds the row in the store by its id and awaits `ProjectStore.activate`, so the terminal is opened if it was gone
@@ -511,7 +535,7 @@ Legend:
   backed by `UserDefaults`, so both survive a relaunch. A section is stored under
   `"local"` or `"remote-<connectionId>"` and is overruled for the Local section
   while its header has no chevron. A remote card is stored under
-  `RemoteSectionView.cardKey(connectionId:workspaceId:)`, both ids because a
+  `WorkspaceSectionView.cardKey(connectionId:workspaceId:)`, both ids because a
   workspace id is only unique on the Mac that owns it. A remote card nobody has
   toggled starts **collapsed**, unlike a section and unlike a local card, so a
   connection serving a dozen workspaces does not fill the sidebar the moment it
@@ -522,11 +546,27 @@ Legend:
 ## Overlays and alerts
 
 The sidebar is disabled and shows a small `ProgressView` while `isBusy` (a
-terminal or agent session is being opened, activated, or closed). The modifiers
+local terminal or agent session is being opened, activated, or closed). The modifiers
 sit on the sidebar rather than on the window, so the pane beside it is left
-alone. A remote tap holds `isBusy` longest, since it waits for the serving
-instance to answer, up to the 15 second cap on that request. `ContentView` also
-hosts four alerts:
+alone.
+
+An action of a remote section does not set `isBusy`. Each connection has its own
+state (`SectionBusy`, kept per connection in `SectionBusyStates`): while one of
+its six actions is awaited, that connection's cards are disabled and its header
+shows a small `ProgressView` after the title. The Local section and every other
+connection stay usable, and so do that header's Reconnect and Remove, which are
+the way out of a Mac that does not answer (a request is given up on after 15
+seconds). A second press while one is awaited is not started. The stopped screen
+of that connection's terminal draws its Restart disabled meanwhile.
+
+`ContentView` also hosts four alerts. The error alert is the one alert for a
+failed action (`ActionAlert`). A local failure arrives as a sentence in
+`store.lastError` and is drawn as the title alone, as before. One of a remote
+section's awaited actions that throws is drawn with a title that says what was
+tried and on which connection, and under it the reason in the words it came with:
+the other Mac's for its own errors, the store's for a request that got no answer
+or lost its connection. When both are waiting, the local sentence is shown first
+and the other after it is dismissed.
 
 ```
 ┌──────────────────────────────┐        ┌──────────────────────────────┐
@@ -537,6 +577,16 @@ hosts four alerts:
 │        [ Cancel ] [ Rename ] │          (store.lastError)
 └──────────────────────────────┘
   (renameTarget != nil)
+
+┌────────────────────────────────────────┐
+│ Could not restart the terminal on      │
+│ Office Mac                             │
+│                                        │
+│ No terminal has that id.               │
+│                                        │
+│                               [  OK  ] │
+└────────────────────────────────────────┘
+  (actionFailure != nil: an awaited action threw)
 
 ┌────────────────────────────────────────┐
 │ Rename workspace                       │

@@ -35,15 +35,17 @@ Which side of the remote protocol lives where decides which repo a bug belongs i
   surface and bridge, fed by `RemoteSocketLink` over `WS /attach`; it is a client like the iPad,
   so a fault seen only there is in that pane (`RemotePane`), not in the serving Mac.
 
-- **Controlling side, in `wietty-shared`.** `RemoteWorkspaceStore`, `RemoteWorkspacesController`,
-  `TerminalStreamConnection`, `RemoteSnapshotDecoder`, `RemoteConnection`, `SecretStore`. This app
-  consumes them, the stream connection through `RemoteSocketLink`; `RemoteProjectAdapter` maps the
-  package's `RemoteWorkspace` onto the local `Project` type and is deliberately not in the package.
+- **Controlling side, in `wietty-shared`.** `WorkspaceStore`, `WorkspaceStoresController`,
+  `TerminalStreamConnection`, `RemoteConnection`, `SecretStore`. This app consumes them, the stream
+  connection through `RemoteSocketLink`. A remote section (`WorkspaceSectionView`) draws the store's
+  models as they are, so nothing maps them. The package's `RemoteWorkspaceStore`,
+  `RemoteWorkspacesController` and `RemoteSnapshotDecoder` are the iPad's until it moves to the
+  control channel, and this app no longer uses them.
   The package's `RemoteTerminalConnection` is the iPad's, and this app no longer uses it. The
-  control channel's client is in the package too (`WorkspaceStore` over a `ControlLink`, with
-  `WebSocketControlLink` for another Mac). No view of this app uses it yet: until phase 4 step 1
-  moves the sidebar onto it, only `ControlChannelEndToEndTests` runs it, against both transports.
-  The link for the Unix socket, `LocalControlLink`, is in the test target until then.
+  store is the control channel's client (`WorkspaceStore` over a `ControlLink`, with
+  `WebSocketControlLink` for another Mac). The remote sections are on it. The local section is not
+  yet, so the link for the Unix socket, `LocalControlLink`, is in the test target until it is, and
+  only `ControlChannelEndToEndTests` runs that transport.
 
 - **The control channel's messages, in `wietty-shared` for both sides.** `ControlMessage`,
   `ControlCodec` and the models of the `workspaces` part (`Workspace`, `TerminalRow`, `GitState`)

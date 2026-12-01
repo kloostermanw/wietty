@@ -203,7 +203,7 @@ rules in it are load bearing:
 - **The first snapshot from a connection is adopted in silence.** Connecting to a
   Mac whose agent has been waiting for an hour must not announce it as news, and on
   launch every connection delivers exactly such a snapshot.
-- **What is known survives a drop.** `RemoteWorkspaceStore` keeps its last snapshot
+- **What is known survives a drop.** `WorkspaceStore` keeps its last state
   through a disconnect and replaces it on reconnect, so treating a reconnect as a
   first snapshot would re-announce every waiting agent on every network blip.
   Keeping the set means a reconnect is silent while a bell that rang while the link
@@ -214,19 +214,25 @@ does not announce its backlog. An edited connection (name, host, port or token) 
 forgotten in the same way: the controller gives it a new store under its old id, and
 the host may now be another Mac.
 
-`RemoteBellObserver` is what feeds the watcher, and it subscribes to each store's
-published `workspaces` with Combine rather than from a view. That is a requirement,
-not a preference: the sidebar is a `LazyVStack`, so a remote section scrolled out of
-view is never built, and notifications are precisely the feature that has to work
-while nobody is looking.
+`RemoteBellObserver` is what feeds the watcher. It follows each connection's
+`WorkspaceStore` through a `WorkspaceStoresWatch`, which observes the stores and their
+`workspaces` (they are `@Observable`) rather than reading them from a view. That is a
+requirement, not a preference: the sidebar is a `LazyVStack`, so a remote section
+scrolled out of view is never built, and notifications are precisely the feature that
+has to work while nobody is looking.
+
+Observation announces a change before it is made, so the watch reads the stores one
+main actor turn later. Several states within one turn are one reading of the last of
+them, so a flag that went on and off again within a turn is never seen. A list that
+reads the same as the last time is not handed to the watcher again.
 
 Two things in the observer keep the watcher's rules true. It skips the value a store
-holds when it is first seen: a store just made holds no snapshot, and adopting that
-nothing as the first snapshot made the real first one announce every waiting agent.
-And it keeps the store each subscription belongs to, and subscribes again when the
-controller holds another store under the same id, which is what an edit does. Before
-that, an edited connection's bells were lost until the next launch.
-`RemoteObserverTests` asserts both on a real controller.
+holds when it is first seen: a store just made holds no state, and adopting that
+nothing as the first state made the real first one announce every waiting agent.
+And the watch knows which store it read under each connection's id, so when the
+controller holds another one there (an edited connection) the old one is forgotten
+and the new one is found as a first one. `RemoteObserverTests` asserts both on the
+package's real stores.
 
 ## Tapping one
 

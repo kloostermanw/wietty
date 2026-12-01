@@ -15,13 +15,13 @@ import Foundation
     /// ids and every card anyone ever expanded is forgotten on the next launch, with
     /// nothing else in the app to notice it happened.
     @Test func keyHasTheStoredShape() {
-        #expect(RemoteSectionView.cardKey(connectionId: connectionA, workspaceId: workspace)
+        #expect(WorkspaceSectionView.cardKey(connectionId: connectionA, workspaceId: workspace)
                 == "remote-card-\(connectionA.uuidString)-\(workspace.uuidString)")
     }
 
     @Test func keyIsScopedToConnectionAndWorkspace() {
-        let a = RemoteSectionView.cardKey(connectionId: connectionA, workspaceId: workspace)
-        let b = RemoteSectionView.cardKey(connectionId: connectionB, workspaceId: workspace)
+        let a = WorkspaceSectionView.cardKey(connectionId: connectionA, workspaceId: workspace)
+        let b = WorkspaceSectionView.cardKey(connectionId: connectionB, workspaceId: workspace)
         #expect(a != b)
         #expect(a.contains(connectionA.uuidString))
         #expect(a.contains(workspace.uuidString))
@@ -30,13 +30,13 @@ import Foundation
     @Test func untouchedCardStartsCollapsed() {
         let defaults = UserDefaults(suiteName: UUID().uuidString)!
         let state = SectionCollapseState(defaults: defaults)
-        let key = RemoteSectionView.cardKey(connectionId: connectionA, workspaceId: workspace)
+        let key = WorkspaceSectionView.cardKey(connectionId: connectionA, workspaceId: workspace)
         #expect(state.isCollapsed(key, default: true) == true)
     }
 
     @Test func expandingSurvivesRelaunch() {
         let defaults = UserDefaults(suiteName: UUID().uuidString)!
-        let key = RemoteSectionView.cardKey(connectionId: connectionA, workspaceId: workspace)
+        let key = WorkspaceSectionView.cardKey(connectionId: connectionA, workspaceId: workspace)
         SectionCollapseState(defaults: defaults).setCollapsed(key, false)
         #expect(SectionCollapseState(defaults: defaults).isCollapsed(key, default: true) == false)
     }
@@ -46,8 +46,8 @@ import Foundation
     @Test func connectionsDoNotShareOneFlag() {
         let defaults = UserDefaults(suiteName: UUID().uuidString)!
         let state = SectionCollapseState(defaults: defaults)
-        state.setCollapsed(RemoteSectionView.cardKey(connectionId: connectionA, workspaceId: workspace), false)
-        #expect(state.isCollapsed(RemoteSectionView.cardKey(connectionId: connectionB,
+        state.setCollapsed(WorkspaceSectionView.cardKey(connectionId: connectionA, workspaceId: workspace), false)
+        #expect(state.isCollapsed(WorkspaceSectionView.cardKey(connectionId: connectionB,
                                                            workspaceId: workspace),
                                  default: true) == true)
     }

@@ -97,8 +97,8 @@ package struct GitInfo: Equatable, Sendable {
     /// Uncommitted paths in the working tree, written by the `.workingTree` check.
     package var uncommitted: Int = 0
 
-    /// Spelled out because the implicit memberwise one is internal, and
-    /// `RemoteProjectAdapter` builds one in the app from what another Mac reported.
+    /// Spelled out because the implicit memberwise one is internal, and the tests
+    /// build one.
     /// Every default is repeated, because a hand written memberwise initializer does
     /// not inherit the properties' own.
     package init(branch: String, behind: Int, ahead: Int, hasUpstream: Bool,

@@ -17,9 +17,9 @@ import WiettyShared
 /// terminal underneath every time a selection is cleared.
 struct NavBarView: View {
     let store: ProjectStore
-    /// Observed, not read once: a remote workspace's name arrives in a snapshot and
-    /// can change while its session is on screen.
-    @ObservedObject var remoteWorkspaces: RemoteWorkspacesController
+    /// `@Observable`, as its stores are, so the bar is drawn again when a remote
+    /// workspace's name arrives or changes while its session is on screen.
+    let remoteWorkspaces: WorkspaceStoresController
     let selection: PaneSelection
     let onOpenSettings: () -> Void
 
@@ -72,10 +72,11 @@ struct NavBarView: View {
     /// snapshot. Nil while a connection is still connecting, and for a session that
     /// has left the snapshot, which is what leaves the bar empty rather than stale.
     private func remoteOrigin(_ session: RemoteSessionRef) -> PaneOrigin? {
-        guard let remoteStore = remoteWorkspaces.stores[session.connectionId] else { return nil }
+        guard let remoteStore = remoteWorkspaces.stores[session.connectionId],
+              let connection = remoteStore.connection else { return nil }
         guard let workspace = remoteStore.workspaces.first(where: { workspace in
-            workspace.sessions.contains { $0.sessionId == session.sessionId }
+            workspace.terminals.contains { $0.session == session.sessionId }
         }) else { return nil }
-        return PaneOrigin(workspace: workspace.name, connection: remoteStore.connection.name)
+        return PaneOrigin(workspace: workspace.name, connection: connection.name)
     }
 }

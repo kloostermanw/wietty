@@ -28,7 +28,7 @@ import WiettyShared
             preferences: SettingsFixture(defaults: defaults, service: FakeTerminalService()).preferences,
             terminals: TerminalStack.testing(host: FakeSurfaceHost()),
             remoteConnections: connections,
-            remoteWorkspaces: RemoteWorkspacesController(connections: connections),
+            remoteWorkspaces: WorkspaceStoresController(connections: connections),
             bells: notifier(),
             desktopNotifications: setting(),
             ghosttyColors: colors(),
@@ -145,7 +145,7 @@ import WiettyShared
                 store: fixture.store,
                 preferences: fixture.preferences,
                 remoteConnections: connections,
-                remoteWorkspaces: RemoteWorkspacesController(connections: connections),
+                remoteWorkspaces: WorkspaceStoresController(connections: connections),
                 bells: notifier(),
                 desktopNotifications: setting(),
                 ghosttyColors: colors(),
@@ -173,7 +173,7 @@ import WiettyShared
             store: store,
             preferences: storeFx.preferences,
             remoteConnections: connections,
-            remoteWorkspaces: RemoteWorkspacesController(connections: connections),
+            remoteWorkspaces: WorkspaceStoresController(connections: connections),
             bells: notifier(),
             desktopNotifications: setting(),
             ghosttyColors: colours,
@@ -282,7 +282,7 @@ import WiettyShared
             store: store,
             preferences: storeFx.preferences,
             remoteConnections: connections,
-            remoteWorkspaces: RemoteWorkspacesController(connections: connections),
+            remoteWorkspaces: WorkspaceStoresController(connections: connections),
             bells: notifier(),
             desktopNotifications: setting(),
             ghosttyColors: colors(),
@@ -368,7 +368,7 @@ import WiettyShared
             let connections = RemoteConnectionsStore(defaults: defaults)
             let bar = NavBarView(
                 store: SettingsFixture(defaults: defaults, service: FakeTerminalService()).store,
-                remoteWorkspaces: RemoteWorkspacesController(connections: connections),
+                remoteWorkspaces: WorkspaceStoresController(connections: connections),
                 selection: selection,
                 onOpenSettings: {})
             let renderer = ImageRenderer(content: bar.frame(width: 600))

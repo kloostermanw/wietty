@@ -113,7 +113,7 @@ a connection may not have delivered a snapshot yet. The bar is empty in all thre
 cases, which is better than a stale name.
 
 The view supplies the remote lookup itself, walking
-`RemoteWorkspacesController.stores[connectionId]` for the workspace whose sessions
-contain that session id. The controller is an `@ObservedObject` rather than read
-once, because a remote workspace's name arrives in a snapshot and can change while
+`WorkspaceStoresController.stores[connectionId]` for the workspace whose rows
+carry that session. The controller and its stores are `@Observable`, so the bar is
+drawn again when a remote workspace's name arrives in a state or changes while
 its session is on screen.

@@ -101,15 +101,15 @@ ContentView.sidebar
 │       └── ProcessRowView   (one per row)  → ProcessRowView.md
 │           └── RowActionButton             the same button type, shared
 │
-└── RemoteSectionView  (one per connection)
-    ├── SidebarSectionHeaderView            reconnect and remove buttons
+└── WorkspaceSectionView  (one per connection)
+    ├── SidebarSectionHeaderView            reconnect and remove buttons, a spinner while an action is awaited
     └── WorkspaceCardView                   the same card, remote data
 ```
 
-`RemoteSectionView` holds its `RemoteWorkspaceStore` as its own
-`@ObservedObject`. That is required rather than stylistic, and `ContentView.md`
-explains why: the store is nested inside a controller, so a view observing only
-the controller never redraws when a snapshot arrives on the socket.
+`WorkspaceSectionView` draws from its connection's `WorkspaceStore`, which is
+`@Observable`, so the section is drawn again for every state the store is sent.
+`ContentView.md` and `WorkspaceCardView.md` explain how its cards stay as they
+are through that.
 
 `UpdateAlertModifier` is a `ViewModifier` rather than a view, attached to the
 main window. See `UpdateAlertModifier.md`.
@@ -152,7 +152,7 @@ Every view type, and where its layout is documented.
 | --- | --- | --- |
 | `ContentView` | `ContentView.swift` | `ContentView.md` |
 | `SidebarSectionHeaderView` | `SidebarSectionHeaderView.swift` | `ContentView.md` |
-| `RemoteSectionView` | `RemoteSectionView.swift` | `ContentView.md` |
+| `WorkspaceSectionView` | `WorkspaceSectionView.swift` | `ContentView.md` |
 | `WorkspaceCardView` | `WorkspaceCardView.swift` | `WorkspaceCardView.md` |
 | `AheadBehindView` | `AheadBehindView.swift` | `WorkspaceCardView.md` |
 | `UncommittedCountView` | `UncommittedCountView.swift` | `WorkspaceCardView.md` |

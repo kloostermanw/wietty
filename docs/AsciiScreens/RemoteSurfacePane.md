@@ -124,8 +124,8 @@ snapshot that arrives while it is up redraws it:
 
 No row carries the session when its row was closed on the other Mac, when the id is a
 stale one (a notification tapped after the session was replaced), and for the moment
-before the first snapshot that carries a session just opened. The other Mac can only
-answer 404 to a restart of such a session, so there is no button. Clicking a row in
+before the first snapshot that carries a session just opened. A restart names a row,
+and there is no row to name for such a session, so there is no button. Clicking a row in
 the sidebar is the way on from there.
 
 The pane still holds its surface, bridge and helper until it is hidden (see "Ends" in
@@ -134,40 +134,34 @@ the last screen of a remote session that ended is not readable here, as a local 
 is not.
 
 Restart is handed up to `ContentView.restartRemoteTerminal`, which refuses it while
-the sidebar is busy and otherwise calls `RemoteWorkspaceStore.restart(sessionId:)`.
-The sidebar row's restart button goes through the same function. That call does not
-wait and does not answer with the new session. The other Mac closes the session and
-opens a new one for the same row, so the row keeps its id and gets a new session id,
-and its next snapshot says so.
+the sidebar is busy with a local action. Otherwise it looks up the row that carries
+the session in the connection's `WorkspaceStore` and restarts that row
+(`WorkspaceStore.restart(terminal:)`), through the action the sidebar row's restart
+button uses (`ContentView.remoteActions`). The other Mac closes the session and opens
+a new one for the same row, so the row keeps its id and gets a new session id, which
+the answer names.
 
-Because the call cannot be awaited, a press is held instead (`RemoteRestartHolds`,
-one for the window): a second press for the same session, on the stopped screen or on
-its sidebar row, is dropped, and the stopped screen's button is drawn disabled, until
-one of three things happens.
+The restart is awaited. Until it answers, the connection's section is busy
+(`SectionBusy`): its cards are disabled, its header shows a spinner, this screen's
+button is drawn disabled, and a second press, here or on the sidebar row, is not
+started and sends nothing. When the answer names the new session and the pane still
+shows the old one, the pane shows the new one (`PaneRouter.remoteSession(_:replacedBy:)`).
 
-- The selection moves. A restart that worked ends this way, since the selection
-  follows the row to its new session.
-- The connection's `lastActionError` becomes a text it was not at the press, which
-  means the request failed.
-- 5 seconds pass (`RemoteRestartHold.duration`).
+A press is also still held by session (`RemoteRestartHolds`, one for the window),
+which was the only guard while a restart could not be awaited. It now ends when the
+restart answers or fails (`release`), when the selection moves, or after 5 seconds
+(`RemoteRestartHold.duration`), whichever is first, and it goes when selection goes by
+row. `RemoteRestartHoldTests` asserts the rule on a clock the test moves. What neither
+guard covers:
 
-Without the hold a second Return sent a second request for a session the first had
-already replaced, and its 404 stayed as a red caption under the connection for a
-restart that had worked. `RemoteRestartHoldTests` asserts the rule on a clock the test
-moves. What the hold does not cover:
+- Another viewer (the iPad, the browser, a second Mac) restarting the same row at
+  the same moment is not known here. The second restart is served after the first, as
+  any two requests are.
 
-- The sidebar row's button is not drawn disabled while its session is held. A press is
-  dropped without a sign.
-- A failure that leaves the same error text the connection already showed at the press
-  cannot be told from no answer, so the button stays held for the full 5 seconds.
-- A press later than 5 seconds after one that is still running on the other Mac goes
-  out as a second request.
-- Another viewer (the iPad, the browser, a second Mac) restarting the same session at
-  the same moment is not known here.
-
-The selection follows the row. `RemoteRowsObserver` hands every snapshot's rows to
-`PaneRouter.remoteRowsChanged`, which remembers the rows of the last snapshot that
-still had a row carrying the selected session. When a later snapshot of that
+The selection follows the row. `RemoteRowsObserver` hands the rows of every state a
+store is sent to `PaneRouter.remoteRowsChanged`, one main actor turn after the state
+(`WorkspaceStoresWatch`), which remembers the rows of the last state that
+still had a row carrying the selected session. When a later state of that
 connection no longer has the session, and the row that carried it now carries another
 one, the router selects that one. The view is keyed by its session, so the ended pane
 closes and a pane for the replacement opens. `RemoteSelectionFollow.replacement` is
@@ -185,12 +179,11 @@ which selects the replacement. What is not followed:
 - Anything while the pane shows something else (a local terminal, a log, settings).
   There is no remote selection to move then.
 
-A restart that fails (the other Mac unreachable, or the session unknown there) leaves
-the stopped screen up, with the reason in the connection's red caption in the sidebar,
+A restart that fails (the other Mac unreachable, no answer in 15 seconds, or the row
+unknown there) leaves the stopped screen up, with the reason in the window's alert,
 and its button live again.
 
 An edited connection (name, host, port or token) gets a new store under its old id
-(`RemoteWorkspacesController.sync`). `RemoteRowsObserver` keeps the store each of its
-subscriptions belongs to and subscribes again when the controller holds another one,
-so the follow keeps working after an edit. `RemoteObserverTests` asserts it on a real
-controller.
+(`WorkspaceStoresController.sync`). The watch under `RemoteRowsObserver` knows which
+store it read under each id and reads the new one from then on, so the follow keeps
+working after an edit. `RemoteObserverTests` asserts it on the package's real stores.
