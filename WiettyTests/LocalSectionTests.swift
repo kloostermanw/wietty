@@ -280,12 +280,13 @@ import WiettyShared
     /// state.
     @Test func aRefreshOfGitIsAnsweredAtOnceAndHoldsNoOtherAction() async throws {
         let gate = GitGate()
+        defer { gate.release() }
         let world = try await world(gitProvider: GatedGitProvider(gate: gate))
         defer { end(world) }
         let workspace = try #require(world.store.workspaces.first)
 
         try await world.store.refreshGit()
-        await gate.waitUntilEntered()
+        await controlUntil("the refresh reaching its check") { gate.entries == 1 }
         #expect(world.fixture.dispatcher.isRefreshing)
         #expect(world.store.workspaces.first?.git == nil)
 
@@ -374,6 +375,58 @@ import WiettyShared
 
         served.answer(request)
         try await closing.value
+        served.store.stop()
+    }
+
+    /// Two callers wait for the section to be idle and then activate, as two tapped
+    /// notifications do. When the action they waited for ends, the first to run
+    /// claims the section in the same turn, so the second finds it busy and waits
+    /// again: both activations are sent, one after the other, and neither is thrown
+    /// out as `busy`.
+    @Test func twoThatWaitedForTheSameActionAreBothSentOneAfterTheOther() async throws {
+        let served = ServedStore()
+        await served.connect()
+        let busy = SectionBusy()
+        let pane = Pane()
+        let actions = SectionActions.local(
+            on: served.store, busy: busy,
+            failed: { _, _ in pane.events.append("failed") },
+            uncover: {}, show: { _ in })
+        let first = row(session: "", running: false)
+        let second = row(session: "", running: false)
+        let workspace = workspace
+
+        let closing = Task { try await actions.close(first, workspace) }
+        let close = await served.request(1)
+        #expect(busy.isBusy)
+        let taps = [first, second].map { tapped in
+            Task { @MainActor () -> String in
+                await busy.whenIdle()
+                return try await actions.activate(tapped, workspace)
+            }
+        }
+        // Both are parked behind the close before it is answered.
+        await Task { @MainActor in }.value
+        #expect(served.requests.count == 1)
+
+        served.answer(close)
+        try await closing.value
+        var activation = await served.request(2)
+        #expect(activation?.method == ControlMethod.terminalActivate)
+        // The other one waits for this one: no third request yet.
+        #expect(served.requests.count == 2)
+        served.answer(activation, #"{"session":"sess-1"}"#)
+        activation = await served.request(3)
+        #expect(activation?.method == ControlMethod.terminalActivate)
+        served.answer(activation, #"{"session":"sess-2"}"#)
+
+        var sessions: [String] = []
+        for tap in taps { sessions.append(try await tap.value) }
+        #expect(sessions.sorted() == ["sess-1", "sess-2"])
+        let asked = Set(served.requests.dropFirst().map(\.params))
+        #expect(asked == [#"{"terminal":"\#(first.id.uuidString)"}"#, #"{"terminal":"\#(second.id.uuidString)"}"#])
+        #expect(pane.events.isEmpty)
+        #expect(!busy.isBusy)
         served.store.stop()
     }
 

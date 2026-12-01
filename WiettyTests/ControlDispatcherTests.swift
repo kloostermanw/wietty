@@ -23,28 +23,19 @@ private final class Shown {
     }
 }
 
-/// Holds a git check open until the test lets it go, and says when one has begun.
+/// Holds a git check open until the test lets it go, and counts the checks that
+/// have begun, which a test waits on with a bounded wait.
 @MainActor
 final class GitGate {
-    private var entered = false
     /// How many checks have begun.
     private(set) var entries = 0
     private var released = false
-    private var enteredWaiters: [CheckedContinuation<Void, Never>] = []
     private var releaseWaiters: [CheckedContinuation<Void, Never>] = []
 
     func passThrough() async {
-        entered = true
         entries += 1
-        enteredWaiters.forEach { $0.resume() }
-        enteredWaiters = []
         guard !released else { return }
         await withCheckedContinuation { releaseWaiters.append($0) }
-    }
-
-    func waitUntilEntered() async {
-        guard !entered else { return }
-        await withCheckedContinuation { enteredWaiters.append($0) }
     }
 
     func release() {
@@ -568,13 +559,14 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     /// the state is sent from, once the check is let go.
     @Test func gitRefreshAnswersWhileTheRefreshIsStillHeld() async throws {
         let gate = GitGate()
+        defer { gate.release() }
         let store = makeStore(service: FakeTerminalService(), gitProvider: GatedGitProvider(gate: gate))
         let dispatcher = ControlDispatcher(store: store)
 
         let answer = await dispatcher.handle(method: ControlMethod.gitRefresh, params: ControlJSON.emptyObject)
         #expect(isEmptyObject(answer))
         #expect(dispatcher.isRefreshing)
-        await gate.waitUntilEntered()
+        await controlUntil("the refresh reaching its check") { gate.entries == 1 }
         // Answered, and the check has not returned.
         #expect(store.gitInfo[store.projects[0].id] == nil)
 
@@ -584,29 +576,54 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         #expect(store.lastError == sentinel)
     }
 
-    /// A second request while a refresh runs starts none and is answered all the
-    /// same. Once that refresh has ended, the next request starts one again.
-    @Test func aSecondGitRefreshWhileOneRunsStartsNone() async throws {
+    /// Requests that arrive while a pass runs start none and are answered all the
+    /// same. They are not dropped: when the pass ends, exactly one more starts,
+    /// however many arrived.
+    @Test(arguments: [1, 2, 3])
+    func requestsDuringARunningRefreshGiveExactlyOneFurtherPass(requests: Int) async throws {
         let gate = GitGate()
+        defer { gate.release() }
         let store = makeStore(service: FakeTerminalService(), gitProvider: GatedGitProvider(gate: gate))
         let dispatcher = ControlDispatcher(store: store)
 
         #expect(isEmptyObject(await dispatcher.handle(method: ControlMethod.gitRefresh,
                                                       params: ControlJSON.emptyObject)))
-        await gate.waitUntilEntered()
-        #expect(isEmptyObject(await dispatcher.handle(method: ControlMethod.gitRefresh,
-                                                      params: ControlJSON.emptyObject)))
+        await controlUntil("the first pass reaching its check") { gate.entries == 1 }
+        for _ in 0..<requests {
+            #expect(isEmptyObject(await dispatcher.handle(method: ControlMethod.gitRefresh,
+                                                          params: ControlJSON.emptyObject)))
+        }
+        // None of them started a pass beside the one that runs.
         #expect(dispatcher.refreshesStarted == 1)
         #expect(dispatcher.isRefreshing)
 
         gate.release()
-        await controlUntil("the refresh ending") { !dispatcher.isRefreshing }
+        await controlUntil("the passes ending") { !dispatcher.isRefreshing }
+        #expect(dispatcher.refreshesStarted == 2)
+        #expect(gate.entries == 2)
+    }
+
+    /// With no request during a pass, none follows it, and the next request starts
+    /// one again.
+    @Test func aRefreshNobodyAskedForAgainIsNotFollowedByAnother() async throws {
+        let gate = GitGate()
+        defer { gate.release() }
+        let store = makeStore(service: FakeTerminalService(), gitProvider: GatedGitProvider(gate: gate))
+        let dispatcher = ControlDispatcher(store: store)
+
+        #expect(isEmptyObject(await dispatcher.handle(method: ControlMethod.gitRefresh,
+                                                      params: ControlJSON.emptyObject)))
+        await controlUntil("the pass reaching its check") { gate.entries == 1 }
+        gate.release()
+        await controlUntil("the pass ending") { !dispatcher.isRefreshing }
+        // The pass has ended, and ending is where a further one would have started.
+        #expect(dispatcher.refreshesStarted == 1)
         #expect(gate.entries == 1)
 
         #expect(isEmptyObject(await dispatcher.handle(method: ControlMethod.gitRefresh,
                                                       params: ControlJSON.emptyObject)))
         #expect(dispatcher.refreshesStarted == 2)
-        await controlUntil("the second refresh ending") { !dispatcher.isRefreshing }
+        await controlUntil("the second pass ending") { !dispatcher.isRefreshing }
         #expect(gate.entries == 2)
     }
 
