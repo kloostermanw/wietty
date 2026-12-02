@@ -42,16 +42,16 @@ Legend:
   Not drawn while a status marker is: a program reporting its status has said more
   than a bell can, and the two would compete for the same narrow edge.
 - Status marker (`programStatus`, a `ProgramStatusIndicator` built from the row's
-  `status` on the control channel, so every section draws it the same way): a small spinner while the program is
-  working (`◌`, or the percentage beside it when it reports progress), a glyph and
+  `status` on the control channel, so every section draws it the same way): a small
+  spinner while the program is working (`◌`, or the percentage beside it when it reports progress), a glyph and
   "needs you" in orange while it is blocked on you (the glyph says for what: a hand
   for permission, a speech bubble for a question, a key for a sign in, a pause sign
   otherwise), a green `checkmark.circle.fill` once it is done and a red
   `xmark.octagon.fill` on an error. Nothing for an idle program. Hovering shows the
   program's own message. Done and error stay until the row is visited, typed
   into, or stopped. Fixed at 14 points high, so a spinner appearing does not make the row
-  taller. A remote row never has one: the LAN protocol does not carry program
-  status.
+  taller. A row of another Mac has one when that Mac sends a status
+  for it.
 - Glyph colour tracks the session (`isRunning`, the row's `running` in its section's
   state, which the serving side fills from `ProjectStore.isSessionRunning`):
   green while the terminal or agent is actually running, dimmed (tertiary) once an
