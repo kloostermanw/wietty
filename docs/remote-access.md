@@ -606,8 +606,10 @@ The serving Mac raises each event where its store raises it for the window, so w
 rings and what is dropped (the notification source setting) is the same. Events are not
 coalesced. `show_terminal` has one source, MCP (`select_process`, `spawn_process`,
 `restart_process`), and goes to the Unix socket's connections because their client is
-this Mac's own window. A connection over the WebSocket is never sent it, so no client
-but MCP moves a pane, and the one pane MCP moves is the serving Mac's own.
+this Mac's own window. Until the window's Add Agent moves onto the channel (piece 3 of
+this step), that action raises it too, and it reaches only this Mac's own window. A
+connection over the WebSocket is never sent it, so no client but this Mac's own
+callers moves a pane, and the one pane they move is the serving Mac's own.
 
 A 2.0.0 client ignores all of this: the `event` messages, the `status` field of a row
 and the `agents` part.
@@ -753,7 +755,7 @@ A message above 4 MiB is no message:
 | A request with no response | 15 seconds, on the client | the request throws `timeout`, and the client drops the link. Known limit: the client's link sends no ping of its own, on either transport, so a server that vanished or is stuck is noticed only this way. Until a request is made, the section keeps showing the state it was last sent |
 | The handshake | 15 seconds, on the client | the client drops the link |
 | Connections on the Unix socket | 256 | one more is closed at its accept |
-| Events waiting behind state in flight | 256 per connection | the oldest waiting event is dropped and logged. Events are not coalesced and state stays complete, so a client loses an event and never a fact. A response is never dropped. |
+| Events waiting to be written | 256 per connection | An event waits behind state in flight, a held response, earlier events, or the 256 already handed to the transport and not yet drained. Beyond 256 waiting, the oldest waiting event is dropped and logged. Events are not coalesced and state stays complete, so a client loses an event and never a fact. A response is never dropped. |
 | An event | 4 MiB, as a message | not sent, with a fault logged (a notification's title and body are the program's) |
 
 "No progress" is measured where the transport can see it. On the Unix socket it is
