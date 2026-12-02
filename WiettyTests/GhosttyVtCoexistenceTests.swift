@@ -250,6 +250,7 @@ import WiettyCore
             ("XTGETTCAP unknown", "\(esc)P+q78\(esc)\\"),
             ("OSC 21", "\(esc)]21;foreground=?;background=?\(esc)\\"),
             ("OSC 21 cursor", "\(esc)]21;cursor=?\u{07}"),
+            ("kitty graphics query", "\(esc)_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\(esc)\\"),
         ]
         let recordedOnly: Set<String> = ["DA3", "CSI 14 t", "CSI 19 t"]
 

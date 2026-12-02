@@ -31,6 +31,8 @@ import WiettyCore
         "\(esc)P1$r0m\(st)", "\(esc)P1$r1;24r\(st)", "\(esc)P0$r\(st)",
         // XTGETTCAP, a capability known and one not.
         "\(esc)P1+r524742=38\(st)", "\(esc)P0+r78\(st)",
+        // Kitty graphics replies, ended by ST: success and an error.
+        "\(esc)_Gi=31;OK\(st)", "\(esc)_Gi=31;EINVAL: bad image\(st)",
         // Sizes.
         "\(esc)[4;600;800t", "\(esc)[6;17;8t", "\(esc)[8;24;80t", "\(esc)[9;50;200t",
         "\(esc)[48;24;80;600;800t",
@@ -59,6 +61,8 @@ import WiettyCore
         "\(esc)]52;c;aGVsbG8=\(st)", "\(esc)]52;c;aGVsbG8=\(bel)",
         // A DCS that is no answer (sixel), and a DECRQSS query, which only a program sends.
         "\(esc)Pq#0;2;0;0;0\(st)", "\(esc)P$qm\(st)",
+        // An APC that is no kitty graphics reply.
+        "\(esc)_Xhello\(st)", "\(esc)_\(st)",
         // Alt with a key, and a key behind it.
         "\(esc)x", "\(esc)\(esc)[A",
         // Text.
@@ -110,6 +114,34 @@ import WiettyCore
         #expect(filter.scan(Self.bytes("22c")) == (passed: Self.bytes("22c"), holding: false))
     }
 
+    @Test func aKittyGraphicsReplySplitOverTwoScansIsDroppedWhole() {
+        var filter = ViewerAnswerFilter()
+        #expect(filter.scan(Self.bytes("\(Self.esc)_Gi=31;O")) == (passed: [], holding: true))
+        #expect(filter.scan(Self.bytes("K\(Self.st)x")) == (passed: Self.bytes("x"), holding: false))
+    }
+
+    @Test func aNonGraphicsApcSplitOverTwoScansPassesWhole() {
+        var filter = ViewerAnswerFilter()
+        #expect(filter.scan(Self.bytes("\(Self.esc)_Xhe")).holding)
+        let rest = filter.scan(Self.bytes("llo\(Self.st)"))
+        #expect(rest.passed == Self.bytes("\(Self.esc)_Xhello\(Self.st)"))
+        #expect(!rest.holding)
+    }
+
+    @Test func aKittyGraphicsReplyInsideAPastePasses() {
+        var filter = ViewerAnswerFilter()
+        let paste = "\(Self.esc)[200~\(Self.esc)_Gi=31;OK\(Self.st)\(Self.esc)[201~"
+        #expect(filter.scan(Self.bytes(paste)).passed == Self.bytes(paste))
+    }
+
+    @Test func anIncompleteApcIsReleasedUnfilteredAfterTheLimit() {
+        var filter = ViewerAnswerFilter()
+        let prefix = Self.bytes("\(Self.esc)_Gi=31;OK")
+        #expect(filter.scan(prefix) == (passed: [], holding: true))
+        #expect(filter.release() == prefix)
+        #expect(filter.scan(Self.bytes("\(Self.st)")).passed == Self.bytes(Self.st))
+    }
+
     @Test func aPasteBetweenMarkersPassesByteForByte() {
         var filter = ViewerAnswerFilter()
         let paste = "\(Self.esc)[200~echo \(Self.esc)[?62;22c \(Self.esc)]11;rgb:0/0/0\(Self.bel)\(Self.esc)[201~"
@@ -143,7 +175,7 @@ import WiettyCore
         #expect(filter.scan(Self.bytes("ab\(Self.esc)")) == (passed: Self.bytes("ab\(Self.esc)"), holding: false))
     }
 
-    static let prefixes = ["\(esc)[", "\(esc)]", "\(esc)P", "\(esc)[?", "\(esc)]11;rgb:", "\(esc)[M!"]
+    static let prefixes = ["\(esc)[", "\(esc)]", "\(esc)P", "\(esc)[?", "\(esc)]11;rgb:", "\(esc)[M!", "\(esc)_", "\(esc)_Gi=31;"]
 
     @Test(arguments: prefixes)
     func aPrefixIsHeldAndReleased(_ prefix: String) {

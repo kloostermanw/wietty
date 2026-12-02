@@ -86,6 +86,25 @@ import WiettyShared
         #expect(inputs.bytes == Array("k".utf8))
     }
 
+    /// A kitty graphics query is answered by the model (`GhosttyVtTerminalTests`
+    /// pins its reply), so a viewer's reply to it reaches nothing: the program sees
+    /// exactly the model's one.
+    @Test func aViewersKittyGraphicsReplyReachesNothing() {
+        let timers = Timers()
+        let inputs = Inputs()
+        let hub = hub(timers, inputs)
+        let viewer = hub.attach(session: "gt:1", resize: .reflow) { _ in }
+        let reply = Array("\u{1B}_Gi=31;OK\u{1B}\\".utf8)
+
+        hub.send(connectionId: viewer, bytes: reply)
+        // Split over two reads, as a socket may deliver it.
+        hub.send(connectionId: viewer, bytes: Array(reply.prefix(6)))
+        hub.send(connectionId: viewer, bytes: Array(reply.dropFirst(6)))
+        #expect(inputs.all.isEmpty)
+        hub.send(connectionId: viewer, bytes: Array("k".utf8))
+        #expect(inputs.bytes == Array("k".utf8))
+    }
+
     /// The Mac's own pane is filtered as every other viewer is.
     @Test func aLocalViewersAnswerReachesNothing() {
         let timers = Timers()

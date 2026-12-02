@@ -715,6 +715,13 @@ import WiettyCore
         #expect(try reply(to: query) == answer)
     }
 
+    /// A kitty graphics query (`a=q`, a one pixel RGB image) is answered by the model,
+    /// so the hub's filter must drop a viewer's reply to it (issue 91).
+    @Test func theModelAnswersAKittyGraphicsQuery() throws {
+        let query = "\u{1b}_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\u{1b}\\"
+        #expect(try reply(to: query) == "\u{1b}_Gi=31;OK\u{1b}\\")
+    }
+
     /// `text`'s bytes in upper case hex, as XTGETTCAP carries a value.
     private static func hex(_ text: String) -> String {
         text.utf8.map { String(format: "%02X", $0) }.joined()
