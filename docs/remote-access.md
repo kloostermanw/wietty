@@ -584,11 +584,14 @@ its id through a restart, and a row that was never opened has no session to name
 
 | Method | Params | Result | Notes |
 |---|---|---|---|
-| `terminal.open` | `workspace` (UUID), `kind` (`terminal` or `claude`) | `terminal` (the new row's id), `session` | |
+| `terminal.open` | `workspace` (UUID), `kind` (`terminal` or `claude`), optional `agent` (UUID of a configured agent), optional `arguments` (string) | `terminal` (the new row's id), `session` | With `agent`, `kind` must be `claude` (else `invalid`) and the id must name a configured agent (else `not-found`). No `arguments` means the agent's defaults, an empty string the bare command. |
 | `terminal.activate` | `terminal` | `session` | Starts the terminal when the row has no running session. Attach to the session it answers. |
 | `terminal.restart` | `terminal` | `session` (the new one) | A row with no session is started. |
 | `terminal.stop` | `terminal` | `{}` | The row stays. A row that is not running answers success. |
 | `terminal.close` | `terminal` | `{}` | Stops and removes the row, also one with no session. |
+| `terminal.rename` | `terminal`, `name` | `{}` | The name is trimmed, and one that is empty after that is `invalid`. A row of kind `claude` cannot be renamed (`invalid`). The Mac that serves saves its config, and `wietty.json` when sync is on. |
+| `terminal.send` | `terminal`, `text` | `{}` | Writes the text to the row's session with no newline added. Empty text is `invalid`. A row with no session, or whose terminal has ended, is `failed`. |
+| `terminal.clear_attention` | `terminal` | `{}` | Lowers the row's attention flag and acknowledges a `done` or `error` status, as a typed key does. A row with no attention answers success. |
 | `git.refresh` | none | `{}` | Starts a refresh of the git state of every workspace and answers at once. What the refresh finds arrives as state. One pass runs at a time, for all clients. A request that arrives while a pass runs answers the same and starts none beside it, and exactly one further pass follows when the running one ends, however many requests arrived. Known limit: the lookups run commands with no time limit, so one that never returns keeps its pass running, and later requests start nothing until it ends (the periodic refresh has the same limit). |
 
 No method moves anybody's pane, the pane of the Mac that serves included. The client
