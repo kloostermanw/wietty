@@ -36,6 +36,38 @@ private final class MessageLog: @unchecked Sendable {
     var messages: [StreamMessage] { lock.lock(); defer { lock.unlock() }; return storage }
 }
 
+/// A queued viewer that answers a device attributes query it sees in its stream,
+/// once, as an emulator viewing the terminal does (xterm.js, SwiftTerm, a surface).
+private final class AnsweringViewer: @unchecked Sendable {
+    private let hub: PaneStreamHub
+    private let lock = NSLock()
+    private var text = ""
+    private var connection: UUID?
+    private var sent = false
+
+    init(hub: PaneStreamHub) { self.hub = hub }
+
+    var id: UUID? { lock.withLock { connection } }
+    var answered: Bool { lock.withLock { sent } }
+
+    func attach(to session: String) {
+        let id = hub.attach(session: session, resize: .repaint) { [self] message in
+            if case let .data(chunk) = message { receive(chunk) }
+        }
+        lock.withLock { connection = id }
+    }
+
+    private func receive(_ chunk: [UInt8]) {
+        let answering: UUID? = lock.withLock {
+            text += String(decoding: chunk, as: UTF8.self)
+            guard !sent, let connection, text.contains("\u{1B}[c") else { return nil }
+            sent = true
+            return connection
+        }
+        if let answering { hub.send(connectionId: answering, bytes: Array("\u{1B}[?62;22c".utf8)) }
+    }
+}
+
 /// The same, for a sink that only has to record that something arrived.
 private final class Flag: @unchecked Sendable {
     private let lock = NSLock()
@@ -161,7 +193,7 @@ private final class Flag: @unchecked Sendable {
                                                   existingWindowId: nil,
                                                   command: nil)
         let seen = TextSink()
-        stack.hub.attach(session: handle.sessionId, resize: .repaint) { message in
+        let viewer = stack.hub.attach(session: handle.sessionId, resize: .repaint) { message in
             if case let .data(chunk) = message { seen.append(chunk) }
         }
         // Sent on every poll rather than once after a fixed settle. A shell reaching
@@ -169,7 +201,7 @@ private final class Flag: @unchecked Sendable {
         // either a flake or slow; a repeated probe is neither, and a duplicate that
         // does land only prints a duplicate marker.
         try await waitUntil {
-            stack.hub.send(session: handle.sessionId, bytes: Array("echo remote-$((20+1))\n".utf8))
+            stack.hub.send(connectionId: viewer, bytes: Array("echo remote-$((20+1))\n".utf8))
             stack.hub.flush()
             return seen.contains("remote-21")
         }
@@ -196,14 +228,14 @@ private final class Flag: @unchecked Sendable {
                                                   existingWindowId: nil,
                                                   command: "cat")
         let seen = TextSink()
-        stack.hub.attach(session: handle.sessionId, resize: .repaint) { message in
+        let viewer = stack.hub.attach(session: handle.sessionId, resize: .repaint) { message in
             if case let .data(chunk) = message { seen.append(chunk) }
         }
         // Back to back, with nothing awaited between them, which is the only way to
         // hand the hook more than it can deliver synchronously.
-        stack.hub.send(session: handle.sessionId, bytes: Array("alpha-1\n".utf8))
-        stack.hub.send(session: handle.sessionId, bytes: Array("beta-2\n".utf8))
-        stack.hub.send(session: handle.sessionId, bytes: Array("gamma-3\n".utf8))
+        stack.hub.send(connectionId: viewer, bytes: Array("alpha-1\n".utf8))
+        stack.hub.send(connectionId: viewer, bytes: Array("beta-2\n".utf8))
+        stack.hub.send(connectionId: viewer, bytes: Array("gamma-3\n".utf8))
         try await waitUntil { stack.hub.flush(); return seen.contains("gamma-3") }
         let offsets = seen.firstOffsets(of: ["alpha-1", "beta-2", "gamma-3"])
         let alpha = try #require(offsets[0])
@@ -220,15 +252,25 @@ private final class Flag: @unchecked Sendable {
     /// was busy held every remote keystroke back for as long as it was. This test
     /// is that busy main actor: it waits on the semaphore without yielding, so a
     /// path through the main actor could only time out.
-    @Test func inputReachesTheWriterWhileTheMainActorIsBlocked() throws {
+    ///
+    /// The input is a viewer's, so the terminal is a real one with a viewer
+    /// attached, and its writer is replaced by one the test watches.
+    @Test func inputReachesTheWriterWhileTheMainActorIsBlocked() async throws {
         let stack = GhosttyStack.testing(host: FakeSurfaceHost())
         defer { stack.shutDown() }
         let shared = try #require(stack.ghosttyService?.shared)
-        let arrived = DispatchSemaphore(value: 0)
-        shared.register(writer: { bytes in if bytes == [0x71] { arrived.signal() } }, for: "gt:blocked")
+        let session = try await open(stack, "sleep 30")
         let hub = stack.hub
-        DispatchQueue.global().async { hub.send(session: "gt:blocked", bytes: [0x71]) }
-        #expect(arrived.wait(timeout: .now() + 3) == .success)
+        let viewer = hub.attach(session: session, resize: .repaint) { _ in }
+        let arrived = DispatchSemaphore(value: 0)
+        shared.register(writer: { bytes in if bytes == [0x71] { arrived.signal() } }, for: session)
+        DispatchQueue.global().async { hub.send(connectionId: viewer, bytes: [0x71]) }
+        #expect(blockingWait(for: arrived) == .success)
+    }
+
+    /// Waits on the main actor without yielding it, for up to 3 seconds.
+    private func blockingWait(for semaphore: DispatchSemaphore) -> DispatchTimeoutResult {
+        semaphore.wait(timeout: .now() + 3)
     }
 
     /// A viewer attaching to a session the substrate does not hold must be ended
@@ -577,6 +619,65 @@ private final class Flag: @unchecked Sendable {
         await controlUntil("both answers") {
             model.text(maxLines: 20).contains("got:1b5d373530313b3f1b5c1b5b3f36323b32323b353263")
         }
+    }
+
+    /// Issue 91. Two viewers attached to one terminal each answer the program's
+    /// device attributes query, as an emulator viewing it does, and the program
+    /// reads one answer, the model's (`ESC [ ? 62 ; 22 ; 52 c`; a viewer's here is
+    /// `ESC [ ? 62 ; 22 c`). The program waits for a key so both viewers are
+    /// attached before it asks, then reads until 2 seconds pass with no input.
+    @Test func twoViewersAnsweringGiveTheProgramOneAnswer() async throws {
+        let stack = GhosttyStack.testing(host: FakeSurfaceHost())
+        defer { stack.shutDown() }
+        let command = #"stty raw -echo; printf 'ready-%s\r\n' $((1+1)); head -c 1 >/dev/null; "#
+            + #"stty min 0 time 20; printf '\033[c'; r=$(cat | od -An -tx1 | tr -d ' \n'); "#
+            + #"stty sane; echo "got:$r"; sleep 5"#
+        let session = try await open(stack, command)
+        let model = try #require(stack.ghosttyService?.screenModel(for: session))
+        let hub = stack.hub
+        let viewers = [AnsweringViewer(hub: hub), AnsweringViewer(hub: hub)]
+        for viewer in viewers {
+            viewer.attach(to: session)
+        }
+        await controlUntil("the program is ready") { model.text(maxLines: 20).contains("ready-2") }
+
+        hub.send(connectionId: try #require(viewers[0].id), bytes: Array("g".utf8))
+        await controlUntil("both viewers answered") { viewers.allSatisfy(\.answered) }
+        await controlUntil("what the program read") { model.text(maxLines: 20).contains("got:") }
+        let got = model.text(maxLines: 20).components(separatedBy: "\n").first { $0.hasPrefix("got:") }
+        #expect(got?.trimmingCharacters(in: .whitespaces) == "got:1b5b3f36323b32323b353263")
+    }
+
+    /// What a person types reaches the program byte for byte, through the same
+    /// filter: the Escape key alone, an arrow, F3 with Ctrl (the shape of a cursor
+    /// report at row 1), an SGR mouse press, focus, a clipboard reply, and a paste
+    /// that holds an answer between its markers.
+    @Test func keysAndAPasteReachTheProgramUnchanged() async throws {
+        let stack = GhosttyStack.testing(host: FakeSurfaceHost())
+        defer { stack.shutDown() }
+        let reads: [String] = [
+            "a", "\u{1B}", "\u{1B}[A", "\u{1B}[1;5R", "\u{1B}[<0;10;5M", "\u{1B}[I",
+            "\u{1B}]52;c;aGk=\u{07}", "\u{1B}[200~x\u{1B}[?62;22cy\u{1B}[201~", "z",
+        ]
+        let typed = reads.flatMap { Array($0.utf8) }
+        let command = #"stty raw -echo; printf 'ready-%s\r\n' $((1+1)); "#
+            + "r=$(head -c \(typed.count) | od -An -tx1 | tr -d ' \\n'); "
+            + #"stty sane; echo "got:$r"; sleep 5"#
+        let session = try await open(stack, command)
+        let model = try #require(stack.ghosttyService?.screenModel(for: session))
+        let viewer = AnsweringViewer(hub: stack.hub)
+        viewer.attach(to: session)
+        await controlUntil("the program is ready") { model.text(maxLines: 20).contains("ready-2") }
+
+        let id = try #require(viewer.id)
+        for read in reads {
+            stack.hub.send(connectionId: id, bytes: Array(read.utf8))
+        }
+        let hex = typed.map { String(format: "%02x", $0) }.joined()
+        // The line is longer than the grid, so it wraps.
+        func screen() -> String { model.text(maxLines: 20).replacingOccurrences(of: "\n", with: "") }
+        await controlUntil("what the program read") { screen().contains("got:\(hex)") }
+        #expect(screen().contains("got:\(hex)"))
     }
 
     /// The job poll the store is handed has to be bound to this stack, or it

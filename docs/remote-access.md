@@ -226,7 +226,7 @@ WS /attach?session=<id>&token=<t>&protocol=2&resize=repaint
 | server to viewer | `repaint` | binary | VT bytes | the visible screen again, history untouched |
 | server to viewer | `data` | binary | raw bytes | the child's output, byte exact |
 | server to viewer | `ended` | JSON | none | the terminal has stopped; the viewer closes after it |
-| viewer to server | `data` | binary | raw bytes | input, byte exact |
+| viewer to server | `data` | binary | raw bytes | input, byte exact, except answers to terminal queries, which the server drops (the terminal's model answers them) |
 | viewer to server | `resize` | JSON | `cols`, `rows`, `own` | a claim: "I am active, this is my grid" |
 
 **Frames.** A JSON message is a text frame holding one object with a `type`

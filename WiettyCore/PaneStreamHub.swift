@@ -444,6 +444,13 @@ package final class PaneStreamHub: ScreenStreaming, @unchecked Sendable {
     private var claimPaces: [UUID: ClaimPace] = [:]
     private let claimClock: ClaimClock
     private let claimScheduler: ClaimScheduler
+    /// Every attached viewer's input filter, made with its viewer and removed with
+    /// it. Under `lock`; each filter is used under its own. See `send`.
+    private var inputs: [UUID: ViewerInput] = [:]
+    /// What starts the timer of a held prefix of an answer.
+    private let answerScheduler: ClaimScheduler
+    /// Where that timer runs. Its own, so a parked `delivery` cannot hold input back.
+    private let answerQueue = DispatchQueue(label: "eu.kloosterman.wietty.pane-stream.answers")
     private var timer: DispatchSourceTimer?
     /// Where everything that delivers to a viewer runs: the flush timer, a quiet
     /// flush, an attach, a resync, a resize and an ending. The exceptions are a
@@ -457,9 +464,11 @@ package final class PaneStreamHub: ScreenStreaming, @unchecked Sendable {
     /// also off the writer's thread, so delivering never stalls the byte stream.
     private let delivery = DispatchQueue(label: "eu.kloosterman.wietty.pane-stream")
 
-    /// Hands a remote viewer's input to the session's terminal. Called on the
-    /// thread `send` is called on, which is the point: input must not wait for the
-    /// main actor, and the pty's writer queues it in order on its own.
+    /// Hands a viewer's input, its answers to queries taken out, to the session's
+    /// terminal. Called on the thread `send` is called on, which is the point:
+    /// input must not wait for the main actor, and the pty's writer queues it in
+    /// order on its own. Held bytes the hold limit releases come on the hub's own
+    /// queue for those timers, still in that viewer's order.
     package var onInput: (@Sendable (_ session: String, _ bytes: [UInt8]) -> Void)?
     /// Supplies what a viewer is sent on attach and on a resync: the grid, the
     /// history and the screen, as VT for behind `TerminalPaint.hardReset`, and
@@ -566,17 +575,23 @@ package final class PaneStreamHub: ScreenStreaming, @unchecked Sendable {
     ///     tests, as `ResyncThrottle`'s is.
     ///   - claimScheduler: what starts the timer of a held claim. Injected by the
     ///     tests, which fire it themselves.
+    ///   - answerScheduler: what starts the timer of a viewer's held input, the
+    ///     prefix of what may be an answer (`ViewerAnswerFilter.holdLimit`). Injected
+    ///     by the tests, which fire it themselves.
     package init(startTimer: Bool = false,
                  claimClock: @escaping ClaimClock = PaneStreamHub.systemClaimClock,
-                 claimScheduler: @escaping ClaimScheduler = PaneStreamHub.systemClaimScheduler) {
+                 claimScheduler: @escaping ClaimScheduler = PaneStreamHub.systemClaimScheduler,
+                 answerScheduler: @escaping ClaimScheduler = PaneStreamHub.systemClaimScheduler) {
         self.claimClock = claimClock
         self.claimScheduler = claimScheduler
+        self.answerScheduler = answerScheduler
         if startTimer { startFlushTimer() }
     }
 
     deinit {
         timer?.cancel()
         for pace in claimPaces.values { pace.held?.cancel() }
+        for input in inputs.values { input.retire() }
     }
 
     private func startFlushTimer() {
@@ -623,14 +638,17 @@ package final class PaneStreamHub: ScreenStreaming, @unchecked Sendable {
         lock.lock()
         let ending = panes.compactMap { streams.removeValue(forKey: $0) }
         // Their held claims go with them, unanswered: nobody is left to answer.
-        let held = sessionForViewer.filter { panes.contains($0.value) }.keys
-            .compactMap { claimPaces.removeValue(forKey: $0)?.held }
+        let endingIds = sessionForViewer.filter { panes.contains($0.value) }.keys
+        let held = endingIds.compactMap { claimPaces.removeValue(forKey: $0)?.held }
+        // Their input has no terminal to reach any more; what a filter holds goes.
+        let endingInputs = endingIds.compactMap { inputs.removeValue(forKey: $0) }
         // A local viewer stays in `localViewers` until its `ended` has been written
         // (`forgetLocal`), so a `detach` meanwhile finds it and waits for that write.
         sessionForViewer = sessionForViewer.filter { !panes.contains($0.value) }
         for pane in panes { sizeForPane[pane] = nil }
         lock.unlock()
         for claim in held { claim.cancel() }
+        for input in endingInputs { input.retire() }
         for stream in ending {
             // Everything already accepted, taken in the same step that empties
             // the viewers and delivered ahead of the `ended`, on this queue, so
@@ -723,6 +741,7 @@ package final class PaneStreamHub: ScreenStreaming, @unchecked Sendable {
         let stream = streams[session] ?? Stream()
         streams[session] = stream
         sessionForViewer[id] = session
+        inputs[id] = ViewerInput()
         lock.unlock()
 
         guard let join = join(stream, session: session, viewer: id, registering: viewer) else { return }
@@ -863,6 +882,7 @@ package final class PaneStreamHub: ScreenStreaming, @unchecked Sendable {
         streams[session] = stream
         sessionForViewer[viewer.id] = session
         localViewers[viewer.id] = viewer
+        inputs[viewer.id] = ViewerInput()
         let hook = onSnapshot
         let grid = sizeForPane[session]
         lock.unlock()
@@ -1025,8 +1045,10 @@ package final class PaneStreamHub: ScreenStreaming, @unchecked Sendable {
         let local = localViewers.removeValue(forKey: connectionId)
         let stream = session.flatMap { streams[$0] }
         let held = claimPaces.removeValue(forKey: connectionId)?.held
+        let input = inputs.removeValue(forKey: connectionId)
         lock.unlock()
         held?.cancel()
+        input?.retire()
         if let local {
             local.detach()
             // Dropped from the session now if its lock is free, so nothing the
@@ -1061,15 +1083,84 @@ package final class PaneStreamHub: ScreenStreaming, @unchecked Sendable {
         localViewers[id] = nil
         sessionForViewer[id] = nil
         let held = claimPaces.removeValue(forKey: id)?.held
+        let input = inputs.removeValue(forKey: id)
         lock.unlock()
         held?.cancel()
+        input?.retire()
     }
 
-    package func send(session: String, bytes: [UInt8]) {
+    /// One viewer's input on its way to the terminal: its filter, and the timer of
+    /// what the filter holds. Everything here is under `lock`, which `send` holds
+    /// while it scans and hands bytes on, and the timer holds while it releases, so
+    /// one viewer's bytes reach `onInput` in the order they came.
+    private final class ViewerInput: @unchecked Sendable {
+        let lock = NSLock()
+        var filter = ViewerAnswerFilter()
+        /// Cancels the timer of what the filter holds.
+        var cancelHold: (@Sendable () -> Void)?
+        /// Counts the timers armed, so one that fires as it is cancelled does
+        /// nothing.
+        var armed: UInt64 = 0
+        /// Its viewer has gone: nothing more is handed on, and what is held is lost.
+        var gone = false
+
+        /// Called once its viewer is gone, with no lock of the hub's held.
+        func retire() {
+            lock.lock()
+            gone = true
+            let cancel = cancelHold
+            cancelHold = nil
+            lock.unlock()
+            cancel?()
+        }
+    }
+
+    /// A viewer's input, byte exact, without its answers to terminal queries.
+    ///
+    /// Each viewer's input goes through its own `ViewerAnswerFilter`, which drops
+    /// what an emulator answers to a query (device attributes, a cursor position,
+    /// a colour, a size): the terminal's model has answered already, and a program
+    /// that reads one answer must not find a viewer's behind it (issue 91). What
+    /// passes reaches `onInput` on the caller's thread, as before. A prefix of what
+    /// may be an answer is held, and handed on unfiltered by a timer on
+    /// `answerScheduler` once `ViewerAnswerFilter.holdLimit` has passed; the
+    /// viewer's next input cancels that timer first and is scanned behind it.
+    ///
+    /// Input of an id with no viewer (never attached, detached, or ended) is
+    /// dropped and logged. MCP's `send_input` and the control channel reach the pty
+    /// through `GhosttyService.send` and are not filtered.
+    package func send(connectionId: UUID, bytes: [UInt8]) {
         lock.lock()
+        let input = inputs[connectionId]
+        let session = sessionForViewer[connectionId]
         let handler = onInput
         lock.unlock()
-        handler?(session, bytes)
+        guard let input, let session else {
+            GhosttyLog.stack.error("""
+                input of viewer \(connectionId.uuidString, privacy: .public) dropped: it is not attached
+                """)
+            return
+        }
+        guard !bytes.isEmpty else { return }
+        input.lock.lock()
+        defer { input.lock.unlock() }
+        guard !input.gone else { return }
+        input.cancelHold?()
+        input.cancelHold = nil
+        input.armed &+= 1
+        let (passed, holding) = input.filter.scan(bytes)
+        if !passed.isEmpty { handler?(session, passed) }
+        guard holding else { return }
+        let armed = input.armed
+        input.cancelHold = answerScheduler(ViewerAnswerFilter.holdLimit, answerQueue) { [weak input] in
+            guard let input else { return }
+            input.lock.lock()
+            defer { input.lock.unlock() }
+            guard !input.gone, input.armed == armed else { return }
+            input.cancelHold = nil
+            let held = input.filter.release()
+            if !held.isEmpty { handler?(session, held) }
+        }
     }
 
     /// Drops the viewers and their buffers, and stops the flush timer. The sizes
@@ -1086,11 +1177,14 @@ package final class PaneStreamHub: ScreenStreaming, @unchecked Sendable {
         timer = nil
         let held = claimPaces.values.compactMap(\.held)
         claimPaces = [:]
+        let stopped = Array(inputs.values)
+        inputs = [:]
         lock.unlock()
         // As a detach: no further call to their `write` starts.
         for local in locals { local.markGone() }
         source?.cancel()
         for claim in held { claim.cancel() }
+        for input in stopped { input.retire() }
     }
 
     /// Takes one terminal's raw output.

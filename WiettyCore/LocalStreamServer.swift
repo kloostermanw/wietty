@@ -404,7 +404,7 @@ private final class Connection: @unchecked Sendable {
             write(message)
         }
         guard let id = viewer, !isFinished else { return }
-        handle(rest, session: session, viewer: id)
+        handle(rest, viewer: id)
         guard reader.failure == nil else { return }
 
         var buffer = [UInt8](repeating: 0, count: 1 << 16)
@@ -418,7 +418,7 @@ private final class Connection: @unchecked Sendable {
             } catch {
                 return
             }
-            handle(messages, session: session, viewer: id)
+            handle(messages, viewer: id)
             // A refused frame after good ones in the same read: those went through,
             // and the connection ends with no reply.
             guard reader.failure == nil else { return }
@@ -481,10 +481,10 @@ private final class Connection: @unchecked Sendable {
         finish()
     }
 
-    private func handle(_ messages: [StreamMessage], session: String, viewer: UUID) {
+    private func handle(_ messages: [StreamMessage], viewer: UUID) {
         for message in messages {
             switch message {
-            case .data(let bytes): streamer.send(session: session, bytes: bytes)
+            case .data(let bytes): streamer.send(connectionId: viewer, bytes: bytes)
             case let .resize(cols, rows, _): streamer.claim(connectionId: viewer, cols: cols, rows: rows)
             default: break
             }

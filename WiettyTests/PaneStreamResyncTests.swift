@@ -341,8 +341,9 @@ private func frame(_ text: String, alternate: Bool = false) -> TerminalSnapshotF
         let hub = PaneStreamHub()
         let seen = Box<(session: String, bytes: [UInt8], thread: pthread_t?)?>(nil)
         hub.onInput = { session, input in seen.value = (session, input, pthread_self()) }
+        let viewer = hub.attach(session: "gt:1", resize: .reflow) { _ in }
         let caller = pthread_self()
-        hub.send(session: "gt:1", bytes: [0x1B, 0x5B, 0x41])
+        hub.send(connectionId: viewer, bytes: [0x1B, 0x5B, 0x41])
         let got = seen.value
         #expect(got?.session == "gt:1")
         #expect(got?.bytes == [0x1B, 0x5B, 0x41])

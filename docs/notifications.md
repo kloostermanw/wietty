@@ -301,7 +301,8 @@ none is out for it, so ten keys on one bell are one request. It is out until a s
 the row shows neither, or its send throws. It never goes through `SectionBusy`: a typed
 key is never refused and never makes a section busy. A viewer surface's automatic answers
 (size, focus, colour and status replies) are not keys: they reach the server as stream
-input and never pass `keyDown`.
+input, where the hub drops the answers among them (`ViewerAnswerFilter`), and never pass
+`keyDown`.
 
 Withdrawing never asks for permission. Asking there would mean the first thing
 someone who has never had a bell sees is a permission prompt caused by clicking a

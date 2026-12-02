@@ -31,7 +31,7 @@ private final class FakeStreamer: ScreenStreaming, @unchecked Sendable {
         return id
     }
     func detach(connectionId: UUID) { lock.lock(); detached += 1; lock.unlock() }
-    func send(session: String, bytes: [UInt8]) { lock.lock(); sent.append(bytes); lock.unlock() }
+    func send(connectionId: UUID, bytes: [UInt8]) { lock.lock(); sent.append(bytes); lock.unlock() }
     func resync(connectionId: UUID, onUnavailable: @escaping @Sendable () -> Void) {
         lock.lock(); resynced += 1; lock.unlock()
     }
@@ -52,8 +52,8 @@ private final class FakeStreamer: ScreenStreaming, @unchecked Sendable {
     @Test func anyStreamingImplementationCanBackTheServer() async {
         let fake = FakeStreamer()
         let streaming: any ScreenStreaming = fake
-        streaming.attach(session: "%12", resize: .reflow) { _ in }
-        streaming.send(session: "%12", bytes: Array("ls".utf8))
+        let viewer = streaming.attach(session: "%12", resize: .reflow) { _ in }
+        streaming.send(connectionId: viewer, bytes: Array("ls".utf8))
         #expect(fake.attached == ["%12"])
         #expect(fake.sent == [Array("ls".utf8)])
     }

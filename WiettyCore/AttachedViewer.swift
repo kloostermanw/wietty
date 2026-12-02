@@ -88,6 +88,17 @@ package final class AttachedViewer: @unchecked Sendable {
         streamer.claim(connectionId: id, cols: cols, rows: rows)
     }
 
+    /// The viewer's input, from its inbound `data`: handed to the streamer with this
+    /// viewer's id, which filters out its answers to terminal queries. Nothing after
+    /// `close()`.
+    package func send(_ bytes: [UInt8]) {
+        lock.lock()
+        let id = closed ? nil : connectionId
+        lock.unlock()
+        guard let id else { return }
+        streamer.send(connectionId: id, bytes: bytes)
+    }
+
     private func resyncNow() {
         lock.lock()
         guard !closed else {

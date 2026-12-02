@@ -159,8 +159,9 @@ final class LocalFakeStreamer: ScreenStreaming, @unchecked Sendable {
         writer.calling.unlock()
     }
 
-    func send(session: String, bytes: [UInt8]) {
+    func send(connectionId: UUID, bytes: [UInt8]) {
         lock.lock()
+        let session = attachList.last { $0.id == connectionId }?.session ?? ""
         let gate = inputGate
         if gate != nil { inputWaiting += 1 }
         lock.unlock()

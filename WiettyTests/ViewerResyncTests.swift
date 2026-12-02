@@ -76,7 +76,7 @@ private final class ScriptedStreamer: ScreenStreaming, @unchecked Sendable {
         return id
     }
     func detach(connectionId: UUID) { lock.lock(); detached.append(connectionId); lock.unlock() }
-    func send(session: String, bytes: [UInt8]) {}
+    func send(connectionId: UUID, bytes: [UInt8]) {}
     func resync(connectionId: UUID, onUnavailable: @escaping @Sendable () -> Void) {
         lock.lock(); resyncIds.append(connectionId); answers.append(onUnavailable); lock.unlock()
     }

@@ -380,7 +380,7 @@ package final class RemoteServer {
             }
             switch decoded {
             case let .data(bytes) where !bytes.isEmpty:
-                streamer.send(session: session, bytes: bytes)
+                viewer.send(bytes)
             case let .resize(cols, rows, _):
                 // A claim: the hub resizes the terminal and answers it with
                 // exactly one `resize` carrying `own: true`.
