@@ -7,10 +7,12 @@ import Foundation
 /// terminal is on screen, in plain text and with no cursor. A model parses the same
 /// bytes the surface does and answers for any terminal at any time.
 ///
-/// **A model never answers the program.** The surface replies to terminal queries
-/// by writing to the pty, and a second answerer is a wrong answer the moment the
-/// two disagree about any state. A conformance must therefore stay silent: bytes
-/// go in, and nothing but the reads below comes out.
+/// **The server's model is the one answerer of the program.** A terminal query in
+/// the bytes is answered by the model, from its own state and its
+/// `TerminalProfile`, through the effects it was built with, and every viewer's
+/// answer is dropped by the hub: a second answerer is a wrong answer the moment
+/// the two disagree about any state. Bell, title and notifications are reported
+/// the same way. A model's effects run inside its lock, on the thread that wrote.
 ///
 /// `Sendable`, and it has to be: bytes arrive on a terminal's relay queue, a paint
 /// is asked for on the hub's delivery queue, and text is read on the main actor.
@@ -70,6 +72,10 @@ package protocol TerminalScreenModel: AnyObject, Sendable {
 
     /// The grid, as the model holds it.
     var size: TerminalSize { get }
+
+    /// What the model answers from the next byte on: the configuration the
+    /// surface reads changed (Settings reloaded it) or the cell did.
+    func apply(_ profile: TerminalProfile)
 }
 
 extension TerminalScreenModel {
@@ -182,14 +188,33 @@ package final class GhosttyVtScreenModel: TerminalScreenModel, @unchecked Sendab
 
     /// - Parameter size: the grid the terminal was opened with.
     /// - Parameter scrollbackLines: how much history to keep, at most.
-    /// - Parameter graphemeClustering: what the surface this model mirrors resolved
-    ///   for it, `TerminalSurfaceHosting.graphemeClustering`.
+    /// - Parameter profile: what the model answers, from the configuration the
+    ///   surface reads.
+    /// - Parameter effects: where the answers and reports go. They are called
+    ///   inside this model's lock: see `TerminalModelEffects`.
     package init(size: TerminalSize,
                  scrollbackLines: Int = TerminalScrollback.defaultLines,
-                 graphemeClustering: Bool = true) throws {
-        terminal = try GhosttyVtTerminal(size: size,
-                                         scrollbackLines: scrollbackLines,
-                                         graphemeClustering: graphemeClustering)
+                 profile: TerminalProfile = .ghosttyDefault,
+                 effects: TerminalModelEffects = .silent) throws {
+        terminal = try GhosttyVtTerminal(size: size, scrollbackLines: scrollbackLines,
+                                         profile: profile, effects: effects)
+    }
+
+    /// `.ghosttyDefault` with grapheme clustering as given, answering nothing.
+    /// - Parameter graphemeClustering: what the surface this model mirrors resolved
+    ///   for it, `TerminalSurfaceHosting.graphemeClustering`.
+    package convenience init(size: TerminalSize, scrollbackLines: Int = TerminalScrollback.defaultLines,
+                             graphemeClustering: Bool) throws {
+        var profile = TerminalProfile.ghosttyDefault
+        profile.graphemeClustering = graphemeClustering
+        try self.init(size: size, scrollbackLines: scrollbackLines, profile: profile)
+    }
+
+    /// Under the lock, so a profile never changes inside an answer: the strings
+    /// it replaces are the ones a reply on the pty's thread is reading.
+    package func apply(_ profile: TerminalProfile) {
+        lock.lock(); defer { lock.unlock() }
+        terminal.apply(profile)
     }
 
     package func write(_ bytes: [UInt8]) {

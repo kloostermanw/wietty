@@ -653,17 +653,13 @@ import WiettyCore
         #expect(terminal.text(maxLines: 100).components(separatedBy: "\n").count <= 5)
     }
 
-    // MARK: - Silence
+    // MARK: - Silent effects
 
-    /// A terminal emulator answers these by writing to the pty. This one must not,
-    /// because the surface already does and a second answer is a wrong answer.
-    ///
-    /// The silence itself is not observable from here: the wrapper installs no
-    /// write callback, so there is nowhere a reply could arrive to be counted.
-    /// That is the mechanism, and it was measured directly against the C API before
-    /// this type was written. What can be asserted is everything a reply could
-    /// disturb if it were produced and looped back: the screen, the cursor, and the
-    /// frame a viewer would be painted with.
+    /// A terminal built without effects (`.silent`), as a viewer's copy or a test's
+    /// is, answers into nothing. What a reply could disturb if it were looped back
+    /// is unchanged: the screen, the cursor, and the frame a viewer is painted with.
+    /// What a terminal with effects answers to the same queries is the section
+    /// below.
     @Test func queriesAreSwallowedWithoutATrace() throws {
         let terminal = try terminal()
         write("before", to: terminal)
@@ -683,8 +679,8 @@ import WiettyCore
         #expect(terminal.paintFrame() == frame)
     }
 
-    /// Bell, title and notification all have callbacks in the library, and none is
-    /// installed. With nothing installed they must be inert rather than a crash.
+    /// Bell, title and notification with silent effects: reported into nothing,
+    /// and no trace on the screen.
     @Test func sequencesWithCallbacksAreInert() throws {
         let terminal = try terminal()
         write("\u{7}", to: terminal)
@@ -694,6 +690,203 @@ import WiettyCore
         write("\(Self.esc)]7;file://host/tmp\(Self.esc)\\", to: terminal)
         write("after", to: terminal)
         #expect(terminal.text(maxLines: 24) == "after")
+    }
+
+    // MARK: - Answers
+
+    /// A terminal that answers with `profile`, and what it answered and reported.
+    private func answering(_ profile: TerminalProfile = .ghosttyDefault, cols: Int = 80,
+                           rows: Int = 24) throws -> (GhosttyVtTerminal, EffectsRecorder) {
+        let recorder = EffectsRecorder()
+        let terminal = try GhosttyVtTerminal(size: TerminalSize(cols: cols, rows: rows), scrollbackLines: 100,
+                                             profile: profile, effects: recorder.effects)
+        return (terminal, recorder)
+    }
+
+    /// Every reply to `query`, joined, as text.
+    private func reply(to query: String, _ profile: TerminalProfile = .ghosttyDefault) throws -> String {
+        let (terminal, recorder) = try answering(profile)
+        write(query, to: terminal)
+        return recorder.replyText
+    }
+
+    /// What the surface answers under Ghostty's defaults (the task 1 brief's
+    /// findings), which the model has to answer the same.
+    @Test(arguments: [
+        ("\u{1b}[c", "\u{1b}[?62;22;52c"),                               // DA1
+        ("\u{1b}[>c", "\u{1b}[>1;10;0c"),                                 // DA2
+        ("\u{1b}[>q", "\u{1b}P>|ghostty 1.3.2-HEAD-+35e1a0160\u{1b}\\"),  // XTVERSION
+        ("\u{1b}[18t", "\u{1b}[8;24;80t"),                                // text area in cells
+        ("\u{1b}[19t", "\u{1b}[9;24;80t"),                                // screen in cells
+        ("\u{1b}]10;?\u{1b}\\", "\u{1b}]10;rgb:ffff/ffff/ffff\u{1b}\\"),  // foreground
+        ("\u{1b}]11;?\u{1b}\\", "\u{1b}]11;rgb:2828/2c2c/3434\u{1b}\\"),  // background
+        ("\u{1b}]4;1;?\u{7}", "\u{1b}]4;1;rgb:cccc/6666/6666\u{7}"),      // a named colour
+        ("\u{1b}]4;196;?\u{7}", "\u{1b}]4;196;rgb:ffff/0000/0000\u{7}"),  // the cube
+        ("\u{1b}]4;244;?\u{7}", "\u{1b}]4;244;rgb:8080/8080/8080\u{7}"),  // the grey ramp
+        ("\u{5}", ""),                                                    // ENQ, empty by default
+        ("\u{1b}[?996n", "\u{1b}[?997;2n"),                               // colour scheme, light
+        ("\u{1b}[5n", "\u{1b}[0n"),                                       // device status
+        ("\u{1b}[?2004$p", "\u{1b}[?2004;2$y"),                           // DECRQM, reset
+    ])
+    func theDefaultProfileAnswersAsTheSurfaceDoes(query: String, expected: String) throws {
+        #expect(try reply(to: query) == expected)
+    }
+
+    /// Each value of a profile reaches its answer, not only the defaults.
+    @Test func aProfileWithOtherValuesAnswersWithThem() throws {
+        var profile = TerminalProfile.ghosttyDefault
+        profile.primaryAttributes = [62, 22]
+        profile.secondaryAttributes = [1, 20, 0]
+        profile.xtversion = "wietty test"
+        profile.enquiry = Array("hi".utf8)
+        profile.colorScheme = .dark
+        profile.foreground = .init(r: 0x10, g: 0x20, b: 0x30)
+        profile.background = .init(r: 0x01, g: 0x02, b: 0x03)
+        profile.cursor = .init(r: 0x11, g: 0x22, b: 0x33)
+        profile.palette[4] = .init(r: 0xFF, g: 0x00, b: 0x00)
+        profile.cellPixels = .init(width: 10, height: 20)
+
+        #expect(try reply(to: "\u{1b}[c", profile) == "\u{1b}[?62;22c")
+        #expect(try reply(to: "\u{1b}[>c", profile) == "\u{1b}[>1;20;0c")
+        #expect(try reply(to: "\u{1b}[>q", profile) == "\u{1b}P>|wietty test\u{1b}\\")
+        #expect(try reply(to: "\u{5}", profile) == "hi")
+        #expect(try reply(to: "\u{1b}[?996n", profile) == "\u{1b}[?997;1n")
+        #expect(try reply(to: "\u{1b}]10;?\u{7}", profile) == "\u{1b}]10;rgb:1010/2020/3030\u{7}")
+        #expect(try reply(to: "\u{1b}]11;?\u{7}", profile) == "\u{1b}]11;rgb:0101/0202/0303\u{7}")
+        #expect(try reply(to: "\u{1b}]12;?\u{7}", profile) == "\u{1b}]12;rgb:1111/2222/3333\u{7}")
+        #expect(try reply(to: "\u{1b}]4;4;?\u{7}", profile) == "\u{1b}]4;4;rgb:ffff/0000/0000\u{7}")
+        #expect(try reply(to: "\u{1b}[16t", profile) == "\u{1b}[6;20;10t")
+        #expect(try reply(to: "\u{1b}[14t", profile) == "\u{1b}[4;480;800t")
+        #expect(try reply(to: "\u{1b}[18t", profile) == "\u{1b}[8;24;80t")
+    }
+
+    /// With `cursor-color` unset the surface answers `OSC 12` with the foreground.
+    @Test func anUnsetCursorColourAnswersTheForeground() throws {
+        #expect(try reply(to: "\u{1b}]12;?\u{7}") == "\u{1b}]12;rgb:ffff/ffff/ffff\u{7}")
+    }
+
+    /// The answer ends as the query did: a program waiting for `BEL` does not
+    /// recognise `ST`, and the other way round.
+    @Test func aColourAnswerEndsAsItsQueryDid() throws {
+        #expect(try reply(to: "\u{1b}]11;?\u{7}") == "\u{1b}]11;rgb:2828/2c2c/3434\u{7}")
+        #expect(try reply(to: "\u{1b}]11;?\u{1b}\\") == "\u{1b}]11;rgb:2828/2c2c/3434\u{1b}\\")
+    }
+
+    /// The cursor position comes from the model's own state, which is the truth.
+    @Test func theCursorPositionIsTheModels() throws {
+        #expect(try reply(to: "\u{1b}[5;5H\u{1b}[6n") == "\u{1b}[5;5R")
+        #expect(try reply(to: "abc\u{1b}[6n") == "\u{1b}[1;4R")
+    }
+
+    /// With mode 2048 on, the terminal reports its size when the mode is set and
+    /// again on every resize, from the grid and the profile's cell pixels.
+    @Test func withInBandSizeReportsAResizeReportsTheSize() throws {
+        var profile = TerminalProfile.ghosttyDefault
+        profile.cellPixels = .init(width: 10, height: 20)
+        let (terminal, recorder) = try answering(profile)
+        write("\u{1b}[?2048h", to: terminal)
+        #expect(recorder.replyText == "\u{1b}[48;24;80;480;800t")
+        recorder.clear()
+
+        terminal.resize(to: TerminalSize(cols: 100, rows: 30))
+        #expect(recorder.replyText == "\u{1b}[48;30;100;600;1000t")
+    }
+
+    /// Without mode 2048 a resize says nothing.
+    @Test func withoutInBandSizeReportsAResizeIsSilent() throws {
+        let (terminal, recorder) = try answering()
+        terminal.resize(to: TerminalSize(cols: 100, rows: 30))
+        #expect(recorder.replies.isEmpty)
+    }
+
+    /// `apply` changes the next answer, and the profile's other values with it.
+    @Test func applyChangesTheNextAnswer() throws {
+        let (terminal, recorder) = try answering()
+        write("\u{1b}]10;?\u{7}", to: terminal)
+        #expect(recorder.replyText == "\u{1b}]10;rgb:ffff/ffff/ffff\u{7}")
+        recorder.clear()
+
+        var profile = TerminalProfile.ghosttyDefault
+        profile.foreground = .init(r: 0xAB, g: 0xCD, b: 0xEF)
+        profile.xtversion = "after"
+        terminal.apply(profile)
+        write("\u{1b}]10;?\u{7}\u{1b}[>q", to: terminal)
+        #expect(recorder.replyText == "\u{1b}]10;rgb:abab/cdcd/efef\u{7}\u{1b}P>|after\u{1b}\\")
+    }
+
+    /// Output that asks nothing gets no reply. `CSI 21 t` (the title report) is off
+    /// in the surface by default, so it is off here too.
+    @Test func whatAsksNothingIsNotAnswered() throws {
+        let (terminal, recorder) = try answering()
+        write("plain text\r\n\u{1b}[1;31mred\u{1b}[0m\u{1b}[3;4H\u{1b}[2J", to: terminal)
+        write("\u{1b}]0;a title\u{7}\u{1b}]10;#102030\u{7}\u{1b}[21t\u{5}", to: terminal)
+        #expect(recorder.replies.isEmpty)
+    }
+
+    /// DA3 is answered by libghostty-vt whatever the callback returns, which the
+    /// surface may not do (the user's ruling: measured and recorded in task 5, not
+    /// a stop). Pinned so a release that changes it is noticed.
+    @Test func tertiaryAttributesAreLibghosttyVtsDefault() throws {
+        #expect(try reply(to: "\u{1b}[=c") == "\u{1b}P!|00000000\u{1b}\\")
+    }
+
+    // MARK: - Reports
+
+    @Test func titlesAreReported() throws {
+        let (terminal, recorder) = try answering()
+        write("\u{1b}]0;first\u{7}\u{1b}]2;second\u{1b}\\", to: terminal)
+        #expect(recorder.events == [.title("first"), .title("second")])
+    }
+
+    @Test func aBellIsReported() throws {
+        let (terminal, recorder) = try answering()
+        write("a\u{7}b", to: terminal)
+        #expect(recorder.events == [.bell])
+    }
+
+    @Test func notificationsAreReported() throws {
+        let (terminal, recorder) = try answering()
+        write("\u{1b}]9;the body\u{1b}\\", to: terminal)
+        write("\u{1b}]777;notify;Build;Finished\u{1b}\\", to: terminal)
+        #expect(recorder.events == [.notification(title: "", body: "the body"),
+                                    .notification(title: "Build", body: "Finished")])
+    }
+
+    /// A notification with nothing to show is a bell, as the surface's was: the
+    /// row still gets its mark.
+    @Test func aNotificationWithNoBodyIsABell() throws {
+        let (terminal, recorder) = try answering()
+        write("\u{1b}]777;notify;Only a title;\u{1b}\\", to: terminal)
+        write("\u{1b}]9;\u{1b}\\", to: terminal)
+        #expect(recorder.events == [.bell, .bell])
+    }
+
+    /// `desktop-notifications = false` gates the model's reports as it gated the
+    /// surface's: nothing, not even a bell.
+    @Test func withNotificationsOffANotificationReportsNothing() throws {
+        var profile = TerminalProfile.ghosttyDefault
+        profile.desktopNotifications = false
+        let (terminal, recorder) = try answering(profile)
+        write("\u{1b}]9;the body\u{1b}\\\u{1b}]777;notify;Build;Finished\u{1b}\\\u{1b}]9;\u{1b}\\", to: terminal)
+        #expect(recorder.events.isEmpty)
+        write("\u{7}", to: terminal)
+        #expect(recorder.events == [.bell])
+    }
+
+    /// Answers and reports from many short lived terminals, each freed with its
+    /// buffers: under the address sanitizer the test that would see a buffer read
+    /// after `apply` replaced it or after the terminal went.
+    @Test func answeringTerminalsCanBeCreatedAndFreedRepeatedly() throws {
+        for round in 0..<50 {
+            var profile = TerminalProfile.ghosttyDefault
+            profile.xtversion = "round \(round)"
+            profile.enquiry = Array("enq \(round)".utf8)
+            let (terminal, recorder) = try answering(profile)
+            terminal.apply(profile)
+            write("\u{1b}[>q\u{5}\u{1b}]0;t\u{7}", to: terminal)
+            #expect(recorder.replyText == "\u{1b}P>|round \(round)\u{1b}\\enq \(round)")
+            #expect(recorder.events == [.title("t")])
+        }
     }
 
     // MARK: - Teardown
@@ -709,5 +902,29 @@ import WiettyCore
             #expect(!terminal.snapshot().isEmpty)
             #expect(terminal.text(maxLines: 3).contains("round \(round) line 200"))
         }
+    }
+}
+
+/// Records a model's replies and reports. Lock guarded, because the effects are
+/// `@Sendable` and a test may write from another thread.
+final class EffectsRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recordedReplies: [[UInt8]] = []
+    private var recordedEvents: [TerminalModelEvent] = []
+
+    var replies: [[UInt8]] { lock.withLock { recordedReplies } }
+    var events: [TerminalModelEvent] { lock.withLock { recordedEvents } }
+    var replyText: String { String(decoding: replies.flatMap { $0 }, as: UTF8.self) }
+
+    func clear() {
+        lock.withLock {
+            recordedReplies = []
+            recordedEvents = []
+        }
+    }
+
+    var effects: TerminalModelEffects {
+        TerminalModelEffects(reply: { bytes in self.lock.withLock { self.recordedReplies.append(bytes) } },
+                             report: { event in self.lock.withLock { self.recordedEvents.append(event) } })
     }
 }

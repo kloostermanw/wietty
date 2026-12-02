@@ -114,6 +114,7 @@ private final class Finished: @unchecked Sendable {
             func text(maxLines: Int) -> String { "" }
             var size: TerminalSize { TerminalSize(cols: 80, rows: 24) }
             var isAlternateScreen: Bool { false }
+            func apply(_ profile: TerminalProfile) {}
         }
         #expect(Blank().repaintFrame() == nil)
     }
@@ -396,5 +397,39 @@ private final class Finished: @unchecked Sendable {
         let tail = model.text(maxLines: 2_000).components(separatedBy: "\n")
         #expect(tail == ((lineCount - 1_999)...lineCount).map { "line \($0)" })
         #expect(!model.paintFrame().isEmpty)
+    }
+
+    /// `apply` takes the model's lock: a profile applied from another thread while
+    /// the pty's thread writes queries never lands inside an answer. Without the
+    /// lock the XTVERSION buffer `apply` replaces is freed under the reply reading
+    /// it, which crashes or answers garbage. Every answer is whole, and one of the
+    /// two profiles'.
+    @Test func applyWhileQueriesAreAnsweredTakesTheLock() async throws {
+        let recorder = EffectsRecorder()
+        let model = try GhosttyVtScreenModel(size: TerminalSize(cols: 80, rows: 24),
+                                             profile: .ghosttyDefault, effects: recorder.effects)
+        let other = {
+            var profile = TerminalProfile.ghosttyDefault
+            profile.xtversion = "the other profile, long enough to need a buffer of its own"
+            profile.foreground = .init(r: 0x12, g: 0x34, b: 0x56)
+            return profile
+        }()
+        let rounds = 1_000
+
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                for _ in 0..<rounds { model.write(Array("\u{1b}[>q\u{1b}]10;?\u{7}".utf8)) }
+            }
+            group.addTask {
+                for round in 0..<rounds { model.apply(round.isMultiple(of: 2) ? other : .ghosttyDefault) }
+            }
+        }
+
+        let versions = Set(["\u{1b}P>|\(TerminalProfile.ghosttyDefault.xtversion)\u{1b}\\",
+                            "\u{1b}P>|\(other.xtversion)\u{1b}\\"])
+        let colours = Set(["\u{1b}]10;rgb:ffff/ffff/ffff\u{7}", "\u{1b}]10;rgb:1212/3434/5656\u{7}"])
+        let replies = recorder.replies.map { String(decoding: $0, as: UTF8.self) }
+        #expect(replies.count == 2 * rounds)
+        #expect(replies.allSatisfy { versions.contains($0) || colours.contains($0) })
     }
 }
