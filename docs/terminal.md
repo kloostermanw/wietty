@@ -1853,20 +1853,18 @@ view through `TerminalStack.surfaceView(for:)`. `GhosttySurfaceHost` conforms to
 **The service does not decide what the pane shows.** It used to: `focus` answered
 whether a session was alive and selected it while answering, so an MCP tool call or a
 tap on an iPad moved the Mac's pane as a side effect. `focus` is `probe` now and only
-answers. Showing a terminal is a request: `ProjectStore` raises `StoreEvent.showTerminal`
-when a session is asked for, and for an open, a restart or a revival that asked to show
-once the row has its new session. The service raises one of its own only when everything
-is torn down (which empties the pane): the store passes `show: false` to every open.
-An open and an activation can leave the request out: `TerminalService.open` takes `show`
-(its one requirement, with a three argument form in an extension that passes true), and
-`ProjectStore.openSessionThrowing`, `activateThrowing` and `restart(sessionId:)` take
-`show` too, true by default. MCP uses the default of the open and of the restart, and
-so does the one action of the window that has no method on the channel yet (Add Agent),
-for its open. Nothing in the app uses the default of `activateThrowing` any more: MCP's
-`select_process` goes through `ProjectStore.focus`, and the only caller left that
-activates, the dispatcher, passes false.
-`ControlDispatcher`, which carries out the control channel's methods, passes false,
-because its client shows the terminal in its own pane and must not move anybody else's.
+answers. `TerminalService.open` asks nobody to show anything either: it names a session,
+and a client is told to show a row. Showing a terminal is a request the store raises:
+`ProjectStore.openSessionThrowing`, `activateThrowing` and `restart(sessionId:)` take `show`,
+true by default, and with it raise `StoreEvent.showTerminal` once the row holds its new
+session, never before. `ProjectStore.focus` raises it for a session that is asked for. MCP
+is the only caller left that uses those defaults: `select_process` goes through `focus`, and
+`spawn_process` and `restart_process` use the default of the open and of the restart.
+`ControlDispatcher`, which carries out the control channel's methods, passes false, because
+its client shows the terminal in its own pane and must not move anybody else's; the window's
+own actions, Add Agent included, are requests of the channel. Nothing is requested when
+everything is torn down at quit. The control channel sends the request to the local socket
+as `show_terminal`, and the window reads it from its store's events (`ControlEventRouter`).
 
 **The core does not choose after a close.** The service used to ask for another terminal
 to be shown when the one on screen was closed, and picked whichever its dictionary

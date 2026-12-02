@@ -151,21 +151,41 @@ import WiettyShared
 
     // MARK: Which stores are read
 
-    /// A store followed twice is read once: each event is handled once. A second
-    /// reader of the one stream would trap.
-    @Test func followTwiceReadsOnce() async {
+    /// A store followed twice is read once: the second `follow` for the same object
+    /// keeps the reader the first one started. Two readers of one stream would not
+    /// fail, they would each silently take every other event.
+    @Test func followTwiceReadsOnce() async throws {
         let shown = Shown()
         let router = make(shown: shown)
         let served = ServedStore()
         await served.connect(state())
         router.follow(served.store, as: .local)
+        let first = try #require(router.reader(of: served.store))
         router.follow(served.store, as: .local)
+        let second = try #require(router.reader(of: served.store))
+        #expect(first == second)
+        #expect(!first.isCancelled)
 
         served.event(.showTerminal(terminal: terminal))
         await controlUntil("the first event") { shown.rows.count == 1 }
         served.event(.showTerminal(terminal: other))
         await controlUntil("the second event") { shown.rows.count == 2 }
         #expect(shown.rows.map(\.terminal) == [terminal, other])
+        served.store.stop()
+    }
+
+    /// A router that is let go of ends its readers, so none is left behind to take
+    /// a live store's events from the router that follows it.
+    @Test func aRouterLetGoOfEndsItsReaders() async throws {
+        let served = ServedStore()
+        await served.connect(state())
+        var router: ControlEventRouter? = make()
+        router?.follow(served.store, as: .local)
+        let reader = try #require(router?.reader(of: served.store))
+        router = nil
+        let ended = Ended()
+        Task { await reader.value; ended.done = true }
+        await controlUntil("the reader ending with its router") { ended.done }
         served.store.stop()
     }
 
