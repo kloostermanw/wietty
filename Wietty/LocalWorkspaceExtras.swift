@@ -57,16 +57,7 @@ struct LocalWorkspaceExtras {
         project(workspace)?.collapsed ?? false
     }
 
-    /// The agents the two "Add Agent" submenus offer, in menu order.
-    var agents: [AgentDefinition] { store.agents }
-
     // MARK: By row
-
-    /// What the row's program says it is doing (`OSC 7501`), as the row draws it.
-    func programStatus(row: UUID) -> ProgramStatusIndicator? {
-        guard let ref = store.session(withRefId: row)?.ref else { return nil }
-        return store.programStatusSummary(for: ref).flatMap(ProgramStatusIndicator.init)
-    }
 
     /// Whether the row is tracked locally and absent from `wietty.json`.
     func isLocalOnly(row: UUID) -> Bool {

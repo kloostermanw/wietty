@@ -41,9 +41,9 @@ struct SectionActions {
     // MARK: The workspace's menu, with no method yet
 
     /// Starts one of this Mac's agents with its default arguments.
-    var addAgent: ((AgentDefinition, Workspace) -> Void)?
+    var addAgent: ((Agent, Workspace) -> Void)?
     /// The same, after asking what to run it with.
-    var addAgentWithArgs: ((AgentDefinition, Workspace) -> Void)?
+    var addAgentWithArgs: ((Agent, Workspace) -> Void)?
     var addWorkspace: (() -> Void)?
     var editWorkspace: ((Workspace) -> Void)?
     var renameWorkspace: ((Workspace) -> Void)?

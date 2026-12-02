@@ -84,7 +84,7 @@ import WiettyShared
         #expect(extras.checks(for: other).isEmpty)
     }
 
-    // MARK: Freshness, the config flags, collapse, agents
+    // MARK: Freshness, the config flags, collapse
 
     @Test func freshnessIsTheStoresOwnAndEmptyWithoutResults() async throws {
         let fresh = FakeFreshnessProvider()
@@ -147,30 +147,7 @@ import WiettyShared
         #expect(extras.isCollapsed(store.projects[0].id) != extras.isCollapsed(store.projects[1].id))
     }
 
-    @Test func theAgentsAreTheStoresList() {
-        let store = makeStore()
-        let extras = LocalWorkspaceExtras(store: store)
-        #expect(extras.agents == store.agents)
-        store.agents = []
-        #expect(extras.agents.isEmpty)
-    }
-
     // MARK: By row
-
-    @Test func programStatusIsTheRowsOwn() async throws {
-        let store = try await makeBusyStore()
-        let agent = store.projects[0].terminals[0]
-        let terminal = store.projects[0].terminals[1]
-        store.handle(.programStatus(sessionId: "sess-A",
-                                    .report(.set(id: nil, ProgramStatusRecord(state: .working)))))
-        let record = try #require(store.programStatusSummary(for: agent))
-
-        let extras = LocalWorkspaceExtras(store: store)
-        #expect(extras.programStatus(row: agent.id) == ProgramStatusIndicator(record))
-        #expect(extras.programStatus(row: agent.id) != nil)
-        #expect(extras.programStatus(row: terminal.id) == nil)
-        #expect(extras.programStatus(row: UUID()) == nil)
-    }
 
     @Test func theLocalOnlyMarkerIsTheStoresOwn() async throws {
         let service = FakeTerminalService()

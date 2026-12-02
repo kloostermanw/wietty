@@ -1,5 +1,6 @@
 import Foundation
 import WiettyCore
+import WiettyShared
 
 /// What a sidebar row draws for the program status its terminal reported
 /// (`OSC 7501`), decided apart from the view so it is asserted in tests rather than
@@ -25,20 +26,20 @@ struct ProgramStatusIndicator: Equatable {
     let text: String?
     let tint: Tint
     /// The program's own message, which a row is too narrow to show. Named by the
-    /// record's title when it has one, because a program with several records uses
+    /// status's title when it has one, because a program with several records uses
     /// it to say which part of the work this is.
     let tooltip: String
 
-    init?(_ record: ProgramStatusRecord) {
-        switch record.state {
+    init?(_ status: ProgramStatus) {
+        switch status.state {
         case .idle:
             return nil
         case .working:
             glyph = .spinner
-            text = record.progress.map { "\($0)%" }
+            text = status.progress.map { "\($0)%" }
             tint = .neutral
         case .blocked:
-            switch record.kind {
+            switch status.kind {
             case .permission: glyph = .symbol("hand.raised.fill")
             case .question: glyph = .symbol("questionmark.bubble.fill")
             case .auth: glyph = .symbol("key.fill")
@@ -55,8 +56,8 @@ struct ProgramStatusIndicator: Equatable {
             text = nil
             tint = .failure
         }
-        let words = record.msg ?? record.stateDescription
-        tooltip = record.title.map { "\($0): \(words)" } ?? words
+        let words = status.msg ?? status.stateDescription
+        tooltip = status.title.map { "\($0): \(words)" } ?? words
     }
 }
 
@@ -64,6 +65,26 @@ extension ProgramStatusRecord {
     /// The state in words, for a record that carries no message of its own: the
     /// row's tooltip and a banner both need something to say, and an empty banner
     /// says less than none.
+    var stateDescription: String {
+        switch state {
+        case .idle: return "Ready"
+        case .working: return "Working"
+        case .blocked:
+            switch kind {
+            case .permission: return "Waiting for your permission"
+            case .question: return "Waiting for your answer"
+            case .auth: return "Waiting for you to sign in"
+            case nil: return "Waiting on you"
+            }
+        case .done: return "Finished"
+        case .error: return "Failed"
+        }
+    }
+}
+
+extension ProgramStatus {
+    /// The state in words, for a status that carries no message of its own: the
+    /// row's tooltip needs something to say.
     var stateDescription: String {
         switch state {
         case .idle: return "Ready"

@@ -38,13 +38,13 @@ struct WorkspaceCardView: View, Equatable {
     /// The actions themselves only act.
     let actions: SectionActions
     /// What a local card shows that the models do not carry: processes, tests, checks,
-    /// freshness, the config flags, a row's program status and its local only marker.
+    /// freshness, the config flags and a row's local only marker.
     /// Nil for a card of another Mac, which shows none of it.
     ///
     /// Whether there are extras, and of which store, is compared. What they answer is
     /// read from the store and its supervisors, which are `@Observable`, where it is
-    /// drawn: the tests, processes, freshness and config flag in the body, the agents
-    /// and the checks when the header's menu is built, which the body does too.
+    /// drawn: the tests, processes, freshness and config flag in the body, the checks
+    /// when the header's menu is built, which the body does too.
     let extras: LocalWorkspaceExtras?
     /// A row as it is now: its live title, whether it runs or has exited, its bell.
     /// Called in the row's leaf view and nowhere above it, so a change in what it
@@ -84,6 +84,11 @@ struct WorkspaceCardView: View, Equatable {
     ///
     /// Compared.
     let actingOn: ObjectIdentifier?
+    /// The agents of the card's section, from its store's `agents`, in menu order. The
+    /// two agent submenus list them, and Claude by name is offered when there are none.
+    ///
+    /// Compared.
+    let agents: [Agent]
     /// A tap on the header. Not one of `actions`, because every section has it and
     /// each keeps the answer somewhere else: the local section in its store, a
     /// remote one as a preference of this Mac.
@@ -113,6 +118,7 @@ struct WorkspaceCardView: View, Equatable {
         let syncEnabled: Bool
         let extrasStore: ObjectIdentifier?
         let actingOn: ObjectIdentifier?
+        let agents: [Agent]
         let hasLiveRow: Bool
         let offered: [Bool]
     }
@@ -127,6 +133,7 @@ struct WorkspaceCardView: View, Equatable {
          selectedRow: UUID? = nil,
          selectedProcess: String? = nil,
          syncEnabled: Bool = true, actingOn: ObjectIdentifier? = nil,
+         agents: [Agent] = [],
          onToggleCollapsed: @escaping () -> Void) {
         self.workspace = workspace
         self.collapsed = collapsed
@@ -137,6 +144,7 @@ struct WorkspaceCardView: View, Equatable {
         self.selectedProcess = selectedProcess
         self.syncEnabled = syncEnabled
         self.actingOn = actingOn
+        self.agents = agents
         self.onToggleCollapsed = onToggleCollapsed
         self.compared = Compared(
             id: workspace.id, name: workspace.name, git: workspace.git, collapsed: collapsed,
@@ -149,6 +157,7 @@ struct WorkspaceCardView: View, Equatable {
             syncEnabled: syncEnabled,
             extrasStore: extras.map { ObjectIdentifier($0.store) },
             actingOn: actingOn,
+            agents: agents,
             hasLiveRow: liveRow != nil,
             offered: actions.offered)
     }
@@ -220,9 +229,6 @@ struct WorkspaceCardView: View, Equatable {
     /// when any is asking for action. Empty on a remote card, which shows no marker.
     private var freshness: [FreshnessResult] { extras?.freshness(for: workspace.id) ?? [] }
     private var configChanged: Bool { extras?.configChanged(workspace.id) ?? false }
-    /// The agents the two "Add Agent" submenus offer, in menu order. Empty on a
-    /// remote card, which offers neither: those are this Mac's agents.
-    private var agents: [AgentDefinition] { extras?.agents ?? [] }
 
     /// Starts one of the six actions the control channel has a method for.
     ///
@@ -394,7 +400,7 @@ struct WorkspaceCardView: View, Equatable {
             // items a card offers is asserted in CI rather than only by right
             // clicking one. This view supplies the actions, which is the half that
             // needs a card.
-            ForEach(WorkspaceMenu.items(actions: actions, syncEnabled: syncEnabled)) { item in
+            ForEach(WorkspaceMenu.items(actions: actions, agents: agents, syncEnabled: syncEnabled)) { item in
                 menuItem(item)
             }
         }
@@ -444,19 +450,14 @@ struct WorkspaceCardView: View, Equatable {
         }
     }
 
-    /// One of the two agent submenus. Empty is a state worth drawing: a submenu with
-    /// nothing in it reads as a menu that failed to build, so it says where agents
-    /// come from instead.
+    /// One of the two agent submenus, offered only for a non empty list
+    /// (`WorkspaceMenu.items`).
     @ViewBuilder private func agentSubmenu(_ item: WorkspaceMenuItem,
-                                           action: @escaping (AgentDefinition) -> Void)
+                                           action: @escaping (Agent) -> Void)
         -> some View {
         Menu(item.title) {
-            if agents.isEmpty {
-                Button(WorkspaceMenu.noAgents) {}.disabled(true)
-            } else {
-                ForEach(agents) { agent in
-                    Button(agent.displayName) { action(agent) }
-                }
+            ForEach(agents) { agent in
+                Button(agent.name.trimmingCharacters(in: .whitespacesAndNewlines)) { action(agent) }
             }
         }
     }
@@ -601,8 +602,8 @@ struct TerminalRowContent: View {
 
     var body: some View { view }
 
-    /// The row as drawn. Everything that ticks is read here: the live row, the
-    /// program's status and the local only marker.
+    /// The row as drawn. Everything that ticks is read here: the live row (its
+    /// status included) and the local only marker.
     var view: TerminalRowView {
         let row = liveRow?(self.row) ?? self.row
         return TerminalRowView(
@@ -611,7 +612,7 @@ struct TerminalRowContent: View {
             isExited: row.kind == RowKind.claude && row.exited,
             isRunning: row.running,
             needsAttention: row.needsAttention,
-            programStatus: extras?.programStatus(row: row.id),
+            programStatus: row.status.flatMap(ProgramStatusIndicator.init),
             isLocalOnly: extras?.isLocalOnly(row: row.id) ?? false,
             isSelected: isSelected,
             onPlay: handlers.activate,

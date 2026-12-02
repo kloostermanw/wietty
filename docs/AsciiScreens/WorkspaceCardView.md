@@ -279,10 +279,11 @@ one.
   Agents, with that agent's default arguments. "Add Agent with args"
   (`actions.addAgentWithArgs`) is the same list, and asks what to run it with first; the
   dialog is described under "Overlays and alerts" in `ContentView.md`. Both
-  submenus are the same list (`extras.agents`), so an agent added in Settings appears
-  under both. With no agents configured, each submenu holds one disabled line
-  pointing at Settings (`WorkspaceMenu.noAgents`), because a submenu with nothing
-  in it reads as a menu that failed to build.
+  submenus list the section store's `agents` (the control channel's `agents` part), so
+  an agent added in Settings appears under both. Where a section has no agent action
+  (a remote card, until its section can open agents) there are no submenus. When the
+  list is empty, a card offers "Claude" by name (`actions.openClaude`) in their place,
+  and no submenu: a Mac of 2.0.0 sends no list, and a Mac with no agents sends an empty one.
 - "Checks" is a submenu over the workspace's configured `checks` (from
   `wietty.json`), one entry per check, each itself a submenu offering "Run"
   (`actions.runCheck`, runs that check now, on demand, independent of the scheduled
