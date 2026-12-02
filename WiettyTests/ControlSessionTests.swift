@@ -1004,7 +1004,9 @@ private func settle() async {
         await send(session, hello())
         session.writable()
         let stale = try workspacesPart(transport.did.last, id: row.id)
-        #expect(stale.needsAttention && stale.exited && stale.status?.state == .done)
+        #expect(stale.needsAttention)
+        #expect(stale.exited)
+        #expect(stale.status?.state == .done)
         let before = transport.did.count
 
         let restarted = try await store.restart(sessionId: row.sessionId, show: false)

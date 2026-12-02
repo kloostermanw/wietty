@@ -459,8 +459,9 @@ and one per connection, is drawn from a `WorkspaceStore` (`WorkspaceSectionView`
 connection's over the WebSocket, and the Local section's over the Unix socket of this
 Mac's own core (see "Transports"). The six terminal actions and the refresh of git
 state of every section are requests on that section's store. What the channel does not
-carry yet (processes, tests, checks, config, rename, agents) the Local section still
-reads from, and does on, `ProjectStore` in process (`LocalWorkspaceExtras`). The
+carry (processes, tests, checks, config) the Local section still reads from, and does
+on, `ProjectStore` in process (`LocalWorkspaceExtras`). The channel carries rename, send
+and the agents now, and the Local section of the Mac frontend has not moved to them yet. The
 channel is the only way a client reads the workspace list or acts on a terminal: the
 snapshot socket and the REST routes it replaced are gone (see "A client from before
 the control channel").

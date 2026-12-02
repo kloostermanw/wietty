@@ -26,7 +26,7 @@ final class ServerRuntime {
     private(set) var controlDispatcher: ControlDispatcher?
     /// The store's events as the channel's, handed to the sessions of both transports.
     /// Made with the source and kept, so there is one per runtime. Its handler in the
-    /// store's sink is cancelled when the runtime lets it go (`ControlEventHub.deinit`).
+    /// store's sink is cancelled by `stopControl()`, which also drops the hub.
     private(set) var controlEvents: ControlEventHub?
     /// The control channel on its Unix socket. It runs whatever the remote access
     /// setting says: this Mac's own window is a client of it.
@@ -123,10 +123,13 @@ final class ServerRuntime {
     }
 
     /// Stops the control channel's local server, which ends its clients and unlinks
-    /// its socket. The quit teardown calls it. The source and the dispatcher stay.
+    /// its socket, and stops the event hub, which a later start makes anew. The quit
+    /// teardown calls it. The source and the dispatcher stay.
     func stopControl() {
         localControlServer?.stop()
         localControlServer = nil
+        controlEvents?.stop()
+        controlEvents = nil
     }
 
     /// Starts or stops `RemoteServer` to match `store.remoteEnabled`. When the port
