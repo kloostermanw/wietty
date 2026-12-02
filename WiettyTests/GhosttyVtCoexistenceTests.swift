@@ -205,9 +205,10 @@ import WiettyCore
     /// What a real surface answers to each query a program asks, against what the
     /// model answers to the same bytes. The model is the one answerer of the app now,
     /// so any difference between the two is a stop (spec section 10), except for the
-    /// two the user ruled on: DA3 (`CSI = c`, which libghostty-vt always answers and
-    /// a surface does not) and `CSI 14 t` (the text area in pixels, which may differ
-    /// by the padding). Those are printed with `recorded` and do not fail.
+    /// three the user ruled on: DA3 (`CSI = c`, which libghostty-vt always answers and
+    /// a surface does not), `CSI 14 t` (the text area in pixels, which may differ by
+    /// the padding) and `CSI 19 t` (the screen in characters, which the model answers
+    /// and a surface does not). Those are printed with `recorded` and do not fail.
     ///
     /// The surface sits at an imposed grid, as the pane has it, and its child is
     /// `/bin/sh`: raw mode with a 0.5 second read timeout, then the query printed
@@ -250,7 +251,7 @@ import WiettyCore
             ("OSC 21", "\(esc)]21;foreground=?;background=?\(esc)\\"),
             ("OSC 21 cursor", "\(esc)]21;cursor=?\u{07}"),
         ]
-        let recordedOnly: Set<String> = ["DA3", "CSI 14 t"]
+        let recordedOnly: Set<String> = ["DA3", "CSI 14 t", "CSI 19 t"]
 
         let script = """
         stty raw -echo min 0 time 5
