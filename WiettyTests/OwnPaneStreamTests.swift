@@ -104,15 +104,14 @@ private final class BridgedHost: TerminalSurfaceHosting {
         self.realHelpers = realHelpers
     }
 
-    var onTitle: (@MainActor (String, String) -> Void)?
-    var onBell: (@MainActor (String) -> Void)?
-    var onDesktopNotification: (@MainActor (String, String, String) -> Void)?
     var onResized: (@MainActor (String, TerminalSize) -> Void)?
     var onMetricsChanged: (@MainActor (String) -> Void)?
     var onCloseRequested: (@MainActor (String) -> Void)?
     var onInput: (@MainActor (String) -> Void)?
     var desktopNotifications: (effective: Bool, userConfig: Bool) { (true, true) }
     var graphemeClustering: Bool { true }
+    var terminalProfile: TerminalProfile { .ghosttyDefault }
+    var onProfileChanged: (@MainActor (TerminalProfile) -> Void)?
     func reloadConfig() {}
     func size(id: String) -> TerminalSize? { nil }
     func metrics(id: String) -> SurfaceMetrics? { nil }

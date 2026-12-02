@@ -75,9 +75,6 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
     /// nothing is pushed into the terminal.
     private var titles: [String: String] = [:]
 
-    var onTitle: (@MainActor (String, String) -> Void)?
-    var onBell: (@MainActor (String) -> Void)?
-    var onDesktopNotification: (@MainActor (String, String, String) -> Void)?
     var onResized: (@MainActor (String, TerminalSize) -> Void)?
     var onMetricsChanged: (@MainActor (String) -> Void)?
     var onCloseRequested: (@MainActor (String) -> Void)?
@@ -210,10 +207,22 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
     /// pin is exact, so a mismatch between this and `project.yml` means a stale
     /// resolved package rather than a version range.
     static func libraryVersion() -> String {
+        let number = libraryVersionNumber()
+        return (number.isEmpty ? "unknown" : number) + " (build mode \(ghostty_info().build_mode.rawValue))"
+    }
+
+    /// The version alone, as `ghostty_info()` reports it, empty when it reports none.
+    nonisolated static func libraryVersionNumber() -> String {
         let info = ghostty_info()
-        guard let pointer = info.version, info.version_len > 0 else { return "unknown" }
+        guard let pointer = info.version, info.version_len > 0 else { return "" }
         return String(decoding: UnsafeRawBufferPointer(start: pointer, count: Int(info.version_len)),
-                      as: UTF8.self) + " (build mode \(info.build_mode.rawValue))"
+                      as: UTF8.self)
+    }
+
+    /// What `CSI > q` answers for a libghostty of this version, as the surface answers
+    /// it: `ghostty ` and the version. No version leaves `TerminalProfile.ghosttyDefault`'s.
+    nonisolated static func xtversion(forLibraryVersion version: String) -> String {
+        version.isEmpty ? TerminalProfile.ghosttyDefault.xtversion : "ghostty " + version
     }
 
     // MARK: - Configuration
@@ -378,6 +387,83 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
         return String(cString: value) != "legacy"
     }
 
+    // MARK: - The model's profile
+
+    /// What the terminals' models must answer with, as the app's configuration
+    /// resolves it now and as the first surface's cell size is. Read again after
+    /// every `reloadConfig()`; the core is told through `onProfileChanged`.
+    var terminalProfile: TerminalProfile {
+        Self.terminalProfile(in: config, text: fileValues, cellPixels: cellPixels)
+    }
+
+    /// Told `terminalProfile` after every `reloadConfig()` and when a surface of this
+    /// Mac's own terminals first knows its cell size (or has another).
+    var onProfileChanged: (@MainActor (TerminalProfile) -> Void)?
+
+    /// The cell size, in device pixels, of the last own surface that reported its
+    /// metrics: what the model answers `CSI 14 t` and `CSI 16 t` with. Nil until one has.
+    private var cellPixels: TerminalProfile.CellPixels?
+
+    /// `cursor-color` and `enquiry-response`, which libghostty will not give back,
+    /// read from the configuration's files (`GhosttyConfigText`). Resolved again on
+    /// every `reloadConfig()`.
+    private var fileValues = GhosttyConfigText.resolveHostConfiguration()
+
+    /// A surface's cell in device pixels at its scale, which is what `SurfaceMetrics` holds.
+    nonisolated static func cellPixels(of metrics: SurfaceMetrics) -> TerminalProfile.CellPixels {
+        .init(width: UInt32(max(0, metrics.cellWidth)), height: UInt32(max(0, metrics.cellHeight)))
+    }
+
+    /// What a configuration made of one file alone resolves to, with no cell size, for
+    /// the suite: the user's own Ghostty config is not loaded.
+    static func terminalProfile(loading file: URL) -> TerminalProfile {
+        let config = ghostty_config_new()
+        defer { ghostty_config_free(config) }
+        ghostty_config_load_file(config, file.path)
+        ghostty_config_finalize(config)
+        return terminalProfile(in: config, text: GhosttyConfigText.resolve(files: [file]), cellPixels: nil)
+    }
+
+    /// Each key is read with `ghostty_config_get`, which exposes a subset of the
+    /// configuration, so each was measured before it was relied on (see
+    /// `GhosttyProfileConfigTests`). A key the getter refuses keeps
+    /// `TerminalProfile.ghosttyDefault`'s value, except the two it never answers for
+    /// (`cursor-color`, `enquiry-response`), which come from `text`.
+    private static func terminalProfile(in config: ghostty_config_t?,
+                                        text: GhosttyConfigText,
+                                        cellPixels: TerminalProfile.CellPixels?) -> TerminalProfile {
+        var profile = TerminalProfile.ghosttyDefault
+        profile.xtversion = xtversion(forLibraryVersion: libraryVersionNumber())
+        profile.cellPixels = cellPixels
+        profile.graphemeClustering = graphemeClustering(in: config)
+        profile.desktopNotifications = desktopNotifications(in: config)
+        profile.cursor = text.cursorColor
+        profile.enquiry = Array(text.enquiryResponse.utf8)
+        guard let config else { return profile }
+        func color(_ key: String) -> TerminalProfile.RGB? {
+            var color = ghostty_config_color_s()
+            let found = key.withCString { ghostty_config_get(config, &color, $0, UInt(strlen($0))) }
+            return found ? .init(r: color.r, g: color.g, b: color.b) : nil
+        }
+        func string(_ key: String) -> String? {
+            var value: UnsafePointer<CChar>?
+            let found = key.withCString { ghostty_config_get(config, &value, $0, UInt(strlen($0))) }
+            return found ? value.map { String(cString: $0) } : nil
+        }
+        if let foreground = color("foreground") { profile.foreground = foreground }
+        if let background = color("background") { profile.background = background }
+        var palette = ghostty_config_palette_s()
+        let paletteFound = "palette".withCString { ghostty_config_get(config, &palette, $0, 7) }
+        if paletteFound {
+            profile.palette = withUnsafeBytes(of: &palette.colors) { raw in
+                raw.bindMemory(to: ghostty_config_color_s.self).map { .init(r: $0.r, g: $0.g, b: $0.b) }
+            }
+        }
+        // 52 (clipboard) is advertised while a program may write to the clipboard.
+        if string("clipboard-write") == "deny" { profile.primaryAttributes.removeAll { $0 == 52 } }
+        return profile
+    }
+
     func reloadConfig() {
         guard let app else { return }
         let rebuilt = Self.buildConfig()
@@ -413,6 +499,7 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
             viewerConfig = viewerRebuilt
         }
         padding = GhosttyPadding.resolveHostConfiguration()
+        fileValues = GhosttyConfigText.resolveHostConfiguration()
         background = Self.background(in: rebuilt) ?? .black
         backgroundOpacity = Self.backgroundOpacity(in: rebuilt)
         configGeneration += 1
@@ -427,6 +514,7 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
             surface.view.backgroundOpacity = backgroundOpacity
             surface.view.synchronizeMetrics()
         }
+        onProfileChanged?(terminalProfile)
     }
 
     /// What a configuration made of one file alone resolves for `background`, for
@@ -516,8 +604,7 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
     /// Not part of `TerminalSurfaceHosting`.
     ///
     /// The host records that `id` is a viewer, and for it drops what would reach the
-    /// app's terminals, its store or Notification Center: titles, bells, desktop
-    /// notifications, close requests and `onInput` (`passesOn`). A program's `OSC 52`
+    /// app's terminals, its store or Notification Center: titles, close requests and `onInput` (`passesOn`). A program's `OSC 52`
     /// read and write are refused by libghostty itself (`viewerOverlay`); the user's
     /// own copy and paste work as in the own pane. Cell size, metrics, background,
     /// rendering and `impose(grid:on:)` work as for any surface.
@@ -771,8 +858,6 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
     /// it are only valid for the duration of the callback.
     enum SurfaceEvent: Sendable {
         case render
-        case bell
-        case notification(title: String, body: String)
         case title(String)
         case cellSize
         case background(r: UInt8, g: UInt8, b: UInt8)
@@ -796,25 +881,13 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
         switch action.tag {
         case GHOSTTY_ACTION_RENDER:
             event = .render
-        case GHOSTTY_ACTION_RING_BELL:
-            event = .bell
-        case GHOSTTY_ACTION_DESKTOP_NOTIFICATION:
-            // A body is what there is to show, so a notification without one does not
-            // become a banner. It becomes a bell instead of nothing: something did
-            // happen on this terminal, and returning here dropped the event before
-            // the store saw it, so the row lost its attention mark too. A program that
-            // signalled got no banner, no mark in the sidebar, and no trace.
-            //
-            // Empty counts as absent. libghostty passes a non-null empty C string for
-            // an `OSC 9;` carrying no payload, so checking only for null let a
-            // textless banner through. A missing title is kept: `OSC 9;text` sets only
-            // the body, and libghostty passes an empty title in that case.
-            let payload = action.action.desktop_notification
-            let body = payload.body.map { String(cString: $0) } ?? ""
-            event = body.isEmpty
-                ? .bell
-                : .notification(title: payload.title.map { String(cString: $0) } ?? "",
-                                body: body)
+        case GHOSTTY_ACTION_RING_BELL, GHOSTTY_ACTION_DESKTOP_NOTIFICATION:
+            // Handled, and reported by no one: the terminal's model on the server
+            // reports bells and notifications (`TerminalModelEvent`), and a surface
+            // that reported them too would ring twice. Returning true tells libghostty
+            // the host dealt with it, so it does nothing of its own (no system beep,
+            // no banner).
+            return true
         case GHOSTTY_ACTION_CELL_SIZE:
             // The font metrics changed, so the grid has to be derived again even
             // though the view did not move.
@@ -859,7 +932,7 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
     /// is a viewer of another Mac.
     enum SurfaceCallback: Equatable, Sendable {
         case render, cellSize, background, grid, metrics, userAction
-        case title, bell, desktopNotification, closeRequest, input
+        case title, closeRequest, input
         /// libghostty asking whether to complete a clipboard read it judged unsafe or
         /// not yet allowed, of this kind (nil: one this build does not know).
         case confirmClipboard(ClipboardRequest?)
@@ -894,7 +967,7 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
         switch callback {
         case .render, .cellSize, .background, .grid, .metrics, .userAction:
             return true
-        case .title, .bell, .desktopNotification, .closeRequest, .input:
+        case .title, .closeRequest, .input:
             return false
         case .confirmClipboard(let request):
             return request == .paste
@@ -905,8 +978,6 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
     nonisolated static func callback(for event: SurfaceEvent) -> SurfaceCallback {
         switch event {
         case .render: .render
-        case .bell: .bell
-        case .notification: .desktopNotification
         case .title: .title
         case .cellSize: .cellSize
         case .background: .background
@@ -922,13 +993,8 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
         switch event {
         case .render:
             surface.view.requestRedraw()
-        case .bell:
-            onBell?(id)
-        case .notification(let title, let body):
-            onDesktopNotification?(id, title, body)
         case .title(let title):
             setTitle(title, for: id)
-            onTitle?(id, title)
         case .cellSize:
             surface.view.synchronizeMetrics()
         case .background(let r, let g, let b):
@@ -959,6 +1025,13 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
     /// moved with them (a font size, a padding, another scale).
     fileprivate func reportMetrics(for id: String) {
         guard surfaces[id] != nil, passesOn(.metrics, for: id) else { return }
+        if !viewers.contains(id), let metrics = surfaces[id]?.view.metrics {
+            let cells = Self.cellPixels(of: metrics)
+            if cells != cellPixels {
+                cellPixels = cells
+                onProfileChanged?(terminalProfile)
+            }
+        }
         onMetricsChanged?(id)
         paneChanged(for: id)
     }

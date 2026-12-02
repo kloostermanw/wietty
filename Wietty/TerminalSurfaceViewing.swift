@@ -12,8 +12,20 @@ protocol TerminalSurfaceViewing: AnyObject {
     /// The view this surface renders into, for the pane to show. Nil for an id
     /// with no surface.
     func view(id: String) -> NSView?
+
+    /// What the terminals' models must answer with, as the app's ghostty
+    /// configuration resolves it now.
+    var terminalProfile: TerminalProfile { get }
+    /// Told the profile after every `reloadConfig()` and when the first surface
+    /// knows its cell size.
+    var onProfileChanged: (@MainActor (TerminalProfile) -> Void)? { get set }
 }
 
 extension InertSurfaceHost: TerminalSurfaceViewing {
     func view(id: String) -> NSView? { nil }
+    var terminalProfile: TerminalProfile { .ghosttyDefault }
+    var onProfileChanged: (@MainActor (TerminalProfile) -> Void)? {
+        get { nil }
+        set {}
+    }
 }

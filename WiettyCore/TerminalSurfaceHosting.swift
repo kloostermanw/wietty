@@ -84,17 +84,6 @@ package protocol TerminalSurfaceHosting: AnyObject {
     /// is the same as clipping it: the cells beyond are not on screen.
     func impose(grid: TerminalSize?, on id: String)
 
-    /// libghostty reported a title change (OSC 0 or OSC 2).
-    var onTitle: (@MainActor (_ id: String, _ title: String) -> Void)? { get set }
-    /// libghostty reported a bell.
-    var onBell: (@MainActor (_ id: String) -> Void)? { get set }
-    /// A process asked for a desktop notification (`OSC 9` or `OSC 777`).
-    ///
-    /// Its own callback rather than a bell with words attached, because the two are
-    /// treated differently everywhere downstream: a bell is one ambiguous byte a
-    /// shell also rings for tab completion, and this is a message a program chose to
-    /// send. `title` is empty for `OSC 9;text`, which carries a body and nothing else.
-    var onDesktopNotification: (@MainActor (_ id: String, _ title: String, _ body: String) -> Void)? { get set }
     /// The surface's grid changed: its view was given another size, by the pane or
     /// by `impose(grid:on:)`.
     ///
@@ -189,9 +178,6 @@ package final class InertSurfaceHost: TerminalSurfaceHosting {
     /// is the only thing that builds one, is in the app.
     package init() {}
 
-    package var onTitle: (@MainActor (String, String) -> Void)?
-    package var onBell: (@MainActor (String) -> Void)?
-    package var onDesktopNotification: (@MainActor (String, String, String) -> Void)?
     package var onResized: (@MainActor (String, TerminalSize) -> Void)?
     package var onMetricsChanged: (@MainActor (String) -> Void)?
     package var onCloseRequested: (@MainActor (String) -> Void)?

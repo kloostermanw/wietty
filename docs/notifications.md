@@ -42,7 +42,7 @@ setting rather than this app's: `OSC 9` and `OSC 777` are gated behind
 `ghostty_config_load_default_files`, so a user who turned that off in their own
 Ghostty config gets no report here and therefore no banner. The model applies the
 gate from its `TerminalProfile`, which the app fills from that resolved value at
-launch and which the toggle below sets again. The bell is not gated that way.
+launch and again after every reload of the configuration, the toggle below's included. The bell is not gated that way.
 
 That gate is on the Notifications tab, because it used to be invisible: turned off,
 a program asking for a notification is answered by nothing at all, and the Settings
@@ -62,9 +62,10 @@ It is a file because libghostty has no setter: handing it another file is the on
 way to change a value at all. That also decides how the tab reads. The resolved value
 comes back through `ghostty_config_get` rather than from the file, so the switch shows
 what the terminal is running on, and says so when the two configs disagree. Changing
-it calls `ghostty_app_update_config` and `ghostty_surface_update_config`, and hands the
-resolved value to the terminals' models (`DesktopNotificationSetting.onChanged`), so
-terminals that are already open take the new value.
+it calls `ghostty_app_update_config` and `ghostty_surface_update_config`, and the reload
+hands the profile read from the new configuration to the terminals' models
+(`GhosttySurfaceHost.onProfileChanged`), so terminals that are already open take the new
+value.
 
 The default is on, measured against the linked libghostty rather than assumed, so the
 overwhelmingly common case of no config file at all notifies normally.

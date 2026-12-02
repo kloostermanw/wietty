@@ -10,7 +10,7 @@ import Testing
 
     /// What a viewer drops: everything that would reach `GhosttyService`, the store,
     /// `GhosttyMonitor` or Notification Center.
-    @Test(arguments: [Callback.title, .bell, .desktopNotification, .closeRequest, .input])
+    @Test(arguments: [Callback.title, .closeRequest, .input])
     func aViewerDropsWhatWouldReachTheApp(_ callback: Callback) {
         #expect(!GhosttySurfaceHost.passesOn(callback, viewer: true))
         #expect(GhosttySurfaceHost.passesOn(callback, viewer: false))
@@ -67,8 +67,6 @@ import Testing
             (.cellSize, .cellSize, true),
             (.background(r: 1, g: 2, b: 3), .background, true),
             (.title("t"), .title, false),
-            (.bell, .bell, false),
-            (.notification(title: "t", body: "b"), .desktopNotification, false),
         ]
         for (event, callback, viewerKeeps) in table {
             #expect(GhosttySurfaceHost.callback(for: event) == callback)

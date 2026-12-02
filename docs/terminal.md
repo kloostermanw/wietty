@@ -627,9 +627,23 @@ come from"). It is not yet the one answerer: this Mac's pane's surface answers t
 bridge, so a terminal on screen here answers each query twice until the hub drops viewers' answers.
 `GhosttyService.profile` (and `GhosttyStack.profile`) is read by `open` and applied to every open
 model when set; `apply` changes what a full reset restores for grapheme clustering and leaves the
-mode in force. The app builds the profile from `.ghosttyDefault` with the configuration's grapheme
-clustering and `desktop-notifications`, and the Notifications tab's switch sets the latter on the
-stack as well as in the configuration.
+mode in force.
+
+**The profile comes from the ghostty configuration.** `GhosttySurfaceHost.terminalProfile` reads it
+with `ghostty_config_get` (`foreground`, `background`, `palette`, `clipboard-write`,
+`grapheme-width-method`, `desktop-notifications`), each key measured before it was relied on.
+`cursor-color` and `enquiry-response` are not exposed by the getter (it answers false), so they are
+read from the configuration's files (`GhosttyConfigText`, as `GhosttyPadding` reads the padding),
+understanding `#rrggbb`, `rrggbb` and `#rgb` for the colour and plain text for the response. The
+cell size is the first own surface's `SurfaceMetrics` in device pixels. The version in XTVERSION is
+the linked libghostty's own (`ghostty_info()`), `ghostty ` and the version, with
+`TerminalProfile.ghosttyDefault`'s literal as the fallback when it reports none. `TerminalStack`
+builds the `GhosttyStack` with that profile and sets `onProfileChanged` to `stack.profile`, which the
+host calls after every `reloadConfig()` (a colour or the notifications switch in Settings, so no
+setting needs its own path to the core) and when a surface's cell size first becomes known or
+changes, so a reload reaches the models of open terminals and of new ones. The surface itself reports
+no title, bell or notification: `RING_BELL` and `DESKTOP_NOTIFICATION` are accepted and ignored, and
+`SET_TITLE` only sets the view's accessibility label.
 
 **What a model can produce**, every read answered from the same parse:
 
@@ -1710,9 +1724,7 @@ a socket that then stays silent forever.
   "The deferred read".
 - **A terminal shown in this Mac's pane answers each query twice**: once from its model and once
   from the pane's surface, whose answer still reaches the pty through its bridge. A terminal with no
-  surface on the stream answers once, from the model. The model's profile holds Ghostty's defaults
-  except for grapheme clustering and `desktop-notifications`, so a colour or another key the user
-  configured is answered by the model with the default.
+  surface on the stream answers once, from the model.
 - **A query is answered once more per attached viewer** (issue 91). The model answers, and so does
   every emulator viewing the terminal elsewhere (xterm.js in the browser, SwiftTerm on the iPad, the
   surface of another Mac showing it), and each answer reaches the pty as input. A program that reads
@@ -1732,12 +1744,11 @@ a socket that then stays silent forever.
 - **A changed padding does not reach a surface that is already open.** libghostty keeps an existing
   surface's padding through a reload, so its reports disprove the new value and its metrics keep the
   padding it really uses. See "Metrics and an imposed size".
-- **The scrollback limit and grapheme clustering are both read when a terminal opens.** A terminal
-  that is already open keeps the history limit it started with after `scrollback-lines` changes, and
-  keeps the clustering mode its surface resolved from the Ghostty configuration at that moment
-  (`grapheme-width-method`), so a change to either reaches terminals opened afterwards. For clustering
-  the surface behaves the same way, which is what keeps the two emulators agreeing on how many cells an
-  emoji takes.
+- **The scrollback limit is read when a terminal opens.** A terminal that is already open keeps the
+  history limit it started with after `scrollback-lines` changes, so a change reaches terminals opened
+  afterwards. Grapheme clustering follows a reload (the profile is applied to every open model), but
+  only the mode's default and what a full reset restores change, so a program that set mode 2027
+  itself keeps its choice.
 - **The stream carries whatever `RawPTY.terminalType` resolved**, which is `xterm-ghostty` in the
   ordinary case: the app compiles that terminfo entry into its own bundle and points the child at it
   with `TERMINFO_DIRS` (`BundledTerminfo`, and "Spawning the shell" above), so no other terminal has to
