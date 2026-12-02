@@ -3,16 +3,16 @@ import Foundation
 /// Reads one terminal's program status off its output, as the relay hands it over:
 /// answers the support query on the spot and reports everything else.
 ///
-/// The answer cannot wait for the main actor, and it cannot come from libghostty,
-/// which does not know the sequence. A program asks with `OSC 7501 ; ?` and puts a
-/// device attributes request (`CSI c`) right behind it, so that every terminal
-/// answers something; whichever reply comes back first decides. libghostty answers
-/// the device attributes request as soon as it has read the chunk. So the reply has
-/// to be written while the chunk is still in the relay's hands, before it is
-/// handed to the hub and from there to the surface, which is why `reply` is called
-/// synchronously from `ingest`. It goes through `RawPTY.write`'s serial queue, the same queue
-/// libghostty's own replies reach the master through, so it is queued first by
-/// construction rather than by luck.
+/// The answer cannot wait for the main actor, and it cannot come from the
+/// terminal's model, whose libghostty-vt does not know the sequence. A program asks
+/// with `OSC 7501 ; ?` and puts a device attributes request (`CSI c`) right behind
+/// it, so that every terminal answers something; whichever reply comes back first
+/// decides. The model answers the device attributes request when the hub writes it
+/// the chunk, later on this same thread. So the reply has to be written while the
+/// chunk is still in the relay's hands, before it is handed to the hub, which is
+/// why `reply` is called synchronously from `ingest`. It goes through
+/// `RawPTY.write`'s serial queue, the same queue the model's replies reach the
+/// master through, so it is queued first by construction rather than by luck.
 ///
 /// One per terminal, fed in stream order from that terminal's read queue and from
 /// nowhere else, which is the only reason the unguarded scanner is safe.

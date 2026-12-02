@@ -182,14 +182,21 @@ package final class GhosttyService: TerminalService {
     /// Defaulted to nothing, like `onStreamEnded`: answering the query is part of
     /// running a terminal, hearing the reports is not.
     private let onProgramStatus: @Sendable (String, ProgramStatusScanner.Event) -> Void
+    /// A title, a bell or a notification a terminal's model read off its output
+    /// (`TerminalModelEffects.report`). Called on the thread that wrote the model,
+    /// the pty's read thread, inside the model's lock and the hub's session lock, in
+    /// stream order: whoever forwards it must not wait and has to keep that order.
+    ///
+    /// Defaulted to nothing, like `onProgramStatus`.
+    private let onModelEvent: @Sendable (String, TerminalModelEvent) -> Void
     private let onTerminated: @MainActor (String) -> Void
     /// Builds the screen model of a terminal that is being opened, at the grid it
     /// is opened with, keeping at most the history `scrollbackLines` answers with,
-    /// and with grapheme clustering as the host says its surfaces have it. Injected
+    /// answering with `profile` and through the effects `open` hands it. Injected
     /// so a test can hand the service a model it can inspect; the default is the
     /// real one.
-    private let makeScreenModel: @MainActor (TerminalSize, _ scrollbackLines: Int,
-                                             _ graphemeClustering: Bool) throws
+    private let makeScreenModel: @MainActor (TerminalSize, _ scrollbackLines: Int, TerminalProfile,
+                                             TerminalModelEffects) throws
         -> any TerminalScreenModel
 
     /// How many lines of history the next terminal's model is built to keep.
@@ -204,6 +211,21 @@ package final class GhosttyService: TerminalService {
     /// setting (`GhosttyStack.followScrollbackSetting(of:)`). The default until
     /// then, and for a service nothing is wired to.
     package var scrollbackLines: @MainActor () -> Int = { TerminalScrollback.defaultLines }
+
+    /// What a terminal's model answers a program with: its colours, its device
+    /// attributes, its version, whether it clusters graphemes and whether it reports
+    /// notifications at all.
+    ///
+    /// Read by `open`; setting it applies it to every model that is open, so a
+    /// colour changed in Settings is the next answer of every terminal. A model
+    /// that is open keeps the grapheme clustering in force (the profile only
+    /// changes what a reset restores), as its surface's default modes do.
+    package var profile: TerminalProfile = .ghosttyDefault {
+        didSet {
+            guard profile != oldValue else { return }
+            for session in terminals.keys { shared.model(for: session)?.apply(profile) }
+        }
+    }
     private var terminals: [String: Terminal] = [:]
 
     /// The terminal the frontend says is on screen, as it last told us, or nil for
@@ -272,10 +294,10 @@ package final class GhosttyService: TerminalService {
          onOutput: @escaping @Sendable (String, [UInt8]) -> Void,
          onStreamEnded: @escaping @Sendable (String) -> Void = { _ in },
          onProgramStatus: @escaping @Sendable (String, ProgramStatusScanner.Event) -> Void = { _, _ in },
-         makeScreenModel: @escaping @MainActor (TerminalSize, _ scrollbackLines: Int,
-                                                _ graphemeClustering: Bool) throws
-             -> any TerminalScreenModel
-             = { try GhosttyVtScreenModel(size: $0, scrollbackLines: $1, graphemeClustering: $2) },
+         onModelEvent: @escaping @Sendable (String, TerminalModelEvent) -> Void = { _, _ in },
+         makeScreenModel: @escaping @MainActor (TerminalSize, _ scrollbackLines: Int, TerminalProfile,
+                                                TerminalModelEffects) throws -> any TerminalScreenModel
+             = { try GhosttyVtScreenModel(size: $0, scrollbackLines: $1, profile: $2, effects: $3) },
          onTerminated: @escaping @MainActor (String) -> Void) {
         self.host = host
         self.shell = shell
@@ -284,6 +306,7 @@ package final class GhosttyService: TerminalService {
         self.onOutput = onOutput
         self.onStreamEnded = onStreamEnded
         self.onProgramStatus = onProgramStatus
+        self.onModelEvent = onModelEvent
         self.makeScreenModel = makeScreenModel
         self.onTerminated = onTerminated
         // No handler for `host.onResized`, on purpose (decision P4). A surface's own
@@ -331,15 +354,30 @@ package final class GhosttyService: TerminalService {
         // up. At the grid the pty is about to be spawned with, which is the only
         // grid there is until a viewer claims one.
         //
-        // Grapheme clustering is asked of the host here, once, because this is the
-        // moment the surface is created from the same configuration. A terminal
-        // that is already open keeps what it started with, as its surface's
+        // The profile is read here, and with it grapheme clustering, which a
+        // terminal that is already open keeps as it started, as its surface's
         // default modes do. The scrollback limit is read here for the same reason
         // and with the same consequence. Clamped here as well as where the setting
         // is stored, so no caller can build a model outside the documented range.
+        //
+        // The model is the terminal's answerer. Its replies go to the writer
+        // registered below, looked up when it answers, so a reaped terminal (which
+        // has no writer) answers nothing. They run on the pty's read thread, inside
+        // the model's lock and the hub's session lock: the lookup takes only
+        // `shared`'s lock, which never calls out, and the writer queues the bytes on
+        // the pty's serial queue and returns. That queue is the one the status tap
+        // below answers `OSC 7501 ; ?` through, earlier on the same thread, so a
+        // program's `CSI c` behind that query is answered second by construction.
+        // Its reports go to `onModelEvent`, with the session. Weakly, so the
+        // registry and the models it holds do not keep each other alive.
+        let shared = self.shared
+        let onModelEvent = self.onModelEvent
+        let effects = TerminalModelEffects(
+            reply: { [weak shared] bytes in shared?.writer(for: session)?(bytes) },
+            report: { event in onModelEvent(session, event) })
         let model = try makeScreenModel(Self.initialSize,
                                         TerminalScrollback.clamped(scrollbackLines()),
-                                        host.graphemeClustering)
+                                        profile, effects)
         let pty = try RawPTY.spawn(command: command, directory: folder, environment: [:],
                                    size: Self.initialSize, shell: shell)
         let onOutput = self.onOutput
@@ -350,8 +388,8 @@ package final class GhosttyService: TerminalService {
                                       report: { event in onProgramStatus(session, event) })
         let relay = TerminalRelay(pty: pty) { bytes in
             // Ahead of everything, because this is what answers `OSC 7501 ; ?`,
-            // and that answer has to be queued before the hub hands this chunk to
-            // the pane and libghostty answers what follows the query.
+            // and that answer has to be queued before the hub writes this chunk to
+            // the model, which answers what follows the query.
             // `ProgramStatusTap` says why.
             status.ingest(bytes)
             // The hub next and unconditionally: it is every viewer's path, the
@@ -408,7 +446,6 @@ package final class GhosttyService: TerminalService {
 
         // The pane's viewer had its chance. Not on the main actor: neither the
         // start nor the report needs it, and the wait must not depend on it.
-        let shared = self.shared
         let report = reportUnattachedRead
         let delay = readDelay
         DispatchQueue.global().asyncAfter(deadline: .now() + delay) {

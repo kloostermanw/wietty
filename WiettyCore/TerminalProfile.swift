@@ -138,9 +138,9 @@ package enum TerminalModelEvent: Equatable, Sendable {
 ///
 /// Both are called on the thread that wrote the bytes (the pty's read thread for a
 /// terminal's output, the caller of `resize` for a size report), inside the model's
-/// lock. Neither may wait, take a lock other than one that is never held across a
-/// call into the model, or call into the model; a report reaches the main actor by
-/// `DispatchQueue.main.async` and nothing else.
+/// lock and, for output, the hub's session lock. A callback never waits, never
+/// takes another lock than `SharedTerminalState`'s, never calls into the model or
+/// the hub, and reaches the main actor only by `DispatchQueue.main.async`.
 package struct TerminalModelEffects: Sendable {
     /// Bytes for the pty, an answer to a query, in the order the queries came.
     package var reply: @Sendable ([UInt8]) -> Void

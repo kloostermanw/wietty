@@ -31,6 +31,10 @@ final class DesktopNotificationSetting {
     /// that springs back with no explanation.
     private(set) var writeFailure: String?
 
+    /// Told what libghostty resolved after a write and its reload, so the terminals'
+    /// models, which gate their own notifications, follow the switch too.
+    @ObservationIgnored var onChanged: (@MainActor (Bool) -> Void)?
+
     init(host: (any TerminalSurfaceHosting)?, file: GhosttyOverrideFile = GhosttyOverrideFile()) {
         self.host = host
         self.file = file
@@ -76,6 +80,7 @@ final class DesktopNotificationSetting {
             // the file as it was and report the old value as the new one.
             host?.reloadConfig()
             refresh()
+            onChanged?(isEnabled)
         } catch {
             writeFailure = error.localizedDescription
         }

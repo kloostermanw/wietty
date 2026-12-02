@@ -50,10 +50,14 @@ struct StreamBaselineTests {
             let session = "gt:" + UUID().uuidString.lowercased()
             // `GhosttyService.initialSize`, and the default scrollback limit.
             let size = TerminalSize(cols: 120, rows: 34)
-            let model = try GhosttyVtScreenModel(size: size,
-                                                 scrollbackLines: TerminalScrollback.defaultLines,
-                                                 graphemeClustering: true)
             let shared = SharedTerminalState()
+            // Answering through the terminal's writer, as `GhosttyService.open`
+            // builds it, so the model's callbacks are on the byte path measured.
+            let model = try GhosttyVtScreenModel(
+                size: size, scrollbackLines: TerminalScrollback.defaultLines,
+                profile: .ghosttyDefault,
+                effects: TerminalModelEffects(reply: { [weak shared] in shared?.writer(for: session)?($0) },
+                                              report: { _ in }))
             let hub = PaneStreamHub(startTimer: true)
             // Every hook `GhosttyStack` sets, set the same way, but for the census:
             // without it an attach is not checked against one, which changes

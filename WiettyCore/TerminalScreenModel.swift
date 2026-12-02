@@ -7,12 +7,13 @@ import Foundation
 /// terminal is on screen, in plain text and with no cursor. A model parses the same
 /// bytes the surface does and answers for any terminal at any time.
 ///
-/// **The server's model is the one answerer of the program.** A terminal query in
-/// the bytes is answered by the model, from its own state and its
-/// `TerminalProfile`, through the effects it was built with, and every viewer's
-/// answer is dropped by the hub: a second answerer is a wrong answer the moment
-/// the two disagree about any state. Bell, title and notifications are reported
-/// the same way. A model's effects run inside its lock, on the thread that wrote.
+/// **The server's model answers the program.** A terminal query in the bytes is
+/// answered by the model, from its own state and its `TerminalProfile`, through
+/// the effects it was built with. It is meant to be the only answerer, since a
+/// second one is a wrong answer the moment the two disagree about any state; a
+/// viewer that still answers is a duplicate until the hub drops viewers' answers.
+/// Bell, title and notifications are reported the same way. A model's effects run
+/// inside its lock, on the thread that wrote.
 ///
 /// `Sendable`, and it has to be: bytes arrive on a terminal's relay queue, a paint
 /// is asked for on the hub's delivery queue, and text is read on the main actor.

@@ -237,6 +237,24 @@ import Foundation
         #expect(setting.overridesUserConfig)
     }
 
+    /// The terminals' models gate notifications themselves, so they are told what
+    /// libghostty resolved after the reload, and not told after a failed write.
+    @Test func aChangeIsPassedOnAsResolved() {
+        let host = FakeSurfaceHost()
+        let setting = DesktopNotificationSetting(host: host, file: .temporary())
+        var told: [Bool] = []
+        setting.onChanged = { told.append($0) }
+        host.desktopNotificationsAfterReload = (effective: false, userConfig: true)
+        setting.setEnabled(false)
+        #expect(told == [false])
+
+        let unwritable = DesktopNotificationSetting(
+            host: host, file: GhosttyOverrideFile(url: URL(fileURLWithPath: "/dev/null/wietty/ghostty.cfg")))
+        unwritable.onChanged = { told.append($0) }
+        unwritable.setEnabled(true)
+        #expect(told == [false])
+    }
+
     /// A launch with no libghostty still draws the tab. Reporting libghostty's own
     /// default rather than false keeps it from claiming notifications are turned off
     /// when the truth is there is no terminal to turn them off for.
