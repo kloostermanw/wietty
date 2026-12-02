@@ -43,16 +43,17 @@ Which side of the remote protocol lives where decides which repo a bug belongs i
   `WorkspaceSectionView` that draws its store's models as they are, so nothing maps them. The
   package's 1.x releases had a client of routes this app no longer serves (`GET /api/workspaces`,
   the `POST` routes, `WS /control` with no `protocol`): `RemoteWorkspaceStore`,
-  `RemoteWorkspacesController` and `RemoteSnapshotDecoder`. They left the package in 2.0.0, and the version pinned here
-  is 2.1.0-beta.1, so an app built on them cannot list this Mac's workspaces.
+  `RemoteWorkspacesController` and `RemoteSnapshotDecoder`. They left the package in 2.0.0, and
+  the version pinned here is 2.1.0-beta.1, so an app built on them cannot list this Mac's
+  workspaces.
   The package's `RemoteTerminalConnection` is the iPad's, and this app no longer uses it. The
   store is the control channel's client (`WorkspaceStore` over a `ControlLink`, with
   `WebSocketControlLink` for another Mac). Every section is on it. The local section's store is
   made by this app on its own link for the Unix socket, `LocalControlLink` (`WorkspaceStore.local`,
   in the frontend), with no probe, and what the channel does not carry yet (processes, tests,
   checks, freshness, the config flags, collapse, `isLocalOnly`) reaches that section through
-  `LocalWorkspaceExtras`. A row's status and each section's agents come from the channel's state. A local selection is a row, as a remote one is
-  (`TerminalSelection`, below).
+  `LocalWorkspaceExtras`. A row's status and each section's agents come from the channel's state.
+  A local selection is a row, as a remote one is (`TerminalSelection`, below).
 
 - **The control channel's messages, in `wietty-shared` for both sides.** `ControlMessage`,
   `ControlCodec` and the models of the `workspaces` part (`Workspace`, `TerminalRow`, `GitState`)

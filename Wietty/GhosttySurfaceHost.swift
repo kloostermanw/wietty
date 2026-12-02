@@ -1611,8 +1611,8 @@ final class GhosttySurfaceView: NSView, GridSizedSurface {
         guard surface != nil else { return }
         // The user is typing into the terminal they can see, which answers any bell
         // it rang while the app was in the background. Reported before the key is
-        // encoded, and unconditionally: the store drops the flag once and no-ops
-        // after, so gating on which key it was would buy nothing.
+        // encoded, and unconditionally: `TypedKeyAttention` sends one request per bell
+        // and drops the rest, so gating on which key it was would buy nothing.
         host?.userTyped(in: id)
         // And takes the grid back if another viewer had it.
         onUserAction?()
