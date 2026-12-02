@@ -390,14 +390,15 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
     // MARK: - The model's profile
 
     /// What the terminals' models must answer with, as the app's configuration
-    /// resolves it now and as the first surface's cell size is. Read again after
-    /// every `reloadConfig()`; the core is told through `onProfileChanged`.
+    /// resolves it now, with the cell size of the last own surface to report one.
+    /// Read again after every `reloadConfig()`; the core is told through
+    /// `onProfileChanged`.
     var terminalProfile: TerminalProfile {
         Self.terminalProfile(in: config, text: fileValues, cellPixels: cellPixels)
     }
 
     /// Told `terminalProfile` after every `reloadConfig()` and when a surface of this
-    /// Mac's own terminals first knows its cell size (or has another).
+    /// Mac's own terminals reports a cell size it did not have before.
     var onProfileChanged: (@MainActor (TerminalProfile) -> Void)?
 
     /// The cell size, in device pixels, of the last own surface that reported its
@@ -604,7 +605,8 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
     /// Not part of `TerminalSurfaceHosting`.
     ///
     /// The host records that `id` is a viewer, and for it drops what would reach the
-    /// app's terminals, its store or Notification Center: titles, close requests and `onInput` (`passesOn`). A program's `OSC 52`
+    /// app's terminals, its store or Notification Center: titles, close requests and
+    /// `onInput` (`passesOn`). A program's `OSC 52`
     /// read and write are refused by libghostty itself (`viewerOverlay`); the user's
     /// own copy and paste work as in the own pane. Cell size, metrics, background,
     /// rendering and `impose(grid:on:)` work as for any surface.

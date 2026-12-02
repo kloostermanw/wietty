@@ -123,4 +123,71 @@ import WiettyCore
         text.apply(line: "enquiry-response =")
         #expect(text.enquiryResponse == "")
     }
+
+    private func scratchDirectory() throws -> URL {
+        let dir = TestScratch.root.appendingPathComponent("wietty-themes-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private func write(_ text: String, to url: URL) throws {
+        try text.write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    /// libghostty applies the theme, then the user's own lines over it: the theme's
+    /// cursor colour and enquiry response count, and the user's keys win.
+    @Test func aThemesCursorColorIsUsedAndTheUsersKeysOverrideIt() throws {
+        let dir = try scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try write("cursor-color = #010203\nenquiry-response = themed\n", to: dir.appendingPathComponent("mine"))
+        let user = dir.appendingPathComponent("config")
+        try write("theme = mine\n", to: user)
+        var text = GhosttyConfigText.resolve(files: [user], themesDirectory: dir)
+        #expect(text.cursorColor == .init(r: 1, g: 2, b: 3))
+        #expect(text.enquiryResponse == "themed")
+        try write("theme = mine\ncursor-color = #0a0b0c\n", to: user)
+        text = GhosttyConfigText.resolve(files: [user], themesDirectory: dir)
+        #expect(text.cursorColor == .init(r: 0x0A, g: 0x0B, b: 0x0C))
+        // The key before the theme line is still overridden by the theme's, as in
+        // libghostty, which replays the user's lines after the theme: here the user's
+        // line comes first in the file and still wins over the theme.
+        try write("cursor-color = #0a0b0c\ntheme = mine\n", to: user)
+        text = GhosttyConfigText.resolve(files: [user], themesDirectory: dir)
+        #expect(text.cursorColor == .init(r: 0x0A, g: 0x0B, b: 0x0C))
+    }
+
+    @Test func aThemeIsFoundByAbsolutePathAndByItsLightHalf() throws {
+        let dir = try scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try write("cursor-color = #111111\n", to: dir.appendingPathComponent("bright"))
+        try write("cursor-color = #222222\n", to: dir.appendingPathComponent("gloom"))
+        let user = dir.appendingPathComponent("config")
+        try write("theme = \(dir.path)/gloom\n", to: user)
+        #expect(GhosttyConfigText.resolve(files: [user], themesDirectory: dir).cursorColor
+                == .init(r: 0x22, g: 0x22, b: 0x22))
+        try write("theme = dark:gloom,light:bright\n", to: user)
+        #expect(GhosttyConfigText.resolve(files: [user], themesDirectory: dir).cursorColor
+                == .init(r: 0x11, g: 0x11, b: 0x11))
+        // A theme that is not there sets nothing.
+        try write("theme = nowhere\n", to: user)
+        #expect(GhosttyConfigText.resolve(files: [user], themesDirectory: dir).cursorColor == nil)
+    }
+
+    @Test func theThemesDirectoryFollowsXdg() {
+        let home = URL(fileURLWithPath: "/home/x")
+        #expect(GhosttyConfigText.defaultThemesDirectory(environment: [:], home: home).path
+                == "/home/x/.config/ghostty/themes")
+        #expect(GhosttyConfigText.defaultThemesDirectory(environment: ["XDG_CONFIG_HOME": "/cfg"], home: home).path
+                == "/cfg/ghostty/themes")
+    }
+
+    /// The one line parser both `GhosttyPadding` and `GhosttyConfigText` read with.
+    @Test func aConfigLineIsParsedOnce() {
+        #expect(GhosttyConfigLine.parse("  key =  value  ") == .init(key: "key", value: "value"))
+        #expect(GhosttyConfigLine.parse("key = \"quoted value\"") == .init(key: "key", value: "quoted value"))
+        #expect(GhosttyConfigLine.parse("key =") == .init(key: "key", value: ""))
+        #expect(GhosttyConfigLine.parse("a = b = c") == .init(key: "a", value: "b = c"))
+        #expect(GhosttyConfigLine.parse("# key = value") == nil)
+        #expect(GhosttyConfigLine.parse("no equals") == nil)
+    }
 }

@@ -16,8 +16,8 @@ protocol TerminalSurfaceViewing: AnyObject {
     /// What the terminals' models must answer with, as the app's ghostty
     /// configuration resolves it now.
     var terminalProfile: TerminalProfile { get }
-    /// Told the profile after every `reloadConfig()` and when the first surface
-    /// knows its cell size.
+    /// Told the profile after every `reloadConfig()` and when an own surface
+    /// reports a cell size it did not have before.
     var onProfileChanged: (@MainActor (TerminalProfile) -> Void)? { get set }
 }
 
