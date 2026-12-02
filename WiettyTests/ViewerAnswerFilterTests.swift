@@ -23,8 +23,14 @@ import WiettyCore
         // Colours, ended either way.
         "\(esc)]10;rgb:ffff/ffff/ffff\(bel)", "\(esc)]11;rgb:0000/0000/0000\(st)",
         "\(esc)]12;rgb:aaaa/bbbb/cccc\(st)", "\(esc)]4;1;rgb:cccc/0000/0000\(bel)",
+        // Kitty's colours.
+        "\(esc)]21;foreground=rgb:ff/ff/ff;background=rgb:28/2c/34\(st)", "\(esc)]21;cursor=\(bel)",
         // XTVERSION.
         "\(esc)P>|ghostty 1.2.0\(st)",
+        // DECRQSS, a setting known and one not.
+        "\(esc)P1$r0m\(st)", "\(esc)P1$r1;24r\(st)", "\(esc)P0$r\(st)",
+        // XTGETTCAP, a capability known and one not.
+        "\(esc)P1+r524742=38\(st)", "\(esc)P0+r78\(st)",
         // Sizes.
         "\(esc)[4;600;800t", "\(esc)[6;17;8t", "\(esc)[8;24;80t", "\(esc)[9;50;200t",
         "\(esc)[48;24;80;600;800t",
@@ -51,6 +57,8 @@ import WiettyCore
         "\(esc)[I", "\(esc)[O",
         // A clipboard reply: the program asked this Mac's pane for it.
         "\(esc)]52;c;aGVsbG8=\(st)", "\(esc)]52;c;aGVsbG8=\(bel)",
+        // A DCS that is no answer (sixel), and a DECRQSS query, which only a program sends.
+        "\(esc)Pq#0;2;0;0;0\(st)", "\(esc)P$qm\(st)",
         // Alt with a key, and a key behind it.
         "\(esc)x", "\(esc)\(esc)[A",
         // Text.

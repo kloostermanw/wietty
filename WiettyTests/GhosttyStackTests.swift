@@ -36,16 +36,23 @@ private final class MessageLog: @unchecked Sendable {
     var messages: [StreamMessage] { lock.lock(); defer { lock.unlock() }; return storage }
 }
 
-/// A queued viewer that answers a device attributes query it sees in its stream,
-/// once, as an emulator viewing the terminal does (xterm.js, SwiftTerm, a surface).
+/// A queued viewer that answers a query it sees in its stream (device attributes
+/// unless told otherwise), once, as an emulator viewing the terminal does (xterm.js,
+/// SwiftTerm, a surface).
 private final class AnsweringViewer: @unchecked Sendable {
     private let hub: PaneStreamHub
+    private let query: String
+    private let answer: String
     private let lock = NSLock()
     private var text = ""
     private var connection: UUID?
     private var sent = false
 
-    init(hub: PaneStreamHub) { self.hub = hub }
+    init(hub: PaneStreamHub, query: String = "\u{1B}[c", answer: String = "\u{1B}[?62;22c") {
+        self.hub = hub
+        self.query = query
+        self.answer = answer
+    }
 
     var id: UUID? { lock.withLock { connection } }
     var answered: Bool { lock.withLock { sent } }
@@ -60,11 +67,11 @@ private final class AnsweringViewer: @unchecked Sendable {
     private func receive(_ chunk: [UInt8]) {
         let answering: UUID? = lock.withLock {
             text += String(decoding: chunk, as: UTF8.self)
-            guard !sent, let connection, text.contains("\u{1B}[c") else { return nil }
+            guard !sent, let connection, text.contains(query) else { return nil }
             sent = true
             return connection
         }
-        if let answering { hub.send(connectionId: answering, bytes: Array("\u{1B}[?62;22c".utf8)) }
+        if let answering { hub.send(connectionId: answering, bytes: Array(answer.utf8)) }
     }
 }
 
@@ -621,21 +628,49 @@ private final class Flag: @unchecked Sendable {
         }
     }
 
+    /// One query a program asks, as `printf` writes it and as it reaches a viewer,
+    /// what a viewer answers, and what the model answers.
+    struct AnsweredQuery: Sendable, CustomTestStringConvertible {
+        let name: String
+        let printed: String
+        let seen: String
+        let viewerAnswer: String
+        let modelAnswer: String
+        var testDescription: String { name }
+    }
+
+    nonisolated static let answeredQueries = [
+        AnsweredQuery(name: "DA1", printed: #"\033[c"#, seen: "\u{1B}[c",
+                      viewerAnswer: "\u{1B}[?62;22c", modelAnswer: "\u{1B}[?62;22;52c"),
+        AnsweredQuery(name: "DECRQSS", printed: #"\033P$qm\033\\"#, seen: "\u{1B}P$qm\u{1B}\\",
+                      viewerAnswer: "\u{1B}P1$r0;1m\u{1B}\\", modelAnswer: "\u{1B}P1$r0m\u{1B}\\"),
+        AnsweredQuery(name: "XTGETTCAP", printed: #"\033P+q524742\033\\"#, seen: "\u{1B}P+q524742\u{1B}\\",
+                      viewerAnswer: "\u{1B}P1+r524742=382F382F38\u{1B}\\",
+                      modelAnswer: "\u{1B}P1+r524742=38\u{1B}\\"),
+        AnsweredQuery(name: "OSC 21", printed: #"\033]21;foreground=?\033\\"#,
+                      seen: "\u{1B}]21;foreground=?\u{1B}\\",
+                      viewerAnswer: "\u{1B}]21;foreground=rgb:00/00/00\u{1B}\\",
+                      modelAnswer: "\u{1B}]21;foreground=rgb:ff/ff/ff\u{1B}\\"),
+    ]
+
     /// Issue 91. Two viewers attached to one terminal each answer the program's
-    /// device attributes query, as an emulator viewing it does, and the program
-    /// reads one answer, the model's (`ESC [ ? 62 ; 22 ; 52 c`; a viewer's here is
-    /// `ESC [ ? 62 ; 22 c`). The program waits for a key so both viewers are
-    /// attached before it asks, then reads until 2 seconds pass with no input.
-    @Test func twoViewersAnsweringGiveTheProgramOneAnswer() async throws {
+    /// query, as an emulator viewing it does, and the program reads one answer,
+    /// the model's (each viewer's differs from it). The program waits for a key so
+    /// both viewers are attached before it asks, then reads until 2 seconds pass
+    /// with no input.
+    @Test(arguments: answeredQueries)
+    func twoViewersAnsweringGiveTheProgramOneAnswer(_ query: AnsweredQuery) async throws {
         let stack = GhosttyStack.testing(host: FakeSurfaceHost())
         defer { stack.shutDown() }
         let command = #"stty raw -echo; printf 'ready-%s\r\n' $((1+1)); head -c 1 >/dev/null; "#
-            + #"stty min 0 time 20; printf '\033[c'; r=$(cat | od -An -tx1 | tr -d ' \n'); "#
-            + #"stty sane; echo "got:$r"; sleep 5"#
+            + "stty min 0 time 20; printf '\(query.printed)'; "
+            + #"r=$(cat | od -An -tx1 | tr -d ' \n'); stty sane; echo "got:$r"; sleep 5"#
         let session = try await open(stack, command)
         let model = try #require(stack.ghosttyService?.screenModel(for: session))
         let hub = stack.hub
-        let viewers = [AnsweringViewer(hub: hub), AnsweringViewer(hub: hub)]
+        let viewers = (0..<2).map { _ in
+            AnsweringViewer(hub: hub, query: query.seen, answer: query.viewerAnswer)
+        }
         for viewer in viewers {
             viewer.attach(to: session)
         }
@@ -645,7 +680,8 @@ private final class Flag: @unchecked Sendable {
         await controlUntil("both viewers answered") { viewers.allSatisfy(\.answered) }
         await controlUntil("what the program read") { model.text(maxLines: 20).contains("got:") }
         let got = model.text(maxLines: 20).components(separatedBy: "\n").first { $0.hasPrefix("got:") }
-        #expect(got?.trimmingCharacters(in: .whitespaces) == "got:1b5b3f36323b32323b353263")
+        let hex = query.modelAnswer.utf8.map { String(format: "%02x", $0) }.joined()
+        #expect(got?.trimmingCharacters(in: .whitespaces) == "got:\(hex)")
     }
 
     /// What a person types reaches the program byte for byte, through the same

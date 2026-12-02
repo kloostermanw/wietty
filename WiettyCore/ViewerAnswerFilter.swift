@@ -13,8 +13,9 @@ import Foundation
 /// device attributes (`CSI ? … c`, `CSI > … c`, `DCS ! | … ST`), the cursor position
 /// (`CSI r ; c R` except `CSI 1 ; 2..16 R`, and `CSI ? r ; c (; p) R`), the status,
 /// colour scheme, mode and keyboard reports (`CSI 0 n`, `CSI 3 n`, `CSI ? 997 ; n n`,
-/// `CSI (?) … $ y`, `CSI ? … u`), the colours (`OSC 4`, `10`, `11`, `12` with a
-/// value, ended by `BEL` or `ST`), XTVERSION (`DCS > | … ST`) and the sizes
+/// `CSI (?) … $ y`, `CSI ? … u`), the colours (`OSC 4`, `10`, `11`, `12`, and kitty's
+/// `OSC 21`, with a value, ended by `BEL` or `ST`), XTVERSION (`DCS > | … ST`),
+/// DECRQSS (`DCS 0|1 $ r … ST`), XTGETTCAP (`DCS 0|1 + r … ST`) and the sizes
 /// (`CSI 4`, `6`, `8`, `9`, `48 ; … t`).
 ///
 /// **What passes**, byte for byte: keys, F3 with modifiers (`CSI 1 ; 2..16 R`,
@@ -184,14 +185,17 @@ package struct ViewerAnswerFilter: Sendable {
 
     private static func classifyString(_ body: [UInt8], osc: Bool, end: Int) -> Sequence {
         if osc {
-            // A colour with a value; `OSC 52`, a clipboard reply, passes.
+            // A colour with a value, xterm's or kitty's (`OSC 21`); `OSC 52`, a
+            // clipboard reply, passes.
             guard let separator = body.firstIndex(of: UInt8(ascii: ";")) else { return .pass(end) }
             let number = String(decoding: body[..<separator], as: UTF8.self)
-            return ["4", "10", "11", "12"].contains(number) ? .drop(end) : .pass(end)
+            return ["4", "10", "11", "12", "21"].contains(number) ? .drop(end) : .pass(end)
         }
-        // DA3 (`DCS ! |`) and XTVERSION (`DCS > |`).
-        let lead = Array(body.prefix(2))
-        return lead == Array("!|".utf8) || lead == Array(">|".utf8) ? .drop(end) : .pass(end)
+        // DA3 (`DCS ! |`), XTVERSION (`DCS > |`), DECRQSS (`DCS 0 $ r`, `DCS 1 $ r`)
+        // and XTGETTCAP (`DCS 0 + r`, `DCS 1 + r`).
+        let lead = String(decoding: body.prefix(3), as: UTF8.self)
+        let answers = ["!|", ">|", "0$r", "1$r", "0+r", "1+r"]
+        return answers.contains { lead.hasPrefix($0) } ? .drop(end) : .pass(end)
     }
 
     private static func isAnswer(parameters: [UInt8], intermediates: [UInt8], final: UInt8) -> Bool {

@@ -1107,8 +1107,11 @@ requests are dropped by the surface (the bell arrives through the control channe
 below). The host handles no link action, so a link is not opened from the pane
 (whether libghostty opens a URL by itself when the host leaves that action
 unhandled is not verified). What the user does, select and copy, paste and
-drop a file, works as in a local terminal. Its queries are answered by this
-surface as by every other viewer (issue 91).
+drop a file, works as in a local terminal. This surface answers the queries it
+sees as every viewer does, and a serving Mac on this build drops those answers
+from its input, so the program there reads only its model's (`ViewerAnswerFilter`,
+`docs/terminal.md`, "Viewers are silent"). A serving Mac on an older build still
+gets them (issue 91).
 
 A session that rings the bell on a connected Mac also posts a notification here,
 built by diffing the `needs_attention` flag across successive states of the
