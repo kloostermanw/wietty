@@ -82,6 +82,10 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
     var onMetricsChanged: (@MainActor (String) -> Void)?
     var onCloseRequested: (@MainActor (String) -> Void)?
     var onInput: (@MainActor (String) -> Void)?
+    /// Told the id of a viewer surface the user typed a key in, from `keyDown`. Not
+    /// `onInput`, which stays for this Mac's own terminals. A viewer's automatic answers
+    /// (size, focus, colour and status replies) never come through `keyDown`.
+    var onViewerInput: (@MainActor (String) -> Void)?
 
     /// The window padding the configuration sets, read from its files because
     /// libghostty does not expose it (`GhosttyPadding`). Resolved again on every
@@ -959,10 +963,13 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
         paneChanged(for: id)
     }
 
-    /// Called by a view on every key the user typed: `onInput`, for this Mac's own
-    /// terminals only.
+    /// Called by a view on every key the user typed: `onInput` for this Mac's own
+    /// terminals, `onViewerInput` for a viewer of another Mac's.
     fileprivate func userTyped(in id: String) {
-        guard passesOn(.input, for: id) else { return }
+        guard passesOn(.input, for: id) else {
+            if viewers.contains(id) { onViewerInput?(id) }
+            return
+        }
         onInput?(id)
     }
 
