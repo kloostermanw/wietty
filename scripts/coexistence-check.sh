@@ -28,6 +28,11 @@
 # off in the surface's configuration, which is what a user with
 # "grapheme-width-method = legacy" in their Ghostty config has.
 #
+# It also runs everyQueryIsAnsweredByTheModelAsTheSurfaceAnswersIt: a real surface and
+# the model are asked the same queries (device attributes, colours, size reports,
+# DECRQSS, XTGETTCAP, OSC 21 and more) and their answers are compared, one ANSWER line
+# each. DA3 and CSI 14 t are printed with "recorded" and do not fail the check.
+#
 # Usage: scripts/coexistence-check.sh
 
 set -euo pipefail
@@ -63,7 +68,7 @@ set -e
 
 # What the test printed, any disagreement it recorded, and anything the
 # sanitizer had to say.
-grep -E '^COEXISTENCE|^(✔|✘) |recorded an issue|disagree|lines differ|surface: |vt:  |AddressSanitizer|\*\* TEST' "${LOG}" \
+grep -E '^COEXISTENCE|^ANSWER |^(✔|✘) |recorded an issue|disagree|lines differ|surface: |vt:  |AddressSanitizer|\*\* TEST' "${LOG}" \
   | grep -v 'surface: surface closed' || true
 
 if [ "${STATUS}" -ne 0 ]; then
