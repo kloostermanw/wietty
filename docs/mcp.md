@@ -224,10 +224,10 @@ server run without a window in phase 5.
 The window selects a row, not a session (`RowAddress`), so the request, which names a
 session, is turned into the row that has it, looked up in the window's own state of the
 local section. For `select_process` the row is always there. `spawn_process` and
-`restart_process` move the pane too: the service raises a request for the new session
-while it opens the terminal, which is before the row has that session and before the
-state that says so has reached the window over the control channel. A request for a
-session no row has yet is therefore held, and honoured by the first state in which a
+`restart_process` move the pane too: the store raises `StoreEvent.showTerminal` for the
+new session once its row has it, which is before the state that says so has reached the
+window over the control channel. The service is never asked to show what it opens. A
+request for a session no row of the window's state has yet is therefore held, and honoured by the first state in which a
 row has it. It is dropped after 2 seconds (`TerminalSelection.showHold`), and when a
 later request or a selection the user makes takes its place. A request that is honoured
 takes away what covers the terminal (Settings, a log, a row of another Mac), since MCP

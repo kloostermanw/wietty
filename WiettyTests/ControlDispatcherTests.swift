@@ -957,36 +957,57 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         #expect(shown.events.isEmpty)
     }
 
-    /// The same store, asked the ways that exist today, still asks.
+    /// The same store, asked the ways that exist today, still asks to show: never
+    /// through the service's open any more, which is asked to show nothing, but by
+    /// `StoreEvent.showTerminal`, raised once the row has the session it names.
     @Test func theStoresOwnPathsAndMCPStillAskToShow() async throws {
         let (_, store, fake) = make()
         let shown = Shown()
         shown.listen(to: store)
+        // For each request, whether a row had its session when it was raised.
+        var rowHadIt: [Bool] = []
+        store.events.subscribe { [weak store] event in
+            if case let .showTerminal(session) = event { rowHadIt.append(store?.terminal(paneId: session) != nil) }
+        }
         let workspace = store.projects[0].id
+        func session(of id: UUID) throws -> String { try #require(store.session(withRefId: id)).ref.sessionId }
 
         // The default.
         let row = try await openRow(in: store)
-        #expect(fake.openShows == [true])
-        try await store.activateThrowing(row, in: store.projects[0])
         #expect(shown.events == [row.sessionId])
+        try await store.activateThrowing(row, in: store.projects[0])
+        #expect(shown.events == [row.sessionId, row.sessionId])
         let restarted = try await store.restart(sessionId: row.sessionId)
-        #expect(fake.openShows == [true, true])
+        #expect(shown.events == [row.sessionId, row.sessionId, restarted.sessionId])
         try await store.activateThrowing(try #require(store.session(withRefId: row.id)).ref, in: store.projects[0])
-        #expect(shown.events == [row.sessionId, restarted.sessionId])
+        #expect(shown.events.count == 4)
+        #expect(shown.events.last == restarted.sessionId)
 
         // MCP.
         let router = MCPToolRouter(store: store)
-        _ = try await router.call("spawn_process", arguments: ["project_id": .string(workspace.uuidString)])
-        #expect(fake.openShows == [true, true, true])
+        let spawned = try await router.call("spawn_process", arguments: ["project_id": .string(workspace.uuidString)])
+        let spawnedSession = try #require(spawned["session_id"]?.stringValue)
+        #expect(shown.events.count == 5)
+        #expect(shown.events.last == spawnedSession)
         _ = try await router.call("select_process", arguments: ["session_id": .string(restarted.sessionId)])
-        #expect(shown.events == [row.sessionId, restarted.sessionId, restarted.sessionId])
+        #expect(shown.events.count == 6)
+        #expect(shown.events.last == restarted.sessionId)
         _ = try await router.call("restart_process", arguments: ["session_id": .string(restarted.sessionId)])
-        #expect(fake.openShows == [true, true, true, true])
+        let again = try session(of: row.id)
+        #expect(again != restarted.sessionId)
+        #expect(shown.events.count == 7)
+        #expect(shown.events.last == again)
 
         // A revival the default way.
         fake.focusResult = FocusResult(found: false, jobName: nil, jobKnown: false)
         try await store.activateThrowing(store.projects[0].terminals[0], in: store.projects[0])
-        #expect(fake.openShows == [true, true, true, true, true])
+        let revived = try session(of: row.id)
+        #expect(revived != again)
+        #expect(shown.events.count == 8)
+        #expect(shown.events.last == revived)
+
+        #expect(fake.openShows == Array(repeating: false, count: 5))
+        #expect(rowHadIt == Array(repeating: true, count: 8))
     }
 
     /// The service as the app has it, with real terminals behind a host that draws
@@ -1029,14 +1050,21 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         #expect(shown.events.isEmpty)
         #expect(store.lastError == sentinel)
 
-        // The same store through MCP: the pane is asked to move.
+        // The same store through MCP: the pane is asked to move, by the store once the
+        // row has the session, and still never by a display request.
+        var rowHadIt: [Bool] = []
+        store.events.subscribe { [weak store] event in
+            if case let .showTerminal(session) = event { rowHadIt.append(store?.terminal(paneId: session) != nil) }
+        }
         let router = MCPToolRouter(store: store)
         let spawned = try await router.call("spawn_process",
                                             arguments: ["project_id": .string(workspace.uuidString)])
         let session = try #require(spawned["session_id"]?.stringValue)
-        #expect(shown.requests == [session])
-        _ = try await router.call("select_process", arguments: ["session_id": .string(session)])
         #expect(shown.events == [session])
+        _ = try await router.call("select_process", arguments: ["session_id": .string(session)])
+        #expect(shown.events == [session, session])
+        #expect(rowHadIt == [true, true])
+        #expect(shown.requests.isEmpty)
     }
 
     // MARK: - The terminal on screen
@@ -1135,14 +1163,16 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     }
 
     /// The store's own restart, which MCP uses, asks once: for the new session, by
-    /// the open. The close of the old session asks for no other terminal first.
+    /// the store once the row has it, and not by a display request of the open. The
+    /// close of the old session asks for no other terminal first.
     @Test func theDefaultRestartOfTheDisplayedTerminalAsksOnceForItsNewSession() async throws {
         let (_, store, stack, service, shown, a, _) = try await makeDisplayed(second: true)
         defer { stack.shutDown() }
         service.displayedSessionChanged(from: nil, to: a.sessionId)
 
         let restarted = try await store.restart(sessionId: a.sessionId)
-        #expect(shown.requests == [restarted.sessionId])
+        #expect(shown.events == [restarted.sessionId])
+        #expect(shown.requests.isEmpty)
     }
 
     /// Everything torn down still empties the pane: the one request that names no

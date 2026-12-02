@@ -177,9 +177,9 @@ final class TerminalSelection {
     /// emptied (everything was torn down).
     ///
     /// The row that has the session is selected. When no row of the state has it,
-    /// the state that carries it is on its way: the core raises the request while
-    /// it opens the terminal, before the row has the session, and the state reaches
-    /// this window over the channel after that. The request is then held until a
+    /// the state that carries it is on its way: the core raises the request as soon
+    /// as its row has the session, and the state that says so reaches this window
+    /// over the channel a turn or more after that. The request is then held until a
     /// state has the row, and dropped when `hold` has passed without one, or when a
     /// later request or a selection takes its place.
     func show(session: String?) {
