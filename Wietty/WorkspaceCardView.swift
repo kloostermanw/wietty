@@ -230,12 +230,12 @@ struct WorkspaceCardView: View, Equatable {
     private var freshness: [FreshnessResult] { extras?.freshness(for: workspace.id) ?? [] }
     private var configChanged: Bool { extras?.configChanged(workspace.id) ?? false }
 
-    /// Starts one of the six actions the control channel has a method for.
+    /// Starts one of the requests the control channel has a method for.
     ///
     /// The card does not wait and drops what is thrown, because the action has seen
     /// to both by then: it keeps its section busy until the answer, and it has put a
-    /// failure in the window's alert before it throws. See `SectionActions.six`, which
-    /// every section's six are made by, on its `WorkspaceStore`.
+    /// failure in the window's alert before it throws. See `SectionActions.requests`, which
+    /// every section's requests are made by, on its `WorkspaceStore`.
     ///
     /// The task is not the card's: it is not cancelled when the card goes, so an
     /// action started here ends, and clears its section's busy state, whatever has
@@ -414,12 +414,12 @@ struct WorkspaceCardView: View, Equatable {
         case .addTerminal:
             Button(item.title) { perform { _ = try await actions.openTerminal(workspace) } }
         case .addAgent:
-            if let addAgent = actions.addAgent {
-                agentSubmenu(item) { addAgent($0, workspace) }
+            agentSubmenu(item) { agent in
+                perform { _ = try await actions.openAgent(agent, nil, workspace) }
             }
         case .addAgentWithArgs:
-            if let addAgentWithArgs = actions.addAgentWithArgs {
-                agentSubmenu(item) { addAgentWithArgs($0, workspace) }
+            if let askAgentArguments = actions.askAgentArguments {
+                agentSubmenu(item) { askAgentArguments($0, workspace) }
             }
         case .checks:
             checksSubmenu(item)
@@ -486,16 +486,12 @@ struct WorkspaceCardView: View, Equatable {
     @ViewBuilder private func terminalRowMenuItem(_ item: TerminalRowMenuItem, row: TerminalRow) -> some View {
         switch item {
         case .rename:
-            if let renameTerminal = actions.renameTerminal {
-                Button(item.title) { renameTerminal(live(row), workspace) }
+            if let askRename = actions.askRename {
+                Button(item.title) { askRename(live(row), workspace) }
             }
         // Copies the row's session id, which is what the MCP tools resolve, so a
         // prompt can point another agent straight at this session.
         case .copyId: Button(item.title) { Clipboard.copy(row.session) }
-        case .remove:
-            if let removeTerminal = actions.removeTerminal {
-                Button(item.title) { removeTerminal(live(row), workspace) }
-            }
         case .close: Button(item.title, action: handlers(for: row).close)
         }
     }

@@ -189,7 +189,7 @@ import WiettyShared
 
     @Test func whatTheSectionCanDoAndWhereTheExtrasComeFromAreCompared() {
         let base = card(workspace)
-        #expect(card(workspace, actions: .sixOnly()) != base)
+        #expect(card(workspace, actions: .requestsOnly()) != base)
         var oneLess = SectionActions.everything()
         oneLess.openCheckLog = nil
         #expect(card(workspace, actions: oneLess) != base)
@@ -209,7 +209,7 @@ import WiettyShared
         let first = Stand()
         let second = Stand()
         func card(on store: Stand?) -> WorkspaceCardView {
-            WorkspaceCardView(workspace: workspace, collapsed: false, actions: .sixOnly(),
+            WorkspaceCardView(workspace: workspace, collapsed: false, actions: .requestsOnly(),
                               actingOn: store.map { ObjectIdentifier($0) }, onToggleCollapsed: {})
         }
         #expect(card(on: first) == card(on: first))
@@ -229,12 +229,11 @@ import WiettyShared
 
     /// Every optional action has its own place in what is compared.
     @Test func everyOptionalActionIsOneOfTheOffered() {
-        #expect(SectionActions.sixOnly().offered == Array(repeating: false, count: 20))
-        #expect(SectionActions.everything().offered == Array(repeating: true, count: 20))
+        #expect(SectionActions.requestsOnly().offered == Array(repeating: false, count: 18))
+        #expect(SectionActions.everything().offered == Array(repeating: true, count: 18))
         var seen: Set<[Bool]> = []
         let setters: [(inout SectionActions) -> Void] = [
-            { $0.renameTerminal = { _, _ in } }, { $0.removeTerminal = { _, _ in } },
-            { $0.addAgent = { _, _ in } }, { $0.addAgentWithArgs = { _, _ in } },
+            { $0.askRename = { _, _ in } }, { $0.askAgentArguments = { _, _ in } },
             { $0.addWorkspace = {} }, { $0.editWorkspace = { _ in } },
             { $0.renameWorkspace = { _ in } }, { $0.enableConfigSync = { _ in } },
             { $0.removeWorkspace = { _ in } }, { $0.applyConfig = { _ in } },
@@ -245,12 +244,12 @@ import WiettyShared
             { $0.runCheck = { _, _ in } }, { $0.openCheckLog = { _, _ in } },
         ]
         for set in setters {
-            var actions = SectionActions.sixOnly()
+            var actions = SectionActions.requestsOnly()
             set(&actions)
             #expect(actions.offered.filter { $0 }.count == 1)
             seen.insert(actions.offered)
         }
-        #expect(seen.count == 20)
+        #expect(seen.count == 18)
     }
 
     /// A section that hands over complete rows has nothing else to draw them from, so
@@ -397,7 +396,7 @@ import WiettyShared
             $0.needsAttention = true
         }
         let received = Received()
-        var actions = SectionActions.sixOnly()
+        var actions = SectionActions.requestsOnly()
         actions.activate = { row, _ in received.got("activate", row); return row.session }
         actions.restart = { row, _ in received.got("restart", row); return row.session }
         actions.stop = { row, _ in received.got("stop", row) }
@@ -422,7 +421,7 @@ import WiettyShared
     func anActionIsHandedTheRowAsItIsWhenTheUserActs() async {
         var now = given
         let received = Received()
-        var actions = SectionActions.sixOnly()
+        var actions = SectionActions.requestsOnly()
         actions.activate = { row, _ in received.got("activate", row); return row.session }
         let card = WorkspaceCardView(workspace: Workspace(id: UUID(), name: "demo", terminals: [given]),
                                      collapsed: false, actions: actions,
@@ -439,7 +438,7 @@ import WiettyShared
     @Test(.timeLimit(.minutes(1)))
     func withoutALiveRowAnActionIsHandedTheRowTheCardHas() async {
         let received = Received()
-        var actions = SectionActions.sixOnly()
+        var actions = SectionActions.requestsOnly()
         actions.stop = { row, _ in received.got("stop", row) }
         let card = WorkspaceCardView(workspace: Workspace(id: UUID(), name: "demo", terminals: [given]),
                                      collapsed: false, actions: actions, onToggleCollapsed: {})

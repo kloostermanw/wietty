@@ -14,7 +14,7 @@ import WiettyShared
 /// rather than being checkable only by right clicking a card.
 ///
 /// `everything()` is a section with every optional action, which is the local one.
-/// `sixOnly()` has none of them, which is a section of another Mac.
+/// `requestsOnly()` has none of them: the nine requests every section has.
 @MainActor
 @Suite struct WorkspaceMenuTests {
     private let claude = Agent(id: UUID(), name: "Claude", command: "claude", defaultArguments: "")
@@ -53,7 +53,7 @@ import WiettyShared
 
     /// And only by a section that can turn it on, whatever the flag says.
     @Test func enablingSyncIsNotOfferedByASectionThatCannot() {
-        #expect(!WorkspaceMenu.items(actions: .sixOnly(), agents: [], syncEnabled: false)
+        #expect(!WorkspaceMenu.items(actions: .requestsOnly(), agents: [], syncEnabled: false)
             .contains(.enableConfigSync))
     }
 
@@ -63,47 +63,49 @@ import WiettyShared
         #expect(WorkspaceMenu.noChecks.contains("wietty.json"))
     }
 
-    /// A section with none of the optional actions has the six the control channel
-    /// carries, and the channel has exactly two things to open with. That is a card
-    /// of another Mac: the workspace is not this app's to rename, edit or remove.
-    @Test func aSectionWithOnlyTheSixOffersATerminalAndClaude() {
+    /// A section with none of the optional actions and no agents offers a terminal
+    /// and Claude by name. That is a card of another Mac whose list is empty: the
+    /// workspace is not this app's to rename, edit or remove.
+    @Test func aSectionWithOnlyTheRequestsAndNoAgentsOffersATerminalAndClaude() {
         for syncEnabled in [true, false] {
-            #expect(WorkspaceMenu.items(actions: .sixOnly(), agents: [], syncEnabled: syncEnabled)
+            #expect(WorkspaceMenu.items(actions: .requestsOnly(), agents: [], syncEnabled: syncEnabled)
                 == [.addTerminal, .addClaude])
         }
     }
 
     /// Claude by name is what a section whose agent list is empty offers, and then
-    /// no agent submenu, whatever its actions.
+    /// no agent submenu, whatever its actions, local or remote.
     @Test func claudeIsOfferedByNameWhenTheAgentListIsEmpty() {
         let items = WorkspaceMenu.items(actions: .everything(), agents: [], syncEnabled: true)
         #expect(items.contains(.addClaude))
         #expect(!items.contains(.addAgent))
         #expect(!items.contains(.addAgentWithArgs))
         #expect(items.prefix(3) == [.addTerminal, .addClaude, .checks])
+        // The remote half: a section with the requests only, which is a card of
+        // another Mac, offers the same.
+        let remote = WorkspaceMenu.items(actions: .requestsOnly(), agents: [], syncEnabled: true)
+        #expect(remote == [.addTerminal, .addClaude])
     }
 
-    /// With a non empty list the two submenus replace the "Claude" item.
+    /// With a non empty list the submenus replace the "Claude" item, in every
+    /// section: "Add Agent" is a request every section has, "with args" needs the
+    /// window's dialog.
     @Test func noClaudeItemBesideANonEmptyAgentList() {
         #expect(!full().contains(.addClaude))
-        var actions = SectionActions.sixOnly()
-        actions.addAgent = { _, _ in }
-        #expect(WorkspaceMenu.items(actions: actions, agents: [claude], syncEnabled: true)
+        #expect(WorkspaceMenu.items(actions: .requestsOnly(), agents: [claude], syncEnabled: true)
             == [.addTerminal, .addAgent])
-    }
-
-    /// A section with no agent action cannot start an agent from a list yet, so it
-    /// keeps its "Claude" item whatever its store's list holds.
-    @Test func aSectionWithNoAgentActionKeepsClaudeByName() {
-        #expect(WorkspaceMenu.items(actions: .sixOnly(), agents: [claude], syncEnabled: true)
-            == [.addTerminal, .addClaude])
+        var actions = SectionActions.requestsOnly()
+        actions.askAgentArguments = { _, _ in }
+        #expect(WorkspaceMenu.items(actions: actions, agents: [claude], syncEnabled: true)
+            == [.addTerminal, .addAgent, .addAgentWithArgs])
     }
 
     /// Each item follows its own action: added alone to the six, an action adds its
     /// item and no other. The items below the separator bring the separator with them.
     @Test func eachItemFollowsItsOwnAction() {
         let cases: [(String, (inout SectionActions) -> Void, [WorkspaceMenuItem])] = [
-            ("addAgentWithArgs", { $0.addAgentWithArgs = { _, _ in } }, [.addTerminal, .addAgentWithArgs]),
+            ("addAgentWithArgs", { $0.askAgentArguments = { _, _ in } },
+             [.addTerminal, .addAgent, .addAgentWithArgs]),
             ("runCheck", { $0.runCheck = { _, _ in } }, [.addTerminal, .addClaude, .checks]),
             ("addWorkspace", { $0.addWorkspace = {} }, [.addTerminal, .addClaude, .addWorkspace]),
             ("editWorkspace", { $0.editWorkspace = { _ in } },
@@ -116,7 +118,7 @@ import WiettyShared
              [.addTerminal, .addClaude, .separator, .removeWorkspace]),
         ]
         for (name, add, expected) in cases {
-            var actions = SectionActions.sixOnly()
+            var actions = SectionActions.requestsOnly()
             add(&actions)
             #expect(WorkspaceMenu.items(actions: actions, agents: name.hasPrefix("addAgent") ? [claude] : [],
                                         syncEnabled: false) == expected,
@@ -127,9 +129,8 @@ import WiettyShared
     /// An action the menu has no item for changes nothing in it: the rows' actions,
     /// the header's marker and the process, test and check rows are not menu items.
     @Test func actionsWithNoItemLeaveTheMenuAlone() {
-        var actions = SectionActions.sixOnly()
-        actions.renameTerminal = { _, _ in }
-        actions.removeTerminal = { _, _ in }
+        var actions = SectionActions.requestsOnly()
+        actions.askRename = { _, _ in }
         actions.applyConfig = { _ in }
         actions.startProcess = { _, _ in }
         actions.runTest = { _, _ in }
@@ -213,7 +214,7 @@ import WiettyShared
                         running: true, exited: false, needsAttention: false),
         ])
         let view = WorkspaceCardView(workspace: workspace, collapsed: false,
-                                     actions: .sixOnly(), onToggleCollapsed: {})
+                                     actions: .requestsOnly(), onToggleCollapsed: {})
         #expect(ImageRenderer(content: view.frame(width: 300)).nsImage != nil)
     }
 
@@ -225,7 +226,7 @@ import WiettyShared
                         status: ProgramStatus(state: .blocked, kind: .question)),
         ])
         let view = WorkspaceCardView(workspace: workspace, collapsed: false,
-                                     actions: .sixOnly(), onToggleCollapsed: {})
+                                     actions: .requestsOnly(), onToggleCollapsed: {})
         #expect(ImageRenderer(content: view.frame(width: 300)).nsImage != nil)
     }
 }

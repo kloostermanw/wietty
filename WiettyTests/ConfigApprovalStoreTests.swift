@@ -136,8 +136,8 @@ import WiettyCore
         let url = TestScratch.root.appendingPathComponent(UUID().uuidString)
         try! FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         store.addProject(url: url)
-        await store.openAgent(AgentDefinition(name: "Codex", command: "codex --model o3"),
-                              for: store.projects[0])
+        try? await store.openAgentThrowing(AgentDefinition(name: "Codex", command: "codex --model o3"),
+                                           for: store.projects[0])
 
         store.enableConfigSync(for: store.projects[0])
         store.applyConfigChanges(for: store.projects[0])

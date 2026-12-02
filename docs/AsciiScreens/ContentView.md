@@ -714,7 +714,14 @@ connection and nothing is said.
 │        [ Cancel ] [ Rename ] │          (store.lastError)
 └──────────────────────────────┘
   (renameTarget != nil)
+```
 
+The rename dialog is what "Rename" in a terminal row's menu opens, in any section. Its
+field is pre-filled with the row's label, which for a terminal row is the stored name.
+Confirming sends the section's `rename` request (`terminal.rename`), and a failure
+is said by the action alert below, naming the section.
+
+```
 ┌────────────────────────────────────────┐
 │ Could not restart the terminal on      │
 │ Office Mac                             │
@@ -757,10 +764,12 @@ The arguments dialog is what "Add Agent with args" opens, after the agent has be
 picked from the submenu (`WorkspaceCardView.md`). Its field is pre-filled with that
 agent's default arguments, so the user edits rather than retypes, and so clearing
 the field is visibly the way to run the agent bare: what is typed replaces the
-defaults rather than being appended to them. Confirming starts the row through
-`ProjectStore.openAgent`, exactly as the plain "Add Agent" item does with the
-defaults. `ContentView` holds both halves of its state, `agentArgumentsTarget` and
-`agentArgumentsText`, which is why this alert lives here rather than on the card.
+defaults rather than being appended to them. Confirming starts the row through the
+`openAgent` request of the section the card belongs to (`terminal.open` with the
+agent's id and the typed arguments), exactly as the plain "Add Agent" item does with
+the defaults, for this Mac's section and for another Mac's alike. `ContentView` holds
+the dialog's state, `agentArgumentsTarget` (the section, the agent and the workspace)
+and `agentArgumentsText`, which is why this alert lives here rather than on the card.
 
 The workspace rename dialog is opened from the workspace header's context menu
 (`WorkspaceCardView.md` covers which cards offer the item at all). Its field is

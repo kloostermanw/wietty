@@ -762,27 +762,15 @@ package final class ProjectStore: SettingsPairSource {
         await openSession(for: project, kind: .claude)
     }
 
-    /// Opens a row for one of the configured agents.
+    /// Opens a row for one of the configured agents and returns it, throwing what
+    /// `openSessionThrowing` throws.
     ///
     /// An agent row in every other respect: same kind, same numbering, same glyph.
     /// What it carries of its own is the line to type, because that is the one thing
     /// the kind cannot answer once there is more than one agent.
     ///
-    /// - Parameter arguments: what "Add Agent with args" collected, or nil for a
-    ///   plain "Add Agent", which uses the agent's defaults.
-    package func openAgent(_ agent: AgentDefinition, arguments: String? = nil, for project: Project) async {
-        do {
-            try await openAgentThrowing(agent, arguments: arguments, for: project)
-        } catch {
-            lastError = (error as? TerminalError)?.errorDescription
-                ?? (error as? StoreError)?.errorDescription
-                ?? error.localizedDescription
-        }
-    }
-
-    /// Opens a row for one of the configured agents and returns it, throwing what
-    /// `openSessionThrowing` throws. `openAgent` reports into `lastError` instead.
-    ///
+    /// - Parameter arguments: what "Add Agent with args" collected, or nil for the
+    ///   agent's defaults.
     /// - Parameter show: whether the open asks a frontend to show the new terminal.
     ///   The control channel's dispatcher passes false.
     @discardableResult

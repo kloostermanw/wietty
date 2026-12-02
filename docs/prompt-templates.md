@@ -64,12 +64,12 @@ the name and description; the arrow keys move the highlight and Return chooses i
 template with placeholders then asks for their values; one without is typed in straight
 away.
 
-The rendered body is written into the local terminal on screen through
-`GhosttyService.send`, the write path MCP `send_input` and remote keystrokes use. No
-trailing newline is sent: the cursor is left in the prompt so the text can be edited
-before it is sent to the agent. With no local terminal on screen (the pane is showing
-settings, a remote session, or a log) there is nowhere the user can see it typed, so
-Wietty asks for a terminal to be brought forward rather than writing to the hidden one.
+The rendered body is typed into the row the pane shows, of this Mac or of another, with
+the control channel's `terminal.send` request. The template files are this Mac's own, and
+only the rendered text crosses the wire. No trailing newline is sent: the cursor is left
+in the prompt so the text can be edited before it is sent to the agent. With no row on
+screen (the pane is showing settings or a log) there is nowhere the user can see it
+typed, so Wietty asks for a terminal to be selected rather than writing to a hidden one.
 
 See AsciiScreens/PromptTemplatePickerView.md for the popup and AsciiScreens/SettingsView.md
 for the Settings › Prompts tab that creates, edits, and deletes templates.

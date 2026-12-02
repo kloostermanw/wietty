@@ -204,26 +204,26 @@ Legend:
   (there `ProjectStore.stopTerminal`, through the service's `stop`, which keeps the
   last screen), restart is `restart(terminal:)`, and trash is `close(terminal:)`
   (there `ProjectStore.closeTerminalThrowing`), each naming the row by its id. The
-  four are among the six actions every section has, and
+  four are among the nine requests every section has, and
   not optional, because their buttons are drawn on every row. The card starts an
   action and does not wait for it. The section's actions await it
-  (`SectionActions.six`) and put a failure in the window's alert. Meanwhile a
+  (`SectionActions.requests`) and put a failure in the window's alert. Meanwhile a
   connection's section is busy by itself, and for the Local section the whole
   sidebar is. See `ProcessRowView.md` and `TerminalRowView.md`.
 - A terminal or Claude row's context menu offers "Rename" (terminal rows only),
-  "Copy ID for agent", "Remove", and "Close terminal". Its items come from
+  "Copy ID for agent", and "Close terminal". Its items come from
   `TerminalRowMenu.items(kind:actions:)`, a pure type, so which of them a row offers is
   asserted in CI (`TerminalRowMenuTests`) rather than only checkable by right
   clicking one, the same way the header menu comes from `WorkspaceMenu`.
-  "Rename" and "Remove" are offered only where the section has an action for them
-  (`actions.renameTerminal`, `actions.removeTerminal`). A row of another Mac has
-  neither, so its menu is "Copy ID for agent" and "Close terminal".
+  "Rename" is offered where the window's rename dialog is set (`actions.askRename`),
+  which is every section, so a row of another Mac can be renamed too. There is no
+  "Remove": closing a row is "Close terminal", and a row of the config is deleted on
+  the workspace's Edit page.
 - "Copy ID for agent" copies the row's session id to the pasteboard. That is the
   `session_id` the MCP tools resolve, so pasting it into a prompt points another
   agent straight at this session's output. See `docs/mcp.md`.
-- "Remove" and "Close terminal" both close the terminal in the end: the row is the
-  only handle there is, so dropping it closes the terminal too rather than leaving
-  a shell running that nothing can reach (`ProjectStore.releaseOrphaned`).
+- "Close terminal" ends the session and removes the row, so no shell is left running
+  that nothing can reach (`ProjectStore.releaseOrphaned`).
 - `⟳`: appears only when `wietty.json` changed on disk. Clicking it applies
   the file to the rows (`WorkspaceCardView.header`, `actions.applyConfig`).
 - `!`: a red freshness marker (`exclamationmark.circle.fill`), shown only when one
@@ -275,15 +275,15 @@ one.
   workspace itself. "Remove" sitting among the "add" entries is how a click meant
   for one lands on the other.
 - "Add Terminal" (`actions.openTerminal`) opens a plain terminal row.
-- "Add Agent" (`actions.addAgent`) starts one of the agents configured in Settings ›
-  Agents, with that agent's default arguments. "Add Agent with args"
-  (`actions.addAgentWithArgs`) is the same list, and asks what to run it with first; the
-  dialog is described under "Overlays and alerts" in `ContentView.md`. Both
-  submenus list the section store's `agents` (the control channel's `agents` part), so
-  an agent added in Settings appears under both. Where a section has no agent action
-  (a remote card, until its section can open agents) there are no submenus. When the
-  list is empty, a card offers "Claude" by name (`actions.openClaude`) in their place,
-  and no submenu: a Mac of 2.0.0 sends no list, and a Mac with no agents sends an empty one.
+- "Add Agent" (`actions.openAgent`) starts one of the section's agents with that
+  agent's default arguments. "Add Agent with args" (`actions.askAgentArguments`) is the
+  same list, and asks what to run it with first; the dialog is described under
+  "Overlays and alerts" in `ContentView.md`. Both submenus list the section store's
+  `agents` (the control channel's `agents` part), so an agent added in Settings
+  appears under both, and a remote card lists the other Mac's agents. When the list is
+  empty, a card, local or remote, offers "Claude" by name (`actions.openClaude`) in
+  their place, and no submenu: a Mac of 2.0.0 sends no list, and a Mac with no agents
+  sends an empty one.
 - "Checks" is a submenu over the workspace's configured `checks` (from
   `wietty.json`), one entry per check, each itself a submenu offering "Run"
   (`actions.runCheck`, runs that check now, on demand, independent of the scheduled
@@ -303,14 +303,14 @@ one.
   under "Overlays and alerts" in `ContentView.md`.
 - "Enable config sync" (`actions.enableConfigSync`) appears only while sync is off, since sync
   can only be turned on.
-- "Remove" (`actions.removeWorkspace`) drops the workspace and its rows the way the row
-  menu's "Remove" drops one, so it closes their terminals too.
+- "Remove" (`actions.removeWorkspace`) drops the workspace and its rows, so it closes
+  their terminals too.
 
-A remote card offers two items and no separator: "Add Terminal" and "Claude"
-(`actions.openClaude`). Those are what the LAN remote protocol carries, and a
-remote section has the six actions of the control channel and no other. The agent
-list is this Mac's preference and means nothing on the Mac serving that workspace,
-so "Claude" is offered by name where there is no agent list to pick it from. The
+A remote card offers "Add Terminal", the two agent submenus over that Mac's agents
+(or "Claude" by name when its list is empty), and no separator. Those are what the
+control channel carries: a remote section has the nine requests and the window's
+two dialogs, and no other action. The agent list is the serving Mac's, from the
+channel's state. The
 workspace itself is not this app's to edit, rename or remove: every item below the
 separator is absent whenever its action is nil, which is every remote card, and the
 separator goes with them.

@@ -18,7 +18,7 @@ enum WorkspaceMenuItem: Equatable, Identifiable {
     case checks
     /// Claude by name, offered exactly where there are no agent submenus: a section
     /// whose agent list is empty (a Mac of 2.0.0 sends none, a Mac with no agents
-    /// sends an empty one), and a section with no agent action yet.
+    /// sends an empty one).
     case addClaude
     case addWorkspace
     case separator
@@ -60,11 +60,13 @@ enum WorkspaceMenu {
 
     /// The items follow from what the section can do (`SectionActions`): an item is
     /// offered when its action exists, and not otherwise. A section with every action
-    /// gets the full menu, and one with only the six of the control channel gets the
-    /// two things that channel can open.
+    /// gets the full menu, and one with only the requests of the control channel gets
+    /// the things that channel can open.
     ///
-    /// The two agent submenus are offered where the section has an agent action and
-    /// its store has agents. Otherwise the menu offers Claude by name, and no submenus.
+    /// The two submenus are offered where the section's store has agents, and "Claude"
+    /// by name where it has none, local and remote alike. "Add Agent" is a request
+    /// every section has. "Add Agent with args" needs the window's dialog
+    /// (`askAgentArguments`).
     ///
     /// - Parameters:
     ///   - actions: the section's. A workspace of another Mac is not this app's to
@@ -82,12 +84,8 @@ enum WorkspaceMenu {
             // Claude by name only where there is no agent list to pick it from.
             items.append(.addClaude)
         } else {
-            if actions.addAgent != nil { items.append(.addAgent) }
-            if actions.addAgentWithArgs != nil { items.append(.addAgentWithArgs) }
-            if actions.addAgent == nil && actions.addAgentWithArgs == nil {
-                // Agents the section cannot start yet: Claude by name still.
-                items.append(.addClaude)
-            }
+            items.append(.addAgent)
+            if actions.askAgentArguments != nil { items.append(.addAgentWithArgs) }
         }
         if actions.runCheck != nil { items.append(.checks) }
         if actions.addWorkspace != nil { items.append(.addWorkspace) }
