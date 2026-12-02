@@ -172,14 +172,17 @@ cursor position (`CSI r ; c R` except `CSI 1 ; 2..16 R`, and `CSI ? r ; c (; p) 
 colour scheme, mode and keyboard reports (`CSI 0 n`, `CSI 3 n`, `CSI ? 997 ; n n`, `CSI (?) … $ y`,
 `CSI ? … u`), the colours (`OSC 4`, `10`, `11`, `12` with a value, and kitty's `OSC 21`), XTVERSION
 (`DCS > | … ST`), DECRQSS (`DCS 0 $ r … ST` or `DCS 1 $ r … ST`), XTGETTCAP (`DCS 0 + r … ST` or
-`DCS 1 + r … ST`), and the sizes (`CSI 4`, `6`, `8`, `9`, `48 ; … t`). The model answers DECRQSS
+`DCS 1 + r … ST`), kitty graphics replies (`APC G … ST`, as `ESC _ G i=31 ; OK ESC \`, ended
+by `ST` only, whatever follows the `G`), and the sizes (`CSI 4`, `6`, `8`, `9`, `48 ; … t`). Any other
+APC passes. The model answers a kitty graphics query (`a=q`) with `ESC _ G i=31 ; OK ESC \`, as
+`GhosttyVtTerminalTests` pins. The model answers DECRQSS
 for any setting (`0 $ r` for one it does not know), XTGETTCAP for the capabilities it knows (`TN`
 from the profile's `terminfoName`, which is the `TERM` the pty hands the child,
 `RawPTY.terminalType`), and `OSC 21` with its own colours, as `GhosttyVtTerminalTests` pins. Keys,
 mouse reports (SGR, and X10's `CSI M` with its three bytes), focus (`CSI I`, `CSI O`) and a
 clipboard reply (`OSC 52`, which this Mac's pane still gives its program) pass, and so does
 everything between the bracketed paste markers in the viewer's own input (`CSI 200 ~`, `CSI 201 ~`, never the terminal's mode 2004, which can change
-between the viewer's encoding and the hub). A sequence that starts with `ESC [`, `ESC ]` or `ESC P`
+between the viewer's encoding and the hub). A sequence that starts with `ESC [`, `ESC ]`, `ESC P` or `ESC _`
 and is not complete at the end of a read is held, and the rest of it in the next read is scanned
 with it; when `ViewerAnswerFilter.holdLimit` (50 ms) passes first, a timer on the hub's
 `answerScheduler` hands what is held on unfiltered, under the same lock, so it cannot overtake that
@@ -390,9 +393,9 @@ out its first own grid.
 A surface that is not in the view hierarchy is not laid out and claims nothing, with one exception:
 once after a lost link, if the pane owned the grid and the new attach names the grid it claimed
 last, it claims the grid in force to keep it (see "After a lost link" above). **It is kept at the
-grid in force**. The pty and the model are at that grid, and the surface answers the terminal's
-queries and keeps its history, so it has to lay the child's output out for the same grid even while
-nobody sees it. A grid imposed on a view that no container holds is applied to the view directly
+grid in force**. The pty and the model are at that grid, and the surface keeps the layout and the
+history of the child's output (its answers to queries are dropped), so it has to lay that output out
+for the same grid even while nobody sees it. A grid imposed on a view that no container holds is applied to the view directly
 (`GhosttySurfaceView.applyImposedSizeOffDisplay`, which sets its frame), at the scale the surface
 last rendered at, the one `synchronizeMetrics` uses for a view with no window. That covers a
 terminal created and never shown (the attach imposes 120 by 34 on the 800 by 480 point view

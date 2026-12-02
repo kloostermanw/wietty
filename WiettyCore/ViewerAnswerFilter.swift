@@ -15,7 +15,8 @@ import Foundation
 /// colour scheme, mode and keyboard reports (`CSI 0 n`, `CSI 3 n`, `CSI ? 997 ; n n`,
 /// `CSI (?) … $ y`, `CSI ? … u`), the colours (`OSC 4`, `10`, `11`, `12`, and kitty's
 /// `OSC 21`, with a value, ended by `BEL` or `ST`), XTVERSION (`DCS > | … ST`),
-/// DECRQSS (`DCS 0|1 $ r … ST`), XTGETTCAP (`DCS 0|1 + r … ST`) and the sizes
+/// DECRQSS (`DCS 0|1 $ r … ST`), XTGETTCAP (`DCS 0|1 + r … ST`), kitty graphics
+/// replies (`APC G … ST`, as `ESC _ G i=31 ; OK ESC \`) and the sizes
 /// (`CSI 4`, `6`, `8`, `9`, `48 ; … t`).
 ///
 /// **What passes**, byte for byte: keys, F3 with modifiers (`CSI 1 ; 2..16 R`,
@@ -28,8 +29,8 @@ import Foundation
 /// **An answer split across reads** is held from its `ESC` until it is complete, and
 /// the hub hands what is held on unfiltered (`release`) once `holdLimit` has passed
 /// with nothing more. Only what could still become an answer is held: a sequence
-/// started by `ESC [`, `ESC ]` or `ESC P`. A lone `ESC` at the end of a read is the
-/// Escape key and goes at once. A sequence still not complete after `maxHeld` bytes
+/// started by `ESC [`, `ESC ]`, `ESC P` or `ESC _`. A lone `ESC` at the end of a read is
+/// the Escape key and goes at once. A sequence still not complete after `maxHeld` bytes
 /// goes on as it is, and what follows it is scanned as ordinary input.
 package struct ViewerAnswerFilter: Sendable {
     /// How long a proper prefix of an answer is held before it goes on as it is.
@@ -128,7 +129,7 @@ package struct ViewerAnswerFilter: Sendable {
         guard start + 1 < input.count else { return .incomplete }
         let found: Sequence = switch input[start + 1] {
         case UInt8(ascii: "["): controlSequence(in: input, at: start)
-        case UInt8(ascii: "]"), UInt8(ascii: "P"): controlString(in: input, at: start)
+        case UInt8(ascii: "]"), UInt8(ascii: "P"), UInt8(ascii: "_"): controlString(in: input, at: start)
         // `ESC` and any other byte: no answer starts so. The `ESC` goes alone and
         // the byte after it is scanned on its own, so `ESC ESC [ A` keeps its arrow.
         default: .pass(start + 1)
@@ -162,28 +163,35 @@ package struct ViewerAnswerFilter: Sendable {
             ? .drop(end) : .pass(end)
     }
 
-    /// `ESC ]` or `ESC P`, up to `ST` (or `BEL` for `ESC ]`).
+    /// `ESC ]`, `ESC P` or `ESC _`, up to `ST` (or `BEL` for `ESC ]`).
     private static func controlString(in input: [UInt8], at start: Int) -> Sequence {
-        let osc = input[start + 1] == UInt8(ascii: "]")
+        let kind = input[start + 1]
+        let osc = kind == UInt8(ascii: "]")
+        let apc = kind == UInt8(ascii: "_")
         var index = start + 2
         while index < input.count {
             let byte = input[index]
             if osc, byte == bel {
-                return classifyString(Array(input[(start + 2)..<index]), osc: osc, end: index + 1)
+                return classifyString(Array(input[(start + 2)..<index]), osc: osc, apc: apc, end: index + 1)
             }
             if byte == esc {
                 guard index + 1 < input.count else { return .incomplete }
                 // An `ESC` that is not `ST` ends nothing: the string was malformed,
                 // and that `ESC` starts whatever comes next.
                 guard input[index + 1] == UInt8(ascii: "\\") else { return .pass(index) }
-                return classifyString(Array(input[(start + 2)..<index]), osc: osc, end: index + 2)
+                return classifyString(Array(input[(start + 2)..<index]), osc: osc, apc: apc, end: index + 2)
             }
             index += 1
         }
         return .incomplete
     }
 
-    private static func classifyString(_ body: [UInt8], osc: Bool, end: Int) -> Sequence {
+    private static func classifyString(_ body: [UInt8], osc: Bool, apc: Bool, end: Int) -> Sequence {
+        if apc {
+            // A kitty graphics reply (`G`, its keys, `;`, then `OK` or an error); any
+            // other application command is a program's and passes.
+            return body.first == UInt8(ascii: "G") ? .drop(end) : .pass(end)
+        }
         if osc {
             // A colour with a value, xterm's or kitty's (`OSC 21`); `OSC 52`, a
             // clipboard reply, passes.
