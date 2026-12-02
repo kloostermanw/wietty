@@ -19,6 +19,10 @@ package extension ControlLog {
 package struct RemoteControlChannel: Sendable {
     package var source: ControlStateSource
     package var dispatcher: ControlDispatcher
+    /// Where the store's events come from, or nil for a channel that sends none. Its
+    /// sessions are never sent `show_terminal`: no client but MCP moves a pane, and
+    /// MCP's pane is this Mac's own.
+    package var events: ControlEventHub?
     /// How long one write may wait for the client. See `ControlWebSocket`.
     package var writeDeadline: Duration
     /// The bound on a connection's write queue, the one the local server has.
@@ -30,11 +34,13 @@ package struct RemoteControlChannel: Sendable {
     package let version: Int
 
     package init(source: ControlStateSource, dispatcher: ControlDispatcher,
+                 events: ControlEventHub? = nil,
                  writeDeadline: Duration = .seconds(5),
                  maxMessagesWaiting: Int = LocalControlServer.maxMessagesWaiting,
                  version: Int = ControlProtocol.version) {
         self.source = source
         self.dispatcher = dispatcher
+        self.events = events
         self.writeDeadline = writeDeadline
         self.maxMessagesWaiting = maxMessagesWaiting
         self.version = version
@@ -77,7 +83,7 @@ package final class ControlWebSocketConnections {
                                                     waitingLimit: control.maxMessagesWaiting, owner: self)
         live[ObjectIdentifier(connection)] = connection
         sessionsMade += 1
-        connection.begin(source: control.source, dispatcher: control.dispatcher)
+        connection.begin(source: control.source, dispatcher: control.dispatcher, events: control.events)
         return connection
     }
 
@@ -129,8 +135,10 @@ final class ControlWebSocketConnection {
         self.owner = owner
     }
 
-    fileprivate func begin(source: ControlStateSource, dispatcher: ControlDispatcher) {
+    fileprivate func begin(source: ControlStateSource, dispatcher: ControlDispatcher,
+                           events: ControlEventHub?) {
         session = ControlSession(dispatcher: dispatcher, source: source,
+                                 events: events, showTerminal: false,
                                  write: { [self] in write($0) },
                                  close: { [self] in feed.yield(.close) })
     }

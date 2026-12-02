@@ -24,6 +24,10 @@ final class ServerRuntime {
     private(set) var controlSource: ControlStateSource?
     /// What answers the control channel's requests, for both transports.
     private(set) var controlDispatcher: ControlDispatcher?
+    /// The store's events as the channel's, handed to the sessions of both transports.
+    /// Made with the source and kept, so there is one per runtime. Its handler in the
+    /// store's sink is cancelled when the runtime lets it go (`ControlEventHub.deinit`).
+    private(set) var controlEvents: ControlEventHub?
     /// The control channel on its Unix socket. It runs whatever the remote access
     /// setting says: this Mac's own window is a client of it.
     private(set) var localControlServer: LocalControlServer?
@@ -91,10 +95,10 @@ final class ServerRuntime {
     ///   one of its own.
     func startControl(store: ProjectStore, path: String? = nil) {
         guard localControlServer == nil else { return }
-        let (source, dispatcher) = controlPieces(store: store)
+        let (source, dispatcher, events) = controlPieces(store: store)
         do {
             let server = LocalControlServer(path: try path ?? LocalSocketPaths.control(),
-                                            source: source, dispatcher: dispatcher)
+                                            source: source, dispatcher: dispatcher, events: events)
             try server.start()
             localControlServer = server
         } catch {
@@ -105,14 +109,17 @@ final class ServerRuntime {
         }
     }
 
-    /// The control channel's one state source and one dispatcher, made at the first
-    /// call and kept: the local server and `RemoteServer` are both handed these.
-    private func controlPieces(store: ProjectStore) -> (ControlStateSource, ControlDispatcher) {
+    /// The control channel's one state source, one dispatcher and one event hub, made
+    /// at the first call and kept: the local server and `RemoteServer` are both handed
+    /// these.
+    private func controlPieces(store: ProjectStore) -> (ControlStateSource, ControlDispatcher, ControlEventHub) {
         let source = controlSource ?? ControlStateSource(store: store)
         let dispatcher = controlDispatcher ?? ControlDispatcher(store: store)
+        let events = controlEvents ?? ControlEventHub(store: store)
         controlSource = source
         controlDispatcher = dispatcher
-        return (source, dispatcher)
+        controlEvents = events
+        return (source, dispatcher, events)
     }
 
     /// Stops the control channel's local server, which ends its clients and unlinks
@@ -124,8 +131,8 @@ final class ServerRuntime {
 
     /// Starts or stops `RemoteServer` to match `store.remoteEnabled`. When the port
     /// changes, `forceRestart` tears down the running server first so it rebinds on
-    /// the new port. The server serves the control channel from the source and the
-    /// dispatcher the local control server has.
+    /// the new port. The server serves the control channel from the source, the
+    /// dispatcher and the event hub the local control server has.
     func syncRemote(store: ProjectStore, terminals: TerminalStack,
                     forceRestart: Bool = false) async {
         if store.remoteEnabled {
@@ -135,11 +142,11 @@ final class ServerRuntime {
             }
             if remoteServer == nil {
                 store.remoteStartupError = nil
-                let (source, dispatcher) = controlPieces(store: store)
+                let (source, dispatcher, events) = controlPieces(store: store)
                 let server = RemoteServer(store: store, streamer: terminals.streamer,
                                           token: store.remoteToken, host: remoteHost,
                                           port: remotePortOverride ?? store.remotePort,
-                                          control: RemoteControlChannel(source: source, dispatcher: dispatcher),
+                                          control: RemoteControlChannel(source: source, dispatcher: dispatcher, events: events),
                                           onStartupError: { message in store.remoteStartupError = message })
                 remoteServer = server
                 await server.start()

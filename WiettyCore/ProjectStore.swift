@@ -715,9 +715,9 @@ package final class ProjectStore: SettingsPairSource {
         freshness[project.id] = nil
         freshnessCache[project.id] = nil
         for id in terminalIds {
-            attention.remove(id)
             jobNames[id] = nil
             forgetProgramStatus(id)
+            attention.remove(id)
         }
         stopWatching(project.id)
         stopGitWatching(project.id)
@@ -918,8 +918,8 @@ package final class ProjectStore: SettingsPairSource {
     package func focus(sessionId: String) async throws -> FocusResult {
         guard let (p, t) = indexOfSession(sessionId) else { throw StoreError.unknownSession }
         let refId = projects[p].terminals[t].id
-        attention.remove(refId)
         acknowledgeProgramStatus(refId)
+        attention.remove(refId)
         do {
             let result = try await service.probe(sessionId: sessionId)
             // Asking is the service's job; showing is the frontend's. With a window
@@ -944,10 +944,10 @@ package final class ProjectStore: SettingsPairSource {
         }
         guard let (np, _) = indexOfSession(sessionId) else { return }
         projects[np].terminals.removeAll { $0.id == refId }
-        attention.remove(refId)
         jobNames[refId] = nil
         forgetProgramStatus(refId)
         localOnlyTerminals.remove(refId)
+        attention.remove(refId)
         save()
         emitConfig(for: projects[np].id)
     }
@@ -987,8 +987,10 @@ package final class ProjectStore: SettingsPairSource {
         let command = Self.command(for: projects[prePIndex].terminals[preTIndex])
         let folder = projects[prePIndex].url
         let existingWindowId = settleWorkspaceId(at: prePIndex)
-        attention.remove(ref.id)
+        // The status first: clearing the flag raises an event from inside this call, and
+        // a control session writes the state as it is then, which must show both gone.
         acknowledgeProgramStatus(ref.id)
+        attention.remove(ref.id)
         do {
             // A row imported from config carries no session id until it is opened
             // once, and there is nothing to focus in that case. The check is here
@@ -1326,8 +1328,9 @@ package final class ProjectStore: SettingsPairSource {
     }
 
     package func clearAttention(_ ref: TerminalRef) {
-        attention.remove(ref.id)
+        // The status first, so the event the flag raises follows a state that shows both.
         acknowledgeProgramStatus(ref.id)
+        attention.remove(ref.id)
     }
 
     /// Drops a session's attention flag because the user is typing into it.
@@ -1470,11 +1473,12 @@ package final class ProjectStore: SettingsPairSource {
 
     /// Clears the side tables keyed by a terminal's id.
     private func forgetTerminal(_ refId: UUID) {
-        attention.remove(refId)
         jobNames[refId] = nil
         liveLabels[refId] = nil
         forgetProgramStatus(refId)
         localOnlyTerminals.remove(refId)
+        // Last: the flag's event is raised from inside this call.
+        attention.remove(refId)
     }
 
     /// Gives a workspace its own name, or takes that name away again.
@@ -1634,8 +1638,8 @@ package final class ProjectStore: SettingsPairSource {
         let sessionId = projects[pIndex].terminals[tIndex].sessionId
         guard !sessionId.isEmpty else { return }
         await service.stop(sessionId: sessionId)
-        attention.remove(ref.id)
         acknowledgeProgramStatus(ref.id)
+        attention.remove(ref.id)
     }
 
     // MARK: - MCP helpers
@@ -1698,9 +1702,13 @@ package final class ProjectStore: SettingsPairSource {
             let oldId = projects[np].terminals[nt].id
             recordWorkspaceId(handle.windowId, at: np, openedWith: existingWindowId)
             projects[np].terminals[nt].sessionId = handle.sessionId
-            attention.remove(oldId)
             markLaunched(oldId, kind: kind, command: command)
             forgetProgramStatus(oldId)
+            // Last of the row's changes: clearing the flag raises `attentionCleared` from
+            // inside this call, and a control session handed it writes the state as it
+            // is then, which must be the restarted row whole and not a row that has its
+            // new session and the old program's job and status.
+            attention.remove(oldId)
             save()
             if show { events.emit(.showTerminal(sessionId: handle.sessionId)) }
             return projects[np].terminals[nt]

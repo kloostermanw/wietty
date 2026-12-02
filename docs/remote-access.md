@@ -475,6 +475,7 @@ Every message is one JSON object with a `type`. Keys are snake case.
 | `request` | client to server | `id` (integer, chosen by the client, unique per connection), `method`, `params` (object, may be absent) |
 | `response` | server to client | `id`, and either `result` (object) or `error` (`code`, `message`) |
 | `state` | server to client | `part` (name), `value` (the whole part) |
+| `event` | server to client | `name`, `value` (object). See "Events". |
 
 On the wire:
 
@@ -484,10 +485,11 @@ On the wire:
 {"type":"response","id":7,"result":{"terminal":"...","session":"gt:..."}}
 {"type":"response","id":7,"error":{"code":"not-found","message":"No terminal has that id."}}
 {"type":"state","part":"workspaces","value":[]}
+{"type":"event","name":"bell","value":{"terminal":"..."}}
 ```
 
-A receiver ignores a `type` it does not know (`event` is reserved for a later step)
-and a member it does not know.
+A receiver ignores a `type` it does not know and a member it does not know. A 2.0.0
+client does not know `event`, and ignores every one.
 
 ### Handshake
 
@@ -574,8 +576,40 @@ always sent whole, and a client replaces what it holds. There are no diffs.
 - **Order.** After a request's handler returns, the server writes the parts that
   changed and then the response. A client that has a response has already received
   the state its action produced.
+- **Order of an event.** An event follows the state it was raised with. Before an event
+  is written the server writes the parts that have changed, so a client that has read a
+  bell holds the row with `needs_attention` already up, and one that has read
+  `show_terminal` already holds the row. An event and a response keep the order in which
+  the server produced them.
 - A part whose message would be above 4 MiB is a fault. It is logged and not sent,
   and the client keeps what it had.
+
+### Events
+
+An `event` is something that happened on the serving Mac, told to every connection as
+it happens: `{"type": "event", "name": <string>, "value": <object>}`. Events are not
+state. A client that connects gets none of the past ones (what is still open shows as
+`needs_attention` and `status` in the `workspaces` part), and a reconnect replays
+none. A client ignores a name it does not know. `terminal` is always a row id, never a
+session id.
+
+| Name | Value | Sent to |
+|---|---|---|
+| `bell` | `terminal` | every connection |
+| `notification` | `terminal`, `title`, `body` (OSC 9 or 777) | every connection |
+| `program_status` | `terminal`, `status` (as in the `workspaces` part) | every connection, on the change into `blocked`, `done` or `error`, as the banner is, at most one per 2 seconds per row |
+| `attention_cleared` | `terminal` | every connection, one event per row whose flag went down |
+| `show_terminal` | `terminal` | connections on the Unix socket only |
+
+The serving Mac raises each event where its store raises it for the window, so what
+rings and what is dropped (the notification source setting) is the same. Events are not
+coalesced. `show_terminal` has one source, MCP (`select_process`, `spawn_process`,
+`restart_process`), and goes to the Unix socket's connections because their client is
+this Mac's own window. A connection over the WebSocket is never sent it, so no client
+but MCP moves a pane, and the one pane MCP moves is the serving Mac's own.
+
+A 2.0.0 client ignores all of this: the `event` messages, the `status` field of a row
+and the `agents` part.
 
 ### Methods
 
@@ -718,6 +752,8 @@ A message above 4 MiB is no message:
 | A request with no response | 15 seconds, on the client | the request throws `timeout`, and the client drops the link. Known limit: the client's link sends no ping of its own, on either transport, so a server that vanished or is stuck is noticed only this way. Until a request is made, the section keeps showing the state it was last sent |
 | The handshake | 15 seconds, on the client | the client drops the link |
 | Connections on the Unix socket | 256 | one more is closed at its accept |
+| Events waiting behind state in flight | 256 per connection | the oldest waiting event is dropped and logged. Events are not coalesced and state stays complete, so a client loses an event and never a fact. A response is never dropped. |
+| An event | 4 MiB, as a message | not sent, with a fault logged (a notification's title and body are the program's) |
 
 "No progress" is measured where the transport can see it. On the Unix socket it is
 the socket's send timeout: no byte accepted for five seconds. On the WebSocket the
@@ -944,7 +980,8 @@ gated (`?token=...`).
 
 The browser page uses the first three and `WS /attach`, and nothing of the control
 channel. No route moves the pane of the Mac that serves: the methods of the control
-channel ask nobody to show anything (`docs/mcp.md`, "`select_process` and the Mac's
+channel ask nobody to show anything, and the one event that does, `show_terminal`, is
+MCP's and goes to the Unix socket only (`docs/mcp.md`, "`select_process` and the Mac's
 pane").
 
 ### Where an attached session is drawn

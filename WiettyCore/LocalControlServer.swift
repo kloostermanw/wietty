@@ -124,6 +124,7 @@ package final class LocalControlServer {
 
     private let source: ControlStateSource
     private let dispatcher: ControlDispatcher
+    private let events: ControlEventHub?
     private let writeDeadline: TimeInterval
     private let connectionLimit: Int
     private let waitingLimit: Int
@@ -136,13 +137,17 @@ package final class LocalControlServer {
     ///   unless a test lowers it.
     /// - Parameter maxMessagesWaiting: the bound on a connection's write queue,
     ///   `LocalControlServer.maxMessagesWaiting` unless a test lowers it.
+    /// - Parameter events: where the store's events come from. Its sessions are made
+    ///   to be sent `show_terminal` too, which is this socket's alone: its client is
+    ///   this Mac's own window, the one pane MCP may move. Nil sends no event.
     package init(path: String, source: ControlStateSource, dispatcher: ControlDispatcher,
-                 writeDeadline: TimeInterval = 5,
+                 events: ControlEventHub? = nil, writeDeadline: TimeInterval = 5,
                  maxConnections: Int = LocalControlServer.maxConnections,
                  maxMessagesWaiting: Int = LocalControlServer.maxMessagesWaiting) {
         self.path = path
         self.source = source
         self.dispatcher = dispatcher
+        self.events = events
         self.writeDeadline = writeDeadline
         self.connectionLimit = maxConnections
         self.waitingLimit = maxMessagesWaiting
@@ -161,7 +166,7 @@ package final class LocalControlServer {
     /// Binds the socket and starts accepting. Does nothing while running.
     package func start() throws {
         guard run == nil else { return }
-        run = try ControlListener(path: path, source: source, dispatcher: dispatcher,
+        run = try ControlListener(path: path, source: source, dispatcher: dispatcher, events: events,
                                   tally: tally, writeDeadline: writeDeadline,
                                   connectionLimit: connectionLimit, waitingLimit: waitingLimit)
     }
@@ -192,6 +197,7 @@ private final class ControlListener: @unchecked Sendable {
     private let path: String
     private let source: ControlStateSource
     private let dispatcher: ControlDispatcher
+    private let events: ControlEventHub?
     private let tally: ControlConnectionTally
     private let writeDeadline: TimeInterval
     private let connectionLimit: Int
@@ -206,11 +212,12 @@ private final class ControlListener: @unchecked Sendable {
     private var halted = false
 
     init(path: String, source: ControlStateSource, dispatcher: ControlDispatcher,
-         tally: ControlConnectionTally, writeDeadline: TimeInterval, connectionLimit: Int,
+         events: ControlEventHub?, tally: ControlConnectionTally, writeDeadline: TimeInterval, connectionLimit: Int,
          waitingLimit: Int) throws {
         self.path = path
         self.source = source
         self.dispatcher = dispatcher
+        self.events = events
         self.tally = tally
         self.writeDeadline = writeDeadline
         self.connectionLimit = connectionLimit
@@ -261,8 +268,8 @@ private final class ControlListener: @unchecked Sendable {
             }
             // The session is made on the main actor, and the reading thread starts
             // there, after it.
-            Task { @MainActor [source, dispatcher, tally] in
-                connection.begin(source: source, dispatcher: dispatcher, tally: tally) { [weak self] in
+            Task { @MainActor [source, dispatcher, events, tally] in
+                connection.begin(source: source, dispatcher: dispatcher, events: events, tally: tally) { [weak self] in
                     self?.forget(connection)
                 }
             }
@@ -360,7 +367,8 @@ private final class ControlConnection: @unchecked Sendable {
     /// Makes the session and starts the reading thread. `onClosed` runs on the main
     /// actor after the descriptor is closed and the session ended.
     @MainActor
-    func begin(source: ControlStateSource, dispatcher: ControlDispatcher, tally: ControlConnectionTally,
+    func begin(source: ControlStateSource, dispatcher: ControlDispatcher, events: ControlEventHub?,
+               tally: ControlConnectionTally,
                onClosed: @escaping @MainActor @Sendable () -> Void) {
         // `stop()` may have come first. The thread starts all the same: it is what
         // closes the descriptor.
@@ -368,6 +376,7 @@ private final class ControlConnection: @unchecked Sendable {
             self.tally = tally
             tally.made += 1
             session = ControlSession(dispatcher: dispatcher, source: source,
+                                     events: events, showTerminal: true,
                                      write: { [self] in write($0) },
                                      close: { [self] in closeAfterFlush() })
         }

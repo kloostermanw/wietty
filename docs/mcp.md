@@ -233,6 +233,11 @@ later request or a selection the user makes takes its place. A request that is h
 takes away what covers the terminal (Settings, a log, a row of another Mac), since MCP
 asked for a terminal to be shown.
 
+On the control channel the same request is the `show_terminal` event (`docs/remote-access.md`,
+"Events"). The store raises it after the row exists, and the channel writes it after the
+state that holds the row, to the Unix socket's connections only, so the window finds the
+row and a client over the WebSocket is sent nothing.
+
 A client of the control channel never moves the window's pane: its open, activate and
 restart ask for nothing. `RemoteServer` has no other route that acts on a terminal, so
 MCP is the only outside caller that moves the pane: a tap on an iPad, in a browser or

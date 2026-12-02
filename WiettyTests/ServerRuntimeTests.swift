@@ -166,4 +166,67 @@ import WiettyShared
         #expect(runtime.remoteBoundPort == nil)
         #expect(runtime.controlSource?.subscriberCount == 0)
     }
+
+    /// The runtime makes one hub and hands it to both transports: a store event
+    /// reaches a client of the socket and a client of the WebSocket, `show_terminal`
+    /// only the first, and the hub has one subscriber for each.
+    @Test func theTwoTransportsShareOneEventHub() async throws {
+        let path = NSTemporaryDirectory() + "srt-\(UUID().uuidString.prefix(8)).sock"
+        let (runtime, store, stack) = await MainActor.run {
+            let store = makeStore()
+            store.remoteEnabled = true
+            return (ServerRuntime(remoteHost: "127.0.0.1", remotePort: 0), store,
+                    TerminalStack(ghosttyHost: FakeSurfaceHost(), helperPath: nil))
+        }
+        defer { Task { @MainActor in runtime.stopControl(); stack.ghostty.shutDown() } }
+        let folder = TestScratch.root.appendingPathComponent(UUID().uuidString).appendingPathComponent("proj")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let row = try await MainActor.run {
+            store.addProject(url: folder)
+            runtime.startControl(store: store, path: path)
+            return store.projects[0]
+        }
+        let opened = try await store.openSessionThrowing(for: row, kind: .terminal, show: false)
+        await runtime.syncRemote(store: store, terminals: stack)
+        let hub = try #require(await runtime.controlEvents)
+        #expect(await runtime.controlEvents === hub)
+
+        let socket = try ControlSocketClient(path: path)
+        socket.send(.hello(protocolVersion: ControlProtocol.version))
+        #expect(socket.next() == .hello(protocolVersion: ControlProtocol.version))
+        await controlUntil("the remote server listening") { runtime.remoteBoundPort != nil }
+        let port = try #require(await runtime.remoteBoundPort)
+        let token = await MainActor.run { store.remoteToken.value }
+        let url = try #require(URL(string: "ws://127.0.0.1:\(port)/control?token=\(token)&protocol=1"))
+        let socketClient = ControlWebSocketClient(url: url)
+        defer { socketClient.close() }
+        try await socketClient.send(.hello(protocolVersion: ControlProtocol.version))
+        #expect(try await socketClient.next() == .hello(protocolVersion: ControlProtocol.version))
+        await controlUntil("both sessions subscribing to the hub") { hub.subscriberCount == 2 }
+
+        // `show_terminal` for the row's session, then a bell.
+        await MainActor.run {
+            store.events.emit(.showTerminal(sessionId: opened.sessionId))
+            store.handle(.bell(sessionId: opened.sessionId))
+        }
+        let bell = try ControlEvent.bell(terminal: opened.id).message()
+        let show = try ControlEvent.showTerminal(terminal: opened.id).message()
+
+        var local: [ControlMessage] = []
+        while let message = socket.next() {
+            guard case .event = message else { continue }
+            local.append(message)
+            if local.count == 2 { break }
+        }
+        #expect(local == [show, bell])
+
+        var remote: [ControlMessage] = []
+        while let message = try await socketClient.next() {
+            guard case .event = message else { continue }
+            remote.append(message)
+            if remote.count == 1 { break }
+        }
+        #expect(remote == [bell])
+        #expect(await runtime.controlSource?.subscriberCount == 2)
+    }
 }

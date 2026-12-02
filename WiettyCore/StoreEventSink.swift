@@ -72,6 +72,9 @@ package final class StoreEventSink {
 
     package init() {}
 
+    /// How many handlers are registered. For tests and logs.
+    package var handlerCount: Int { handlers.count }
+
     /// Registers a handler and answers the id that cancels it.
     @discardableResult
     package func subscribe(_ handler: @escaping (StoreEvent) -> Void) -> UUID {

@@ -165,6 +165,8 @@ final class ControlServerFixture {
     let fake = FakeTerminalService()
     let source: ControlStateSource
     let dispatcher: ControlDispatcher
+    /// Made when `events` is asked for, and handed to the server.
+    let events: ControlEventHub?
     let server: LocalControlServer
     let path: String
     private let suite = "test.\(UUID().uuidString)"
@@ -180,7 +182,7 @@ final class ControlServerFixture {
     init(writeDeadline: TimeInterval = 5, rows: Int = 0,
          maxConnections: Int = LocalControlServer.maxConnections,
          maxMessagesWaiting: Int = LocalControlServer.maxMessagesWaiting,
-         gitProvider: GitInfoProviding = FakeGitInfoProvider()) throws {
+         gitProvider: GitInfoProviding = FakeGitInfoProvider(), events withEvents: Bool = false) throws {
         let folder = TestScratch.root.appendingPathComponent(UUID().uuidString).appendingPathComponent("proj")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         store = ProjectStore(defaults: UserDefaults(suiteName: suite)!,
@@ -191,10 +193,11 @@ final class ControlServerFixture {
         }
         source = ControlStateSource(store: store)
         dispatcher = ControlDispatcher(store: store)
+        events = withEvents ? ControlEventHub(store: store) : nil
         // Short: `sun_path` is 104 bytes, and the temp directory spends about half.
         path = NSTemporaryDirectory() + "lcs-\(UUID().uuidString.prefix(8)).sock"
         server = LocalControlServer(path: path, source: source, dispatcher: dispatcher,
-                                    writeDeadline: writeDeadline, maxConnections: maxConnections,
+                                    events: events, writeDeadline: writeDeadline, maxConnections: maxConnections,
                                     maxMessagesWaiting: maxMessagesWaiting)
         try server.start()
     }

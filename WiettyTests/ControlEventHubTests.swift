@@ -156,4 +156,37 @@ private final class Received {
 
         #expect(received.events == [.notification(terminal: row.id, title: "t", body: body)])
     }
+
+    // MARK: - The hub's handler in the store's sink
+
+    @Test func aHubHasOneHandlerInTheSinkAndAStoppedHubHasNone() async throws {
+        let (store, _) = try await makeStore()
+        let before = store.events.handlerCount
+        let hub = ControlEventHub(store: store)
+        #expect(store.events.handlerCount == before + 1)
+        let (_, received) = listen(hub, showTerminal: false)
+
+        hub.stop()
+        #expect(store.events.handlerCount == before)
+        #expect(hub.subscriberCount == 0)
+        store.handle(.bell(sessionId: store.projects[0].terminals[0].sessionId))
+        #expect(received.messages.isEmpty)
+        hub.stop()
+        #expect(store.events.handlerCount == before)
+    }
+
+    @Test func aHubThatIsGoneHasNoHandlerInTheSink() async throws {
+        let (store, _) = try await makeStore()
+        let before = store.events.handlerCount
+        var hub: ControlEventHub? = ControlEventHub(store: store)
+        #expect(store.events.handlerCount == before + 1)
+        weak var weakHub = hub
+
+        hub = nil
+        // An isolated deinit runs on the main actor, which this test is on, once the
+        // last reference is gone.
+        for _ in 0..<100 where weakHub != nil { await Task.yield() }
+        #expect(weakHub == nil)
+        #expect(store.events.handlerCount == before)
+    }
 }
