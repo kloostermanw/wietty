@@ -586,12 +586,14 @@ struct ContentView: View {
             store.removeTerminal(found.ref, in: found.project)
         }
         actions.addAgent = { agent, workspace in
-            guard let project = project(for: workspace) else { return }
-            openAgent(agent, in: project)
+            guard let project = project(for: workspace),
+                  let definition = store.agents.first(where: { $0.id == agent.id }) else { return }
+            openAgent(definition, in: project)
         }
         actions.addAgentWithArgs = { agent, workspace in
-            guard let project = project(for: workspace) else { return }
-            startAgentArguments(agent, in: project)
+            guard let project = project(for: workspace),
+                  let definition = store.agents.first(where: { $0.id == agent.id }) else { return }
+            startAgentArguments(definition, in: project)
         }
         actions.addWorkspace = addProject
         actions.editWorkspace = { router.show(.workspaceSettings($0.id)) }

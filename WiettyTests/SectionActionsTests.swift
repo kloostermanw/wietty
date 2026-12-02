@@ -545,7 +545,7 @@ extension SectionActions {
 
     @Test func aRemoteCardStillOffersATerminalAndClaude() async {
         let (served, _, _, actions) = await section()
-        #expect(WorkspaceMenu.items(actions: actions, syncEnabled: true) == [.addTerminal, .addClaude])
+        #expect(WorkspaceMenu.items(actions: actions, agents: [], syncEnabled: true) == [.addTerminal, .addClaude])
         served.store.stop()
     }
 

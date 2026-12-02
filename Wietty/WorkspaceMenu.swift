@@ -1,4 +1,5 @@
 import Foundation
+import WiettyShared
 
 /// One entry in a workspace card's context menu.
 ///
@@ -15,9 +16,9 @@ enum WorkspaceMenuItem: Equatable, Identifiable {
     /// A submenu over the workspace's configured `checks`, each a submenu of its own
     /// offering "Run" (run that check now) and "Open log" (its output in the pane).
     case checks
-    /// Claude by name, in a section that has no agent list to offer: the other Mac's
-    /// Claude, on a remote card. The agent list is this Mac's preference and cannot
-    /// be sent over the protocol, which offers a terminal and Claude and nothing else.
+    /// Claude by name, offered exactly where there are no agent submenus: a section
+    /// whose agent list is empty (a Mac of 2.0.0 sends none, a Mac with no agents
+    /// sends an empty one), and a section with no agent action yet.
     case addClaude
     case addWorkspace
     case separator
@@ -52,11 +53,6 @@ enum WorkspaceMenuItem: Equatable, Identifiable {
 
 /// The menu itself: which items a card offers and in what order.
 enum WorkspaceMenu {
-    /// What an empty agent submenu says, disabled. A submenu with nothing at all in
-    /// it reads as a menu that failed to build, so it points at where agents are
-    /// configured instead.
-    static let noAgents = "No agents yet. Add one in Settings › Agents."
-
     /// What an empty `Checks` submenu says, disabled. Checks are defined in the
     /// workspace's `wietty.json` rather than in Settings, so unlike `noAgents` it
     /// points there instead.
@@ -67,23 +63,32 @@ enum WorkspaceMenu {
     /// gets the full menu, and one with only the six of the control channel gets the
     /// two things that channel can open.
     ///
+    /// The two agent submenus are offered where the section has an agent action and
+    /// its store has agents. Otherwise the menu offers Claude by name, and no submenus.
+    ///
     /// - Parameters:
     ///   - actions: the section's. A workspace of another Mac is not this app's to
     ///     edit, rename or remove, and its section has no action for any of those.
+    ///   - agents: the section store's `agents`.
     ///   - syncEnabled: whether this workspace already writes a `wietty.json`. Sync
     ///     can only be turned on, so the item is absent once it is.
     @MainActor
-    static func items(actions: SectionActions, syncEnabled: Bool) -> [WorkspaceMenuItem] {
+    static func items(actions: SectionActions, agents: [Agent], syncEnabled: Bool) -> [WorkspaceMenuItem] {
         // Everything that adds something first, then a separator, then everything
         // that acts on the workspace itself: "Remove" sitting among the four "add"
         // entries is how a click meant for one lands on the other.
         var items: [WorkspaceMenuItem] = [.addTerminal]
-        if actions.addAgent == nil && actions.addAgentWithArgs == nil {
+        if agents.isEmpty {
             // Claude by name only where there is no agent list to pick it from.
             items.append(.addClaude)
+        } else {
+            if actions.addAgent != nil { items.append(.addAgent) }
+            if actions.addAgentWithArgs != nil { items.append(.addAgentWithArgs) }
+            if actions.addAgent == nil && actions.addAgentWithArgs == nil {
+                // Agents the section cannot start yet: Claude by name still.
+                items.append(.addClaude)
+            }
         }
-        if actions.addAgent != nil { items.append(.addAgent) }
-        if actions.addAgentWithArgs != nil { items.append(.addAgentWithArgs) }
         if actions.runCheck != nil { items.append(.checks) }
         if actions.addWorkspace != nil { items.append(.addWorkspace) }
 

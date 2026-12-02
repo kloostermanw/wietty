@@ -41,8 +41,8 @@ Legend:
 - `🔔`: trailing attention indicator (`needsAttention`), separated by a spacer.
   Not drawn while a status marker is: a program reporting its status has said more
   than a bell can, and the two would compete for the same narrow edge.
-- Status marker (`programStatus`, a `ProgramStatusIndicator` built from
-  `ProjectStore.programStatusSummary(for:)`): a small spinner while the program is
+- Status marker (`programStatus`, a `ProgramStatusIndicator` built from the row's
+  `status` on the control channel, so every section draws it the same way): a small spinner while the program is
   working (`◌`, or the percentage beside it when it reports progress), a glyph and
   "needs you" in orange while it is blocked on you (the glyph says for what: a hand
   for permission, a speech bubble for a question, a key for a sign in, a pause sign

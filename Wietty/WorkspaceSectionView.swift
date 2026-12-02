@@ -174,6 +174,7 @@ struct WorkspaceSectionView: View {
             selectedRow: selectedRow,
             // The actions act on this store, so a card of another store is another card.
             actingOn: ObjectIdentifier(store),
+            agents: store.agents,
             onToggleCollapsed: { [sections] in
                 sections.setCollapsed(cardKey, !Self.isCardCollapsed(sections, cardKey))
             }
@@ -257,6 +258,7 @@ struct WorkspaceSectionView: View {
             // Read from disk, so read here, each time the section is drawn.
             syncEnabled: local.extras.isSyncEnabled(id),
             actingOn: ObjectIdentifier(store),
+            agents: store.agents,
             onToggleCollapsed: { toggle(id) }
         )
         // Compared on what does not tick, so a card whose own content is the same is
