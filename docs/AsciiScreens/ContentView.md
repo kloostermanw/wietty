@@ -582,9 +582,10 @@ Legend:
   between. Each remote card gets a `liveRow` that looks its row up by id in the
   store's current `workspaces` (`WorkspaceSectionView.liveRow`), and
   `actingOn` the store. Actions that
-  have no remote equivalent (rename, remove terminal, remove project, enable
-  sync, apply config, process controls) do not exist in a remote section's
-  `SectionActions` (`SectionActions.six`), so the card offers no item for them. Local cards get the same
+  have no remote equivalent (remove project, enable sync, apply config, process
+  controls) do not exist in a remote section's `SectionActions`
+  (`SectionActions.requests`), so the card offers no item for them. Rename, an
+  agent of the other Mac and a prompt template do exist, as requests like the rest. Local cards get the same
   models the same way, from the local store's `workspaces`, with the same `liveRow`
   and `actingOn`, and what the models do not
   carry from the `LocalWorkspaceExtras`. Tapping a remote
@@ -654,9 +655,8 @@ Legend:
 ## Overlays and alerts
 
 The sidebar is disabled and shows a small `ProgressView` while a local action is
-under way (`sidebarIsBusy`): one of the Local section's six awaited actions
-(`localBusy`, a `SectionBusy` as a connection has one), or the start of an agent,
-which has no method on the channel yet (`isBusy`). The modifiers
+under way (`sidebarIsBusy`): one of the Local section's nine awaited requests
+(`localBusy`, a `SectionBusy` as a connection has one). The modifiers
 sit on the sidebar rather than on the window, so the pane beside it is left
 alone. The refresh of git state in the top bar is a request on the local store too
 (`WorkspaceStore.refreshGit`). The core answers it as soon as the refresh has been
@@ -670,7 +670,7 @@ other tap on a busy section does nothing at all.
 
 An action of a remote section does not disable the sidebar. Each connection has its own
 state (`SectionBusy`, kept per connection in `SectionBusyStates`): while one of
-its six actions is awaited, that connection's cards are disabled and its header
+its requests is awaited, that connection's cards are disabled and its header
 shows a small `ProgressView` after the title. The Local section and every other
 connection stay usable, and so do that header's Reconnect and Remove, which are
 the way out of a Mac that does not answer (a request is given up on after 15
@@ -687,10 +687,11 @@ selected something else by then keeps it. The row is started all the same.
 
 `ContentView` also hosts four alerts. The error alert is the one alert for a
 failed action (`ActionAlert`). A local action that has no method on the control
-channel yet (rename, remove, agents, config, the workspace's own actions) reports a
+channel yet (config, the workspace's own actions) reports a
 sentence in `store.lastError`, drawn as the title alone, as before. An action that
 has a method throws, in the Local section as in a remote one: open terminal, open
-Claude, activate, restart, stop, close, and the refresh of git state. It is drawn
+Claude, open an agent, activate, restart, stop, close, rename, type text, and the
+refresh of git state. It is drawn
 with a title that says what was tried, and on which connection when it was another
 Mac's, and under it the reason in the words it came with:
 the serving Mac's for its own errors, the store's for a request that got no answer

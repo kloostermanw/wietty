@@ -10,9 +10,9 @@ The card draws a workspace from the control channel's models (`Workspace`,
 takes:
 
 - `workspace`: the workspace with its rows and its git state.
-- `actions` (`SectionActions`): what the card's section can do. Six actions every
+- `actions` (`SectionActions`): what the card's section can do. Nine requests every
   section has, because the control channel has a method for each (open a terminal,
-  open Claude, activate, restart, stop and close a row), and one optional action for
+  open Claude, an agent, activate, restart, stop, close, rename and send text), and one optional action for
   everything else. An item is offered when its action exists, so this is also what
   makes a card of another Mac offer less than a local one.
 - `extras` (`LocalWorkspaceExtras`, absent on a card of another Mac): what a local

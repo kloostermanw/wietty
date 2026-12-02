@@ -457,12 +457,12 @@ connection holds the rules below, whatever carries the connection.
 This app is a client of its own channel. Every section of its sidebar, the Local one
 and one per connection, is drawn from a `WorkspaceStore` (`WorkspaceSectionView`): a
 connection's over the WebSocket, and the Local section's over the Unix socket of this
-Mac's own core (see "Transports"). The six terminal actions and the refresh of git
+Mac's own core (see "Transports"). The terminal requests and the refresh of git
 state of every section are requests on that section's store. What the channel does not
 carry (processes, tests, checks, config) the Local section still reads from, and does
-on, `ProjectStore` in process (`LocalWorkspaceExtras`). The channel carries rename, send
-and the agents now, and the Local section of the Mac frontend has not moved to them yet. The
-channel is the only way a client reads the workspace list or acts on a terminal: the
+on, `ProjectStore` in process (`LocalWorkspaceExtras`). The channel carries rename, send,
+the agents and each row's status, and every section of the Mac frontend, the Local one
+included, uses them. The channel is the only way a client reads the workspace list or acts on a terminal: the
 snapshot socket and the REST routes it replaced are gone (see "A client from before
 the control channel").
 
@@ -612,7 +612,17 @@ has no other path for a banner, a withdrawal or MCP's request to show a row
 this Mac's own window. The window's own Add Agent is a `terminal.open` request that
 asks nothing to be shown, so MCP is the only source. A connection over the WebSocket is
 never sent it, so no client but this Mac's own callers moves a pane, and the one pane
-they move is the serving Mac's own.
+they move is the serving Mac's own. The window selects a local row at once when it reads
+`show_terminal`, with no hold, because the row is already in the state.
+
+A key typed in a pane, this Mac's own or one showing a row of another Mac, sends
+`terminal.clear_attention` for the row the pane shows, once per bell and not once per
+key (`TypedKeyAttention`), also for a `done` or `error` status with no flag. A remote
+notification carries the program's own words and the name of the Mac, and its banner
+names the row by its wire `label`, a live title included.
+
+`ServerRuntime.stopControl()` stops the event hub together with the local control server,
+and is called only at quit. A `RemoteServer` left running after it would get no events.
 
 A 2.0.0 client ignores all of this: the `event` messages, the `status` field of a row
 and the `agents` part.
@@ -883,15 +893,25 @@ from the store themselves (see `docs/AsciiScreens/WorkspaceCardView.md`).
 ### Remote actions
 
 A remote workspace card supports exactly the actions the control channel has a
-method for: open a new terminal, open a new claude session, tap a row (which
-activates it first, see below), stop a row, restart a row, and close a row. A
-running row therefore has the three buttons a local row has: stop, restart and
-delete. An action with no method (rename, remove a terminal, remove a project,
-enable sync, apply config, process controls) does not exist in a remote
-section, and the card offers no item for it. There is no way to create, rename,
-or remove a remote workspace from the controlling instance.
+method for: open a new terminal, open a new claude session, open an agent of that
+Mac, tap a row (which activates it first, see below), stop a row, restart a row,
+close a row, rename a row, and type text into a row. A running row therefore has the
+three buttons a local row has: stop, restart and delete. An action with no method
+(remove a terminal, remove a project, enable sync, apply config, process controls)
+does not exist in a remote section, and the card offers no item for it. "Remove" is
+not in any row menu, local or remote: a row of the config is deleted on the
+workspace's Edit page, and a row's context menu closes it. There is no way to create,
+rename, or remove a remote workspace from the controlling instance.
 
-Every action is awaited (`SectionActions.six`, on the six actions of
+A row of another Mac draws the status glyph the serving Mac computed (`TerminalRow.status`),
+as a local row does. The "Claude" item of a card is offered exactly when that section's
+agent list is empty, and then no agent submenus are; with a list, the card offers
+"Add Agent" with that Mac's agents. This holds for the Local section and a remote one
+alike. A prompt template reaches the selected row of any section through
+`terminal.send`, rendered by the Mac the template belongs to: each Mac uses its own
+template files and only the text crosses the wire.
+
+Every action is awaited (`SectionActions.requests`, on the nine requests of
 `WorkspaceStore`), and names its row or its workspace by id, never by a session.
 
 - **Busy.** While an action of a connection is awaited, that connection's cards
