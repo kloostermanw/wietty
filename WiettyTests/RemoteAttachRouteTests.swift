@@ -53,7 +53,7 @@ private final class RouteStreamer: ScreenStreaming, @unchecked Sendable {
     func detach(connectionId: UUID) {
         lock.lock(); detachedList.append(connectionId); sinks[connectionId] = nil; lock.unlock()
     }
-    func send(session: String, bytes: [UInt8]) {
+    func send(connectionId: UUID, bytes: [UInt8]) {
         lock.lock(); sentList.append(bytes); lock.unlock()
     }
     func resync(connectionId: UUID, onUnavailable: @escaping @Sendable () -> Void) {

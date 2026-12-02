@@ -15,8 +15,10 @@ package protocol ScreenStreaming: AnyObject, Sendable {
     func attachLocal(session: String, resize: ResizeMode,
                      write: @escaping @Sendable (StreamMessage) -> Void) -> UUID
     func detach(connectionId: UUID)
-    /// Input, byte exact. Never touches the main actor.
-    func send(session: String, bytes: [UInt8])
+    /// One viewer's input, byte exact, except its answers to terminal queries,
+    /// which the terminal's model gives instead (`ViewerAnswerFilter`). Input of
+    /// an id that is not attached is dropped. Never touches the main actor.
+    func send(connectionId: UUID, bytes: [UInt8])
     /// Sends this one viewer a `resize` and a `snapshot`, joined to the stream.
     ///
     /// Always answered: either the snapshot comes, or `onUnavailable` is called

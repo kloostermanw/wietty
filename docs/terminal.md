@@ -58,7 +58,8 @@ terminal opens and go when its row is closed or reopened:
 | The helper | `wietty-pty/main.swift` | its own executable | Run as the surface's command. It connects to the bridge's socket and copies bytes. |
 
 Two more pieces are shared by every terminal and live as long as the app: the stream hub
-(`PaneStreamHub`), which serves every viewer of every terminal, and the local stream server
+(`PaneStreamHub`), which serves every viewer of every terminal and drops their answers to queries from
+their input (`ViewerAnswerFilter`, one per viewer; see "Viewers are silent"), and the local stream server
 (`LocalStreamServer`), which serves the hub to the app's own panes on a Unix socket. Both are in the
 core and are built by `GhosttyStack`, whether or not remote access is on. The one `ghostty_app_t` is
 the surface host's.
@@ -151,13 +152,36 @@ What this costs the other viewers is under "Serving the stream".
   bridge's socket on its other thread. The bridge's helper thread reads it and hands it to
   `LocalSocketLink.send`, which queues it as `data` frames of at most 64 KiB, and the link's writer
   thread writes them to the server. The server's connection thread reads them and calls
-  `PaneStreamHub.send(session:bytes:)`, whose `onInput` hands the bytes, on that same thread, to the
-  writer `GhosttyService.open` registered for the session in `SharedTerminalState`: the pty's own
-  `write`. libghostty's answers to a program's queries (device attributes, a cursor position report)
-  take the same path.
-- A remote viewer's keystrokes arrive on the attach route's reader and take the same `send`,
-  `onInput` and writer.
-- MCP and the sidebar reach `GhosttyService.send`, which writes the same master.
+  `PaneStreamHub.send(connectionId:bytes:)` with the viewer's id. The hub hands the bytes through
+  that viewer's `ViewerAnswerFilter` (below), and its `onInput` hands what passes, on that same
+  thread, to the writer `GhosttyService.open` registered for the session in `SharedTerminalState`:
+  the pty's own `write`. libghostty's answers to a program's queries (device attributes, a cursor
+  position report) take the same path, and the filter drops them there.
+- A remote viewer's keystrokes arrive on the attach route's reader and take the same `send` (through
+  its `AttachedViewer`, which holds its id), filter, `onInput` and writer.
+- MCP and the sidebar reach `GhosttyService.send`, which writes the same master, unfiltered.
+
+**Viewers are silent.** Every emulator viewing a terminal answers the queries it sees in the stream:
+this Mac's pane, another Mac's, SwiftTerm on the iPad, xterm.js in the browser. The terminal's model
+answers them too (see "The model can answer the program"), so the program would read one answer per
+viewer behind the model's (issue 91). `PaneStreamHub` keeps one `ViewerAnswerFilter` per viewer,
+made at `attach` and `attachLocal` and dropped with the viewer (`detach`, its ending, `stop`), and
+`send` scans that viewer's input with it under the filter's own lock. It drops the answers the
+model gives and nothing else: device attributes (`CSI ? … c`, `CSI > … c`, `DCS ! | … ST`), the
+cursor position (`CSI r ; c R` except `CSI 1 ; 2..16 R`, and `CSI ? r ; c (; p) R`), the status,
+colour scheme, mode and keyboard reports (`CSI 0 n`, `CSI 3 n`, `CSI ? 997 ; n n`, `CSI (?) … $ y`,
+`CSI ? … u`), the colours (`OSC 4`, `10`, `11`, `12` with a value) and XTVERSION (`DCS > | … ST`),
+and the sizes (`CSI 4`, `6`, `8`, `9`, `48 ; … t`). Keys, mouse reports (SGR, and X10's `CSI M`
+with its three bytes), focus (`CSI I`, `CSI O`) and a clipboard reply (`OSC 52`, which this Mac's
+pane still gives its program) pass, and so does everything between the bracketed paste markers in the
+viewer's own input (`CSI 200 ~`, `CSI 201 ~`, never the terminal's mode 2004, which can change
+between the viewer's encoding and the hub). A sequence that starts with `ESC [`, `ESC ]` or `ESC P`
+and is not complete at the end of a read is held, and the rest of it in the next read is scanned
+with it; when `ViewerAnswerFilter.holdLimit` (50 ms) passes first, a timer on the hub's
+`answerScheduler` hands what is held on unfiltered, under the same lock, so it cannot overtake that
+viewer's later input. A lone `ESC` at the end of a read is the Escape key and is never held, and a
+sequence still incomplete after `maxHeld` (4 KiB) goes on as it is. Input of an id that is not
+attached is logged and dropped.
 
 Nothing on these paths waits for the main actor past the keystroke itself, so a busy UI does not hold
 input back. A terminal whose child has exited has no writer, and its input is logged and dropped. The
@@ -205,9 +229,9 @@ is never read would hang its child at the first full buffer.
 
 So the pane's first snapshot is the empty screen, and every byte the child writes reaches the surface
 through the stream. None of it is folded into a snapshot taken before the pane could read, and a
-query the shell asks at startup reaches the surface, which answers it, and not only the model, which
-never answers. Nothing is buffered for the pane in the app: what the child wrote meanwhile waits in
-the pty.
+query the shell asks at startup reaches the surface, which answers it, as the model does; the hub
+drops the surface's answer (see "Viewers are silent"). Nothing is buffered for the pane in the app:
+what the child wrote meanwhile waits in the pty.
 
 Until the read starts, the child sees a terminal whose reader is slow. Its output stays in the pty,
 and once the pty's buffer is full its next write blocks until the read starts. Input works from the
@@ -623,8 +647,8 @@ and report through `onModelEvent`. The writer queues the bytes on the pty's seri
 so nothing waits under the model's lock or the hub's. `ProgramStatusTap` answers `OSC 7501 ; ?`
 through the same queue earlier on the same thread, so a program's `CSI c` behind that query is still
 answered second. The model is the one reporter of titles, bells and notifications (see "Where events
-come from"). It is not yet the one answerer: this Mac's pane's surface answers too, through its
-bridge, so a terminal on screen here answers each query twice until the hub drops viewers' answers.
+come from"). It is the one answerer: every viewer's answer, this Mac's pane's surface included, is
+dropped by the hub (see "Viewers are silent").
 `GhosttyService.profile` (and `GhosttyStack.profile`) is read by `open` and applied to every open
 model when set; `apply` changes what a full reset restores for grapheme clustering and leaves the
 mode in force.
@@ -1729,9 +1753,6 @@ a socket that then stays silent forever.
 - **A terminal produces nothing until its pane has attached, or for 5 seconds** (decision P2). A
   terminal opened through MCP or from the iPad depends on its surface on this Mac for that long. See
   "The deferred read".
-- **A terminal shown in this Mac's pane answers each query twice**: once from its model and once
-  from the pane's surface, whose answer still reaches the pty through its bridge. A terminal with no
-  surface on the stream answers once, from the model.
 - **Two profile keys are read from the files, and not everything in them is understood.** For
   `cursor-color` an X11 colour name (`red`), `cell-foreground` and `cell-background` are not read, a
   theme only a Ghostty.app install carries (this app ships none) or one that cannot be found is
@@ -1740,10 +1761,17 @@ a socket that then stays silent forever.
 - **One profile is shared by every model.** A font size change on one surface, or a surface on a
   display of another scale, moves the cell size in the size reports (`CSI 14 t`, `CSI 16 t`, mode
   2048) of all terminals.
-- **A query is answered once more per attached viewer** (issue 91). The model answers, and so does
-  every emulator viewing the terminal elsewhere (xterm.js in the browser, SwiftTerm on the iPad, the
-  surface of another Mac showing it), and each answer reaches the pty as input. A program that reads
-  one answer finds the others in its input.
+- **What a viewer types that has an answer's bytes is dropped** (see "Viewers are silent"). A paste
+  without bracketed paste whose bytes are exactly an answer, and a key encoded as one (rxvt's
+  `CSI 2 $` for Shift+Insert followed by a typed `y`, which none of this app's viewers send), never
+  reach the program.
+- **A cursor report at row 1, columns 2 to 16, reaches the program twice**: `CSI 1 ; 2..16 R` is
+  also F3 with a modifier, so a viewer's answer of that shape passes the filter.
+- **An answer split right after its `ESC` reaches the program as text**: the lone `ESC` at the end
+  of a read goes on as the Escape key, and the rest is not an answer on its own. So does an answer
+  whose rest arrives more than 50 ms after its start.
+- **Alt with `[`, `]` or Shift+P waits up to 50 ms** when it ends a read: `ESC [`, `ESC ]` and
+  `ESC P` start answers, so they are held until the next read or the hold limit.
 - **The model follows a switch to 132 columns by itself** (issue 92). After `ESC [ ? 40 h` a program's
   `ESC [ ? 3 h` or `ESC [ ? 3 l` changes the model's column count while the pty and the surface keep
   theirs. The model keeps that width until a claim for another grid resizes it, since a claim for the
