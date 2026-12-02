@@ -1510,13 +1510,12 @@ nearest row below it in its workspace that has a running session, then the neare
 first such row of the section, then nothing. While the local store is not connected nothing is
 decided, and the pane keeps the session the row last had.
 
-**A request from the core** names a session (`TerminalSelection.show(session:)`): it is
-`StoreEvent.showTerminal`, which the store raises once the row has the session, for MCP and for
-the window's own actions that have no method on the channel yet (Add Agent). The service's display
-request only empties the pane when everything is torn down. The row that
-has the session is selected. When no row has it yet, because the state that carries it is still
-on its way, the request is held until a state has the row, and dropped
-after 2 seconds or when a later request or a selection takes its place (`docs/mcp.md`).
+**A request from the core** is MCP's alone: `StoreEvent.showTerminal`, which the store raises
+once the row has the session, and which the control channel sends the local store as
+`show_terminal`, naming the row, after the state that holds it. The window reads it from the
+local store's events (`ControlEventRouter`) and puts the row in the pane through
+`PaneRouter.show(_:local:)`, at once, since the row is there (`docs/mcp.md`). The service asks
+for nothing, also when everything is torn down at quit.
 
 A bell's target is the same address (`BellTarget.row`), for a row of this Mac and of another, so a
 tapped notification selects what it names. What a notification carries on disk kept its two forms.

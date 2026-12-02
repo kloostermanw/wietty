@@ -602,9 +602,12 @@ session id.
 | `attention_cleared` | `terminal` | every connection, one event per row whose flag went down |
 | `show_terminal` | `terminal` | connections on the Unix socket only |
 
-The serving Mac raises each event where its store raises it for the window, so what
-rings and what is dropped (the notification source setting) is the same. Events are not
-coalesced. `show_terminal` has one source, MCP (`select_process`, `spawn_process`,
+The serving Mac raises each event where its store decides it (`StoreEventSink`), so what
+rings and what is dropped (the notification source setting) is the same for every
+client. Events are not coalesced. The Mac app is a client like the others: its window
+reads the events of its own store and of every connection's (`ControlEventRouter`), and
+has no other path for a banner, a withdrawal or MCP's request to show a row
+(`docs/notifications.md`, "One path for every section"). `show_terminal` has one source, MCP (`select_process`, `spawn_process`,
 `restart_process`), and goes to the Unix socket's connections because their client is
 this Mac's own window. The window's own Add Agent is a `terminal.open` request that
 asks nothing to be shown, so MCP is the only source. A connection over the WebSocket is

@@ -75,8 +75,7 @@ struct WiettyApp: App {
         let paneRouter = PaneRouter()
         _selection = State(wrappedValue: paneSelection)
         _router = State(wrappedValue: paneRouter)
-        // Before any scene exists, so nothing a request is raised for can be dropped
-        // for want of somewhere to send it. See `TerminalSelectionWiring`.
+        // Before any scene exists. See `TerminalSelectionWiring`.
         //
         // The local section's store is made first, because the selection names one
         // of its rows. The path names this process, as the server's does
@@ -84,7 +83,7 @@ struct WiettyApp: App {
         let local = WorkspaceStore.local(path: { try? LocalSocketPaths.control() })
         _localWorkspaces = State(wrappedValue: local)
         TerminalSelectionWiring.connect(selection: paneSelection, terminals: stack,
-                                        store: projects, router: paneRouter, local: local)
+                                        router: paneRouter, local: local)
         _preferences = State(wrappedValue: UIPreferences(
             launch: projects.launch,
             writer: projects.settingsWriter,

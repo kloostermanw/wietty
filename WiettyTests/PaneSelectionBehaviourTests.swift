@@ -9,7 +9,9 @@ import WiettyShared
 /// channel on a Unix socket in the temporary directory), and the frontend's half of
 /// the selection wired by the app's own `TerminalSelectionWiring`: the local
 /// `WorkspaceStore`, `TerminalSelection`, `PaneRouter` and the local section's
-/// actions as `ContentView` makes them.
+/// actions as `ContentView` makes them, and the store's events read by a
+/// `ControlEventRouter` as `ContentView` reads them, so MCP's `show_terminal` moves
+/// the pane the way it does in the app.
 ///
 /// Every wait is `controlUntil`, which is bounded at ten seconds and waits for
 /// something the test has caused. Nothing is proven by time passing: where a test
@@ -23,14 +25,22 @@ final class LocalWindow {
     let host = FakeSurfaceHost()
     let store: ProjectStore
     let server: LocalControlServer
+    /// The core's events for the channel's sessions, as `ServerRuntime` makes it.
+    let hub: ControlEventHub
     let path: String
     /// The window's own client of its core.
     let local: WorkspaceStore
-    let selection = TerminalSelection()
-    let router = PaneRouter()
+    let selection: TerminalSelection
+    let router: PaneRouter
     let busy = SectionBusy()
     let mcp: MCPToolRouter
+    /// Reads this window's store's events, as `ContentView` does.
+    let events: ControlEventRouter
     private(set) var failures: [ControlError] = []
+    /// Every request to show a terminal the core raised (`StoreEvent.showTerminal`),
+    /// which the control channel sends this window as `show_terminal`. Raised
+    /// synchronously, so an empty list after the action is proof that none was.
+    private(set) var showRequests: [String] = []
     private var others: [WorkspaceStore] = []
     private let suite = "test.\(UUID().uuidString)"
     /// The workspace's folder, removed again in `end`.
@@ -52,16 +62,32 @@ final class LocalWindow {
                              gitProvider: FakeGitInfoProvider())
         store.addProject(url: folder)
         path = NSTemporaryDirectory() + "win-\(UUID().uuidString.prefix(8)).sock"
+        hub = ControlEventHub(store: store)
         server = LocalControlServer(path: path, source: ControlStateSource(store: store),
-                                    dispatcher: ControlDispatcher(store: store))
+                                    dispatcher: ControlDispatcher(store: store), events: hub)
         try server.start()
         let path = path
         local = WorkspaceStore.local(path: { path }, requestTimeout: .seconds(10),
                                      retryDelay: .milliseconds(50))
         mcp = MCPToolRouter(store: store)
+        let selection = TerminalSelection()
+        let router = PaneRouter()
+        self.selection = selection
+        self.router = router
+        events = ControlEventRouter(
+            bells: BellNotifier(sink: FakeNotificationSink()),
+            context: .init(appIsFrontmost: { true },
+                           selection: { .resolve(local: selection.row, override: router.override) },
+                           sound: { .systemDefault },
+                           connectionName: { _ in nil },
+                           showLocal: { router.show($0, local: selection) }))
         // The app's own wiring, not a copy of it.
         TerminalSelectionWiring.connect(selection: selection, terminals: terminals,
-                                        store: store, router: router, local: local)
+                                        router: router, local: local)
+        events.follow(local, as: .local)
+        store.events.subscribe { [weak self] event in
+            if case let .showTerminal(session) = event { self?.showRequests.append(session) }
+        }
         local.start()
         await controlUntil("the window's store connecting") { self.local.state == .connected }
     }
@@ -70,6 +96,7 @@ final class LocalWindow {
         local.stop()
         others.forEach { $0.stop() }
         server.stop()
+        hub.stop()
         stack.shutDown()
         UserDefaults().removePersistentDomain(forName: suite)
         try? FileManager.default.removeItem(at: folder)
@@ -220,8 +247,8 @@ final class LocalWindow {
         #expect(app.onScreen == first.session)
     }
 
-    /// Case 2: an agent calling `select_process`. The core raises the request in
-    /// process, and the window finds the row that has the session.
+    /// Case 2: an agent calling `select_process`. The core raises `show_terminal`
+    /// for the row, and the window selects it when it reads the event.
     @Test func selectProcessShowsThatTerminal() async throws {
         let app = try await LocalWindow()
         defer { app.end() }
@@ -232,7 +259,7 @@ final class LocalWindow {
         let answer = try await app.mcp.call("select_process",
                                             arguments: ["session_id": .string(first.sessionId)])
         #expect(answer["found"]?.boolValue == true)
-        #expect(app.pane == .local(first.id))
+        await controlUntil("the pane moving to the row") { app.pane == .local(first.id) }
         #expect(app.onScreen == first.sessionId)
     }
 
@@ -268,12 +295,6 @@ final class LocalWindow {
     @Test func theCoreAsksForNothingWhenTheDisplayedTerminalIsClosed() async throws {
         let app = try await LocalWindow()
         defer { app.end() }
-        var requests: [String?] = []
-        let wired = try #require(app.stack.displayRequests.handler)
-        app.stack.displayRequests.handler = { session in
-            requests.append(session)
-            wired(session)
-        }
         _ = try await app.openQuietly()
         let b = try await app.openQuietly()
         let c = try await app.openQuietly()
@@ -281,7 +302,7 @@ final class LocalWindow {
 
         try await app.closeInCore(b)
         await app.seesGone(b.id)
-        #expect(requests.isEmpty)
+        #expect(app.showRequests.isEmpty)
         #expect(app.pane == .local(c.id))
     }
 
@@ -353,17 +374,6 @@ final class LocalWindow {
         await app.seesGone(first.id)
         #expect(app.pane == .local(second.id))
         #expect(app.onScreen == second.sessionId)
-    }
-
-    /// Everything torn down empties the pane, as it did.
-    @Test func tearingEverythingDownEmptiesThePane() async throws {
-        let app = try await LocalWindow()
-        defer { app.end() }
-        let only = try await app.openQuietly()
-        app.selection.select(row: only.id)
-        app.stack.ghosttyService?.closeAll()
-        #expect(app.selection.row == nil)
-        #expect(app.onScreen == nil)
     }
 }
 
@@ -571,16 +581,10 @@ private final class Announced: @unchecked Sendable {
 
     /// The serving Mac's window shows A. Another client restarts B, opens a
     /// terminal and an agent, taps B and closes B: the pane stays on A, with A's
-    /// session, and the core asked for nothing.
+    /// session, and the core raised no `show_terminal`.
     @Test func nothingAnotherClientDoesToOtherRowsMovesThisWindowsPane() async throws {
         let app = try await LocalWindow()
         defer { app.end() }
-        var requests: [String?] = []
-        let wired = try #require(app.stack.displayRequests.handler)
-        app.stack.displayRequests.handler = { session in
-            requests.append(session)
-            wired(session)
-        }
         let a = try await app.openQuietly()
         let b = try await app.openQuietly()
         app.selection.select(row: a.id)
@@ -600,7 +604,7 @@ private final class Announced: @unchecked Sendable {
         #expect(app.pane == .local(a.id))
         #expect(app.selection.current == a.sessionId)
         #expect(app.onScreen == a.sessionId)
-        #expect(requests.isEmpty)
+        #expect(app.showRequests.isEmpty)
     }
 
     /// The same with something covering the terminal: an open by another client
@@ -649,9 +653,9 @@ private final class Announced: @unchecked Sendable {
 
     // MARK: MCP still moves the pane
 
-    /// `spawn_process`: the core asks for the new session to be shown while it
-    /// opens it, before any row has it. The request is held, and honoured by the
-    /// state that carries the row.
+    /// `spawn_process`: the core raises `show_terminal` once the row has the new
+    /// session, after the state that carries it, and the window selects the row
+    /// when it reads the event.
     @Test func mcpSpawnProcessMovesThePaneToTheNewRow() async throws {
         let app = try await LocalWindow()
         defer { app.end() }
@@ -668,7 +672,7 @@ private final class Announced: @unchecked Sendable {
         #expect(app.onScreen == session)
         // MCP asked for a terminal, so what covered it went.
         #expect(app.router.override == nil)
-        #expect(app.selection.heldSession == nil)
+        #expect(app.showRequests == [session])
     }
 
     /// `select_process` under a cover takes the cover away too.
@@ -681,7 +685,8 @@ private final class Announced: @unchecked Sendable {
         app.router.show(.settings)
 
         _ = try await app.mcp.call("select_process", arguments: ["session_id": .string(b.sessionId)])
-        #expect(app.pane == .local(b.id))
+        await controlUntil("the pane moving to the row and uncovered") { app.pane == .local(b.id) }
+        #expect(app.router.override == nil)
         #expect(app.onScreen == b.sessionId)
     }
 
@@ -766,9 +771,10 @@ private final class Announced: @unchecked Sendable {
     }
 }
 
-/// That the store raises the request the pane moves on, for the one outside
-/// caller that may still move it, an agent's `select_process`, and for its own
-/// activation when that is asked to show.
+/// That the store raises the request the pane moves on (`show_terminal`), for the
+/// one outside caller that may still move it, an agent's `select_process`, and for
+/// its own activation when that is asked to show, and that the window's reader of
+/// its store's events moves the pane on it.
 @MainActor
 @Suite struct ShowTerminalRequestTests {
 
@@ -782,7 +788,7 @@ private final class Announced: @unchecked Sendable {
         app.selection.select(row: second.id)
 
         _ = try await app.store.focus(sessionId: first.sessionId)
-        #expect(app.pane == .local(first.id))
+        await controlUntil("the pane moving to the row") { app.pane == .local(first.id) }
         #expect(app.selection.current == first.sessionId)
     }
 
@@ -798,7 +804,7 @@ private final class Announced: @unchecked Sendable {
 
         let project = app.store.projects[0]
         try await app.store.activateThrowing(project.terminals[0], in: project)
-        #expect(app.pane == .local(first.id))
+        await controlUntil("the pane moving to the row") { app.pane == .local(first.id) }
     }
 
     /// The channel's activation asks for nothing: a tap by another client moves no
@@ -814,5 +820,6 @@ private final class Announced: @unchecked Sendable {
         #expect(try await client.activate(terminal: first.id) == first.sessionId)
         app.selection.read()
         #expect(app.pane == .local(second.id))
+        #expect(app.showRequests.isEmpty)
     }
 }

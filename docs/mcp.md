@@ -216,27 +216,19 @@ How it does that changed with issue #84 and is worth knowing, because the old sh
 the one most people would guess. The service used to select the row as a side effect of
 being asked about it, so the answer and the pane move were one call. `GhosttyService`
 no longer decides what is displayed: `probe` answers, and `ProjectStore.focus` raises
-`StoreEvent.showTerminal`, which `TerminalSelection` honours synchronously. With a
-window open the pane therefore moves exactly when it did before. With no frontend
-listening nothing moves and the row is still answered for, which is what lets the
-server run without a window in phase 5.
+`StoreEvent.showTerminal`. With no frontend listening nothing moves and the row is still
+answered for, which is what lets the server run without a window in phase 5.
 
-The window selects a row, not a session (`RowAddress`), so the request, which names a
-session, is turned into the row that has it, looked up in the window's own state of the
-local section. For `select_process` the row is always there. `spawn_process` and
-`restart_process` move the pane too: the store raises `StoreEvent.showTerminal` for the
-new session once its row has it, which is before the state that says so has reached the
-window over the control channel. The service is never asked to show what it opens. A
-request for a session no row of the window's state has yet is therefore held, and honoured by the first state in which a
-row has it. It is dropped after 2 seconds (`TerminalSelection.showHold`), and when a
-later request or a selection the user makes takes its place. A request that is honoured
-takes away what covers the terminal (Settings, a log, a row of another Mac), since MCP
-asked for a terminal to be shown.
-
-On the control channel the same request is the `show_terminal` event (`docs/remote-access.md`,
-"Events"). The store raises it after the row exists, and the channel writes it after the
-state that holds the row, to the Unix socket's connections only, so the window finds the
-row and a client over the WebSocket is sent nothing.
+On the control channel that request is the `show_terminal` event (`docs/remote-access.md`,
+"Events"), which names the row. `spawn_process` and `restart_process` move the pane too:
+the store raises the request for the new session once its row has it, never before, and
+the service is never asked to show what it opens. The channel writes the event after the
+state that holds the row, to the Unix socket's connections only, so a client over the
+WebSocket is sent nothing. The window reads it from its local store's events
+(`ControlEventRouter`) and selects the row at once, since its state already has it; a
+selection takes away what covers the terminal (Settings, a log, a row of another Mac),
+since MCP asked for a terminal to be shown. The pane moves when the window reads the
+event, a main actor turn or more after the tool call has answered.
 
 A client of the control channel never moves the window's pane: its open, activate and
 restart ask for nothing. `RemoteServer` has no other route that acts on a terminal, so

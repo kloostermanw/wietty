@@ -194,12 +194,9 @@ than building a new one, and a surface is never rebuilt: rebuilding is what woul
 lose the scrollback. The pane reads `TerminalSelection.current`: the session the
 selected row has in the local store's state, read again for every state, so a row
 that was restarted is drawn with its new session. The window's own actions select a
-row (`TerminalSelection.select(row:)`). The core can ask for a session to be shown
-(`TerminalSelection.show(session:)`): `ProjectStore` raises `StoreEvent.showTerminal`
-when a session is asked for, and for a terminal opened by a caller that asked for it once
-its row has the session, which is MCP and Add Agent.
-The row that has the session is then selected, and a request for a session no row
-has yet is held for up to 2 seconds. Closing the terminal on
+row (`TerminalSelection.select(row:)`). MCP can ask for a row to be shown: the core
+sends `show_terminal` to the local store once the state has the row, and the window
+selects it when it reads the event (`ControlEventRouter`). Closing the terminal on
 screen raises nothing: the window picks the row that takes its place, the nearest
 running row below it in its workspace, then the nearest above, then the first running
 row of the section, then nothing. `TerminalSelectionWiring` joins all of it when the
@@ -560,11 +557,14 @@ against.
 
 Legend:
 
-- Bells: `task` subscribes to the store's events (`store.events`: a bell, a message
-  a program sends with `OSC 9` or `OSC 777`, and a program's
-  `OSC 7501` status becoming blocked, done or failed, posted only when Settings ›
-  Notifications picks that as the source) and starts a `RemoteBellObserver`, which
-  both post through `BellNotifier`, and wires `bells.onTap` back to `showBell(_:)`,
+- Bells: `task` makes a `ControlEventRouter` and has it read the events of the local
+  store, and of every connection's store as the controller makes them (followed again
+  on each change of `remoteWorkspaces.stores`): a bell, a message a program sends with
+  `OSC 9` or `OSC 777`, and a program's `OSC 7501` status becoming blocked, done or
+  failed (posted only when Settings › Notifications picks that as the source), each
+  posted through `BellNotifier`, and `attention_cleared`, which withdraws a banner.
+  The local store's `show_terminal` (MCP's) selects its row. `task` also wires
+  `bells.onTap` back to `showBell(_:)`,
   which brings this window forward and then takes the same path a row click does. The 🔔 on a row is
   unrelated plumbing (`store.attention`) and shows with or without notification
   permission. See `../notifications.md`.

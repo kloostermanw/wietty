@@ -8,8 +8,7 @@ import Foundation
 /// the store in a server the frontend talks to over a socket (issue #84), and these
 /// are exactly the events that have to travel. They do now: `ControlEventHub` hands
 /// each to every session of the control channel as an `event` message, naming the
-/// row by its id. The in process subscribers stay until the frontend reads the
-/// channel's events instead.
+/// row by its id, and the frontend reads those, through its stores, and nothing here.
 package enum StoreEvent {
     /// A bell arrived on a tracked row, and only when it turned the row's attention
     /// flag on rather than on every bell. A program ringing in a loop is then one
@@ -37,33 +36,31 @@ package enum StoreEvent {
 
     /// A terminal should be put on screen: an agent called `select_process`, or the
     /// store opened, restarted or activated a row and was asked to show it. No client
-    /// of the control channel raises it, so it moves no pane but for MCP's and the
-    /// window's own asking. Raised once the row holds the session, never before, so
-    /// whoever turns the session into its row finds one. The control channel sends
-    /// it as `show_terminal` to sessions of the local socket only.
+    /// of the control channel raises it, so it moves no pane but for MCP's asking.
+    /// Raised once the row holds the session, never before, so whoever turns the
+    /// session into its row finds one. The control channel sends it as
+    /// `show_terminal` to sessions of the local socket only, after the state that
+    /// holds the row.
     ///
-    /// A request rather than an instruction. The frontend honours it synchronously, so
-    /// with a window open the pane moves exactly when it used to. With no frontend
-    /// listening nothing happens and the terminal still opens, runs and streams, which
-    /// is what phase 5 needs.
+    /// A request rather than an instruction. The window honours it when it reads the
+    /// event from its local store. With no frontend listening nothing happens and the
+    /// terminal still opens, runs and streams, which is what phase 5 needs.
     case showTerminal(sessionId: String)
 }
 
 /// Delivers `StoreEvent`s to everyone listening, synchronously.
 ///
-/// Synchronous delivery is the point of this type, not an implementation detail. The
-/// four closures it replaces were called from inside the store's own mutations, and
-/// what reads them decides whether to post a banner by asking whether the app is
-/// frontmost and whether that terminal is on screen, both read at the instant of the
-/// event. An `AsyncStream` would deliver a turn later, and in between the app can
-/// lose focus and the pane can move, so a banner that should have been suppressed
-/// gets posted or the reverse. Collapsing four properties into one channel without
-/// touching timing is what lets this change claim to change no behaviour.
+/// The listeners are in the core: the control channel's sessions, through
+/// `ControlEventHub`. The frontend is not one of them. It reads the channel's events,
+/// for this Mac as for another (`ControlEventRouter` in the app), so it decides
+/// whether to post a banner when it reads one, a main actor turn or more after the
+/// event, of the window as it is then. Decision D2 of phase 4 step 2 accepted that:
+/// one path for every section was worth more than deciding at the instant.
 ///
-/// The control channel's sessions are handed each event in the same call too
-/// (`ControlEventHub`), and that is what lets a session write an event right behind
-/// the state it follows: the state's encoding was already marked stale before the
-/// mutation that raised the event.
+/// Synchronous delivery is still what the channel needs. The sessions are handed each
+/// event in the call that raised it, and that is what lets a session write an event
+/// right behind the state it follows: the state's encoding was already marked stale
+/// before the mutation that raised the event.
 @MainActor
 package final class StoreEventSink {
     /// Ordered, not a dictionary: `emit` promises subscription order and a

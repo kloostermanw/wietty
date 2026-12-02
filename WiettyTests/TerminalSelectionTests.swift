@@ -57,8 +57,8 @@ final class ManualHoldTimer {
         [Workspace(id: workspace, name: "demo", terminals: rows)]
     }
 
-    private func make(_ timer: ManualHoldTimer = ManualHoldTimer()) -> (TerminalSelection, Heard) {
-        let selection = TerminalSelection(hold: .seconds(2), timer: timer.timer)
+    private func make() -> (TerminalSelection, Heard) {
+        let selection = TerminalSelection()
         let heard = Heard()
         selection.onChanged = { _, current in heard.sessions.append(current) }
         selection.onSelected = { heard.selected += 1 }
@@ -200,188 +200,11 @@ final class ManualHoldTimer {
         #expect(selection.current == "sess-B")
     }
 
-    /// Emptying the pane (everything was torn down) selects nothing.
-    @Test func aRequestForNoSessionEmptiesThePane() {
-        let (selection, heard) = make()
-        selection.saw(state(row(a, "sess-A")), connected: true)
-        selection.select(row: a)
-        selection.show(session: nil)
-        #expect(selection.row == nil)
-        #expect(selection.current == nil)
-        #expect(heard.sessions == ["sess-A", nil])
-    }
-
-    // MARK: A request to show a session
-
-    /// The core names a session (MCP's `select_process`). The row that has it is
-    /// selected, and that is said: MCP may take the pane back from what covers it.
-    @Test func aRequestForASessionSelectsTheRowThatHasIt() {
-        let timer = ManualHoldTimer()
-        let (selection, heard) = make(timer)
-        selection.saw(state(row(a, "sess-A"), row(b, "sess-B")), connected: true)
-        selection.select(row: a)
-        selection.show(session: "sess-B")
-        #expect(selection.row == b)
-        #expect(selection.current == "sess-B")
-        #expect(heard.selected == 2)
-        #expect(selection.heldSession == nil)
-        #expect(timer.delays.isEmpty)
-    }
-
-    /// The session is no row's yet: the core asked while it opened the terminal, and
-    /// the state that carries the row is on its way. The request is held, for two
-    /// seconds, and nothing moves meanwhile.
-    @Test func aRequestForASessionNoRowHasYetIsHeld() {
-        let timer = ManualHoldTimer()
-        let (selection, heard) = make(timer)
-        selection.saw(state(row(a, "sess-A")), connected: true)
-        selection.select(row: a)
-        selection.show(session: "sess-new")
-        #expect(selection.heldSession == "sess-new")
-        #expect(timer.delays == [.seconds(2)])
-        #expect(selection.row == a)
-        #expect(selection.current == "sess-A")
-        #expect(heard.selected == 1)
-        // A state that still lacks it changes nothing.
-        selection.saw(state(row(a, "sess-A")), connected: true)
-        #expect(selection.heldSession == "sess-new")
-        #expect(selection.row == a)
-    }
-
-    /// The first outcome: the row arrives before the time has passed, and is
-    /// selected. The time limit is withdrawn, and firing it afterwards does nothing.
-    @Test func aHeldRequestIsHonouredWhenItsRowArrives() {
-        let timer = ManualHoldTimer()
-        let (selection, heard) = make(timer)
-        selection.saw(state(row(a, "sess-A")), connected: true)
-        selection.select(row: a)
-        selection.show(session: "sess-new")
-
-        selection.saw(state(row(a, "sess-A"), row(b, "sess-new")), connected: true)
-        #expect(selection.row == b)
-        #expect(selection.current == "sess-new")
-        #expect(heard.sessions == ["sess-A", "sess-new"])
-        #expect(heard.selected == 2)
-        #expect(selection.heldSession == nil)
-        #expect(timer.waiting == 0)
-        #expect(timer.cancelled == 1)
-        timer.fire()
-        #expect(selection.row == b)
-    }
-
-    /// The same for a restart MCP asked for: the row is there all along, and the
-    /// request waits for the state in which it has the new session.
-    @Test func aHeldRequestForARestartedRowIsHonouredByTheStateWithItsNewSession() {
-        let timer = ManualHoldTimer()
-        let (selection, heard) = make(timer)
-        selection.saw(state(row(a, "sess-A"), row(b, "sess-B")), connected: true)
-        selection.select(row: a)
-        selection.show(session: "sess-B2")
-        #expect(selection.row == a)
-        selection.saw(state(row(a, "sess-A"), row(b, "sess-B2")), connected: true)
-        #expect(selection.row == b)
-        #expect(selection.current == "sess-B2")
-        #expect(heard.selected == 2)
-    }
-
-    /// The second outcome: the time passes first. The request is dropped, and the
-    /// row that arrives after it is not selected.
-    @Test func aHeldRequestIsDroppedWhenItsTimeHasPassed() {
-        let timer = ManualHoldTimer()
-        let (selection, heard) = make(timer)
-        selection.saw(state(row(a, "sess-A")), connected: true)
-        selection.select(row: a)
-        selection.show(session: "sess-new")
-
-        timer.fire()
-        #expect(selection.heldSession == nil)
-        selection.saw(state(row(a, "sess-A"), row(b, "sess-new")), connected: true)
-        #expect(selection.row == a)
-        #expect(selection.current == "sess-A")
-        #expect(heard.sessions == ["sess-A"])
-        #expect(heard.selected == 1)
-    }
-
-    /// A selection the user makes while a request is held is the later of the two,
-    /// and wins: the request is dropped, and its row arriving moves nothing.
-    @Test func aSelectionMadeMeanwhileEndsAHeldRequest() {
-        let timer = ManualHoldTimer()
-        let (selection, _) = make(timer)
-        selection.saw(state(row(a, "sess-A"), row(b, "sess-B")), connected: true)
-        selection.select(row: a)
-        selection.show(session: "sess-new")
-        selection.select(row: b)
-        #expect(selection.heldSession == nil)
-        #expect(timer.waiting == 0)
-        selection.saw(state(row(a, "sess-A"), row(b, "sess-B"), row(c, "sess-new")), connected: true)
-        #expect(selection.row == b)
-    }
-
-    /// A later request takes the place of a held one, and the time of the first one
-    /// does not end the second.
-    @Test func aLaterRequestReplacesAHeldOne() {
-        let timer = ManualHoldTimer()
-        let (selection, _) = make(timer)
-        selection.saw(state(row(a, "sess-A")), connected: true)
-        selection.show(session: "sess-first")
-        selection.show(session: "sess-second")
-        #expect(selection.heldSession == "sess-second")
-        #expect(timer.cancelled == 1)
-        #expect(timer.waiting == 1)
-        selection.saw(state(row(a, "sess-A"), row(b, "sess-first"), row(c, "sess-second")), connected: true)
-        #expect(selection.row == c)
-    }
-
-    /// Two activations of one idle row, each asked to show (`ProjectStore.activateThrowing`):
-    /// the second one's shell was asked to be shown as it opened, and is closed
-    /// again because the row already has the first one's session. No row will ever
-    /// have it. The store then asks for the row's own session, which takes the
-    /// place of the held request, whether its row is there already or arrives after.
-    @Test func aHeldRequestForAShellThatWasClosedAgainGivesWayToTheRowsOwnSession() {
-        for rowIsThereAlready in [true, false] {
-            let timer = ManualHoldTimer()
-            let (selection, heard) = make(timer)
-            let before = state(row(a, "sess-A"), row(b, ""))
-            let after = state(row(a, "sess-A"), row(b, "sess-first"))
-            selection.saw(before, connected: true)
-            selection.select(row: a)
-
-            selection.show(session: "sess-second-shell")
-            #expect(selection.heldSession == "sess-second-shell")
-            if rowIsThereAlready { selection.saw(after, connected: true) }
-            #expect(selection.row == a)
-            selection.show(session: "sess-first")
-            if !rowIsThereAlready {
-                #expect(selection.heldSession == "sess-first")
-                selection.saw(after, connected: true)
-            }
-            #expect(selection.row == b)
-            #expect(selection.current == "sess-first")
-            #expect(selection.heldSession == nil)
-            #expect(heard.selected == 2)
-            // Nothing of the shell that went is left to fire.
-            #expect(timer.waiting == 0)
-            timer.fire()
-            #expect(selection.row == b)
-        }
-    }
-
-    /// A request for nothing ends a held one too.
-    @Test func emptyingThePaneEndsAHeldRequest() {
-        let timer = ManualHoldTimer()
-        let (selection, _) = make(timer)
-        selection.show(session: "sess-new")
-        selection.show(session: nil)
-        #expect(selection.heldSession == nil)
-        selection.saw(state(row(a, "sess-new")), connected: true)
-        #expect(selection.row == nil)
-    }
-
     // MARK: Reading the state
 
     /// What `follow` is handed is read at once, and again before a selection is
     /// made, so a selection never decides on a state older than the store's: an
-    /// answer arrives after the state its action produced.
+    /// answer or an event arrives after the state it follows.
     @Test func aSelectionReadsTheStateAsItIsNow() {
         final class Source { var rows = TerminalSelection.Rows() }
         let source = Source()
@@ -392,16 +215,5 @@ final class ManualHoldTimer {
         source.rows = .init(workspaces: state(row(a, "sess-A")), connected: true)
         #expect(selection.select(row: a))
         #expect(selection.current == "sess-A")
-        // And the same for a request that names a session.
-        source.rows = .init(workspaces: state(row(a, "sess-A"), row(b, "sess-B")), connected: true)
-        selection.show(session: "sess-B")
-        #expect(selection.row == b)
-        #expect(selection.heldSession == nil)
-    }
-
-    /// The app's own timer ends a hold by a sleep that the returned closure cancels.
-    /// A cancelled one never fires; that it is the two seconds is the constant.
-    @Test func theAppHoldsARequestForTwoSeconds() {
-        #expect(TerminalSelection.showHold == .seconds(2))
     }
 }

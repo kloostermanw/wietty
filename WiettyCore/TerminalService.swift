@@ -62,15 +62,10 @@ package struct FocusResult: Equatable, Sendable {
 }
 
 package protocol TerminalService: Sendable {
-    /// Opens a terminal. The one open there is, so that every service has to say
-    /// what it does with `show`.
-    ///
-    /// - Parameter show: whether the open asks a frontend to put the new terminal on
-    ///   screen. True for the window and for MCP. False for the control channel,
-    ///   whose client shows the terminal in its own pane and must not move anybody
-    ///   else's.
-    func open(folder: URL, existingWindowId: String?, command: String?,
-              show: Bool) async throws -> TerminalHandle
+    /// Opens a terminal. Asks nobody to show it: a request to show a terminal names
+    /// its row, and is raised by the store once the row has the session
+    /// (`StoreEvent.showTerminal`).
+    func open(folder: URL, existingWindowId: String?, command: String?) async throws -> TerminalHandle
     /// Answers whether a session is alive and what it is running.
     ///
     /// A question, not an instruction. It was called `focus` and showed the session in
@@ -110,10 +105,6 @@ package protocol TerminalService: Sendable {
 }
 
 package extension TerminalService {
-    /// The open of the window and of MCP: shown.
-    package func open(folder: URL, existingWindowId: String?, command: String?) async throws -> TerminalHandle {
-        try await open(folder: folder, existingWindowId: existingWindowId, command: command, show: true)
-    }
     package func discard(sessionId: String) async {}
     package func stop(sessionId: String) async {}
 }

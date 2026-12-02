@@ -802,17 +802,16 @@ package final class ProjectStore: SettingsPairSource {
     /// The line is the row's own or the kind's, never a caller's, so no caller can
     /// hand one to `open` again.
     ///
-    /// The service is never asked to show what it opens. Its request named a session
-    /// before any row had it, so a client that is told "show this terminal" by a row
-    /// id could not be. Each caller that was asked to show raises
-    /// `StoreEvent.showTerminal` itself, once the row holds the new session.
+    /// The service shows nothing. A client is told to show a terminal by its row's
+    /// id, so each caller that was asked to show raises `StoreEvent.showTerminal`
+    /// itself, once the row holds the new session.
     ///
     /// - Parameter command: the row's stored line (`TerminalRef.command`), or nil for
     ///   a row that runs whatever its kind runs.
     private func openShell(folder: URL, existingWindowId: String?,
                            kind: TerminalKind, command: String? = nil) async throws -> TerminalHandle {
         let handle = try await service.open(folder: folder, existingWindowId: existingWindowId,
-                                            command: nil, show: false)
+                                            command: nil)
         if let line = command ?? Self.command(for: kind) {
             try await service.send(sessionId: handle.sessionId, text: line + "\n")
         }

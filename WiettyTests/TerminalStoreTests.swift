@@ -50,13 +50,12 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
     var openGate: (@MainActor () async -> Void)?
     private var openIndex = 0
 
-    /// Whether each open that reached this service asked for its terminal to be
-    /// shown, in order. Recorded before the open itself, so a refused one counts.
-    var openShows: [Bool] = []
+    /// How many opens reached this service. Counted before the open itself, so a
+    /// refused one counts.
+    var opens = 0
 
-    func open(folder: URL, existingWindowId: String?, command: String?,
-              show: Bool) async throws -> TerminalHandle {
-        openShows.append(show)
+    func open(folder: URL, existingWindowId: String?, command: String?) async throws -> TerminalHandle {
+        opens += 1
         if let error = errorToThrow ?? openErrorToThrow { throw error }
         openCalls.append((folder, existingWindowId, command))
         discardAndOpenOrder.append("open")
