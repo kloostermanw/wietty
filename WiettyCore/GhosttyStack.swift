@@ -245,7 +245,9 @@ package final class GhosttyStack {
     /// store, which drops a terminal's attention flag the moment the user types into
     /// the surface it shows. Free to claim: unlike the host's other callbacks, no
     /// part of this substrate reads input, so nothing here contends for it.
-    /// Where the service's "please show this terminal" requests go.
+    /// Where the service's "please show this terminal" requests go. The store asks
+    /// for none on an open (it raises `StoreEvent.showTerminal` once the row has the
+    /// session), so what comes here is the empty pane of `closeAll`.
     ///
     /// A box rather than a plain property because the service is handed its hook at
     /// construction and the frontend that answers it is wired afterwards. Pointed at

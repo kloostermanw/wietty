@@ -122,6 +122,16 @@ private func settle() async {
         return (session, transport)
     }
 
+    /// A session that also takes the store's events from `hub`.
+    private func makeSession(_ store: ProjectStore, _ source: ControlStateSource, _ hub: ControlEventHub,
+                             showTerminal: Bool = false) -> (session: ControlSession, transport: Transport) {
+        let transport = Transport()
+        let session = ControlSession(dispatcher: ControlDispatcher(store: store), source: source,
+                                     events: hub, showTerminal: showTerminal,
+                                     write: { transport.write($0) }, close: { transport.close() })
+        return (session, transport)
+    }
+
     private func hello(_ version: Int = ControlProtocol.version) -> ControlMessage {
         .hello(protocolVersion: version)
     }
@@ -928,6 +938,207 @@ private func settle() async {
         gate.release()
         await until("the handler returning") { store.projects[0].terminals.count == 1 }
         await settle()
+        #expect(transport.did == after)
+    }
+
+
+    // MARK: - Events
+
+    /// A store with one workspace and one row with a session, its source and its hub.
+    private func makeEventWorld() async throws
+        -> (store: ProjectStore, row: TerminalRef, source: ControlStateSource, hub: ControlEventHub) {
+        let (store, _) = makeStore()
+        let row = try await store.openSessionThrowing(for: store.projects[0], kind: .terminal, show: false)
+        return (store, row, ControlStateSource(store: store), ControlEventHub(store: store))
+    }
+
+    private func message(_ event: ControlEvent) throws -> ControlMessage { try event.message() }
+
+    /// A notification whose body tells it from the others.
+    private func numbered(_ number: Int, _ store: ProjectStore, _ row: TerminalRef) {
+        store.events.emit(.notification(project: store.projects[0], ref: row, title: "n", body: "\(number)"))
+    }
+
+    private func wroteNumbered(_ number: Int, _ row: TerminalRef) throws -> Did {
+        .wrote(try message(.notification(terminal: row.id, title: "n", body: "\(number)")))
+    }
+
+    /// The bell and the state that shows its flag are written in one turn, the state
+    /// first: a client that reads the bell already has `needs_attention`.
+    @Test func aBellIsWrittenAfterTheStateThatShowsItsFlag() async throws {
+        let (store, row, source, hub) = try await makeEventWorld()
+        let (session, transport) = makeSession(store, source, hub)
+        await send(session, hello())
+        session.writable()
+        let before = transport.did.count
+
+        store.handle(.bell(sessionId: row.sessionId))
+
+        let after = Array(transport.did.dropFirst(before))
+        try #require(after.count == 2)
+        guard case let .wrote(.state(ControlPart.workspaces, value)) = after[0] else {
+            Issue.record("the state was not written first: \(after)")
+            return
+        }
+        let workspaces = try ControlJSON.decode([Workspace].self, from: value)
+        #expect(workspaces[0].terminals.first { $0.id == row.id }?.needsAttention == true)
+        #expect(after[1] == .wrote(try message(.bell(terminal: row.id))))
+    }
+
+    @Test func anEventWhileStateIsInFlightWaitsAndFollowsTheParts() async throws {
+        let (store, row, source, hub) = try await makeEventWorld()
+        let (session, transport) = makeSession(store, source, hub)
+        await send(session, hello())
+        let first = try state(source)
+
+        // No `writable()` since the first state: the flag's state may not go yet,
+        // and the bell may not pass it.
+        store.handle(.bell(sessionId: row.sessionId))
+        #expect(transport.did == [.wrote(hello()), .wrote(first)])
+        #expect(session.waitingEvents == 1)
+
+        session.writable()
+        #expect(transport.did == [.wrote(hello()), .wrote(first), .wrote(try state(source)),
+                                  .wrote(try message(.bell(terminal: row.id)))])
+        #expect(session.waitingEvents == 0)
+    }
+
+    /// An event that changed nothing this connection has not been sent goes at once,
+    /// state in flight or not, as such a response does.
+    @Test func anEventWithNoStateOfItsOwnIsWrittenWhileStateIsInFlight() async throws {
+        let (store, row, source, hub) = try await makeEventWorld()
+        let (session, transport) = makeSession(store, source, hub)
+        await send(session, hello())
+        let first = try state(source)
+
+        store.events.emit(.bell(project: store.projects[0], ref: row))
+
+        #expect(transport.did == [.wrote(hello()), .wrote(first), .wrote(try message(.bell(terminal: row.id)))])
+    }
+
+    @Test func aHeldResponseAndALaterEventKeepTheirOrder() async throws {
+        let (store, row, source, hub) = try await makeEventWorld()
+        let (session, transport) = makeSession(store, source, hub)
+        await send(session, hello())
+        let first = try state(source)
+
+        let asked = ask(session, try openRequest(id: 7, in: store))
+        await until("the response being held") { session.holdsResponse }
+        store.events.emit(.bell(project: store.projects[0], ref: row))
+        #expect(transport.did == [.wrote(hello()), .wrote(first)])
+
+        session.writable()
+        await until("the caller being let go") { asked.count == 1 }
+        try #require(transport.did.count == 5)
+        #expect(transport.did[2] == .wrote(try state(source)))
+        guard case .wrote(.response(7, .success)) = transport.did[3] else {
+            Issue.record("the response was not written before the event: \(transport.did)")
+            return
+        }
+        #expect(transport.did[4] == .wrote(try message(.bell(terminal: row.id))))
+    }
+
+    /// A response whose action changed nothing would be written at once, but an
+    /// event that arrived before it waits, so it waits behind that event.
+    @Test func aWaitingEventAndALaterResponseKeepTheirOrder() async throws {
+        let (store, row, source, hub) = try await makeEventWorld()
+        let (session, transport) = makeSession(store, source, hub)
+        await send(session, hello())
+        let first = try state(source)
+
+        store.handle(.bell(sessionId: row.sessionId))
+        let asked = ask(session, try stopOfNothing(id: 2))
+        await until("the response being held") { session.holdsResponse }
+        #expect(transport.did == [.wrote(hello()), .wrote(first)])
+
+        session.writable()
+        await until("the caller being let go") { asked.count == 1 }
+        try #require(transport.did.count == 5)
+        #expect(transport.did[2] == .wrote(try state(source)))
+        #expect(transport.did[3] == .wrote(try message(.bell(terminal: row.id))))
+        #expect(code(transport.responses.first) == "not-found")
+        #expect(isResponse(transport.did[4]))
+        #expect(!session.holdsResponse)
+    }
+
+    /// 300 events behind a state that may not go: the oldest 44 are dropped, never
+    /// coalesced, and the 256 newest follow the state in their order.
+    @Test func atMost256EventsWaitAndTheOldestAreDropped() async throws {
+        let (store, row, source, hub) = try await makeEventWorld()
+        let (session, transport) = makeSession(store, source, hub)
+        await send(session, hello())
+        let first = try state(source)
+        #expect(store.addTerminalRow(slot: "spare", for: store.projects[0].id))
+
+        for number in 0..<300 { numbered(number, store, row) }
+        #expect(transport.did == [.wrote(hello()), .wrote(first)])
+        #expect(session.waitingEvents == ControlSession.maxWaitingEvents)
+        #expect(ControlSession.maxWaitingEvents == 256)
+
+        session.writable()
+        let expected = [.wrote(hello()), .wrote(first), .wrote(try state(source))]
+            + (try (44..<300).map { try wroteNumbered($0, row) })
+        #expect(transport.did == expected)
+        #expect(session.waitingEvents == 0)
+    }
+
+    /// Events handed to the transport count until it drains: 256 go, the rest wait
+    /// for `writable()`, and none is lost.
+    @Test func eventsTheTransportHasNotDrainedCountTowardsTheBound() async throws {
+        let (store, row, source, hub) = try await makeEventWorld()
+        let (session, transport) = makeSession(store, source, hub)
+        await send(session, hello())
+        session.writable()
+        let before = transport.did
+
+        for number in 0..<300 { numbered(number, store, row) }
+        #expect(transport.did == before + (try (0..<256).map { try wroteNumbered($0, row) }))
+        #expect(session.waitingEvents == 44)
+
+        session.writable()
+        #expect(transport.did == before + (try (0..<300).map { try wroteNumbered($0, row) }))
+        #expect(session.waitingEvents == 0)
+    }
+
+    @Test func showTerminalReachesOnlyASessionMadeForIt() async throws {
+        let (store, row, source, hub) = try await makeEventWorld()
+        let (local, localTransport) = makeSession(store, source, hub, showTerminal: true)
+        let (remote, remoteTransport) = makeSession(store, source, hub)
+        await send(local, hello())
+        await send(remote, hello())
+        local.writable()
+        remote.writable()
+        let localBefore = localTransport.did
+        let remoteBefore = remoteTransport.did
+
+        store.events.emit(.showTerminal(sessionId: row.sessionId))
+
+        #expect(localTransport.did == localBefore + [.wrote(try message(.showTerminal(terminal: row.id)))])
+        #expect(remoteTransport.did == remoteBefore)
+    }
+
+    @Test func noEventBeforeHelloOrAfterEnd() async throws {
+        let (store, row, source, hub) = try await makeEventWorld()
+        let (session, transport) = makeSession(store, source, hub, showTerminal: true)
+
+        store.events.emit(.bell(project: store.projects[0], ref: row))
+        #expect(transport.did.isEmpty)
+        #expect(hub.subscriberCount == 0)
+
+        await send(session, hello())
+        #expect(hub.subscriberCount == 1)
+        // One waits behind the first state, and goes nowhere either.
+        #expect(store.addTerminalRow(slot: "spare", for: store.projects[0].id))
+        store.events.emit(.bell(project: store.projects[0], ref: row))
+        #expect(session.waitingEvents == 1)
+        let after = transport.did
+
+        session.end()
+        #expect(hub.subscriberCount == 0)
+        #expect(session.waitingEvents == 0)
+        store.events.emit(.bell(project: store.projects[0], ref: row))
+        store.events.emit(.showTerminal(sessionId: row.sessionId))
+        session.writable()
         #expect(transport.did == after)
     }
 }

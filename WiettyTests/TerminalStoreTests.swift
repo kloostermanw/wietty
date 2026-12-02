@@ -990,10 +990,10 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
         // The second activation was handed the first handle and wrote it on the row.
         #expect(store.projects[0].terminals[0].sessionId == "sess-1")
         #expect(fake.closeCalls == ["sess-2"])
-        // The activation that lost asked for a show, and its shell is gone: the pane
-        // is asked onto the row's session instead of being left wherever the close
-        // of that shell sent it.
-        #expect(shown == ["sess-1"])
+        // Each activation asked for a show, and each asks for the row's session: the
+        // one that won once the row has it, and the one that lost, whose shell is
+        // gone, for the session the row has instead of its own.
+        #expect(shown == ["sess-1", "sess-1"])
     }
 
     /// The ordinary reopen is not mistaken for that: the row's session is the one the

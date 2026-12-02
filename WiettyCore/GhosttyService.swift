@@ -231,9 +231,11 @@ package final class GhosttyService: TerminalService {
     ///
     /// A request, not an instruction: a frontend may honour it, and with no frontend
     /// attached there is nobody to, which is the whole point of phase 5. Raised when a
-    /// terminal is opened, unless the open said not to (see `open`), and when
+    /// terminal is opened by a caller that asks to show it (see `open`), and when
     /// everything is torn down, which empties the pane. Never when a terminal is
-    /// closed.
+    /// closed. `ProjectStore` never asks on an open: it raises
+    /// `StoreEvent.showTerminal` itself once the row has the session, so in the app
+    /// only the empty pane of `closeAll` comes this way.
     private let onDisplayRequest: @MainActor (String?) -> Void
 
     /// The registry as `PaneStreamHub` sees it, off the main actor.
@@ -334,8 +336,8 @@ package final class GhosttyService: TerminalService {
     ///
     /// - Parameter show: false leaves the display request out and changes nothing
     ///   else: the terminal is opened, has its surface, and is read after the same
-    ///   wait. The control channel's open passes false, because the client that asked
-    ///   shows the terminal in its own pane and must not move the pane of this Mac.
+    ///   wait. `ProjectStore` always passes false: a request raised here names a
+    ///   session no row has yet, so the store asks after the row has it instead.
     package func open(folder: URL, existingWindowId: String?, command: String?,
                       show: Bool) async throws -> TerminalHandle {
         let handle = try spawn(folder: folder, existingWindowId: existingWindowId, command: command)

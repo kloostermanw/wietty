@@ -1510,9 +1510,10 @@ nearest row below it in its workspace that has a running session, then the neare
 first such row of the section, then nothing. While the local store is not connected nothing is
 decided, and the pane keeps the session the row last had.
 
-**A request from the core** names a session (`TerminalSelection.show(session:)`): the display
-request of an open that asked to be shown, and `StoreEvent.showTerminal`. Both come from MCP and
-from the window's own actions that have no method on the channel yet (Add Agent). The row that
+**A request from the core** names a session (`TerminalSelection.show(session:)`): it is
+`StoreEvent.showTerminal`, which the store raises once the row has the session, for MCP and for
+the window's own actions that have no method on the channel yet (Add Agent). The service's display
+request only empties the pane when everything is torn down. The row that
 has the session is selected. When no row has it yet, because the state that carries it is still
 on its way, the request is held until a state has the row, and dropped
 after 2 seconds or when a later request or a selection takes its place (`docs/mcp.md`).
@@ -1853,9 +1854,10 @@ view through `TerminalStack.surfaceView(for:)`. `GhosttySurfaceHost` conforms to
 **The service does not decide what the pane shows.** It used to: `focus` answered
 whether a session was alive and selected it while answering, so an MCP tool call or a
 tap on an iPad moved the Mac's pane as a side effect. `focus` is `probe` now and only
-answers. Showing a terminal is a request: the service raises one when a terminal is
-opened and when everything is torn down (which empties the pane), and `ProjectStore`
-raises `StoreEvent.showTerminal` when a session is asked for.
+answers. Showing a terminal is a request: `ProjectStore` raises `StoreEvent.showTerminal`
+when a session is asked for, and for an open, a restart or a revival that asked to show
+once the row has its new session. The service raises one of its own only when everything
+is torn down (which empties the pane): the store passes `show: false` to every open.
 An open and an activation can leave the request out: `TerminalService.open` takes `show`
 (its one requirement, with a three argument form in an extension that passes true), and
 `ProjectStore.openSessionThrowing`, `activateThrowing` and `restart(sessionId:)` take

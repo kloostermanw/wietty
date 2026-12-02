@@ -195,9 +195,9 @@ lose the scrollback. The pane reads `TerminalSelection.current`: the session the
 selected row has in the local store's state, read again for every state, so a row
 that was restarted is drawn with its new session. The window's own actions select a
 row (`TerminalSelection.select(row:)`). The core can ask for a session to be shown
-(`TerminalSelection.show(session:)`): the service raises a request when a terminal is
-opened by a caller that asked for it, and `ProjectStore` raises
-`StoreEvent.showTerminal` when a session is asked for, which is MCP and Add Agent.
+(`TerminalSelection.show(session:)`): `ProjectStore` raises `StoreEvent.showTerminal`
+when a session is asked for, and for a terminal opened by a caller that asked for it once
+its row has the session, which is MCP and Add Agent.
 The row that has the session is then selected, and a request for a session no row
 has yet is held for up to 2 seconds. Closing the terminal on
 screen raises nothing: the window picks the row that takes its place, the nearest

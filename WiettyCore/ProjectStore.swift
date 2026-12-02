@@ -814,16 +814,17 @@ package final class ProjectStore: SettingsPairSource {
     /// The line is the row's own or the kind's, never a caller's, so no caller can
     /// hand one to `open` again.
     ///
+    /// The service is never asked to show what it opens. Its request named a session
+    /// before any row had it, so a client that is told "show this terminal" by a row
+    /// id could not be. Each caller that was asked to show raises
+    /// `StoreEvent.showTerminal` itself, once the row holds the new session.
+    ///
     /// - Parameter command: the row's stored line (`TerminalRef.command`), or nil for
     ///   a row that runs whatever its kind runs.
-    /// - Parameter show: whether the open asks a frontend to show the new terminal.
-    ///   Every caller passes what it was given, so the one decision is made where
-    ///   the request came in.
     private func openShell(folder: URL, existingWindowId: String?,
-                           kind: TerminalKind, command: String? = nil,
-                           show: Bool) async throws -> TerminalHandle {
+                           kind: TerminalKind, command: String? = nil) async throws -> TerminalHandle {
         let handle = try await service.open(folder: folder, existingWindowId: existingWindowId,
-                                            command: nil, show: show)
+                                            command: nil, show: false)
         if let line = command ?? Self.command(for: kind) {
             try await service.send(sessionId: handle.sessionId, text: line + "\n")
         }
@@ -865,9 +866,10 @@ package final class ProjectStore: SettingsPairSource {
     /// - Parameter agent: the entry from the agent list this row is for, if it came
     ///   from one: its name, which the label is built from, and the line it types.
     ///   Nil for a plain terminal and for the hardcoded Claude row.
-    /// - Parameter show: whether the open asks a frontend to show the new terminal.
-    ///   True for the window and for MCP, whose open moves the pane. The control
-    ///   channel's dispatcher passes false: its client shows the terminal itself.
+    /// - Parameter show: whether the open asks a frontend to show the new terminal, by
+    ///   `StoreEvent.showTerminal` once the row has its session. True for the window
+    ///   and for MCP, whose open moves the pane. The control channel's dispatcher
+    ///   passes false: its client shows the terminal itself.
     @discardableResult
     package func openSessionThrowing(for project: Project, kind: TerminalKind,
                              agent: (name: String, line: String)? = nil,
@@ -880,7 +882,7 @@ package final class ProjectStore: SettingsPairSource {
         let handle: TerminalHandle
         do {
             handle = try await openShell(folder: folder, existingWindowId: existingWindowId,
-                                          kind: kind, command: agent?.line, show: show)
+                                          kind: kind, command: agent?.line)
         } catch {
             throw StoreError.terminal((error as? TerminalError)?.errorDescription ?? error.localizedDescription)
         }
@@ -905,6 +907,8 @@ package final class ProjectStore: SettingsPairSource {
         markLaunched(ref.id, kind: kind, command: ref.command)
         save()
         emitConfig(for: projects[index].id)
+        // After the row has the session, so whoever is asked to show it finds the row.
+        if show { events.emit(.showTerminal(sessionId: ref.sessionId)) }
         return ref
     }
 
@@ -965,11 +969,11 @@ package final class ProjectStore: SettingsPairSource {
         }
     }
 
-    /// - Parameter show: whether activating asks a frontend to show the terminal:
-    ///   `StoreEvent.showTerminal` for a row that is alive, and the open's own request
-    ///   for one that is started. False asks for neither, also when the row is the
-    ///   one on screen: a pane that shows the row follows the row's session by
-    ///   itself. The control channel's dispatcher passes false.
+    /// - Parameter show: whether activating asks a frontend to show the terminal, by
+    ///   `StoreEvent.showTerminal`: at once for a row that is alive, and once the row
+    ///   has its new session for one that is started. False asks for neither, also
+    ///   when the row is the one on screen: a pane that shows the row follows the
+    ///   row's session by itself. The control channel's dispatcher passes false.
     package func activateThrowing(_ ref: TerminalRef, in project: Project,
                                   show: Bool = true) async throws {
         guard let prePIndex = projects.firstIndex(where: { $0.id == project.id }),
@@ -995,8 +999,8 @@ package final class ProjectStore: SettingsPairSource {
                 : try await service.probe(sessionId: sessionId)
             if result.found {
                 // The row is alive, so this is the whole of activating it: show it.
-                // The reopen branch below does not need its own request, because
-                // opening a terminal raises one for the session it just minted.
+                // The reopen branch below asks for its own once the row has the
+                // session it just minted.
                 if show { events.emit(.showTerminal(sessionId: sessionId)) }
                 // Live session: if it's a Claude row but claude is no longer
                 // the foreground job (shell prompt / None jobName), re-run it.
@@ -1018,7 +1022,7 @@ package final class ProjectStore: SettingsPairSource {
                 // NSView on every revival.
                 if !sessionId.isEmpty { await service.discard(sessionId: sessionId) }
                 let handle = try await openShell(folder: folder, existingWindowId: existingWindowId,
-                                                  kind: kind, command: command, show: show)
+                                                  kind: kind, command: command)
                 guard let pIndex = projects.firstIndex(where: { $0.id == project.id }),
                       let tIndex = projects[pIndex].terminals.firstIndex(where: { $0.id == ref.id }) else {
                     // The row went away while its shell was opening, so nothing will
@@ -1037,9 +1041,8 @@ package final class ProjectStore: SettingsPairSource {
                     // read it off the row. This shell would be a second one nothing
                     // points at, so it goes.
                     try? await service.close(sessionId: handle.sessionId)
-                    // The open asked for the shell that just went to be shown, which
-                    // no row will ever have. The caller asked for this row, so the
-                    // pane ends on it.
+                    // The caller asked for this row, so the pane ends on it, with the
+                    // session the row has.
                     if show { events.emit(.showTerminal(sessionId: current)) }
                     return
                 }
@@ -1056,6 +1059,7 @@ package final class ProjectStore: SettingsPairSource {
                 // would kill it. `restart` replaces it the same way.
                 markLaunched(ref.id, kind: kind, command: command)
                 save()
+                if show { events.emit(.showTerminal(sessionId: handle.sessionId)) }
             }
         } catch {
             throw StoreError.terminal((error as? TerminalError)?.errorDescription ?? error.localizedDescription)
@@ -1663,10 +1667,11 @@ package final class ProjectStore: SettingsPairSource {
     /// ref keeps its id, label, kind, and line; its `sessionId` is updated to the new
     /// session. Returns the updated ref.
     ///
-    /// - Parameter show: whether the replacement's open asks a frontend to show it,
-    ///   as every open does by default. False for the control channel's dispatcher:
-    ///   nothing is asked then, also when the session is the one on screen. A pane
-    ///   that shows the row follows the row's session by itself.
+    /// - Parameter show: whether the restart asks a frontend to show the replacement,
+    ///   by `StoreEvent.showTerminal` once the row has it, as every open does by
+    ///   default. False for the control channel's dispatcher: nothing is asked
+    ///   then, also when the session is the one on screen. A pane that shows the row
+    ///   follows the row's session by itself.
     @discardableResult
     package func restart(sessionId: String, show: Bool = true) async throws -> TerminalRef {
         guard let (p, t) = indexOfSession(sessionId) else { throw StoreError.unknownSession }
@@ -1681,7 +1686,7 @@ package final class ProjectStore: SettingsPairSource {
             // its write access to the folder and nothing left referencing it.
             try await service.close(sessionId: sessionId)
             let handle = try await openShell(folder: folder, existingWindowId: existingWindowId,
-                                              kind: kind, command: command, show: show)
+                                              kind: kind, command: command)
             guard let (np, nt) = indexOfSession(sessionId) else {
                 // The row went away while the replacement was opening, so nothing will
                 // ever point at the shell just opened. Closed here rather than left
@@ -1697,6 +1702,7 @@ package final class ProjectStore: SettingsPairSource {
             markLaunched(oldId, kind: kind, command: command)
             forgetProgramStatus(oldId)
             save()
+            if show { events.emit(.showTerminal(sessionId: handle.sessionId)) }
             return projects[np].terminals[nt]
         } catch let error as StoreError {
             throw error
