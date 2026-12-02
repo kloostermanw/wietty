@@ -586,11 +586,13 @@ struct ContentView: View {
             store.removeTerminal(found.ref, in: found.project)
         }
         actions.addAgent = { agent, workspace in
+            // An agent id no longer in the store (removed in Settings between the state and the click) does nothing.
             guard let project = project(for: workspace),
                   let definition = store.agents.first(where: { $0.id == agent.id }) else { return }
             openAgent(definition, in: project)
         }
         actions.addAgentWithArgs = { agent, workspace in
+            // An agent id no longer in the store (removed in Settings between the state and the click) does nothing.
             guard let project = project(for: workspace),
                   let definition = store.agents.first(where: { $0.id == agent.id }) else { return }
             startAgentArguments(definition, in: project)
