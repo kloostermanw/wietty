@@ -530,32 +530,6 @@ private final class Flag: @unchecked Sendable {
         #expect(events.contains(.bell(sessionId: session)))
     }
 
-    /// The title, the bell and the notification are reported once, by the model,
-    /// even though the surface host still reports all three for the same session:
-    /// the monitor no longer listens to the surface. The host's reports are made
-    /// first and are synchronous, so had they reached the monitor they would be in
-    /// `events` already; the program's marker title, printed last, is how the test
-    /// knows the model's reports are all in.
-    @Test func eachReportReachesTheMonitorOnceAlthoughTheSurfaceAlsoReportsIt() async throws {
-        let host = FakeSurfaceHost()
-        let stack = GhosttyStack.testing(host: host)
-        defer { stack.shutDown() }
-        var events: [MonitorEvent] = []
-        stack.monitor.start { events.append($0) }
-        let session = try await open(stack, "sleep 30")
-        host.emitTitle(session, "twice")
-        host.emitBell(session)
-        host.emitNotification(session, title: "", body: "twice")
-        #expect(events.isEmpty)
-        let model = try #require(stack.ghosttyService?.screenModel(for: session))
-        model.write(Array("\u{1b}]0;twice\u{7}\u{7}\u{1b}]9;twice\u{1b}\\\u{1b}]0;marker\u{7}".utf8))
-        await controlUntil("the marker") { events.contains(.title(sessionId: session, name: "marker")) }
-        #expect(events == [.title(sessionId: session, name: "twice"),
-                           .bell(sessionId: session),
-                           .notification(sessionId: session, title: "", body: "twice"),
-                           .title(sessionId: session, name: "marker")])
-    }
-
     /// A profile set on the stack reaches a model that is already open: its next
     /// answer is the new one. The model answers through the terminal's writer,
     /// looked up when it answers, so a writer put in its place here hears it.

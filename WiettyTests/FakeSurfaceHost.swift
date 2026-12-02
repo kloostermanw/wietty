@@ -31,9 +31,6 @@ final class FakeSurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
 
     private var views: [String: NSView] = [:]
 
-    var onTitle: (@MainActor (String, String) -> Void)?
-    var onBell: (@MainActor (String) -> Void)?
-    var onDesktopNotification: (@MainActor (String, String, String) -> Void)?
     var onResized: (@MainActor (String, TerminalSize) -> Void)?
     var onMetricsChanged: (@MainActor (String) -> Void)?
     var onCloseRequested: (@MainActor (String) -> Void)?
@@ -78,17 +75,23 @@ final class FakeSurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
     /// host has after its file was rewritten: a resolved value that changes because
     /// the config underneath it did. Nil leaves the value alone.
     var desktopNotificationsAfterReload: (effective: Bool, userConfig: Bool)?
+    /// What the model must answer with, as the host's configuration resolves it.
+    var terminalProfile = TerminalProfile.ghosttyDefault
+    /// What `terminalProfile` becomes on the next reload.
+    var profileAfterReload: TerminalProfile?
+    var onProfileChanged: (@MainActor (TerminalProfile) -> Void)?
     func reloadConfig() {
         reloadCount += 1
         if let next = desktopNotificationsAfterReload { desktopNotifications = next }
+        if let next = profileAfterReload { terminalProfile = next }
+        onProfileChanged?(terminalProfile)
+    }
+    /// The profile changing with no reload, as when the first surface knows its cell size.
+    func emitProfile(_ profile: TerminalProfile) {
+        terminalProfile = profile
+        onProfileChanged?(profile)
     }
 
-    func emitTitle(_ id: String, _ title: String) { onTitle?(id, title) }
-
-    func emitBell(_ id: String) { onBell?(id) }
-    func emitNotification(_ id: String, title: String, body: String) {
-        onDesktopNotification?(id, title, body)
-    }
     func emitResize(_ id: String, _ size: TerminalSize) {
         sizes[id] = size
         onResized?(id, size)

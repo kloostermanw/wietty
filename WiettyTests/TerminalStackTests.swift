@@ -24,18 +24,29 @@ import WiettyShared
         #expect(stack.monitor as AnyObject === stack.ghostty.monitor as AnyObject)
     }
 
-    /// The terminals' models start from what the host resolved for grapheme
-    /// clustering and desktop notifications, and follow the Settings switch.
-    @Test func theModelsProfileComesFromTheHostAndFollowsTheSwitch() {
+    /// The terminals' models start from what the host read from the configuration, and
+    /// follow a reload of it (a colour, the notifications switch, grapheme clustering).
+    @Test func theProfileReachesTheStackAndFollowsAReload() {
         let host = FakeSurfaceHost()
-        host.graphemeClustering = false
-        host.desktopNotifications = (effective: false, userConfig: false)
+        var first = TerminalProfile.ghosttyDefault
+        first.graphemeClustering = false
+        first.desktopNotifications = false
+        host.terminalProfile = first
         let stack = TerminalStack.testing(host: host)
         defer { stack.ghostty.shutDown() }
-        #expect(stack.ghostty.profile.graphemeClustering == false)
-        #expect(stack.ghostty.profile.desktopNotifications == false)
-        stack.desktopNotifications.onChanged?(true)
-        #expect(stack.ghostty.profile.desktopNotifications == true)
+        #expect(stack.ghostty.profile == first)
+
+        var second = first
+        second.desktopNotifications = true
+        second.background = .init(r: 1, g: 2, b: 3)
+        host.profileAfterReload = second
+        host.reloadConfig()
+        #expect(stack.ghostty.profile == second)
+
+        var sized = second
+        sized.cellPixels = .init(width: 16, height: 32)
+        host.emitProfile(sized)
+        #expect(stack.ghostty.profile == sized)
     }
 
     /// A stack that could not be built still exists, so the app launches and can

@@ -134,26 +134,21 @@ struct TerminalStack {
         // The core makes and destroys the surfaces of its terminals through this, so
         // each one is counted where it happens.
         //
-        // The profile carries the two values of the configuration that are read
-        // today, so a model clusters graphemes as the surfaces do and reports
-        // notifications only when `desktop-notifications` is on. The rest is
-        // Ghostty's defaults until the profile is read from the configuration.
-        var profile = TerminalProfile.ghosttyDefault
-        profile.graphemeClustering = built.host.graphemeClustering
-        profile.desktopNotifications = built.host.desktopNotifications.effective
+        // What the model answers with and which notifications it reports come from
+        // the ghostty configuration, read by the host now and again after every
+        // reload (a colour, the notifications switch), so a change in Settings
+        // reaches the core through the reload alone.
         let stack = GhosttyStack(host: ObservedSurfaceHost(built.host, changes: surfaceChanges),
                                  localSocketPath: serverPath,
                                  startupFailure: failure,
                                  readDelay: readDelay,
-                                 profile: profile)
+                                 profile: built.host.terminalProfile)
         ghostty = stack
         service = stack.service
         streamer = stack.hub
         monitor = stack.monitor
         desktopNotifications = DesktopNotificationSetting(host: built.host)
-        // The models gate notifications themselves, so the switch reaches them as
-        // well as the surfaces' configuration.
-        desktopNotifications.onChanged = { [weak stack] on in stack?.profile.desktopNotifications = on }
+        built.host.onProfileChanged = { [weak stack] in stack?.profile = $0 }
         ghosttyColors = GhosttyColorSettings(host: built.host)
         surfaces = built.host
         if let host = built.host as? GhosttySurfaceHost, let helper, let remoteConnections {
@@ -255,18 +250,6 @@ final class ObservedSurfaceHost: TerminalSurfaceHosting {
     var desktopNotifications: (effective: Bool, userConfig: Bool) { host.desktopNotifications }
     var graphemeClustering: Bool { host.graphemeClustering }
 
-    var onTitle: (@MainActor (String, String) -> Void)? {
-        get { host.onTitle }
-        set { host.onTitle = newValue }
-    }
-    var onBell: (@MainActor (String) -> Void)? {
-        get { host.onBell }
-        set { host.onBell = newValue }
-    }
-    var onDesktopNotification: (@MainActor (String, String, String) -> Void)? {
-        get { host.onDesktopNotification }
-        set { host.onDesktopNotification = newValue }
-    }
     var onResized: (@MainActor (String, TerminalSize) -> Void)? {
         get { host.onResized }
         set { host.onResized = newValue }

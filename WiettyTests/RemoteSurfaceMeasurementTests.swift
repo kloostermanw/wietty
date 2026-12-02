@@ -1010,9 +1010,6 @@ struct RemoteSurfaceMeasurementTests {
         pasteboard.setString("on this Mac", forType: .string)
         #expect(await deliver(osc52Write("from the own terminal") + events, to: ownLink, id: "own"))
         #expect(pasteboard.string(forType: .string) == "from the own terminal")
-        #expect(rig.events.titles.contains { $0.id == "own" && $0.title == "a title" })
-        #expect(rig.events.all.contains { $0.id == "own" && $0.kind == "bell" })
-        #expect(rig.events.all.contains { $0.id == "own" && $0.kind == "notification" })
         // Its helper gone while the surface lives, a key asks libghostty to close it,
         // and the request reaches the host's owner by the next main turn.
         #expect(await closeRequestAfterHelperExit(rig, surface: own) == 1)
@@ -1706,13 +1703,6 @@ private final class HostEvents {
     var onTitleSample: (() -> Void)?
 
     func attach(to host: GhosttySurfaceHost) {
-        host.onTitle = { [weak self] id, title in
-            self?.record("title", id)
-            self?.titles.append((now(), id, title))
-            self?.onTitleSample?()
-        }
-        host.onBell = { [weak self] id in self?.record("bell", id) }
-        host.onDesktopNotification = { [weak self] id, _, _ in self?.record("notification", id) }
         host.onResized = { [weak self] id, grid in
             self?.record("grid", id)
             self?.grids[id, default: []].append(grid)
