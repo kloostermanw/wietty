@@ -36,6 +36,7 @@ private final class RecordingScreenModel: TerminalScreenModel, @unchecked Sendab
     var isAlternateScreen: Bool { false }
     func snapshot() -> Data { Data() }
     func text(maxLines: Int) -> String { String(decoding: bytes, as: UTF8.self) }
+    func apply(_ profile: TerminalProfile) {}
 }
 
 /// What the service asked its factory for. Weak, because whether the service is

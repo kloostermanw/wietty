@@ -51,7 +51,7 @@ terminal opens and go when its row is closed or reopened:
 | --- | --- | --- | --- |
 | The pty | `WiettyCore/RawPTY.swift` | core | The master fd, the child's process group, one serial queue that reads the master and one that writes it. |
 | The reader | `WiettyCore/TerminalRelay.swift` | core | Starts the pty's read and hands every chunk to the stream hub. It only reads: input reaches the pty through the writer `GhosttyService` registers for the session. |
-| The screen model | `WiettyCore/TerminalScreenModel.swift`, `GhosttyVtTerminal.swift` | core | libghostty-vt parsing the same bytes with no window; see "The server's own terminal". |
+| The screen model | `WiettyCore/TerminalScreenModel.swift`, `GhosttyVtTerminal.swift`, `TerminalProfile.swift` | core | libghostty-vt parsing the same bytes with no window, and what it answers a program; see "The server's own terminal". |
 | The surface | `Wietty/GhosttySurfaceHost.swift` | app | One `ghostty_surface_t` and the `NSView` it renders into. |
 | The bridge | `Wietty/OwnPaneBridge.swift`, `TerminalBridge.swift`, `LocalSocketLink.swift` | app | A socket the helper connects to, and a link from it to the local stream server; see "The link and the bridge". |
 | The pane's grid | `Wietty/PaneGrid.swift`, `OwnPaneGrid` in `OwnPaneBridge.swift` | app | Decides when the pane claims the grid and which grid its view shows; see "Sizing". |
@@ -601,11 +601,22 @@ surface is being made. It is resized by the same claim that resizes the pty, rig
 its grid is the grid in force (issue 92, under "Limitations", is the exception). It is released when
 the row is closed or reopened, together with the surface. An exited terminal keeps both.
 
-**The model never answers the program.** A terminal replies to queries (device attributes, a cursor
-position report) by writing to the pty, and the surface already does. A second answerer is a wrong
-answer the moment the two disagree about any state, so the model is built with no reply callback and
-no other callback either: the bell, the title and notifications are reported by the surface through
-`GhosttyMonitor`, and a second report would ring every bell twice.
+**The model can answer the program.** A terminal replies to queries by writing to the pty. A model
+built with a `TerminalProfile` and `TerminalModelEffects` answers them itself, inside `vt_write` on
+the thread that wrote the bytes and under the model's lock: device attributes (`CSI c`, `CSI > c`),
+XTVERSION, ENQ, the colour scheme (`CSI ? 996 n`), the colours (`OSC 10`, `11`, `12` and `4`, ending
+as the query did), the sizes (`CSI 14`, `16`, `18` and `19 t`, and the in band report of mode 2048 on
+every resize) from the profile, and the cursor position, the device status and the mode reports from
+its own state. It reports titles (`OSC 0`, `OSC 2`), bells and desktop notifications (`OSC 9`,
+`OSC 777`, nothing while the profile's `desktopNotifications` is off, a bell for one with no body) the
+same way. The profile holds what the surface answers: `TerminalProfile.ghosttyDefault` is libghostty's
+defaults with no user configuration, and `apply` replaces it, under the lock. `DA3` (`CSI = c`) is
+always answered with libghostty-vt's own `DCS ! | 00000000 ST`, and `CSI 14 t` is the grid times the
+cell, with no padding; whether the surface answers those two differently is measured, not followed.
+
+`GhosttyService` still builds each model with `.silent` effects, so the surface remains the one
+answerer and the one reporter, through `GhosttyMonitor`: a second answerer is a wrong answer the
+moment the two disagree, and a second report would ring every bell twice.
 
 **What a model can produce**, every read answered from the same parse:
 
@@ -1685,7 +1696,7 @@ a socket that then stays silent forever.
   terminal opened through MCP or from the iPad depends on its surface on this Mac for that long. See
   "The deferred read".
 - **The surface is the only thing that answers a terminal's queries**, and the only source of its
-  titles, bells and desktop notifications: the model is built with no callbacks, so that nothing
+  titles, bells and desktop notifications: the model is built with silent effects, so that nothing
   answers twice. A terminal whose pane is not on the stream (refused by the server, or read after the
   5 second wait without it) answers no query and reports no title or bell, and a server without a
   frontend would answer nothing at all.

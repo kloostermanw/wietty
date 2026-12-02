@@ -43,14 +43,20 @@ package enum GhosttyVtError: Error, Equatable {
 /// terminal's screen" for a terminal nobody is looking at, which a surface cannot:
 /// it only answers while it is on screen, in plain text, with no cursor.
 ///
-/// **It never answers the program.** A terminal emulator replies to queries (device
-/// attributes, cursor position, mode reports) by writing to the pty, and the
-/// surface already does. A second answerer would not be noise, it would be a wrong
-/// answer a program acts on, the moment the two disagree about any state. So
-/// `GHOSTTY_TERMINAL_OPT_WRITE_PTY` is never set, which silences every reply, and no
-/// other callback is installed either: bell, title and notification are already
-/// reported by the surface through `GhosttyMonitor`, and a second report would ring
-/// every bell twice.
+/// **It is the one answerer of the program.** A terminal emulator replies to
+/// queries (device attributes, cursor position, colours, sizes, mode reports) by
+/// writing to the pty. The server's model does that for its terminal, from its own
+/// state and from a `TerminalProfile` that says what the libghostty surface would
+/// answer, and hands the bytes to `TerminalModelEffects.reply`. Every viewer's
+/// answer is dropped by the hub, because a second answerer is a wrong answer the
+/// moment the two disagree. Bell, title and notifications are reported the same
+/// way, through `TerminalModelEffects.report`. A copy kept for its screen alone (a
+/// viewer's, a test's) is built with `.silent` effects.
+///
+/// The effects run inside `vt_write`, on the thread that wrote the bytes and under
+/// its owner's lock: see `TerminalModelEffects` for what they may do. The answers
+/// read only what this terminal holds (its profile copy, its grid, its title), so
+/// a callback never reaches outside it.
 ///
 /// **Not thread safe, and nothing in the library checks.** libghostty-vt's terminal
 /// is not reentrant. Every call on one instance must be serialised by its owner;
@@ -61,6 +67,20 @@ package final class GhosttyVtTerminal {
     /// layout names nothing from a privately imported module.
     private let terminal: OpaquePointer
 
+    /// What the answers are made of. Replaced by `apply`, read by the callbacks.
+    private var profile: TerminalProfile
+    private let effects: TerminalModelEffects
+    /// The ENQ and XTVERSION answers, in buffers this terminal owns: the library
+    /// reads the `GhosttyString` a callback returns after the callback returned, so
+    /// the bytes cannot live in a Swift array's temporary pointer. Replaced by
+    /// `apply`, freed in `deinit`.
+    private var enquiryBuffer: OwnedBytes
+    private var xtversionBuffer: OwnedBytes
+
+    /// Ghostty's default answers with grapheme clustering as given, and nothing
+    /// answered or reported anywhere (`.silent`): the terminal a viewer's copy or
+    /// a test keeps for its screen alone.
+    ///
     /// - Parameter size: the grid to start with.
     /// - Parameter scrollbackLines: how many rows of history to keep, at most. Zero
     ///   keeps none. The library prunes history a whole page at a time, so a
@@ -71,7 +91,19 @@ package final class GhosttyVtTerminal {
     /// - Parameter graphemeClustering: whether mode 2027 starts on, and comes back
     ///   on after a full reset. True is what a surface does under Ghostty's default
     ///   configuration; pass what the surface this terminal mirrors resolved.
-    package init(size: TerminalSize, scrollbackLines: Int, graphemeClustering: Bool = true) throws {
+    package convenience init(size: TerminalSize, scrollbackLines: Int, graphemeClustering: Bool = true) throws {
+        var profile = TerminalProfile.ghosttyDefault
+        profile.graphemeClustering = graphemeClustering
+        try self.init(size: size, scrollbackLines: scrollbackLines, profile: profile, effects: .silent)
+    }
+
+    /// - Parameter size: the grid to start with.
+    /// - Parameter scrollbackLines: as above.
+    /// - Parameter profile: what this terminal answers, and whether it reports
+    ///   notifications. Its `graphemeClustering` is mode 2027's default, as above.
+    /// - Parameter effects: where the answers and reports go.
+    package init(size: TerminalSize, scrollbackLines: Int, profile: TerminalProfile,
+                 effects: TerminalModelEffects) throws {
         guard let cols = UInt16(exactly: size.cols), let rows = UInt16(exactly: size.rows),
               cols > 0, rows > 0 else {
             throw GhosttyVtError.invalidSize(size)
@@ -82,6 +114,10 @@ package final class GhosttyVtTerminal {
             throw GhosttyVtError.terminalFailed(code: Int32(result.rawValue))
         }
         terminal = created
+        self.profile = profile
+        self.effects = effects
+        enquiryBuffer = OwnedBytes(profile.enquiry)
+        xtversionBuffer = OwnedBytes(Array(profile.xtversion.utf8))
 
         // Both limits, always together. The library's default byte limit is 10,000
         // BYTES, and whichever limit is reached first wins, so a line limit set
@@ -108,8 +144,16 @@ package final class GhosttyVtTerminal {
         // As a default rather than by writing `CSI ? 2027 h`, because a program
         // that sends a full reset (`reset`, `tput reset`) would otherwise turn it
         // off here and nowhere else.
-        var clustering = GhosttyTerminalModeConfig(mode: Self.graphemeClusterMode,
-                                                   value: graphemeClustering)
+        setGraphemeClusteringDefault(profile.graphemeClustering)
+        setColours(profile)
+        installEffects()
+        // The cell pixels, for what the library computes from the terminal's own
+        // pixel size rather than from the size callback.
+        if profile.cellPixels != nil { resize(to: size) }
+    }
+
+    private func setGraphemeClusteringDefault(_ on: Bool) {
+        var clustering = GhosttyTerminalModeConfig(mode: Self.graphemeClusterMode, value: on)
         ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_MODE_DEFAULT, &clustering)
     }
 
@@ -120,6 +164,174 @@ package final class GhosttyVtTerminal {
 
     deinit {
         ghostty_terminal_free(terminal)
+        enquiryBuffer.free()
+        xtversionBuffer.free()
+    }
+
+    // MARK: - The profile
+
+    /// Answers from `profile` from the next byte on: the colours, the attributes,
+    /// the strings, the cell pixels, the notification gate, and mode 2027's
+    /// default (what a full reset restores; the mode in force stays). The caller
+    /// holds its lock, as for every other call (`GhosttyVtScreenModel.apply`).
+    ///
+    /// New cell pixels reach the size reports at once, through the size callback,
+    /// and the terminal's own pixel size at the next resize.
+    package func apply(_ profile: TerminalProfile) {
+        let old = (enquiryBuffer, xtversionBuffer)
+        enquiryBuffer = OwnedBytes(profile.enquiry)
+        xtversionBuffer = OwnedBytes(Array(profile.xtversion.utf8))
+        old.0.free()
+        old.1.free()
+        self.profile = profile
+        setGraphemeClusteringDefault(profile.graphemeClustering)
+        setColours(profile)
+    }
+
+    /// The defaults `OSC 10`, `11`, `12` and `4` answer with while the program set
+    /// none of its own. Without a cursor colour the library answers `OSC 12` with
+    /// the foreground, as the surface does.
+    private func setColours(_ profile: TerminalProfile) {
+        func rgb(_ colour: TerminalProfile.RGB) -> GhosttyColorRgb {
+            GhosttyColorRgb(r: colour.r, g: colour.g, b: colour.b)
+        }
+        var foreground = rgb(profile.foreground)
+        ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, &foreground)
+        var background = rgb(profile.background)
+        ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, &background)
+        if let cursor = profile.cursor {
+            var value = rgb(cursor)
+            ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_COLOR_CURSOR, &value)
+        } else {
+            ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_COLOR_CURSOR, nil)
+        }
+        let fallback = TerminalProfile.ghosttyDefault.palette
+        let palette = (0..<256).map { index in
+            rgb(index < profile.palette.count ? profile.palette[index] : fallback[index])
+        }
+        palette.withUnsafeBufferPointer { buffer in
+            _ = ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_COLOR_PALETTE, buffer.baseAddress)
+        }
+    }
+
+    // MARK: - Effects
+
+    /// The C side of `TerminalModelEffects`. Each is set with the function pointer
+    /// itself as the option's value, as the header's example does, and finds this
+    /// terminal through the userdata, which is `self` unretained: the terminal is
+    /// freed in `deinit`, so no callback outlives it.
+    private typealias WritePty = @convention(c) (OpaquePointer?, UnsafeMutableRawPointer?,
+                                                 UnsafePointer<UInt8>?, Int) -> Void
+    private typealias Notify = @convention(c) (OpaquePointer?, UnsafeMutableRawPointer?) -> Void
+    private typealias Text = @convention(c) (OpaquePointer?, UnsafeMutableRawPointer?) -> GhosttyString
+    private typealias Size = @convention(c) (OpaquePointer?, UnsafeMutableRawPointer?,
+                                             UnsafeMutablePointer<GhosttySizeReportSize>?) -> Bool
+    private typealias Scheme = @convention(c) (OpaquePointer?, UnsafeMutableRawPointer?,
+                                               UnsafeMutablePointer<GhosttyColorScheme>?) -> Bool
+    private typealias Attributes = @convention(c) (OpaquePointer?, UnsafeMutableRawPointer?,
+                                                   UnsafeMutablePointer<GhosttyDeviceAttributes>?) -> Bool
+    private typealias Notification = @convention(c) (OpaquePointer?, UnsafeMutableRawPointer?,
+                                                     UnsafePointer<GhosttyTerminalDesktopNotification>?) -> Void
+
+    private static func owner(_ userdata: UnsafeMutableRawPointer?) -> GhosttyVtTerminal? {
+        userdata.map { Unmanaged<GhosttyVtTerminal>.fromOpaque($0).takeUnretainedValue() }
+    }
+
+    private static func string(_ string: GhosttyString) -> String {
+        guard let pointer = string.ptr, string.len > 0 else { return "" }
+        return String(decoding: UnsafeBufferPointer(start: pointer, count: string.len), as: UTF8.self)
+    }
+
+    private static let writePty: WritePty = { _, userdata, data, length in
+        guard let owner = owner(userdata), let data, length > 0 else { return }
+        owner.effects.reply(Array(UnsafeBufferPointer(start: data, count: length)))
+    }
+
+    private static let bell: Notify = { _, userdata in
+        owner(userdata)?.effects.report(.bell)
+    }
+
+    private static let titleChanged: Notify = { terminal, userdata in
+        guard let owner = owner(userdata) else { return }
+        var title = GhosttyString(ptr: nil, len: 0)
+        guard ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_TITLE, &title) == GHOSTTY_SUCCESS else { return }
+        owner.effects.report(.title(string(title)))
+    }
+
+    private static let enquiry: Text = { _, userdata in
+        owner(userdata)?.enquiryBuffer.string ?? GhosttyString(ptr: nil, len: 0)
+    }
+
+    private static let xtversion: Text = { _, userdata in
+        owner(userdata)?.xtversionBuffer.string ?? GhosttyString(ptr: nil, len: 0)
+    }
+
+    /// The grid as the terminal holds it and the cell from the profile, zero
+    /// pixels without one. The text area in pixels (`CSI 14 t`, mode 2048) is the
+    /// library's grid times cell, which a surface whose padding leaves pixels over
+    /// may answer larger: measured and recorded, not followed (the user's ruling).
+    private static let size: Size = { _, userdata, out in
+        guard let owner = owner(userdata), let out else { return false }
+        let grid = owner.size
+        out.pointee.rows = UInt16(clamping: grid.rows)
+        out.pointee.columns = UInt16(clamping: grid.cols)
+        out.pointee.cell_width = owner.profile.cellPixels?.width ?? 0
+        out.pointee.cell_height = owner.profile.cellPixels?.height ?? 0
+        return true
+    }
+
+    private static let colorScheme: Scheme = { _, userdata, out in
+        guard let owner = owner(userdata), let out else { return false }
+        out.pointee = owner.profile.colorScheme == .dark ? GHOSTTY_COLOR_SCHEME_DARK : GHOSTTY_COLOR_SCHEME_LIGHT
+        return true
+    }
+
+    /// DA1 and DA2 from the profile. DA3 comes out as the library's own whatever
+    /// this does (`DCS ! | 00000000 ST`): returning false asks for the defaults of
+    /// all three, so there is no way to leave it unanswered.
+    private static let deviceAttributes: Attributes = { _, userdata, out in
+        guard let owner = owner(userdata), let out else { return false }
+        let primary = owner.profile.primaryAttributes
+        let secondary = owner.profile.secondaryAttributes
+        out.pointee.primary.conformance_level = primary.first ?? 0
+        let features = primary.dropFirst().prefix(64)
+        withUnsafeMutableBytes(of: &out.pointee.primary.features) { raw in
+            let slots = raw.bindMemory(to: UInt16.self)
+            for (slot, feature) in zip(slots.indices, features) { slots[slot] = feature }
+        }
+        out.pointee.primary.num_features = features.count
+        out.pointee.secondary.device_type = secondary.count > 0 ? secondary[0] : 0
+        out.pointee.secondary.firmware_version = secondary.count > 1 ? secondary[1] : 0
+        out.pointee.secondary.rom_cartridge = secondary.count > 2 ? secondary[2] : 0
+        return true
+    }
+
+    /// `OSC 9` and `OSC 777`, by the rule the surface's notifications had: nothing
+    /// while `desktop-notifications` is off; with it on, no body is a bell (there is
+    /// nothing to show, but something happened) and an empty title is kept.
+    private static let desktopNotification: Notification = { _, userdata, notification in
+        guard let owner = owner(userdata), owner.profile.desktopNotifications, let notification else { return }
+        let body = string(notification.pointee.body)
+        owner.effects.report(body.isEmpty
+            ? .bell
+            : .notification(title: string(notification.pointee.title), body: body))
+    }
+
+    private func installEffects() {
+        func set<Callback>(_ option: GhosttyTerminalOption, _ callback: Callback) {
+            ghostty_terminal_set(terminal, option, unsafeBitCast(callback, to: UnsafeRawPointer.self))
+        }
+        ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_USERDATA,
+                             UnsafeRawPointer(Unmanaged.passUnretained(self).toOpaque()))
+        set(GHOSTTY_TERMINAL_OPT_WRITE_PTY, Self.writePty)
+        set(GHOSTTY_TERMINAL_OPT_BELL, Self.bell)
+        set(GHOSTTY_TERMINAL_OPT_TITLE_CHANGED, Self.titleChanged)
+        set(GHOSTTY_TERMINAL_OPT_ENQUIRY, Self.enquiry)
+        set(GHOSTTY_TERMINAL_OPT_XTVERSION, Self.xtversion)
+        set(GHOSTTY_TERMINAL_OPT_SIZE, Self.size)
+        set(GHOSTTY_TERMINAL_OPT_COLOR_SCHEME, Self.colorScheme)
+        set(GHOSTTY_TERMINAL_OPT_DEVICE_ATTRIBUTES, Self.deviceAttributes)
+        set(GHOSTTY_TERMINAL_OPT_DESKTOP_NOTIFICATION, Self.desktopNotification)
     }
 
     // MARK: - Writing
@@ -141,9 +353,11 @@ package final class GhosttyVtTerminal {
     package func resize(to size: TerminalSize) {
         guard let cols = UInt16(exactly: size.cols), let rows = UInt16(exactly: size.rows),
               cols > 0, rows > 0 else { return }
-        // Cell pixel size is zero: it only feeds pixel size reports, which are
-        // replies, and this terminal sends none.
-        ghostty_terminal_resize(terminal, cols, rows, 0, 0)
+        // The profile's cell, zero without one. The size reports read it from the
+        // size callback; this is the terminal's own pixel size, which the library
+        // keeps alongside the grid.
+        ghostty_terminal_resize(terminal, cols, rows,
+                                profile.cellPixels?.width ?? 0, profile.cellPixels?.height ?? 0)
     }
 
     // MARK: - Reading
@@ -615,4 +829,25 @@ package final class GhosttyVtTerminal {
     private static func formatPassFailed(_ reason: String) {
         TerminalFrameFault.report("format pass failed: \(reason)", stopUnderTestHost: false)
     }
+}
+
+/// Bytes a callback hands the library by pointer, which have to stay where they are
+/// after the callback returned. Freed by hand, by the terminal that owns them.
+private struct OwnedBytes {
+    private let base: UnsafeMutablePointer<UInt8>?
+    private let count: Int
+
+    init(_ bytes: [UInt8]) {
+        count = bytes.count
+        guard !bytes.isEmpty else { base = nil; return }
+        let base = UnsafeMutablePointer<UInt8>.allocate(capacity: bytes.count)
+        base.initialize(from: bytes, count: bytes.count)
+        self.base = base
+    }
+
+    /// Zero length when empty, which ENQ reads as "answer nothing" and XTVERSION as
+    /// "answer the library's own".
+    var string: GhosttyString { GhosttyString(ptr: base.map { UnsafePointer($0) }, len: count) }
+
+    func free() { base?.deallocate() }
 }
