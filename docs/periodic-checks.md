@@ -26,7 +26,7 @@ Runs the workspace's configured freshness checks: each is a shell command (from 
 
 ## The App-Wide Job Name Poll
 
-One further check does not belong to a workspace. libghostty reports a terminal's title and its bell through the action callback but says nothing about its foreground command, so the only way to learn that an agent started or exited is to ask. The poll is therefore scheduled once per tick for the whole app rather than once per workspace (`JobPoll`), and `ProjectStore` is handed it as a closure (`GhosttyStack.pollJobs`).
+One further check does not belong to a workspace. The terminal's model on the server reports a terminal's title and its bell as they happen, but nothing reports its foreground command, so the only way to learn that an agent started or exited is to ask. The poll is therefore scheduled once per tick for the whole app rather than once per workspace (`JobPoll`), and `ProjectStore` is handed it as a closure (`GhosttyStack.pollJobs`).
 
 It costs no fork: one `tcgetpgrp` on each terminal's pty master plus one `proc_name`. It does nothing else: a remote viewer's first paint and an MCP read are answered by each terminal's screen model, which is kept current by the terminal's own output rather than by this tick (see `docs/terminal.md`).
 
@@ -132,6 +132,6 @@ This is a hybrid design: the watcher does not replace polling and does not parse
 
 Three other real-time systems are not part of this periodic scheduler:
 
-  * **Terminal session events:** A terminal's exit and its bell both arrive as they happen, through libghostty's action callback, and update the app immediately. The foreground job name has no signal at all behind it, which is why it is the one terminal fact that is polled (see "The App-Wide Job Name Poll" above).
+  * **Terminal session events:** A terminal's exit (reported by the service that reaps it) and its title and bell (reported by the terminal's model on the server) arrive as they happen and update the app immediately. The foreground job name has no signal at all behind it, which is why it is the one terminal fact that is polled (see "The App-Wide Job Name Poll" above).
   * **Config file changes:** The app watches the `wietty.json` file in each workspace folder. Changes are detected event-driven and reconciled immediately, without waiting for a scheduled check.
   * **App self-update check:** The UpdateService checks for new app versions on a separate schedule, unrelated to workspace checks.

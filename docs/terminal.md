@@ -464,8 +464,8 @@ Almost nothing. There is no workspace object anywhere to name, because the PTY b
 rather than to a server, so there is nothing to derive, nothing to bring up before an open, and
 nothing that can belong to something else. Two things are worth stating:
 
-- **The job name is polled.** libghostty pushes the title and the bell through its action callback but
-  reports nothing about a terminal's foreground command, so it has to be asked for. The poll is
+- **The job name is polled.** The terminal's model on the server reports titles and bells as they
+  happen, but nothing reports a terminal's foreground command, so it has to be asked for. The poll is
   `JobPoll`, an app-wide check (see `docs/periodic-checks.md`), and it is cheap: one
   `tcgetpgrp` on the master plus one `proc_name` per live terminal, with no fork. `ProjectStore` is
   handed it as a closure, `GhosttyStack.pollJobs`, because the answer needs a live `GhosttyService`
@@ -545,9 +545,9 @@ sources, which is not arbitrary:
   which is FIFO, so a `done` cannot be overtaken by the `working` before it the way it could with a
   `Task` per event.
 
-A title change and a close request can both arrive on libghostty's own thread, so both hop to the main
-queue carrying the session id rather than the view: after the hop the surface may already be gone, and a
-stale object pointer would be a use after free where a missing dictionary entry is simply nothing to do.
+A close request can arrive on libghostty's own thread, so it hops to the main queue carrying the
+session id rather than the view: after the hop the surface may already be gone, and a stale object
+pointer would be a use after free where a missing dictionary entry is simply nothing to do.
 The runtime callbacks are C function pointers and cannot capture, so they reach the one host through a
 weak static; a callback that has hopped must find nothing rather than resurrect a released host.
 
@@ -598,9 +598,9 @@ The model answers for any terminal at any time, with colours, modes, the cursor 
 Two things read it: the frames every viewer is sent, this Mac's pane included, and `readOutput`.
 
 `GhosttyService.open` builds one model per terminal, at the grid the pty is spawned with and with
-the service's `profile` (whose grapheme clustering is the surface's), and registers it in `SharedTerminalState` before the
-surface is asked for, since the pane's viewer can attach, and be sent a snapshot of it, while the
-surface is being made. It is resized by the same claim that resizes the pty, right after the pty, so
+the service's `profile` (whose grapheme clustering is the surface's), and registers it in
+`SharedTerminalState` before the surface is asked for, since the pane's viewer can attach, and be sent
+a snapshot of it, while the surface is being made. It is resized by the same claim that resizes the pty, right after the pty, so
 its grid is the grid in force (issue 92, under "Limitations", is the exception). It is released when
 the row is closed or reopened, together with the surface. An exited terminal keeps both.
 
@@ -1714,9 +1714,9 @@ a socket that then stays silent forever.
   except for grapheme clustering and `desktop-notifications`, so a colour or another key the user
   configured is answered by the model with the default.
 - **A query is answered once more per attached viewer** (issue 91). The model answers, and so does
-  every emulator viewing the terminal elsewhere (xterm.js in the browser, SwiftTerm on the iPad, the surface
-  of another Mac showing it), and each answer reaches the pty as input. A program that reads one answer
-  finds the others in its input.
+  every emulator viewing the terminal elsewhere (xterm.js in the browser, SwiftTerm on the iPad, the
+  surface of another Mac showing it), and each answer reaches the pty as input. A program that reads
+  one answer finds the others in its input.
 - **The model follows a switch to 132 columns by itself** (issue 92). After `ESC [ ? 40 h` a program's
   `ESC [ ? 3 h` or `ESC [ ? 3 l` changes the model's column count while the pty and the surface keep
   theirs. The model keeps that width until a claim for another grid resizes it, since a claim for the
