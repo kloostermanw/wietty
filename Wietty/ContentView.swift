@@ -79,8 +79,6 @@ struct ContentView: View {
     /// MCP's request to show a row of this Mac. Held here so its readers live as long
     /// as the window, and built once in `task`. See `ControlEventRouter`.
     @State private var eventRouter: ControlEventRouter?
-    /// Sends the request a typed key makes, once per bell. Made when the window starts.
-    @State private var typedKeys: TypedKeyAttention?
     /// Whether an awaited action of a connection's section is under way, per
     /// connection. Held here, and not by the section's view, because the sidebar is
     /// lazy and an action outlives a section scrolled away, and because the pane's
@@ -190,8 +188,6 @@ struct ContentView: View {
         .onChange(of: remoteWorkspaces.stores.mapValues(ObjectIdentifier.init)) {
             followRemoteEvents()
         }
-        // A row that went quiet is free for its next bell.
-        .onChange(of: loudRows) { typedKeys?.settled(loud: loudRows) }
         // A connection removed while its terminal is on screen takes the terminal
         // with it and puts the local one back. Without this the pane would sit on
         // `RightTerminalView`'s "Connection removed" placeholder with nothing in the
@@ -837,7 +833,6 @@ struct ContentView: View {
                 try await store.clearAttention(terminal: address.terminal)
             }
         }
-        typedKeys = attention
         if terminals.ghostty.ghosttyService != nil {
             terminals.ghostty.onInput = { session in
                 guard let found = LocalRows.find(session: session, in: local.workspaces) else { return }
@@ -849,23 +844,6 @@ struct ContentView: View {
             let row = SelectedRow.find(address.terminal, in: workspaces(of: address.source))?.row
             attention.typed(in: address, current: row)
         }
-    }
-
-    /// The rows of every section that a typed key would send a request for, so that a
-    /// row that went quiet is free for its next bell.
-    private var loudRows: Set<RowAddress> {
-        var rows: Set<RowAddress> = []
-        for workspace in localWorkspaces.workspaces {
-            for row in workspace.terminals where TypedKeyAttention.isLoud(row) { rows.insert(.local(row.id)) }
-        }
-        for (id, store) in remoteWorkspaces.stores {
-            for workspace in store.workspaces {
-                for row in workspace.terminals where TypedKeyAttention.isLoud(row) {
-                    rows.insert(RowAddress(source: .connection(id), terminal: row.id))
-                }
-            }
-        }
-        return rows
     }
 
     /// Follows the events of every connection's store, and ends those of stores
