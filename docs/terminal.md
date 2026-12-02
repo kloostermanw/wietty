@@ -647,7 +647,8 @@ reports, and `osc-color-report-format` is not followed: the model always answers
 the `16-bit` form (`rgb:rrrr/gggg/bbbb`), which is the setting's default. The profile holds what the surface answers: `TerminalProfile.ghosttyDefault` is libghostty's
 defaults with no user configuration, and `apply` replaces it, under the lock. `DA3` (`CSI = c`) is
 always answered with libghostty-vt's own `DCS ! | 00000000 ST`, and `CSI 14 t` is the grid times the
-cell, with no padding; whether the surface answers those two differently is measured, not followed.
+cell, with no padding; `CSI 19 t` is answered from the grid, where a surface answers nothing.
+Whether the surface answers those three differently is measured, not followed.
 
 `GhosttyService.open` builds each model with effects that answer through the terminal's pty writer
 (`SharedTerminalState.writer(for:)`, looked up at each answer, so a reaped terminal answers nothing)

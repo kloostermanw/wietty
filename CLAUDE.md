@@ -181,7 +181,7 @@ and compares their visible grids. A second gated test, `everyQueryIsAnsweredByTh
 also compares query answers: a real surface at an imposed grid and a model with the host's
 `terminalProfile` are asked the same device attributes, colour, size, DECRQSS, XTGETTCAP and OSC 21
 queries, and each prints an `ANSWER` line with both answers in hex. Any difference fails the test and
-is a stop for the design's section 10, except DA3 (`CSI = c`) and `CSI 14 t`, which are printed with
+is a stop for the design's section 10, except DA3 (`CSI = c`), `CSI 14 t` and `CSI 19 t`, which are printed with
 `recorded` and never fail. Run it, with the address sanitizer, after changing the pin of either
 library, the profile or the model's answers:
 
