@@ -53,10 +53,13 @@ import WiettyShared
         #expect(titles == [
             "Could not open a terminal on Studio",
             "Could not open Claude on Studio",
+            "Could not start the agent on Studio",
             "Could not show the terminal on Studio",
             "Could not restart the terminal on Studio",
             "Could not stop the terminal on Studio",
             "Could not close the terminal on Studio",
+            "Could not rename the terminal on Studio",
+            "Could not type the prompt on Studio",
             "Could not refresh git status on Studio",
         ])
     }

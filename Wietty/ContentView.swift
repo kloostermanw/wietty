@@ -37,19 +37,18 @@ struct ContentView: View {
     @Environment(\.openWindow) private var openWindow
     /// The app's own memory for the status bar, sampled for the window's life.
     @State private var memory = AppMemoryMonitor()
-    /// A local action that has no method on the control channel yet is under way
-    /// (starting an agent). The awaited ones keep `localBusy`.
-    @State private var isBusy = false
-    @State private var renameTarget: (project: Project, ref: TerminalRef)?
+    /// The row "Rename" was chosen for, with the section it belongs to, so the dialog
+    /// calls that section's `rename`. Held here because the dialog is the window's.
+    @State private var renameTarget: (source: SectionSource, row: TerminalRow, workspace: Workspace)?
     @State private var renameText = ""
     /// The workspace being renamed, and the name typed for it. Held here rather
     /// than on the card because the alert is the window's, not the row's.
     @State private var workspaceRenameTarget: Project?
     @State private var workspaceRenameText = ""
-    /// The workspace and agent "Add Agent with args" was chosen for, and the
+    /// The section, workspace and agent "Add Agent with args" was chosen for, and the
     /// arguments typed for it. Held here for the same reason the renames are: the
     /// dialog is the window's, not the card's.
-    @State private var agentArgumentsTarget: (project: Project, agent: AgentDefinition)?
+    @State private var agentArgumentsTarget: (source: SectionSource, agent: Agent, workspace: Workspace)?
     @State private var agentArgumentsText = ""
     @State private var sections = SectionCollapseState()
     /// Counts the times "Enable config sync" was used. Whether a workspace syncs is
@@ -89,7 +88,7 @@ struct ContentView: View {
     @State private var localBusy = SectionBusy()
     /// The alert that is up, for a dismissal that names none. See `dismissAlert`.
     @State private var presentedAlert = PresentedAlert()
-    /// One of the six awaited actions threw, and this is what the alert says of it.
+    /// One of the awaited requests threw, and this is what the alert says of it.
     /// The alert is the one `store.lastError` is shown in. See `ActionAlert`.
     @State private var actionFailure: ActionAlert?
 
@@ -221,7 +220,7 @@ struct ContentView: View {
                 if let target = renameTarget {
                     let trimmed = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !trimmed.isEmpty {
-                        store.rename(target.ref, in: target.project, to: trimmed)
+                        rename(target, to: trimmed)
                     }
                 }
                 renameTarget = nil
@@ -240,13 +239,13 @@ struct ContentView: View {
             Text("The folder on disk keeps its own name. Clear the field to go back "
                  + "to that name, or to the one in this workspace's wietty.json.")
         }
-        .alert("Arguments for \(agentArgumentsTarget?.agent.displayName ?? "")",
+        .alert("Arguments for \(agentArgumentsTarget?.agent.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")",
                isPresented: agentArgumentsIsPresented) {
             TextField("Arguments", text: $agentArgumentsText)
             Button("Cancel", role: .cancel) { agentArgumentsTarget = nil }
             Button("Add") {
                 if let target = agentArgumentsTarget {
-                    openAgent(target.agent, arguments: agentArgumentsText, in: target.project)
+                    openAgent(target, arguments: agentArgumentsText)
                 }
                 agentArgumentsTarget = nil
             }
@@ -303,29 +302,78 @@ struct ContentView: View {
         }
     }
 
-    /// Types a rendered template into the local terminal on screen, the write path used
-    /// by MCP `send_input` and remote keystrokes (`GhosttyService.send`). No trailing
-    /// newline: the cursor is left in the prompt so the text can be edited before it is
-    /// sent to the agent.
+    /// Types a rendered template into the row the pane shows, of this Mac or of
+    /// another, through its section's `sendText` (`terminal.send` on the channel).
+    /// The template files are this Mac's own and only the rendered text crosses the
+    /// wire. No trailing newline: the cursor is left in the prompt so the text can be
+    /// edited before it is sent to the agent.
     ///
-    /// Gated on the terminal actually being on screen, not merely selected: the popup is
-    /// reachable from the app menu while the pane shows settings, a remote session or a
-    /// log, and `TerminalSelection` still names a local row underneath that cover.
-    /// Typing into a terminal the user cannot see would drop the text out of sight,
-    /// so this says to bring one forward rather than writing to the hidden one.
+    /// The target is the row on screen (`TemplateTarget`), not merely the one
+    /// selected: the popup is reachable from the app menu while the pane shows
+    /// settings or a log, and `TerminalSelection` still names a local row underneath
+    /// that cover. Typing into a terminal the user cannot see would drop the text out
+    /// of sight, so this says to bring one forward instead.
+    ///
+    /// A failure is shown by the section's own alert (`ActionAlert`). A busy section
+    /// is waited for, not refused (`SectionActions.requests`).
     private func injectTemplate(_ text: String) {
         promptTemplatePresentation.isPresented = false
-        guard paneSelection.localRow != nil, let session = selection.current else {
-            store.lastError = "Select one of this Mac's terminals first, then pick a prompt template."
+        guard let address = TemplateTarget.row(in: paneSelection),
+              let actions = sectionActions(for: address.source),
+              let found = SelectedRow.find(address.terminal, in: workspaces(of: address.source)) else {
+            store.lastError = "Select a terminal first, then pick a prompt template."
             return
         }
-        Task {
-            do {
-                try await terminals.service.send(sessionId: session, text: text)
-            } catch {
-                store.lastError = error.localizedDescription
-            }
+        Task { try? await actions.sendText(found.row, found.workspace, text) }
+    }
+
+    /// The workspaces a section's state carries.
+    private func workspaces(of source: SectionSource) -> [Workspace] {
+        switch source {
+        case .local: return localWorkspaces.workspaces
+        case .connection(let id): return remoteWorkspaces.stores[id]?.workspaces ?? []
         }
+    }
+
+    /// A section's actions, or nil for a connection that has none any more.
+    private func sectionActions(for source: SectionSource) -> SectionActions? {
+        switch source {
+        case .local:
+            return localActions()
+        case .connection(let id):
+            guard let remoteStore = remoteWorkspaces.stores[id],
+                  let busy = remoteBusy.state(for: id) else { return nil }
+            return remoteActions(on: remoteStore, connection: id, busy: busy)
+        }
+    }
+
+    /// Sets the window's two dialogs on a section's actions, for every section.
+    private func withDialogs(_ actions: SectionActions, in source: SectionSource) -> SectionActions {
+        var actions = actions
+        actions.askRename = { row, workspace in
+            renameText = row.label
+            renameTarget = (source, row, workspace)
+        }
+        actions.askAgentArguments = { agent, workspace in
+            agentArgumentsText = agent.defaultArguments
+            agentArgumentsTarget = (source, agent, workspace)
+        }
+        return actions
+    }
+
+    /// Renames the row the dialog was opened for, through its section. A failure is
+    /// said by the section's alert.
+    private func rename(_ target: (source: SectionSource, row: TerminalRow, workspace: Workspace),
+                        to name: String) {
+        guard let actions = sectionActions(for: target.source) else { return }
+        Task { try? await actions.rename(target.row, target.workspace, name) }
+    }
+
+    /// Starts the agent the dialog was opened for, with the arguments typed.
+    private func openAgent(_ target: (source: SectionSource, agent: Agent, workspace: Workspace),
+                           arguments: String) {
+        guard let actions = sectionActions(for: target.source) else { return }
+        Task { _ = try? await actions.openAgent(target.agent, arguments, target.workspace) }
     }
 
     /// What the alert shows now, or nil for no alert.
@@ -440,10 +488,10 @@ struct ContentView: View {
         }
     }
 
-    /// A local action is under way, of either kind. The whole sidebar waits for it,
-    /// the sections of other Macs too, as it always did for a local action.
+    /// A local action is under way. The whole sidebar waits for it, the sections of
+    /// other Macs too, as it always did for a local action.
     private var sidebarIsBusy: Bool {
-        isBusy || localBusy.isBusy
+        localBusy.isBusy
     }
 
     private var localSectionButtons: [SidebarSectionHeaderView.ButtonSpec] {
@@ -544,7 +592,7 @@ struct ContentView: View {
 
     /// What the local section can do: everything.
     ///
-    /// The six actions of the control channel are requests on the local store, as a
+    /// The nine requests of the control channel are requests on the local store, as a
     /// remote section's are on its own (`SectionActions.local`): awaited one at a time,
     /// with the sidebar busy meanwhile, and a thrown `ControlError` put in the
     /// window's alert. `ProjectStore` is not called for them, and `store.lastError`
@@ -562,15 +610,13 @@ struct ContentView: View {
     /// The one exception is `reports`, for an activation nobody clicked a card for.
     ///
     /// Every other action has no method yet and still calls `ProjectStore`, looking
-    /// its workspace or its row up there by id (`project(for:)`,
-    /// `store.session(withRefId:)`). Those report in `store.lastError`. One of them
-    /// opens a terminal (`openAgent`), and the core then asks for its session to be
-    /// shown, as it does for MCP (`TerminalSelection.show`).
+    /// its workspace up there by id (`project(for:)`). Those report in
+    /// `store.lastError`.
     ///
-    /// - Parameter reports: whether a failure of one of the six is put in the alert.
+    /// - Parameter reports: whether a failure of one of the requests is put in the alert.
     private func localActions(reports: @escaping @MainActor (any Error) -> Bool = { _ in true })
         -> SectionActions {
-        var actions = SectionActions.local(
+        var actions = withDialogs(SectionActions.local(
             on: localWorkspaces, busy: localBusy,
             failed: { action, error in
                 guard reports(error) else { return }
@@ -579,24 +625,7 @@ struct ContentView: View {
                 }
             },
             selection: { paneSelection },
-            show: { router.show($0, local: selection) })
-        actions.renameTerminal = { row, _ in startRename(row) }
-        actions.removeTerminal = { row, _ in
-            guard let found = store.session(withRefId: row.id) else { return }
-            store.removeTerminal(found.ref, in: found.project)
-        }
-        actions.addAgent = { agent, workspace in
-            // An agent id no longer in the store (removed in Settings between the state and the click) does nothing.
-            guard let project = project(for: workspace),
-                  let definition = store.agents.first(where: { $0.id == agent.id }) else { return }
-            openAgent(definition, in: project)
-        }
-        actions.addAgentWithArgs = { agent, workspace in
-            // An agent id no longer in the store (removed in Settings between the state and the click) does nothing.
-            guard let project = project(for: workspace),
-                  let definition = store.agents.first(where: { $0.id == agent.id }) else { return }
-            startAgentArguments(definition, in: project)
-        }
+            show: { router.show($0, local: selection) }), in: .local)
         actions.addWorkspace = addProject
         actions.editWorkspace = { router.show(.workspaceSettings($0.id)) }
         actions.renameWorkspace = { workspace in
@@ -646,26 +675,6 @@ struct ContentView: View {
         store.projects.first { $0.id == workspace.id }
     }
 
-    /// Starts a row for one of the configured agents.
-    ///
-    /// - Parameter arguments: what the "with args" dialog collected, or nil for the
-    ///   plain menu item, which uses the agent's defaults.
-    private func openAgent(_ agent: AgentDefinition, arguments: String? = nil, in project: Project) {
-        Task {
-            isBusy = true
-            await store.openAgent(agent, arguments: arguments, for: project)
-            isBusy = false
-        }
-    }
-
-    /// Opens the arguments dialog pre-filled with the agent's defaults, so a user
-    /// edits them rather than retyping them, and so clearing the field is visibly the
-    /// way to run the agent bare.
-    private func startAgentArguments(_ agent: AgentDefinition, in project: Project) {
-        agentArgumentsText = agent.defaultArguments
-        agentArgumentsTarget = (project, agent)
-    }
-
     /// The stopped screen's Restart, for the row the pane shows: of this Mac or of
     /// another. Refused while the sidebar is busy with a local action.
     ///
@@ -710,14 +719,6 @@ struct ContentView: View {
         Task { _ = try? await restart(found.row, found.workspace) }
     }
 
-    /// Opens the rename dialog pre-filled with the row's stored name, not the name
-    /// it shows: a live title is not what a rename replaces.
-    private func startRename(_ row: TerminalRow) {
-        guard let found = store.session(withRefId: row.id) else { return }
-        renameText = found.ref.label
-        renameTarget = (found.project, found.ref)
-    }
-
     /// Puts a process's log in the pane. Deliberately reached only from "Open log"
     /// and the context menu, never from a click on the row: a process row has no
     /// activate action, so clicking one still does nothing.
@@ -735,7 +736,7 @@ struct ContentView: View {
 
     // MARK: - A remote section's actions
 
-    /// What a section of another Mac can do: the six actions of its `WorkspaceStore`,
+    /// What a section of another Mac can do: the nine requests of its `WorkspaceStore`,
     /// awaited one at a time per connection (`SectionBusy`), with what three of them
     /// mean for this window's pane. A thrown error is put in the window's alert.
     ///
@@ -769,7 +770,7 @@ struct ContentView: View {
         // Whether the store these actions act on is still the connection's. An
         // edited connection has another store, and a removed one has none.
         let storeIsCurrent = { remoteWorkspaces.stores[connection] === remoteStore }
-        let actions = SectionActions.six(on: remoteStore, busy: busy) { action, error in
+        let actions = SectionActions.requests(on: remoteStore, busy: busy) { action, error in
             guard ActionAlert.reports(error, storeIsCurrent: storeIsCurrent(),
                                       abandoned: busy.abandoned) else { return }
             // The name the connection has when the action fails, which may not be
@@ -779,11 +780,12 @@ struct ContentView: View {
                 actionFailure = alert
             }
         }
-        return actions.selecting(in: .connection(connection),
-                                 isBusy: { busy.isBusy },
-                                 selection: { paneSelection },
-                                 storeIsCurrent: { storeIsCurrent() },
-                                 show: { router.show($0, local: selection) })
+        return withDialogs(actions.selecting(in: .connection(connection),
+                                             isBusy: { busy.isBusy },
+                                             selection: { paneSelection },
+                                             storeIsCurrent: { storeIsCurrent() },
+                                             show: { router.show($0, local: selection) }),
+                           in: .connection(connection))
     }
 
     // MARK: - Bells

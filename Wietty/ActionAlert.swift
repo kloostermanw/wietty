@@ -41,10 +41,13 @@ struct ActionAlert: Equatable {
         switch action {
         case .openTerminal: return "Could not open a terminal"
         case .openClaude: return "Could not open Claude"
+        case .openAgent: return "Could not start the agent"
         case .activate: return "Could not show the terminal"
         case .restart: return "Could not restart the terminal"
         case .stop: return "Could not stop the terminal"
         case .close: return "Could not close the terminal"
+        case .rename: return "Could not rename the terminal"
+        case .sendText: return "Could not type the prompt"
         case .refreshGit: return "Could not refresh git status"
         }
     }

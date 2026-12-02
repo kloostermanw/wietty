@@ -5,11 +5,12 @@ import WiettyShared
 
 /// What a section can do for its workspaces and rows.
 ///
-/// The six at the top are the ones the control channel has a method for, so every
-/// section has them. Every other member is optional: nil means the section cannot,
-/// and the card then offers no item for it. That is what `WorkspaceMenu` and
-/// `TerminalRowMenu` build their lists from, in place of a flag saying whether the
-/// card is local.
+/// The nine requests at the top are the ones the control channel has a method for,
+/// so every section has them, this Mac's own and another's. The two dialogs after
+/// them are the window's, set for every section. Every other member is optional: nil
+/// means the section cannot, and the card then offers no item for it. That is what
+/// `WorkspaceMenu` and `TerminalRowMenu` build their lists from, in place of a flag
+/// saying whether the card is local.
 ///
 /// The row an action receives is the row as it is when the user acts, with its live
 /// title and run state. The workspace it receives is the one the card was drawn
@@ -20,10 +21,14 @@ import WiettyShared
 /// the rows has the actions.
 @MainActor
 struct SectionActions {
-    // MARK: The six with a method on the channel
+    // MARK: The nine requests of the control channel
 
-    var openTerminal: (Workspace) async throws -> TerminalOpenResult
+    /// The "Claude" item of an empty agent list: a row of kind `claude` with no agent.
     var openClaude: (Workspace) async throws -> TerminalOpenResult
+    var openTerminal: (Workspace) async throws -> TerminalOpenResult
+    /// Starts one of the section's agents, with the arguments typed for it, or with
+    /// its defaults for nil (an empty string runs it bare).
+    var openAgent: (Agent, String?, Workspace) async throws -> TerminalOpenResult
     /// Answers the session the row has once it is started.
     var activate: (TerminalRow, Workspace) async throws -> String
     /// Answers the row's new session.
@@ -32,18 +37,20 @@ struct SectionActions {
     var stop: (TerminalRow, Workspace) async throws -> Void
     /// Ends the row's session and removes the row.
     var close: (TerminalRow, Workspace) async throws -> Void
+    /// Gives the row a name of its own.
+    var rename: (TerminalRow, Workspace, String) async throws -> Void
+    /// Types text into the row's terminal, with no newline of its own.
+    var sendText: (TerminalRow, Workspace, String) async throws -> Void
 
-    // MARK: Rows, with no method yet
+    // MARK: The window's dialogs, set for every section
 
-    var renameTerminal: ((TerminalRow, Workspace) -> Void)?
-    var removeTerminal: ((TerminalRow, Workspace) -> Void)?
+    /// Opens the window's rename dialog for a terminal row. Nil offers no item.
+    var askRename: ((TerminalRow, Workspace) -> Void)?
+    /// Opens the window's dialog for what to run an agent with. Nil offers no item.
+    var askAgentArguments: ((Agent, Workspace) -> Void)?
 
     // MARK: The workspace's menu, with no method yet
 
-    /// Starts one of this Mac's agents with its default arguments.
-    var addAgent: ((Agent, Workspace) -> Void)?
-    /// The same, after asking what to run it with.
-    var addAgentWithArgs: ((Agent, Workspace) -> Void)?
     var addWorkspace: (() -> Void)?
     var editWorkspace: ((Workspace) -> Void)?
     var renameWorkspace: ((Workspace) -> Void)?
@@ -72,8 +79,7 @@ struct SectionActions {
     /// the one thing about a section's actions that a card draws (its menus are built
     /// from it), so it is what a card compares to know whether to draw again.
     var offered: [Bool] {
-        [renameTerminal != nil, removeTerminal != nil,
-         addAgent != nil, addAgentWithArgs != nil, addWorkspace != nil, editWorkspace != nil,
+        [askRename != nil, askAgentArguments != nil, addWorkspace != nil, editWorkspace != nil,
          renameWorkspace != nil, enableConfigSync != nil, removeWorkspace != nil,
          applyConfig != nil,
          startProcess != nil, stopProcess != nil, restartProcess != nil, killProcess != nil,
@@ -83,10 +89,10 @@ struct SectionActions {
 }
 
 /// One of the actions the control channel has a method for, as far as a failure has
-/// to name it: the six of a `SectionActions`, and the refresh of git state, which is
-/// the sidebar's own button and no card's.
+/// to name it: the nine requests of a `SectionActions`, and the refresh of git state,
+/// which is the sidebar's own button and no card's.
 enum SectionAction: Equatable, CaseIterable, Sendable {
-    case openTerminal, openClaude, activate, restart, stop, close, refreshGit
+    case openTerminal, openClaude, openAgent, activate, restart, stop, close, rename, sendText, refreshGit
 }
 
 /// Whether one of a section's awaited actions is under way.
@@ -191,8 +197,8 @@ extension SectionActions {
     /// activation or a restart that left the row without one is a `failed` there.
     static let noSession = ControlError(code: "failed", message: "The answer named no session to show.")
 
-    /// The six actions on a `WorkspaceStore`, and no other: what a section of another
-    /// Mac can do.
+    /// The nine requests on a `WorkspaceStore`, and no other action: what every
+    /// section can do, this Mac's own and another's.
     ///
     /// Each is awaited through `busy`, so one at a time per section. Each names its
     /// row or its workspace by id and reads nothing else from what it is handed, so a
@@ -201,7 +207,7 @@ extension SectionActions {
     /// - Parameter failed: called once for an action that threw, before the error is
     ///   thrown on, with what the store threw: a `ControlError`. Not called for an
     ///   action that was not started because the section was busy.
-    static func six(on store: WorkspaceStore, busy: SectionBusy,
+    static func requests(on store: WorkspaceStore, busy: SectionBusy,
                     failed: @escaping @MainActor (SectionAction, any Error) -> Void) -> SectionActions {
         @MainActor func run<T>(_ action: SectionAction, on row: UUID? = nil,
                                _ work: @MainActor () async throws -> T) async throws -> T {
@@ -219,14 +225,20 @@ extension SectionActions {
             return session
         }
         return SectionActions(
+            openClaude: { workspace in
+                try await run(.openClaude) {
+                    try await store.openTerminal(in: workspace.id, kind: RowKind.claude)
+                }
+            },
             openTerminal: { workspace in
                 try await run(.openTerminal) {
                     try await store.openTerminal(in: workspace.id, kind: RowKind.terminal)
                 }
             },
-            openClaude: { workspace in
-                try await run(.openClaude) {
-                    try await store.openTerminal(in: workspace.id, kind: RowKind.claude)
+            openAgent: { agent, arguments, workspace in
+                try await run(.openAgent) {
+                    try await store.openTerminal(in: workspace.id, kind: RowKind.claude,
+                                                 agent: agent.id, arguments: arguments)
                 }
             },
             activate: { row, _ in
@@ -238,11 +250,28 @@ extension SectionActions {
             stop: { row, _ in try await run(.stop, on: row.id) { try await store.stop(terminal: row.id) } },
             close: { row, _ in
                 try await run(.close, on: row.id) { try await store.close(terminal: row.id) }
+            },
+            rename: { row, _, name in
+                try await run(.rename, on: row.id) { try await store.rename(terminal: row.id, to: name) }
+            },
+            sendText: { row, _, text in
+                // Waits for the section instead of being refused: the text was picked
+                // by the user, and a refusal nothing shows would lose it.
+                while true {
+                    await busy.whenIdle()
+                    do {
+                        return try await run(.sendText, on: row.id) {
+                            try await store.send(terminal: row.id, text: text)
+                        }
+                    } catch SectionActionFailure.busy {
+                        continue
+                    }
+                }
             })
     }
 }
 
-/// Why one of the six actions was not made at all. Every other failure is a
+/// Why one of the requests was not made at all. Every other failure is a
 /// `ControlError`, the server's or the store's.
 enum SectionActionFailure: Error, Equatable {
     /// The section is busy with another action, and this one was not started.
@@ -272,8 +301,9 @@ enum RemoteActivation {
 
 extension SectionActions {
     /// These actions, with what three of them mean for the pane of the window they
-    /// are used in. The other three mean nothing for it: a restart keeps the row, and
-    /// a row that was stopped or closed is seen in the section's state.
+    /// are used in. The others mean nothing for it: a restart keeps the row, a row
+    /// that was stopped or closed is seen in the section's state, and a rename or a
+    /// typed text changes nothing about what the pane shows.
     ///
     /// **Activate.** A row with a running session is selected at once, and the action
     /// is made after it: its answer is not needed to show the row. Any other row has
@@ -281,7 +311,8 @@ extension SectionActions {
     /// answered (`RowTap.rule`). A failed activation throws as it did, and after the
     /// second kind selects nothing.
     ///
-    /// **Open.** The row the answer names is selected.
+    /// **Open.** The row the answer names is selected, for a terminal, for Claude and
+    /// for an agent.
     ///
     /// Whatever is selected after an answer is selected only when the pane still
     /// shows what it showed when the action was started (`RemoteActivation.shows`).
@@ -338,13 +369,20 @@ extension SectionActions {
         }
         actions.openTerminal = opening(openTerminal)
         actions.openClaude = opening(openClaude)
+        let openAgent = self.openAgent
+        actions.openAgent = { agent, arguments, workspace in
+            let before = selection()
+            let opened = try await openAgent(agent, arguments, workspace)
+            showAfterAnswer(opened.terminal, before: before)
+            return opened
+        }
         return actions
     }
 }
 
 extension SectionActions {
-    /// The six actions of this Mac's own section: requests on the local store
-    /// (`six`), with what they mean for this window's pane (`selecting`), by the
+    /// The nine requests of this Mac's own section: requests on the local store
+    /// (`requests`), with what they mean for this window's pane (`selecting`), by the
     /// rules a section of another Mac has. Nothing here knows `ProjectStore`: the
     /// core is asked over the channel, and answers there.
     ///
@@ -357,7 +395,7 @@ extension SectionActions {
                       failed: @escaping @MainActor (SectionAction, any Error) -> Void,
                       selection: @escaping @MainActor () -> PaneSelection,
                       show: @escaping @MainActor (RowAddress) -> Void) -> SectionActions {
-        six(on: store, busy: busy, failed: failed)
+        requests(on: store, busy: busy, failed: failed)
             .selecting(in: .local, isBusy: { busy.isBusy }, selection: selection,
                        storeIsCurrent: { true }, show: show)
     }
@@ -394,4 +432,15 @@ enum LocalRows {
     /// of the local store.
     static let noRow = ControlError(code: ControlErrorCode.notFound,
                                     message: "The terminal is not in the sidebar's list. Try again in a moment.")
+}
+
+/// The row a prompt template is typed into.
+enum TemplateTarget {
+    /// The row the pane shows, of this Mac or of another, or nil when the pane shows
+    /// no row (a log, a settings page, nothing). A template is typed into a row the
+    /// user can see.
+    static func row(in selection: PaneSelection) -> RowAddress? {
+        if case let .row(address) = selection { return address }
+        return nil
+    }
 }

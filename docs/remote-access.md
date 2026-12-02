@@ -606,10 +606,10 @@ The serving Mac raises each event where its store raises it for the window, so w
 rings and what is dropped (the notification source setting) is the same. Events are not
 coalesced. `show_terminal` has one source, MCP (`select_process`, `spawn_process`,
 `restart_process`), and goes to the Unix socket's connections because their client is
-this Mac's own window. Until the window's Add Agent moves onto the channel (piece 3 of
-this step), that action raises it too, and it reaches only this Mac's own window. A
-connection over the WebSocket is never sent it, so no client but this Mac's own
-callers moves a pane, and the one pane they move is the serving Mac's own.
+this Mac's own window. The window's own Add Agent is a `terminal.open` request that
+asks nothing to be shown, so MCP is the only source. A connection over the WebSocket is
+never sent it, so no client but this Mac's own callers moves a pane, and the one pane
+they move is the serving Mac's own.
 
 A 2.0.0 client ignores all of this: the `event` messages, the `status` field of a row
 and the `agents` part.

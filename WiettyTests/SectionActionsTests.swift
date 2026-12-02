@@ -5,27 +5,28 @@ import WiettyShared
 @testable import Wietty
 
 extension SectionActions {
-    /// The six actions the control channel has a method for, and no other: what a
-    /// section of another Mac has. Each answers at once.
+    /// The nine requests the control channel has a method for, and no other action:
+    /// what every section has. Each answers at once.
     @MainActor
-    static func sixOnly() -> SectionActions {
+    static func requestsOnly() -> SectionActions {
         SectionActions(
-            openTerminal: { _ in TerminalOpenResult(terminal: UUID(), session: "s") },
             openClaude: { _ in TerminalOpenResult(terminal: UUID(), session: "s") },
+            openTerminal: { _ in TerminalOpenResult(terminal: UUID(), session: "s") },
+            openAgent: { _, _, _ in TerminalOpenResult(terminal: UUID(), session: "s") },
             activate: { row, _ in row.session },
             restart: { row, _ in row.session },
             stop: { _, _ in },
-            close: { _, _ in })
+            close: { _, _ in },
+            rename: { _, _, _ in },
+            sendText: { _, _, _ in })
     }
 
     /// Every action there is, which is what the local section has.
     @MainActor
     static func everything() -> SectionActions {
-        var actions = sixOnly()
-        actions.renameTerminal = { _, _ in }
-        actions.removeTerminal = { _, _ in }
-        actions.addAgent = { _, _ in }
-        actions.addAgentWithArgs = { _, _ in }
+        var actions = requestsOnly()
+        actions.askRename = { _, _ in }
+        actions.askAgentArguments = { _, _ in }
         actions.addWorkspace = {}
         actions.editWorkspace = { _ in }
         actions.renameWorkspace = { _ in }
@@ -273,14 +274,17 @@ extension SectionActions {
             if pane.failing { throw ControlError(code: "failed", message: "no") }
         }
         let opened = opened
-        let six = SectionActions(
-            openTerminal: { _ in try made("openTerminal"); return TerminalOpenResult(terminal: opened, session: "s") },
+        let requests = SectionActions(
             openClaude: { _ in try made("openClaude"); return TerminalOpenResult(terminal: opened, session: "s") },
+            openTerminal: { _ in try made("openTerminal"); return TerminalOpenResult(terminal: opened, session: "s") },
+            openAgent: { _, _, _ in try made("openAgent"); return TerminalOpenResult(terminal: opened, session: "s") },
             activate: { _, _ in try made("activate"); return "sess-new" },
             restart: { _, _ in try made("restart"); return "sess-new" },
             stop: { _, _ in try made("stop") },
-            close: { _, _ in try made("close") })
-        return six.selecting(in: source,
+            close: { _, _ in try made("close") },
+            rename: { _, _, _ in try made("rename") },
+            sendText: { _, _, _ in try made("sendText") })
+        return requests.selecting(in: source,
                              isBusy: { pane.busy },
                              selection: { pane.selection },
                              storeIsCurrent: { pane.storeIsCurrent },
@@ -400,6 +404,33 @@ extension SectionActions {
         }
     }
 
+    /// An agent's open is an open: its answer's row is selected, and not when the
+    /// user moved on or the store was replaced meanwhile.
+    @Test(arguments: SectionSelectingTests.sources)
+    func anAgentOpenSelectsTheRowItsAnswerNames(_ source: SectionSource) async throws {
+        let agent = Agent(id: UUID(), name: "Codex", command: "codex", defaultArguments: "")
+        let pane = Pane()
+        let result = try await actions(pane, source).openAgent(agent, "--x", workspace)
+        #expect(result.terminal == opened)
+        #expect(pane.events == ["openAgent", "show"])
+        #expect(pane.selection == .row(address(opened, source)))
+
+        let moved = Pane()
+        moved.whileAwaited = { moved.selection = .local(Self.other) }
+        _ = try await actions(moved, source).openAgent(agent, nil, workspace)
+        #expect(moved.selection == .local(Self.other))
+
+        let replaced = Pane()
+        replaced.whileAwaited = { replaced.storeIsCurrent = false }
+        _ = try await actions(replaced, source).openAgent(agent, nil, workspace)
+        #expect(replaced.selection == .local(Self.shown))
+
+        let failing = Pane()
+        failing.failing = true
+        await #expect(throws: ControlError.self) { _ = try await actions(failing, source).openAgent(agent, nil, workspace) }
+        #expect(failing.selection == .local(Self.shown))
+    }
+
     @Test(arguments: SectionSelectingTests.sources)
     func anOpenSelectsNothingWhenTheUserMovedOn(_ source: SectionSource) async throws {
         for open in [\SectionActions.openTerminal, \SectionActions.openClaude] {
@@ -458,7 +489,7 @@ extension SectionActions {
         let served = ServedStore()
         await served.connect()
         let busy = SectionBusy()
-        let actions = SectionActions.six(on: served.store, busy: busy) { _, _ in }
+        let actions = SectionActions.requests(on: served.store, busy: busy) { _, _ in }
         let row = row
         let workspace = workspace
         let made: [(String, @MainActor () async throws -> Void)] = [
@@ -489,7 +520,7 @@ extension SectionActions {
         let served = ServedStore()
         await served.connect()
         let busy = SectionBusy()
-        let actions = SectionActions.six(on: served.store, busy: busy) { _, _ in }
+        let actions = SectionActions.requests(on: served.store, busy: busy) { _, _ in }
         let workspace = workspace
         let opening = Task { try await actions.openTerminal(workspace) }
         let request = await served.request(1)
@@ -520,7 +551,7 @@ extension SectionActions {
         await served.connect()
         let busy = SectionBusy()
         let failures = Failures()
-        let actions = SectionActions.six(on: served.store, busy: busy) { action, error in
+        let actions = SectionActions.requests(on: served.store, busy: busy) { action, error in
             failures.all.append((action, error as? ControlError))
         }
         return (served, busy, failures, actions)
@@ -528,24 +559,39 @@ extension SectionActions {
 
     // MARK: What is offered
 
-    @Test func aRemoteSectionHasNoActionBeyondTheSix() async {
+    /// Every section has the nine requests, and none of the other actions: the
+    /// window's dialogs and the local section's own are set on top of them.
+    @Test func everySectionHasTheNineRequests() async {
         let (served, _, _, actions) = await section()
         #expect(actions.offered.allSatisfy { !$0 })
         served.store.stop()
     }
 
-    /// A row of another Mac offers neither "Rename" nor "Remove": there is no method
-    /// for either.
-    @Test func aRemoteRowOffersNeitherRenameNorRemove() async {
-        let (served, _, _, actions) = await section()
-        #expect(TerminalRowMenu.items(kind: RowKind.terminal, actions: actions) == [.copyId, .close])
+    /// A row of another Mac offers "Rename" once the window sets its dialog, and
+    /// never "Remove".
+    @Test func aRemoteRowOffersRename() async {
+        let (served, _, _, plain) = await section()
+        #expect(TerminalRowMenu.items(kind: RowKind.terminal, actions: plain) == [.copyId, .close])
+        var actions = plain
+        actions.askRename = { _, _ in }
+        #expect(TerminalRowMenu.items(kind: RowKind.terminal, actions: actions) == [.rename, .copyId, .close])
         #expect(TerminalRowMenu.items(kind: RowKind.claude, actions: actions) == [.copyId, .close])
         served.store.stop()
     }
 
-    @Test func aRemoteCardStillOffersATerminalAndClaude() async {
-        let (served, _, _, actions) = await section()
-        #expect(WorkspaceMenu.items(actions: actions, agents: [], syncEnabled: true) == [.addTerminal, .addClaude])
+    /// A card of another Mac offers that Mac's agents, from its store's list, and
+    /// Claude by name only where that list is empty.
+    @Test func aRemoteCardOffersTheOtherMacsAgents() async {
+        let (served, _, _, plain) = await section()
+        let codex = Agent(id: UUID(), name: "Codex", command: "codex", defaultArguments: "")
+        #expect(WorkspaceMenu.items(actions: plain, agents: [codex], syncEnabled: true)
+            == [.addTerminal, .addAgent])
+        var actions = plain
+        actions.askAgentArguments = { _, _ in }
+        #expect(WorkspaceMenu.items(actions: actions, agents: [codex], syncEnabled: true)
+            == [.addTerminal, .addAgent, .addAgentWithArgs])
+        #expect(WorkspaceMenu.items(actions: actions, agents: [], syncEnabled: true)
+            == [.addTerminal, .addClaude])
         served.store.stop()
     }
 
@@ -603,6 +649,99 @@ extension SectionActions {
         served.answer(request)
         try await closed.value
 
+        #expect(failures.all.isEmpty)
+        #expect(!busy.isBusy)
+        served.store.stop()
+    }
+
+    /// Rename, sendText and openAgent are each one request, naming their row or
+    /// workspace by id, and each is busy while it is awaited.
+    @Test func renameSendTextAndOpenAgentAreOneRequestEach() async throws {
+        let (served, busy, failures, actions) = await section()
+        let agent = Agent(id: UUID(), name: "Codex", command: "codex", defaultArguments: "--a")
+        let opened = UUID()
+
+        let renamed = Task { try await actions.rename(row, workspace, "build") }
+        var request = await served.request(1)
+        #expect(request?.method == ControlMethod.terminalRename)
+        #expect(request?.params == #"{"name":"build","terminal":"\#(row.id.uuidString)"}"#)
+        #expect(busy.isBusy)
+        #expect(busy.actingOn == row.id)
+        served.answer(request)
+        try await renamed.value
+        #expect(!busy.isBusy)
+
+        let sent = Task { try await actions.sendText(row, workspace, "hello") }
+        request = await served.request(2)
+        #expect(request?.method == ControlMethod.terminalSend)
+        #expect(request?.params == #"{"terminal":"\#(row.id.uuidString)","text":"hello"}"#)
+        #expect(busy.isBusy)
+        served.answer(request)
+        try await sent.value
+        #expect(!busy.isBusy)
+
+        let started = Task { try await actions.openAgent(agent, "--b", workspace) }
+        request = await served.request(3)
+        #expect(request?.method == ControlMethod.terminalOpen)
+        #expect(request?.params == #"{"agent":"\#(agent.id.uuidString)","arguments":"--b","kind":"claude","workspace":"\#(workspace.id.uuidString)"}"#)
+        #expect(busy.isBusy)
+        served.answer(request, #"{"session":"s","terminal":"\#(opened.uuidString)"}"#)
+        #expect(try await started.value.terminal == opened)
+
+        // No arguments means the agent's defaults: the key is not sent.
+        let plain = Task { try await actions.openAgent(agent, nil, workspace) }
+        request = await served.request(4)
+        #expect(request?.params == #"{"agent":"\#(agent.id.uuidString)","kind":"claude","workspace":"\#(workspace.id.uuidString)"}"#)
+        served.answer(request, #"{"session":"s","terminal":"\#(opened.uuidString)"}"#)
+        _ = try await plain.value
+
+        #expect(failures.all.isEmpty)
+        served.store.stop()
+    }
+
+    /// A thrown error of any of the three is reported once, with its own action.
+    @Test func aFailureOfRenameSendTextOrOpenAgentIsReportedOnce() async {
+        let (served, busy, failures, actions) = await section()
+        let agent = Agent(id: UUID(), name: "Codex", command: "codex", defaultArguments: "")
+        let refused = ControlError(code: "not-found", message: "No terminal has that id.")
+        let calls: [(SectionAction, @MainActor () async throws -> Void)] = [
+            (.rename, { [row, workspace] in try await actions.rename(row, workspace, "x") }),
+            (.sendText, { [row, workspace] in try await actions.sendText(row, workspace, "x") }),
+            (.openAgent, { [workspace] in _ = try await actions.openAgent(agent, nil, workspace) }),
+        ]
+        for (index, (action, call)) in calls.enumerated() {
+            let running = Task { try await call() }
+            served.fail(await served.request(index + 1), refused)
+            await #expect(throws: refused) { try await running.value }
+            #expect(failures.all.count == index + 1)
+            #expect(failures.all.last?.action == action)
+            #expect(failures.all.last?.error == refused)
+            #expect(!busy.isBusy)
+        }
+        served.store.stop()
+    }
+
+    /// Rename and openAgent are refused while another action is awaited. sendText
+    /// instead waits for it to end and is then sent: a template the user picked is
+    /// not lost to a refusal that nothing shows.
+    @Test func sendTextWaitsForABusySectionAndRenameAndOpenAgentAreRefused() async throws {
+        let (served, busy, failures, actions) = await section()
+        let agent = Agent(id: UUID(), name: "Codex", command: "codex", defaultArguments: "")
+        let closing = Task { try await actions.close(row, workspace) }
+        let close = await served.request(1)
+        await #expect(throws: SectionActionFailure.busy) { try await actions.rename(row, workspace, "x") }
+        await #expect(throws: SectionActionFailure.busy) { _ = try await actions.openAgent(agent, nil, workspace) }
+
+        let sending = Task { try await actions.sendText(row, workspace, "typed") }
+        // Nothing sent for it while the close is awaited.
+        await Task.yield()
+        #expect(served.requests.count == 1)
+        served.answer(close)
+        try await closing.value
+        let send = await served.request(2)
+        #expect(send?.method == ControlMethod.terminalSend)
+        served.answer(send)
+        try await sending.value
         #expect(failures.all.isEmpty)
         #expect(!busy.isBusy)
         served.store.stop()
@@ -712,5 +851,26 @@ extension SectionActions {
         #expect(failures.all.first?.error == SectionActions.noSession)
         #expect(!busy.isBusy)
         served.store.stop()
+    }
+}
+
+/// The row a prompt template is typed into: the row the pane shows, of any section.
+@Suite struct TemplateTargetTests {
+    private let terminal = UUID()
+
+    @Test func aRowOfThisMacIsTheTarget() {
+        #expect(TemplateTarget.row(in: .local(terminal)) == .local(terminal))
+    }
+
+    @Test func aRowOfAnotherMacIsTheTarget() {
+        let address = RowAddress(source: .connection(UUID()), terminal: terminal)
+        #expect(TemplateTarget.row(in: .row(address)) == address)
+    }
+
+    @Test func nothingElseIsATarget() {
+        #expect(TemplateTarget.row(in: .processLog(ProcessLogRef(projectId: UUID(), name: "dev"))) == nil)
+        #expect(TemplateTarget.row(in: .settings) == nil)
+        #expect(TemplateTarget.row(in: .workspaceSettings(UUID())) == nil)
+        #expect(TemplateTarget.row(in: .none) == nil)
     }
 }
