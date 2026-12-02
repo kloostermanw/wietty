@@ -237,7 +237,7 @@ private func oneMoreTurn() async {
         store.handle(.programStatus(sessionId: "sess-A", .report(.set(id: nil, ProgramStatusRecord(state: .done)))))
         let source = ControlStateSource(store: store)
         #expect(try decoded(source)[0].terminals[0].status?.state == .done)
-        store.clearAttention(sessionId: "sess-A")
+        store.clearAttention(store.projects[0].terminals[0])
         #expect(try decoded(source)[0].terminals[0].status == nil)
     }
 

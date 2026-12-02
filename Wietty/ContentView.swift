@@ -79,6 +79,8 @@ struct ContentView: View {
     /// MCP's request to show a row of this Mac. Held here so its readers live as long
     /// as the window, and built once in `task`. See `ControlEventRouter`.
     @State private var eventRouter: ControlEventRouter?
+    /// Sends the request a typed key makes, once per bell. Made when the window starts.
+    @State private var typedKeys: TypedKeyAttention?
     /// Whether an awaited action of a connection's section is under way, per
     /// connection. Held here, and not by the section's view, because the sidebar is
     /// lazy and an action outlives a section scrolled away, and because the pane's
@@ -169,13 +171,7 @@ struct ContentView: View {
             // The selection is already wired, by `TerminalSelectionWiring` while the
             // app built its object graph. A `show_terminal` raised before the first
             // view appeared waits in the local store's events until they are read.
-            if terminals.ghostty.ghosttyService != nil {
-                // Typing into the pane answers whatever bell the terminal on screen
-                // rang: its attention flag comes down on the first keystroke, so a
-                // notification that arrived while Wietty was in the background clears
-                // as the user starts replying, without a click on the row first.
-                terminals.ghostty.onInput = { session in store.clearAttention(sessionId: session) }
-            }
+            wireTypedKeys()
             startEvents()
             terminals.monitor.start { event in store.handle(event) }
             // The local section's store is started as soon as the core's control
@@ -194,6 +190,8 @@ struct ContentView: View {
         .onChange(of: remoteWorkspaces.stores.mapValues(ObjectIdentifier.init)) {
             followRemoteEvents()
         }
+        // A row that went quiet is free for its next bell.
+        .onChange(of: loudRows) { typedKeys?.settled(loud: loudRows) }
         // A connection removed while its terminal is on screen takes the terminal
         // with it and puts the local one back. Without this the pane would sit on
         // `RightTerminalView`'s "Connection removed" placeholder with nothing in the
@@ -822,6 +820,54 @@ struct ContentView: View {
         events.follow(localWorkspaces, as: .local)
     }
 
+    /// A key typed in a pane answers the bell the row it shows rang, in this Mac's own
+    /// pane (by its session) and in a pane of another Mac's terminal (the row the pane
+    /// shows). The request is the section store's `clearAttention(terminal:)`, sent
+    /// at most once per bell (`TypedKeyAttention`), and not through the section's busy
+    /// state: a typed key is never refused.
+    private func wireTypedKeys() {
+        let local = localWorkspaces
+        let remote = remoteWorkspaces
+        let attention = TypedKeyAttention { address in
+            switch address.source {
+            case .local:
+                try await local.clearAttention(terminal: address.terminal)
+            case .connection(let id):
+                guard let store = remote.stores[id] else { throw TypedKeyError.noConnection }
+                try await store.clearAttention(terminal: address.terminal)
+            }
+        }
+        typedKeys = attention
+        if terminals.ghostty.ghosttyService != nil {
+            terminals.ghostty.onInput = { session in
+                guard let found = LocalRows.find(session: session, in: local.workspaces) else { return }
+                attention.typed(in: .local(found.row.id), current: found.row)
+            }
+        }
+        terminals.onViewerInput { _ in
+            guard case let .row(address) = paneSelection, address.connection != nil else { return }
+            let row = SelectedRow.find(address.terminal, in: workspaces(of: address.source))?.row
+            attention.typed(in: address, current: row)
+        }
+    }
+
+    /// The rows of every section that a typed key would send a request for, so that a
+    /// row that went quiet is free for its next bell.
+    private var loudRows: Set<RowAddress> {
+        var rows: Set<RowAddress> = []
+        for workspace in localWorkspaces.workspaces {
+            for row in workspace.terminals where TypedKeyAttention.isLoud(row) { rows.insert(.local(row.id)) }
+        }
+        for (id, store) in remoteWorkspaces.stores {
+            for workspace in store.workspaces {
+                for row in workspace.terminals where TypedKeyAttention.isLoud(row) {
+                    rows.insert(RowAddress(source: .connection(id), terminal: row.id))
+                }
+            }
+        }
+        return rows
+    }
+
     /// Follows the events of every connection's store, and ends those of stores
     /// that are no longer a connection's.
     private func followRemoteEvents() {
@@ -884,4 +930,10 @@ struct ContentView: View {
             router.show(shown, local: selection)
         }
     }
+}
+
+/// Why a typed key's request could not be sent.
+private enum TypedKeyError: Error {
+    /// The connection the row belongs to is gone.
+    case noConnection
 }

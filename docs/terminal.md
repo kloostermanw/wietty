@@ -1185,7 +1185,8 @@ creation. The bridge's socket is named from the same sequence as the own pane's 
 
 **The viewer surface.** `GhosttySurfaceHost.createViewerSurface` records the surface as a viewer and
 drops for it what would reach this Mac's terminals, store or Notification Center: titles, bells,
-desktop notifications, close requests and `onInput`. A bell of a session on another Mac still reaches
+desktop notifications, close requests and `onInput`; a key the user types in it reaches `onViewerInput` instead, which
+clears the row's bell on the other Mac (`TypedKeyAttention`, `docs/notifications.md`). A bell of a session on another Mac still reaches
 Notification Center, through the workspace state its section receives (`docs/notifications.md`). A viewer surface runs under a
 configuration of its own: the app's, with `clipboard-read = deny` and `clipboard-write = deny` loaded
 last, so libghostty itself refuses a program's `OSC 52` read and write. The host reads both keys back

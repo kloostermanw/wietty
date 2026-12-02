@@ -284,12 +284,18 @@ banner of another Mac is withdrawn the same way, when that Mac's row is visited.
 
 Typing is one of those paths, and the one that needs no click. A bell can ring while
 Wietty is in the background for a terminal that is already the one the pane shows, so
-coming back and answering it should clear the 🔔 without first clicking its row. The
-surface reports every keystroke through `TerminalSurfaceHosting.onInput`, which
-`GhosttyStack` forwards and `ContentView` points at `ProjectStore.clearAttention(sessionId:)`.
-It is raised unconditionally and by session id, because the surface knows only the
-session it renders; the store no-ops once the flag is down and for a session it does
-not track, so a keystroke into a paneless or already closed terminal changes nothing.
+coming back and answering it should clear the bell without first clicking its row. Every
+pane reports a typed key: this Mac's own pane through `TerminalSurfaceHosting.onInput`
+(by session, which `ContentView` maps to the local row), and a pane of another Mac's
+terminal through `GhosttySurfaceHost.onViewerInput` (the row the pane shows). Both go to
+`TypedKeyAttention`, which sends `terminal.clear_attention` for the row through the
+section store's `clearAttention(terminal:)`. The server lowers the flag and acknowledges a
+`done` or `error` status. A request is sent when the row has a flag or such a status and
+none is out for it, so ten keys on one bell are one request. It is out until a state of
+the row shows neither, or its send throws. It never goes through `SectionBusy`: a typed
+key is never refused and never makes a section busy. A viewer surface's automatic answers
+(size, focus, colour and status replies) are not keys: they reach the server as stream
+input and never pass `keyDown`.
 
 Withdrawing never asks for permission. Asking there would mean the first thing
 someone who has never had a bell sees is a permission prompt caused by clicking a

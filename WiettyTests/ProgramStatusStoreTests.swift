@@ -123,10 +123,10 @@ import WiettyCore
         #expect(f.store.programStatusSummary(for: f.ref)?.state == .blocked)
     }
 
-    @Test func typingIntoTheTerminalAcknowledgesDoneAndError() async {
+    @Test func clearingAttentionAcknowledgesDoneAndError() async {
         let f = await fixture()
         f.store.handle(report(.error))
-        f.store.clearAttention(sessionId: "sess-A")
+        f.store.clearAttention(f.ref)
         #expect(f.store.programStatusSummary(for: f.ref) == nil)
     }
 

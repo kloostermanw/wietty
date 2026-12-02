@@ -44,6 +44,12 @@ struct TerminalStack {
     /// place that builds the concrete host is the one place that knows it is both.
     private let surfaces: any TerminalSurfaceViewing
 
+    /// Told the id of a viewer surface (a terminal of another Mac) the user typed a key
+    /// in. A stack with no real host (a test's) has no viewer surface, so nothing is set.
+    func onViewerInput(_ handler: (@MainActor (String) -> Void)?) {
+        (surfaces as? GhosttySurfaceHost)?.onViewerInput = handler
+    }
+
     /// Counts the surfaces of this Mac's own terminals that came and went, so that
     /// whoever reads a surface is told when the answer may have changed.
     let surfaceChanges = SurfaceChanges()
