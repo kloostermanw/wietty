@@ -44,6 +44,14 @@ final class ControlWebSocketClient: @unchecked Sendable {
         try await text().flatMap(ControlCodec.message(fromText:))
     }
 
+    /// The next `workspaces` part: a session writes its parts in sorted name order,
+    /// so the `agents` part comes first and is skipped here.
+    func nextWorkspaces() async throws -> ControlMessage? {
+        let message = try await next()
+        if case .state(ControlPart.agents, _)? = message { return try await next() }
+        return message
+    }
+
     func send(_ message: ControlMessage) async throws {
         try await task.send(.string(ControlCodec.text(for: message)))
     }
@@ -394,7 +402,7 @@ final class RemoteControlFixture {
         let client = ControlWebSocketClient(url: fixture.controlURL())
         try await client.send(hello)
         #expect(try await client.next() == hello, sourceLocation: sourceLocation)
-        #expect(try await client.next() == fixture.workspaces, sourceLocation: sourceLocation)
+        #expect(try await client.nextWorkspaces() == fixture.workspaces, sourceLocation: sourceLocation)
         return client
     }
 
@@ -419,7 +427,7 @@ final class RemoteControlFixture {
         try await client.send(hello)
         #expect(try await client.text() == #"{"type":"hello","protocol":1}"#)
         let state = try #require(fixture.workspaces)
-        #expect(try await client.next() == state)
+        #expect(try await client.nextWorkspaces() == state)
         await controlUntil("the session subscribing") { fixture.source.subscriberCount == 1 }
         #expect(fixture.sessionsMade == 1)
     }
@@ -520,7 +528,7 @@ final class RemoteControlFixture {
         for slot in ["one", "two", "three"] {
             fixture.store.addTerminalRow(slot: slot, for: fixture.store.projects[0].id)
             let state = fixture.workspaces
-            #expect(try await client.next() == state)
+            #expect(try await client.nextWorkspaces() == state)
         }
     }
 

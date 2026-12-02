@@ -98,6 +98,11 @@ private func oneMoreTurn() async {
         return try ControlJSON.decode([Workspace].self, from: data)
     }
 
+    private func text(of source: ControlStateSource, _ part: String) throws -> String {
+        let data = try #require(source.parts()[part])
+        return String(decoding: data, as: UTF8.self)
+    }
+
     // MARK: The values
 
     @Test func workspacesComeInSidebarOrderWithTheirRows() async {
@@ -184,12 +189,94 @@ private func oneMoreTurn() async {
                                                  "base_ahead", "base_behind", "uncommitted"])
     }
 
+    // MARK: Program status and agents
+
+    @Test func aBlockedRowEncodesEveryFieldOfItsStatus() throws {
+        let (store, _) = makeSmallStore()
+        store.handle(.programStatus(sessionId: "sess-A", .report(.set(id: nil, ProgramStatusRecord(
+            state: .blocked, kind: .permission, progress: 40, app: "claude", title: "Edit", msg: "May I?")))))
+        let source = ControlStateSource(store: store)
+        let rows = try decoded(source)[0].terminals
+        #expect(rows[0].status == ProgramStatus(state: .blocked, kind: .permission, progress: 40,
+                                                app: "claude", title: "Edit", msg: "May I?"))
+        let json = try text(of: source, ControlPart.workspaces)
+        #expect(json.contains(#""status""#))
+        #expect(json.contains(#""kind":"permission""#))
+    }
+
+    @Test func idleIsSent() throws {
+        let (store, _) = makeSmallStore()
+        store.handle(.programStatus(sessionId: "sess-A", .report(.set(id: nil, ProgramStatusRecord(state: .idle)))))
+        #expect(try decoded(ControlStateSource(store: store))[0].terminals[0].status == ProgramStatus(state: .idle))
+    }
+
+    @Test func aRowWithNoStatusHasNoStatusKey() throws {
+        let (store, _) = makeSmallStore()
+        let source = ControlStateSource(store: store)
+        #expect(try decoded(source)[0].terminals[0].status == nil)
+        let json = try text(of: source, ControlPart.workspaces)
+        #expect(!json.contains("status"))
+    }
+
+    @Test func aStatusChangeAloneIsReportedAndEncodedDifferently() async throws {
+        let (store, _) = makeSmallStore()
+        let source = ControlStateSource(store: store)
+        let heard = Heard()
+        _ = source.subscribe { heard.call() }
+        let before = source.parts()
+
+        store.handle(.programStatus(sessionId: "sess-A", .report(.set(id: nil, ProgramStatusRecord(state: .working)))))
+        await heard.next()
+
+        #expect(source.parts()[ControlPart.workspaces] != before[ControlPart.workspaces])
+        #expect(try decoded(source)[0].terminals[0].status == ProgramStatus(state: .working))
+    }
+
+    @Test func acknowledgingDoneRemovesTheStatus() throws {
+        let (store, _) = makeSmallStore()
+        store.handle(.programStatus(sessionId: "sess-A", .report(.set(id: nil, ProgramStatusRecord(state: .done)))))
+        let source = ControlStateSource(store: store)
+        #expect(try decoded(source)[0].terminals[0].status?.state == .done)
+        store.clearAttention(sessionId: "sess-A")
+        #expect(try decoded(source)[0].terminals[0].status == nil)
+    }
+
+    @Test func theAgentsPartIsTheMenuInItsOrder() throws {
+        let (store, _) = makeSmallStore()
+        let first = AgentDefinition(name: " Codex ", command: "codex", defaultArguments: "--full")
+        let second = AgentDefinition(name: "Aider", command: "aider")
+        store.agents = [first, second]
+        let source = ControlStateSource(store: store)
+        let agents = try ControlJSON.decode([Agent].self, from: try #require(source.parts()[ControlPart.agents]))
+        #expect(agents == [
+            Agent(id: first.id, name: "Codex", command: "codex", defaultArguments: "--full"),
+            Agent(id: second.id, name: "Aider", command: "aider", defaultArguments: ""),
+        ])
+        #expect(agents == ControlStateEncoder.agents(from: store))
+        let json = try text(of: source, ControlPart.agents)
+        #expect(json.contains(#""default_arguments""#))
+    }
+
+    @Test func anAgentAddedInSettingsAloneIsReported() async throws {
+        let (store, _) = makeSmallStore()
+        let source = ControlStateSource(store: store)
+        let heard = Heard()
+        _ = source.subscribe { heard.call() }
+        let before = source.parts()
+
+        store.agents.append(AgentDefinition(name: "Aider", command: "aider"))
+        await heard.next()
+
+        #expect(source.parts()[ControlPart.agents] != before[ControlPart.agents])
+        #expect(source.parts()[ControlPart.workspaces] == before[ControlPart.workspaces])
+    }
+
     // MARK: The source
 
     @Test func partsAreTheEncodedWorkspaces() throws {
         let (store, _) = makeSmallStore()
         let source = ControlStateSource(store: store)
-        #expect(Set(source.parts().keys) == [ControlPart.workspaces])
+        #expect(Set(source.parts().keys) == [ControlPart.workspaces, ControlPart.agents])
         #expect(try decoded(source) == ControlStateEncoder.workspaces(from: store))
     }
 
@@ -515,7 +602,7 @@ private func oneMoreTurn() async {
         // A limit the part alone is under, and its message is not.
         let tooSmall = ControlStateSource(store: store, maxMessageSize: messageSize - 1)
         #expect(part.count < messageSize - 1)
-        #expect(tooSmall.parts().isEmpty)
+        #expect(tooSmall.parts()[ControlPart.workspaces] == nil)
     }
 
     /// At the protocol's own size: the largest part whose message is exactly
@@ -537,7 +624,7 @@ private func oneMoreTurn() async {
         #expect(throws: Never.self) { try ControlCodec.socketFrame(for: message(largest)) }
 
         store.handle(.title(sessionId: "sess-A", name: title + "x"))
-        #expect(source.parts().isEmpty)
+        #expect(source.parts()[ControlPart.workspaces] == nil)
         let oneMore = try ControlJSON.encode(ControlStateEncoder.workspaces(from: store))
         #expect(oneMore.count == limit + 1)
         #expect(throws: ControlFrameError.self) { try ControlCodec.socketFrame(for: message(oneMore)) }
@@ -550,7 +637,7 @@ private func oneMoreTurn() async {
                                         maxMessageSize: ControlCodec.text(for: message(part)).utf8.count)
 
         store.handle(.title(sessionId: "sess-A", name: String(repeating: "x", count: 200)))
-        #expect(source.parts().isEmpty)
+        #expect(source.parts()[ControlPart.workspaces] == nil)
 
         store.handle(.title(sessionId: "sess-A", name: "Claude 1"))
         #expect(source.parts()[ControlPart.workspaces] == part)

@@ -23,9 +23,11 @@ packages:
   # serves from `ControlStateEncoder` on and draws every section from. It removes
   # the client of the old control socket and its models, and makes
   # `RemoteConnectionsStore` `@Observable`.
+  # 2.1.0 adds the `event` message, a row's program `status` and the `agents` part,
+  # which `ControlStateEncoder` sends.
   WiettyShared:
     url: https://github.com/kloostermanw/wietty-shared
-    exactVersion: "2.0.0"
+    exactVersion: "2.1.0-beta.1"
   # The libghostty embedding API is explicitly unstable: pin exactly, never a range.
   #
   # Unconditional on the app target on purpose, even though it is the largest

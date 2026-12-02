@@ -558,7 +558,7 @@ treated as a frame that is no message.
 
 ### State
 
-State is divided into named parts, and step 1 has one, `workspaces`. A part is
+State is divided into named parts: `workspaces` and `agents`. A part is
 always sent whole, and a client replaces what it holds. There are no diffs.
 
 - The server sends a part to a connection when its encoding differs from what that
@@ -634,6 +634,12 @@ version. An optional field is left out when it has no value, never written as `n
 | `exited` | bool | the row's program has ended. Drives the stopped look. Not the opposite of `running`: a row no job is known for is neither. |
 | `needs_attention` | bool | the row rang its bell and nobody has looked |
 | `job_name` | string, optional | absent when unknown |
+| `status` | object, optional | the summary of the row's program status: `state` (`idle`, `working`, `done`, `blocked`, `error`), and optional `kind` (`permission`, `question`, `auth`, only for `blocked`), `progress`, `app`, `title`, `msg`. `idle` is sent; the client draws nothing for it. Absent for a row with no status, and after `done` or `error` is acknowledged. A 2.0.0 client ignores the field. |
+
+**The `agents` part** is a JSON array of the agents of the Settings menu, in menu order. Each has
+`id` (UUID), `name` (the trimmed display name), `command` and `default_arguments` (a string, empty
+for none). A session writes its parts in sorted name order, so `agents` comes before `workspaces`
+after `hello`. A 2.0.0 client ignores the part.
 
 **Git state**
 

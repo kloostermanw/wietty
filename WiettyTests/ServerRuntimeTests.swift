@@ -55,7 +55,7 @@ import WiettyShared
         client.send(.hello(protocolVersion: ControlProtocol.version))
         #expect(client.next() == .hello(protocolVersion: ControlProtocol.version))
         let state = await runtime.controlSource?.parts()[ControlPart.workspaces]
-        #expect(client.next() == .state(part: ControlPart.workspaces, value: try #require(state)))
+        #expect(client.nextWorkspaces() == .state(part: ControlPart.workspaces, value: try #require(state)))
 
         // As the quit teardown runs it.
         await MainActor.run {
@@ -78,7 +78,7 @@ import WiettyShared
         let client = try ControlSocketClient(path: path)
         client.send(.hello(protocolVersion: ControlProtocol.version))
         #expect(client.next() == .hello(protocolVersion: ControlProtocol.version))
-        guard case .state(ControlPart.workspaces, _) = client.next() else {
+        guard case .state(ControlPart.workspaces, _) = client.nextWorkspaces() else {
             Issue.record("no workspaces part came")
             return
         }
@@ -155,7 +155,7 @@ import WiettyShared
             try await client.send(.hello(protocolVersion: ControlProtocol.version))
             #expect(try await client.next() == .hello(protocolVersion: ControlProtocol.version))
             let state = runtime.controlSource?.parts()[ControlPart.workspaces]
-            #expect(try await client.next() == .state(part: ControlPart.workspaces, value: try #require(state)))
+            #expect(try await client.nextWorkspaces() == .state(part: ControlPart.workspaces, value: try #require(state)))
             await controlUntil("the session subscribing to the runtime's source") {
                 runtime.controlSource?.subscriberCount == 1
             }
