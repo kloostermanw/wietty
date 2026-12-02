@@ -527,12 +527,15 @@ turn a click on a running row into a silent close.
 `GhosttyMonitor` is the app's single listener, and its three kinds of event have three different
 sources, which is not arbitrary:
 
-- **Titles and bells** come from libghostty's runtime action callback (`GHOSTTY_ACTION_SET_TITLE`,
-  `GHOSTTY_ACTION_RING_BELL`), not from parsing the byte stream. The stream is available and
-  `PaneStreamHub` can count bells in the byte stream, but libghostty has already parsed both correctly,
-  and reading titles out of the stream would need OSC 0 and OSC 2 handling that `OSCStringTracker` does
-  not do. The hub's bell hook is therefore left unwired here, and while it is unwired the hub does not
-scan the stream for bells at all.
+- **Titles, bells and desktop notifications** come from the terminal's own model, which reads
+  `OSC 0` and `OSC 2`, BEL, and `OSC 9` and `OSC 777` off the output inside `vt_write` and reports
+  them through its effects (`TerminalModelEvent`). `GhosttyService` passes each on with its session
+  (`onModelEvent`), and `GhosttyStack` turns it into its `MonitorEvent` and hands it to the main actor
+  in one main queue block per event, FIFO with the program status reports below, which are read on
+  the same thread. The surface's own reports of the same three are not listened to, so each is
+  reported once whether a terminal has a surface or not. `PaneStreamHub` can count bells in the byte
+  stream, but the model has already parsed them, so the hub's bell hook is left unwired here, and
+  while it is unwired the hub does not scan the stream for bells at all.
 - **Terminations** come from `GhosttyService`, because a child exiting is what a termination means here
   and the service is what reaps it.
 - **Job names** are polled, as above.
@@ -595,7 +598,7 @@ The model answers for any terminal at any time, with colours, modes, the cursor 
 Two things read it: the frames every viewer is sent, this Mac's pane included, and `readOutput`.
 
 `GhosttyService.open` builds one model per terminal, at the grid the pty is spawned with and with
-grapheme clustering as the surface has it, and registers it in `SharedTerminalState` before the
+the service's `profile` (whose grapheme clustering is the surface's), and registers it in `SharedTerminalState` before the
 surface is asked for, since the pane's viewer can attach, and be sent a snapshot of it, while the
 surface is being made. It is resized by the same claim that resizes the pty, right after the pty, so
 its grid is the grid in force (issue 92, under "Limitations", is the exception). It is released when
@@ -614,9 +617,19 @@ defaults with no user configuration, and `apply` replaces it, under the lock. `D
 always answered with libghostty-vt's own `DCS ! | 00000000 ST`, and `CSI 14 t` is the grid times the
 cell, with no padding; whether the surface answers those two differently is measured, not followed.
 
-`GhosttyService` still builds each model with `.silent` effects, so the surface remains the one
-answerer and the one reporter, through `GhosttyMonitor`: a second answerer is a wrong answer the
-moment the two disagree, and a second report would ring every bell twice.
+`GhosttyService.open` builds each model with effects that answer through the terminal's pty writer
+(`SharedTerminalState.writer(for:)`, looked up at each answer, so a reaped terminal answers nothing)
+and report through `onModelEvent`. The writer queues the bytes on the pty's serial queue and returns,
+so nothing waits under the model's lock or the hub's. `ProgramStatusTap` answers `OSC 7501 ; ?`
+through the same queue earlier on the same thread, so a program's `CSI c` behind that query is still
+answered second. The model is the one reporter of titles, bells and notifications (see "Where events
+come from"). It is not yet the one answerer: this Mac's pane's surface answers too, through its
+bridge, so a terminal on screen here answers each query twice until the hub drops viewers' answers.
+`GhosttyService.profile` (and `GhosttyStack.profile`) is read by `open` and applied to every open
+model when set; `apply` changes what a full reset restores for grapheme clustering and leaves the
+mode in force. The app builds the profile from `.ghosttyDefault` with the configuration's grapheme
+clustering and `desktop-notifications`, and the Notifications tab's switch sets the latter on the
+stack as well as in the configuration.
 
 **What a model can produce**, every read answered from the same parse:
 
@@ -1695,13 +1708,13 @@ a socket that then stays silent forever.
 - **A terminal produces nothing until its pane has attached, or for 5 seconds** (decision P2). A
   terminal opened through MCP or from the iPad depends on its surface on this Mac for that long. See
   "The deferred read".
-- **The surface is the only thing that answers a terminal's queries**, and the only source of its
-  titles, bells and desktop notifications: the model is built with silent effects, so that nothing
-  answers twice. A terminal whose pane is not on the stream (refused by the server, or read after the
-  5 second wait without it) answers no query and reports no title or bell, and a server without a
-  frontend would answer nothing at all.
-- **A query is answered once per attached viewer** (issue 91). The surface answers, and so does every
-  emulator viewing the terminal elsewhere (xterm.js in the browser, SwiftTerm on the iPad, the surface
+- **A terminal shown in this Mac's pane answers each query twice**: once from its model and once
+  from the pane's surface, whose answer still reaches the pty through its bridge. A terminal with no
+  surface on the stream answers once, from the model. The model's profile holds Ghostty's defaults
+  except for grapheme clustering and `desktop-notifications`, so a colour or another key the user
+  configured is answered by the model with the default.
+- **A query is answered once more per attached viewer** (issue 91). The model answers, and so does
+  every emulator viewing the terminal elsewhere (xterm.js in the browser, SwiftTerm on the iPad, the surface
   of another Mac showing it), and each answer reaches the pty as input. A program that reads one answer
   finds the others in its input.
 - **The model follows a switch to 132 columns by itself** (issue 92). After `ESC [ ? 40 h` a program's

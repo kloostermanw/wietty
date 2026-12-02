@@ -133,15 +133,27 @@ struct TerminalStack {
         let failure = built.error ?? (helper == nil ? .ghosttyHelperMissing : socketFailure)
         // The core makes and destroys the surfaces of its terminals through this, so
         // each one is counted where it happens.
+        //
+        // The profile carries the two values of the configuration that are read
+        // today, so a model clusters graphemes as the surfaces do and reports
+        // notifications only when `desktop-notifications` is on. The rest is
+        // Ghostty's defaults until the profile is read from the configuration.
+        var profile = TerminalProfile.ghosttyDefault
+        profile.graphemeClustering = built.host.graphemeClustering
+        profile.desktopNotifications = built.host.desktopNotifications.effective
         let stack = GhosttyStack(host: ObservedSurfaceHost(built.host, changes: surfaceChanges),
                                  localSocketPath: serverPath,
                                  startupFailure: failure,
-                                 readDelay: readDelay)
+                                 readDelay: readDelay,
+                                 profile: profile)
         ghostty = stack
         service = stack.service
         streamer = stack.hub
         monitor = stack.monitor
         desktopNotifications = DesktopNotificationSetting(host: built.host)
+        // The models gate notifications themselves, so the switch reaches them as
+        // well as the surfaces' configuration.
+        desktopNotifications.onChanged = { [weak stack] on in stack?.profile.desktopNotifications = on }
         ghosttyColors = GhosttyColorSettings(host: built.host)
         surfaces = built.host
         if let host = built.host as? GhosttySurfaceHost, let helper, let remoteConnections {

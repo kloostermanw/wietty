@@ -710,8 +710,9 @@ import WiettyCore
         return recorder.replyText
     }
 
-    /// What the surface answers under Ghostty's defaults (the task 1 brief's
-    /// findings), which the model has to answer the same.
+    /// The default profile's answers, pinned: what the surface answers under
+    /// Ghostty's defaults as the task 1 brief found it. Nothing here compares
+    /// them with a real surface.
     @Test(arguments: [
         ("\u{1b}[c", "\u{1b}[?62;22;52c"),                               // DA1
         ("\u{1b}[>c", "\u{1b}[>1;10;0c"),                                 // DA2
@@ -728,7 +729,7 @@ import WiettyCore
         ("\u{1b}[5n", "\u{1b}[0n"),                                       // device status
         ("\u{1b}[?2004$p", "\u{1b}[?2004;2$y"),                           // DECRQM, reset
     ])
-    func theDefaultProfileAnswersAsTheSurfaceDoes(query: String, expected: String) throws {
+    func theDefaultProfileAnswersWithItsPinnedValues(query: String, expected: String) throws {
         #expect(try reply(to: query) == expected)
     }
 
@@ -812,6 +813,23 @@ import WiettyCore
         terminal.apply(profile)
         write("\u{1b}]10;?\u{7}\u{1b}[>q", to: terminal)
         #expect(recorder.replyText == "\u{1b}]10;rgb:abab/cdcd/efef\u{7}\u{1b}P>|after\u{1b}\\")
+    }
+
+    /// `apply` changes what a full reset restores for grapheme clustering and leaves
+    /// the mode in force alone, both ways.
+    @Test func applyKeepsTheGraphemeModeInForce() throws {
+        let (terminal, _) = try answering()
+        var legacy = TerminalProfile.ghosttyDefault
+        legacy.graphemeClustering = false
+        terminal.apply(legacy)
+        #expect(terminal.isModeSet(2027))
+        write("\u{1b}c", to: terminal)
+        #expect(!terminal.isModeSet(2027))
+
+        terminal.apply(.ghosttyDefault)
+        #expect(!terminal.isModeSet(2027))
+        write("\u{1b}c", to: terminal)
+        #expect(terminal.isModeSet(2027))
     }
 
     /// Output that asks nothing gets no reply. `CSI 21 t` (the title report) is off

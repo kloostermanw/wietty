@@ -1,15 +1,21 @@
 import Foundation
 
-/// Per session events on the libghostty substrate.
+/// Per session events on the libghostty substrate, to the app's one listener.
 ///
-/// Three sources, and which is which is not arbitrary.
+/// It derives nothing itself: every event is handed to `emit`, and where each
+/// comes from is not arbitrary.
 ///
-/// Titles, bells and desktop notifications come from libghostty's runtime action
-/// callback (`GHOSTTY_ACTION_SET_TITLE`, `GHOSTTY_ACTION_RING_BELL`,
-/// `GHOSTTY_ACTION_DESKTOP_NOTIFICATION`), not from parsing the byte stream. The
-/// stream is available, and `PaneStreamHub` already counts bells in it, but titles
-/// would need OSC 0 and OSC 2 parsing that `OSCStringTracker` does not do, an
-/// `OSC 9` needs more again, and libghostty has already parsed all three correctly.
+/// Titles, bells and desktop notifications come from the terminal's own model
+/// (`GhosttyVtTerminal`), which reads `OSC 0` and `OSC 2`, BEL, and `OSC 9` and
+/// `OSC 777` off the output and reports them through its effects
+/// (`TerminalModelEvent`); `GhosttyStack` turns each into its `MonitorEvent` and
+/// hops it to the main actor. Not from a surface: a terminal has one model and any
+/// number of viewers, so the surface's own reports of the same three are not
+/// listened to, which keeps each reported once. The profile's
+/// `desktopNotifications` gates the notifications as `desktop-notifications`
+/// gated the surface's.
+///
+/// Program status reports come from `GhosttyService`'s status tap, by the same hop.
 ///
 /// Terminations come from `GhosttyService`, because the child exiting is what a
 /// termination is on this substrate and the service is what reaps it. The surface
@@ -25,25 +31,14 @@ import Foundation
 /// refines `Sendable`, and neither a main actor isolated conformance nor an
 /// isolated conformance to a `Sendable`-refining protocol is accepted by the
 /// compiler. Unlike `TmuxMonitor`, delivery in `emit` is synchronous rather than
-/// hopped through a `Task`: the only caller today is `ContentView.task`, already
-/// on the main actor, and synchronous delivery leaves no window in which an
-/// event queued before `stop()` can still land after it.
+/// hopped through a `Task`: every caller is already on the main actor, and
+/// synchronous delivery leaves no window in which an event queued before `stop()`
+/// can still land after it.
 package final class GhosttyMonitor: SessionMonitoring, @unchecked Sendable {
     private let lock = NSLock()
     private var listener: (@MainActor (MonitorEvent) -> Void)?
 
-    @MainActor
-    package init(host: any TerminalSurfaceHosting) {
-        host.onTitle = { [weak self] session, title in
-            self?.emit([.title(sessionId: session, name: title)])
-        }
-        host.onBell = { [weak self] session in
-            self?.emit([.bell(sessionId: session)])
-        }
-        host.onDesktopNotification = { [weak self] session, title, body in
-            self?.emit([.notification(sessionId: session, title: title, body: body)])
-        }
-    }
+    package init() {}
 
     package func start(onEvent: @escaping @MainActor (MonitorEvent) -> Void) {
         lock.lock()
@@ -57,8 +52,9 @@ package final class GhosttyMonitor: SessionMonitoring, @unchecked Sendable {
         lock.unlock()
     }
 
-    /// Delivers events the monitor did not derive itself. Terminations arrive
-    /// here from `GhosttyService`, so the app has one listener rather than two.
+    /// Delivers an event to the listener, if one is started. Everything arrives
+    /// here (the model's reports, program status, terminations), so the app has
+    /// one listener rather than several.
     @MainActor
     package func emit(_ events: [MonitorEvent]) {
         lock.lock()

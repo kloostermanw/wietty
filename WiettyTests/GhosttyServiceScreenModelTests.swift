@@ -21,8 +21,12 @@ private final class RecordingScreenModel: TerminalScreenModel, @unchecked Sendab
     private let lock = NSLock()
     private var written: [UInt8] = []
     private var grid: TerminalSize
+    private var profiles: [TerminalProfile] = []
 
     init(size: TerminalSize) { grid = size }
+
+    /// Every profile applied, in order.
+    var applied: [TerminalProfile] { lock.lock(); defer { lock.unlock() }; return profiles }
 
     var bytes: [UInt8] { lock.lock(); defer { lock.unlock() }; return written }
 
@@ -36,7 +40,26 @@ private final class RecordingScreenModel: TerminalScreenModel, @unchecked Sendab
     var isAlternateScreen: Bool { false }
     func snapshot() -> Data { Data() }
     func text(maxLines: Int) -> String { String(decoding: bytes, as: UTF8.self) }
-    func apply(_ profile: TerminalProfile) {}
+    func apply(_ profile: TerminalProfile) { lock.lock(); profiles.append(profile); lock.unlock() }
+}
+
+/// The model events the service passed on, by session, lock guarded because the
+/// handler is `@Sendable` and is called on whatever thread the model wrote on.
+private final class ModelEventLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [(String, TerminalModelEvent)] = []
+    func add(_ session: String, _ event: TerminalModelEvent) {
+        lock.lock(); storage.append((session, event)); lock.unlock()
+    }
+    var events: [(String, TerminalModelEvent)] { lock.lock(); defer { lock.unlock() }; return storage }
+}
+
+/// Bytes a writer was handed, lock guarded for the same reason.
+private final class ReplyLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [[UInt8]] = []
+    func add(_ bytes: [UInt8]) { lock.lock(); storage.append(bytes); lock.unlock() }
+    var replies: [[UInt8]] { lock.lock(); defer { lock.unlock() }; return storage }
 }
 
 /// What the service asked its factory for. Weak, because whether the service is
@@ -45,14 +68,18 @@ private final class RecordingScreenModel: TerminalScreenModel, @unchecked Sendab
     private(set) var sizes: [TerminalSize] = []
     private(set) var clustering: [Bool] = []
     private(set) var scrollback: [Int] = []
+    private(set) var profiles: [TerminalProfile] = []
+    private(set) var effects: [TerminalModelEffects] = []
     weak var last: RecordingScreenModel?
     var failure: (any Error)?
 
-    func make(_ size: TerminalSize, _ scrollbackLines: Int,
-              _ graphemeClustering: Bool) throws -> any TerminalScreenModel {
+    func make(_ size: TerminalSize, _ scrollbackLines: Int, _ profile: TerminalProfile,
+              _ effects: TerminalModelEffects) throws -> any TerminalScreenModel {
         sizes.append(size)
         scrollback.append(scrollbackLines)
-        clustering.append(graphemeClustering)
+        clustering.append(profile.graphemeClustering)
+        profiles.append(profile)
+        self.effects.append(effects)
         if let failure { throw failure }
         let model = RecordingScreenModel(size: size)
         last = model
@@ -77,11 +104,13 @@ private final class RecordingScreenModel: TerminalScreenModel, @unchecked Sendab
 
     /// A service whose models are the recording kind.
     private func service(_ host: FakeSurfaceHost, models: ModelFactoryLog,
-                         onOutput: @escaping @Sendable (String, [UInt8]) -> Void = { _, _ in })
+                         onOutput: @escaping @Sendable (String, [UInt8]) -> Void = { _, _ in },
+                         onModelEvent: @escaping @Sendable (String, TerminalModelEvent) -> Void = { _, _ in })
         -> GhosttyService {
         GhosttyService(host: host, readDelay: 0,
                        onOutput: onOutput,
-                       makeScreenModel: { try models.make($0, $1, $2) },
+                       onModelEvent: onModelEvent,
+                       makeScreenModel: { try models.make($0, $1, $2, $3) },
                        onTerminated: { _ in })
     }
 
@@ -259,15 +288,14 @@ private final class RecordingScreenModel: TerminalScreenModel, @unchecked Sendab
     /// The setting that decides how many cells a joined emoji takes. A user whose
     /// Ghostty config says `legacy` has surfaces with mode 2027 off, and a model
     /// that kept it on would lay out every line holding such an emoji differently
-    /// from the surface it mirrors. Read when the terminal opens, so a later
-    /// terminal follows a setting that changed in between.
-    @Test func aModelIsBuiltWithTheHostsGraphemeClustering() async throws {
-        let host = FakeSurfaceHost()
+    /// from the surface it mirrors. Read from the profile when the terminal opens,
+    /// so a later terminal follows a setting that changed in between.
+    @Test func aModelIsBuiltWithTheProfilesGraphemeClustering() async throws {
         let models = ModelFactoryLog()
-        let recording = service(host, models: models)
+        let recording = service(FakeSurfaceHost(), models: models)
         defer { recording.closeAll() }
         _ = try await open(recording, "sleep 5")
-        host.graphemeClustering = false
+        recording.profile.graphemeClustering = false
         _ = try await open(recording, "sleep 5")
         #expect(models.clustering == [true, false])
     }
@@ -275,13 +303,14 @@ private final class RecordingScreenModel: TerminalScreenModel, @unchecked Sendab
     /// The same, through the real model. Four people joined into one emoji are
     /// one wide cell with clustering and four without, so what follows them is
     /// painted in a different column.
-    @Test func aLegacyHostGivesAModelThatDoesNotClusterGraphemes() async throws {
+    /// The model that is already open keeps clustering: applying the profile
+    /// changes what a reset restores, not the mode in force.
+    @Test func aLegacyProfileGivesAModelThatDoesNotClusterGraphemes() async throws {
         let bytes = Array("\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}x".utf8)
-        let host = FakeSurfaceHost()
-        let service = try service(host)
+        let service = try service(FakeSurfaceHost())
         defer { service.closeAll() }
         let clustered = try #require(service.screenModel(for: try await open(service, "sleep 5")))
-        host.graphemeClustering = false
+        service.profile.graphemeClustering = false
         let legacy = try #require(service.screenModel(for: try await open(service, "sleep 5")))
 
         clustered.write(bytes)
@@ -292,6 +321,52 @@ private final class RecordingScreenModel: TerminalScreenModel, @unchecked Sendab
         let alsoLegacy = try #require(service.screenModel(for: try await open(service, "sleep 5")))
         alsoLegacy.write(bytes)
         #expect(alsoLegacy.paintFrame() == legacy.paintFrame())
+    }
+
+    // MARK: - Profile and effects
+
+    /// A terminal's model answers through the writer registered for its session,
+    /// looked up when it answers, and reports against its session. Once the child
+    /// is reaped there is no writer, so it answers nothing.
+    @Test func aModelAnswersThroughItsTerminalsWriterAndReportsAgainstItsSession() async throws {
+        let models = ModelFactoryLog()
+        let events = ModelEventLog()
+        let service = service(FakeSurfaceHost(), models: models,
+                              onModelEvent: { events.add($0, $1) })
+        defer { service.closeAll() }
+        let session = try await open(service, "sleep 30")
+        let effects = try #require(models.effects.first)
+        let replies = ReplyLog()
+        service.shared.register(writer: { replies.add($0) }, for: session)
+
+        effects.reply([0x1B, 0x5B, 0x30, 0x6E])
+        effects.report(.title("a title"))
+        #expect(replies.replies == [[0x1B, 0x5B, 0x30, 0x6E]])
+        #expect(events.events.map(\.0) == [session])
+        #expect(events.events.map(\.1) == [.title("a title")])
+
+        await service.stop(sessionId: session)
+        effects.reply([0x41])
+        #expect(replies.replies.count == 1)
+    }
+
+    /// Setting the service's profile reaches every model that is open, and the
+    /// next terminal is built with it.
+    @Test func settingTheProfileAppliesItToEveryOpenModel() async throws {
+        let models = ModelFactoryLog()
+        let service = service(FakeSurfaceHost(), models: models)
+        defer { service.closeAll() }
+        _ = try await open(service, "sleep 30")
+        let first = try #require(models.last)
+        _ = try await open(service, "sleep 30")
+        let second = try #require(models.last)
+        var profile = TerminalProfile.ghosttyDefault
+        profile.enquiry = Array("hi".utf8)
+        service.profile = profile
+        #expect(first.applied == [profile])
+        #expect(second.applied == [profile])
+        _ = try await open(service, "sleep 30")
+        #expect(models.profiles == [.ghosttyDefault, .ghosttyDefault, profile])
     }
 
     // MARK: - Lifetime

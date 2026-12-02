@@ -153,8 +153,10 @@ extension GhosttyStack {
     /// (`testServerSocketPath()`), and terminals read at once (`readDelay` 0), since
     /// a fake host has no pane to attach. The read without a pane is logged as an
     /// error each time.
-    static func testing(host: any TerminalSurfaceHosting, readDelay: TimeInterval = 0) -> GhosttyStack {
-        GhosttyStack(host: host, localSocketPath: testServerSocketPath(), readDelay: readDelay)
+    static func testing(host: any TerminalSurfaceHosting, readDelay: TimeInterval = 0,
+                        profile: TerminalProfile = .ghosttyDefault) -> GhosttyStack {
+        GhosttyStack(host: host, localSocketPath: testServerSocketPath(), readDelay: readDelay,
+                     profile: profile)
     }
 }
 

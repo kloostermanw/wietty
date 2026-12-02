@@ -43,14 +43,15 @@ package enum GhosttyVtError: Error, Equatable {
 /// terminal's screen" for a terminal nobody is looking at, which a surface cannot:
 /// it only answers while it is on screen, in plain text, with no cursor.
 ///
-/// **It is the one answerer of the program.** A terminal emulator replies to
-/// queries (device attributes, cursor position, colours, sizes, mode reports) by
-/// writing to the pty. The server's model does that for its terminal, from its own
-/// state and from a `TerminalProfile` that says what the libghostty surface would
-/// answer, and hands the bytes to `TerminalModelEffects.reply`. Every viewer's
-/// answer is dropped by the hub, because a second answerer is a wrong answer the
-/// moment the two disagree. Bell, title and notifications are reported the same
-/// way, through `TerminalModelEffects.report`. A copy kept for its screen alone (a
+/// **It answers the program.** A terminal emulator replies to queries (device
+/// attributes, cursor position, colours, sizes, mode reports) by writing to the
+/// pty. The server's model does that for its terminal, from its own state and from
+/// a `TerminalProfile` that says what the libghostty surface would answer, and
+/// hands the bytes to `TerminalModelEffects.reply`. It is meant to be the only
+/// answerer, because a second one is a wrong answer the moment the two disagree:
+/// a viewer that still answers (the own pane's surface does) is a duplicate until
+/// the hub drops viewers' answers. Bell, title and notifications are reported the
+/// same way, through `TerminalModelEffects.report`, and nothing else reports them. A copy kept for its screen alone (a
 /// viewer's, a test's) is built with `.silent` effects.
 ///
 /// The effects run inside `vt_write`, on the thread that wrote the bytes and under
@@ -184,7 +185,12 @@ package final class GhosttyVtTerminal {
         old.0.free()
         old.1.free()
         self.profile = profile
+        // Setting a mode's default sets its current value too (`terminal.h`), so
+        // the mode in force is read first and put back.
+        let clustering = isModeSet(2027)
         setGraphemeClusteringDefault(profile.graphemeClustering)
+        var inForce = GhosttyTerminalModeConfig(mode: Self.graphemeClusterMode, value: clustering)
+        ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_MODE, &inForce)
         setColours(profile)
     }
 
@@ -272,6 +278,8 @@ package final class GhosttyVtTerminal {
     /// may answer larger: measured and recorded, not followed (the user's ruling).
     private static let size: Size = { _, userdata, out in
         guard let owner = owner(userdata), let out else { return false }
+        // `ghostty_terminal_get` inside a callback: the header documents it only for
+        // TITLE_CHANGED, and it is the same kind of read (two counters, nothing written).
         let grid = owner.size
         out.pointee.rows = UInt16(clamping: grid.rows)
         out.pointee.columns = UInt16(clamping: grid.cols)

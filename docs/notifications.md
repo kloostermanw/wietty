@@ -12,15 +12,17 @@ interrupting for, and every place the two answers differ.
 
 ## Where they come from
 
-Nothing here detects either. Both arrive from libghostty's own action callback in
-`GhosttySurfaceHost`: `GHOSTTY_ACTION_RING_BELL` becomes
-`MonitorEvent.bell(sessionId:)` and `GHOSTTY_ACTION_DESKTOP_NOTIFICATION` becomes
-`MonitorEvent.notification(sessionId:title:body:)`. A notification with no body
-becomes a bell there, because a banner with nothing in it says less than no banner,
-but something did happen on that terminal and the row should still be marked for it.
-An empty body counts as no body: libghostty passes an empty string for an `OSC 9;`
-carrying no payload. One with no title is kept, because `OSC 9;text` supplies only a
-body.
+Nothing here detects either. Both are read by the terminal's own model
+(`GhosttyVtTerminal`, libghostty-vt parsing the terminal's output in the server) and
+reported through its effects: a bell becomes `MonitorEvent.bell(sessionId:)` and an
+`OSC 9` or `OSC 777` becomes `MonitorEvent.notification(sessionId:title:body:)`, by
+way of `GhosttyStack`, with one hop to the main actor. The surface's own actions for
+the same two are not listened to, so each is reported once, and a terminal reports
+them whether or not it is on screen. A notification with no body becomes a bell
+there, because a banner with nothing in it says less than no banner, but something
+did happen on that terminal and the row should still be marked for it. An empty body
+counts as no body: an `OSC 9;` carrying no payload has one. One with no title is
+kept, because `OSC 9;text` supplies only a body.
 
 Something has to send one before any of this runs, and what decides that is the environment the
 shell was spawned with. An agent picks between the bell, `OSC 9` and `OSC 777` by recognising its
@@ -34,11 +36,13 @@ sees an unknown terminal and stays silent, though this app would have shown the 
 keys on `TERM_PROGRAM` instead is the same trap left unset, which is why that is set unconditionally
 too.
 
-One thing that decides whether the action arrives at all is libghostty's rather than
-this app's: it gates `OSC 9` and `OSC 777` behind its own `desktop-notifications`
-setting, and `GhosttySurfaceHost` calls `ghostty_config_load_default_files`, so a
-user who turned that off in their own Ghostty config gets no action here and
-therefore no banner. The bell is not gated that way.
+One thing that decides whether a notification is reported at all is libghostty's
+setting rather than this app's: `OSC 9` and `OSC 777` are gated behind
+`desktop-notifications`, and `GhosttySurfaceHost` calls
+`ghostty_config_load_default_files`, so a user who turned that off in their own
+Ghostty config gets no report here and therefore no banner. The model applies the
+gate from its `TerminalProfile`, which the app fills from that resolved value at
+launch and which the toggle below sets again. The bell is not gated that way.
 
 That gate is on the Notifications tab, because it used to be invisible: turned off,
 a program asking for a notification is answered by nothing at all, and the Settings
@@ -58,8 +62,9 @@ It is a file because libghostty has no setter: handing it another file is the on
 way to change a value at all. That also decides how the tab reads. The resolved value
 comes back through `ghostty_config_get` rather than from the file, so the switch shows
 what the terminal is running on, and says so when the two configs disagree. Changing
-it calls `ghostty_app_update_config` and `ghostty_surface_update_config`, so terminals
-that are already open take the new value.
+it calls `ghostty_app_update_config` and `ghostty_surface_update_config`, and hands the
+resolved value to the terminals' models (`DesktopNotificationSetting.onChanged`), so
+terminals that are already open take the new value.
 
 The default is on, measured against the linked libghostty rather than assumed, so the
 overwhelmingly common case of no config file at all notifies normally.

@@ -464,6 +464,140 @@ private final class Flag: @unchecked Sendable {
         try await waitUntil { events.contains(working) }
     }
 
+    // MARK: - The model's reports and answers
+
+    /// Opens a terminal running `command` on `stack`.
+    private func open(_ stack: GhosttyStack, _ command: String) async throws -> String {
+        try await stack.service.open(folder: URL(fileURLWithPath: "/tmp"), existingWindowId: nil,
+                                     command: command).sessionId
+    }
+
+    /// A title a program sets (`OSC 0`) is read by the terminal's model and reaches
+    /// the monitor, the app's one listener, on the main actor.
+    @Test func aTitleFromTheModelReachesTheMonitor() async throws {
+        let stack = GhosttyStack.testing(host: FakeSurfaceHost())
+        defer { stack.shutDown() }
+        var events: [MonitorEvent] = []
+        stack.monitor.start { events.append($0) }
+        let session = try await open(stack, #"printf '\033]0;title-%s\007' $((40+2)); sleep 5"#)
+        await controlUntil("the title") { events.contains(.title(sessionId: session, name: "title-42")) }
+    }
+
+    @Test func aBellFromTheModelReachesTheMonitor() async throws {
+        let stack = GhosttyStack.testing(host: FakeSurfaceHost())
+        defer { stack.shutDown() }
+        var events: [MonitorEvent] = []
+        stack.monitor.start { events.append($0) }
+        let session = try await open(stack, #"printf '\007'; sleep 5"#)
+        await controlUntil("the bell") { events.contains(.bell(sessionId: session)) }
+    }
+
+    /// `OSC 9` carries a body and no title, `OSC 777` both, and either stays its own
+    /// event, not a bell.
+    @Test func aNotificationFromTheModelReachesTheMonitor() async throws {
+        let stack = GhosttyStack.testing(host: FakeSurfaceHost())
+        defer { stack.shutDown() }
+        var events: [MonitorEvent] = []
+        stack.monitor.start { events.append($0) }
+        let session = try await open(stack, #"printf '\033]9;body-nine\033\\\033]777;notify;Build;Finished\033\\'; sleep 5"#)
+        await controlUntil("both notifications") {
+            events.contains(.notification(sessionId: session, title: "", body: "body-nine"))
+                && events.contains(.notification(sessionId: session, title: "Build", body: "Finished"))
+        }
+        #expect(!events.contains(.bell(sessionId: session)))
+    }
+
+    /// `desktop-notifications = false` gates the model's notifications as it gated
+    /// the surface's, and a bell rings all the same. A title printed last is the
+    /// marker: the reports reach the main actor in the order the program printed
+    /// them, so once the title is here everything before it is too.
+    @Test func aNotificationWithTheGateOffPostsNothingAndTheBellStillRings() async throws {
+        var profile = TerminalProfile.ghosttyDefault
+        profile.desktopNotifications = false
+        let stack = GhosttyStack.testing(host: FakeSurfaceHost(), profile: profile)
+        defer { stack.shutDown() }
+        var events: [MonitorEvent] = []
+        stack.monitor.start { events.append($0) }
+        let session = try await open(stack, #"printf '\033]9;gated\033\\\007\033]0;marker\007'; sleep 5"#)
+        await controlUntil("the marker") { events.contains(.title(sessionId: session, name: "marker")) }
+        #expect(events == [.bell(sessionId: session), .title(sessionId: session, name: "marker")])
+    }
+
+    /// The title, the bell and the notification are reported once, by the model,
+    /// even though the surface host still reports all three for the same session:
+    /// the monitor no longer listens to the surface. The host's reports are made
+    /// first and are synchronous, so had they reached the monitor they would be in
+    /// `events` already; the program's marker title, printed last, is how the test
+    /// knows the model's reports are all in.
+    @Test func eachReportReachesTheMonitorOnceAlthoughTheSurfaceAlsoReportsIt() async throws {
+        let host = FakeSurfaceHost()
+        let stack = GhosttyStack.testing(host: host)
+        defer { stack.shutDown() }
+        var events: [MonitorEvent] = []
+        stack.monitor.start { events.append($0) }
+        let session = try await open(stack, "sleep 30")
+        host.emitTitle(session, "twice")
+        host.emitBell(session)
+        host.emitNotification(session, title: "", body: "twice")
+        #expect(events.isEmpty)
+        let model = try #require(stack.ghosttyService?.screenModel(for: session))
+        model.write(Array("\u{1b}]0;twice\u{7}\u{7}\u{1b}]9;twice\u{1b}\\\u{1b}]0;marker\u{7}".utf8))
+        await controlUntil("the marker") { events.contains(.title(sessionId: session, name: "marker")) }
+        #expect(events == [.title(sessionId: session, name: "twice"),
+                           .bell(sessionId: session),
+                           .notification(sessionId: session, title: "", body: "twice"),
+                           .title(sessionId: session, name: "marker")])
+    }
+
+    /// A profile set on the stack reaches a model that is already open: its next
+    /// answer is the new one. The model answers through the terminal's writer,
+    /// looked up when it answers, so a writer put in its place here hears it.
+    @Test func aProfileSetOnTheStackReachesAnOpenModel() async throws {
+        let stack = GhosttyStack.testing(host: FakeSurfaceHost())
+        defer { stack.shutDown() }
+        let service = try #require(stack.ghosttyService)
+        let session = try await open(stack, "sleep 30")
+        let replies = TextSink()
+        service.shared.register(writer: { replies.append($0) }, for: session)
+        let model = try #require(service.screenModel(for: session))
+        let query = Array("\u{1b}]10;?\u{7}".utf8)
+
+        model.write(query)
+        #expect(replies.contains("\u{1b}]10;rgb:ffff/ffff/ffff\u{7}"))
+        var profile = TerminalProfile.ghosttyDefault
+        profile.foreground = .init(r: 0x10, g: 0x20, b: 0x30)
+        stack.profile = profile
+        #expect(stack.profile == profile)
+        model.write(query)
+        #expect(replies.contains("\u{1b}]10;rgb:1010/2020/3030\u{7}"))
+    }
+
+    /// With no viewer at all (a fake host has no surface to answer), a program
+    /// asking for the device attributes is answered, by the model. What it read
+    /// is printed without its leading ESC, so the screen shows it as text.
+    @Test func aTerminalWithNoViewerAnswersDeviceAttributes() async throws {
+        let stack = GhosttyStack.testing(host: FakeSurfaceHost())
+        defer { stack.shutDown() }
+        let session = try await open(stack, #"stty raw -echo; printf '\033[c'; read -r -t 2 -d c a; stty sane; printf 'got:%s\n' "${a#?}"; sleep 5"#)
+        let model = try #require(stack.ghosttyService?.screenModel(for: session))
+        await controlUntil("the answer") { model.text(maxLines: 20).contains("got:[?62;22;52") }
+    }
+
+    /// `OSC 7501 ; ?` and the `CSI c` a program puts behind it are answered in that
+    /// order: the status tap answers before the chunk reaches the hub, and the
+    /// model answers when the hub writes it, both through the pty's one write queue.
+    @Test func theStatusAnswerStillPrecedesTheDeviceAttributes() async throws {
+        let stack = GhosttyStack.testing(host: FakeSurfaceHost())
+        defer { stack.shutDown() }
+        let command = #"stty raw -echo; printf '\033]7501;?\033\\\033[c'; "#
+            + #"r=$(dd bs=1 count=22 2>/dev/null | od -An -tx1 | tr -d ' \n'); stty sane; echo "got:$r"; sleep 5"#
+        let session = try await open(stack, command)
+        let model = try #require(stack.ghosttyService?.screenModel(for: session))
+        await controlUntil("both answers") {
+            model.text(maxLines: 20).contains("got:1b5d373530313b3f1b5c1b5b3f36323b32323b353263")
+        }
+    }
+
     /// The job poll the store is handed has to be bound to this stack, or it
     /// answers nothing and every agent's status freezes.
     @Test func theJobPollIsBoundToThisStack() async throws {

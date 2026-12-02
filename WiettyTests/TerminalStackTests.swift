@@ -24,6 +24,20 @@ import WiettyShared
         #expect(stack.monitor as AnyObject === stack.ghostty.monitor as AnyObject)
     }
 
+    /// The terminals' models start from what the host resolved for grapheme
+    /// clustering and desktop notifications, and follow the Settings switch.
+    @Test func theModelsProfileComesFromTheHostAndFollowsTheSwitch() {
+        let host = FakeSurfaceHost()
+        host.graphemeClustering = false
+        host.desktopNotifications = (effective: false, userConfig: false)
+        let stack = TerminalStack.testing(host: host)
+        defer { stack.ghostty.shutDown() }
+        #expect(stack.ghostty.profile.graphemeClustering == false)
+        #expect(stack.ghostty.profile.desktopNotifications == false)
+        stack.desktopNotifications.onChanged?(true)
+        #expect(stack.ghostty.profile.desktopNotifications == true)
+    }
+
     /// A stack that could not be built still exists, so the app launches and can
     /// explain itself rather than failing at every call site. Only libghostty and
     /// the bundled helper can answer this question, and with no substrate left to

@@ -37,6 +37,20 @@ package final class GhosttyStack {
     /// host directly: it is the seam onto an unstable API and only this stack owns
     /// it.
     private let host: any TerminalSurfaceHosting
+    /// The profile of a stack that has no service, kept so `profile` reads back
+    /// what was set.
+    private var unservedProfile: TerminalProfile
+
+    /// What every terminal's model answers a program with, and whether it reports
+    /// notifications. Setting it applies it to every model that is open
+    /// (`GhosttyService.profile`).
+    package var profile: TerminalProfile {
+        get { ghosttyService?.profile ?? unservedProfile }
+        set {
+            unservedProfile = newValue
+            ghosttyService?.profile = newValue
+        }
+    }
 
     /// - Parameter localSocketPath: where `localServer` binds. The app passes
     ///   `LocalSocketPaths.server()`; a path that cannot be bound is a startup error.
@@ -49,12 +63,16 @@ package final class GhosttyStack {
     /// - Parameter readDelay: how long a new terminal waits for its pane's viewer
     ///   before its pty is read anyway (see `GhosttyService.open`). Shorter in tests,
     ///   whose hosts have no pane to attach.
+    /// - Parameter profile: what the terminals' models answer with, as the app's
+    ///   ghostty configuration resolves it. Ghostty's defaults unless told.
     package init(host: any TerminalSurfaceHosting, localSocketPath: String,
                  startupFailure: TerminalError? = nil,
-                 readDelay: TimeInterval = GhosttyService.unattachedReadDelay) {
+                 readDelay: TimeInterval = GhosttyService.unattachedReadDelay,
+                 profile: TerminalProfile = .ghosttyDefault) {
         let hub = PaneStreamHub(startTimer: true)
         self.hub = hub
         self.host = host
+        self.unservedProfile = profile
         self.localSocketPath = localSocketPath
         // Every way this stack can be born broken reduces to one question, so there
         // is one guard below and no force unwrap: did the app hand over what a
@@ -89,7 +107,7 @@ package final class GhosttyStack {
         }
         localServer = server
 
-        let monitor = GhosttyMonitor(host: host)
+        let monitor = GhosttyMonitor()
         let service = GhosttyService(
             host: host,
             readDelay: readDelay,
@@ -120,6 +138,19 @@ package final class GhosttyStack {
             onProgramStatus: { session, event in
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated { monitor.emit([.programStatus(sessionId: session, event)]) }
+                }
+            },
+            // A title, a bell or a notification the terminal's model read off its
+            // output, to the monitor by the same hop as program status and for the
+            // same reason: one main queue block per event, FIFO with the status
+            // reports, which run on the same read thread. This runs inside the
+            // model's lock and the hub's session lock, so it does nothing but queue
+            // the block. The surface's reports of the same three are not listened
+            // to: the model is the one reporter, so each is reported once.
+            onModelEvent: { session, event in
+                let reported = Self.monitorEvent(event, for: session)
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated { monitor.emit([reported]) }
                 }
             },
             // A child exiting is the only source of `.terminated` here, and the
@@ -185,8 +216,8 @@ package final class GhosttyStack {
             service?.localViewerAttached(session: session)
         }
         // The hub holds the escape state needed to tell a real bell from an OSC
-        // terminator, but libghostty has already parsed both, so the surface's
-        // bell is the one that is reported and this hook stays unwired.
+        // terminator, but the terminal's model has already parsed both and reports
+        // the bell (`onModelEvent` above), so this hook stays unwired.
 
         // Tearing every terminal down at quit belongs to `TerminalQuitTeardown`,
         // which `ServerRuntime` owns, and which calls `shutDown()`. It needs
@@ -194,6 +225,7 @@ package final class GhosttyStack {
         // in it.
         server.start()
 
+        service.profile = profile
         self.service = service
         self.monitor = monitor
         self.ghosttyService = service
@@ -212,6 +244,16 @@ package final class GhosttyStack {
             return nil
         }
         return frame
+    }
+
+    /// The monitor's event for what a terminal's model reported.
+    private nonisolated static func monitorEvent(_ event: TerminalModelEvent,
+                                                 for session: String) -> MonitorEvent {
+        switch event {
+        case let .title(name): .title(sessionId: session, name: name)
+        case .bell: .bell(sessionId: session)
+        case let .notification(title, body): .notification(sessionId: session, title: title, body: body)
+        }
     }
 
     /// What `onInput` does: hands the bytes to the writer the service registered
