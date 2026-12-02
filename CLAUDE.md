@@ -49,8 +49,9 @@ Which side of the remote protocol lives where decides which repo a bug belongs i
   store is the control channel's client (`WorkspaceStore` over a `ControlLink`, with
   `WebSocketControlLink` for another Mac). Every section is on it. The local section's store is
   made by this app on its own link for the Unix socket, `LocalControlLink` (`WorkspaceStore.local`,
-  in the frontend), with no probe, and what the channel does not carry yet reaches that section
-  through `LocalWorkspaceExtras`. A local selection is a row, as a remote one is
+  in the frontend), with no probe, and what the channel does not carry yet (processes, tests,
+  checks, freshness, the config flags, collapse, `isLocalOnly`) reaches that section through
+  `LocalWorkspaceExtras`. A row's status and each section's agents come from the channel's state. A local selection is a row, as a remote one is
   (`TerminalSelection`, below).
 
 - **The control channel's messages, in `wietty-shared` for both sides.** `ControlMessage`,
@@ -99,10 +100,12 @@ The app is split in two, and the split is enforced by the compiler rather than b
   time it is drawn, notices a selected row that left, and `SelectionAfterRemoval` says which row
   takes the pane (`PaneRouter.rowGone`). For a row of this Mac `TerminalSelection` holds the row,
   derives the session the pane shows from the local store's state, and replaces a row that left
-  by the same rule. The core chooses nothing after a close, and asks for a session to be shown
-  only for MCP and the window's actions that have no method yet
-  (`TerminalSelection.show(session:)`, which holds a request for a session no row has yet for up
-  to 2 seconds). A row is put in the pane through `PaneRouter.show(_:local:)`. The core is
+  by the same rule. The core chooses nothing after a close, and asks for a row to be shown only
+  for MCP, by the `show_terminal` event it sends the local store once the row is in the state;
+  the window selects that row at once, with no hold. One `ControlEventRouter` reads the events
+  of every section's store (banners, withdrawals, `show_terminal`), and `TypedKeyAttention`
+  sends `terminal.clear_attention` once per bell for a key typed in either pane. A row is put in
+  the pane through `PaneRouter.show(_:local:)`. The core is
   handed its surface host wrapped in `ObservedSurfaceHost` (in `TerminalStack.swift`), which hands
   every call on unchanged and counts the surfaces made and destroyed, so the pane is drawn again
   when a surface goes with nothing else changing. What the pane draws for a selected row is
