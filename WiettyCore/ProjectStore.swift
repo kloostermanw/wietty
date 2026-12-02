@@ -854,9 +854,9 @@ package final class ProjectStore: SettingsPairSource {
     ///   from one: its name, which the label is built from, and the line it types.
     ///   Nil for a plain terminal and for the hardcoded Claude row.
     /// - Parameter show: whether the open asks a frontend to show the new terminal, by
-    ///   `StoreEvent.showTerminal` once the row has its session. True for the window
-    ///   and for MCP, whose open moves the pane. The control channel's dispatcher
-    ///   passes false: its client shows the terminal itself.
+    ///   `StoreEvent.showTerminal` once the row has its session. True by default, and
+    ///   MCP, whose open moves the pane, is the only caller left that uses the default.
+    ///   The control channel's dispatcher passes false: its client shows the terminal itself.
     @discardableResult
     package func openSessionThrowing(for project: Project, kind: TerminalKind,
                              agent: (name: String, line: String)? = nil,
