@@ -60,11 +60,15 @@ package struct TerminalProfile: Equatable, Sendable {
     package var graphemeClustering: Bool
     /// `desktop-notifications`: whether `OSC 9` and `OSC 777` are reported at all.
     package var desktopNotifications: Bool
+    /// XTGETTCAP's `TN` (`DCS + q 544e ST`): the terminfo name the children run
+    /// as, which is the `TERM` the pty hands them (`RawPTY.terminalType`). Empty
+    /// answers nothing.
+    package var terminfoName: String
 
     package init(primaryAttributes: [UInt16], secondaryAttributes: [UInt16], xtversion: String,
                  enquiry: [UInt8], colorScheme: ColorScheme, foreground: RGB, background: RGB,
                  cursor: RGB?, palette: [RGB], cellPixels: CellPixels?, graphemeClustering: Bool,
-                 desktopNotifications: Bool) {
+                 desktopNotifications: Bool, terminfoName: String = RawPTY.terminalType) {
         self.primaryAttributes = primaryAttributes
         self.secondaryAttributes = secondaryAttributes
         self.xtversion = xtversion
@@ -77,6 +81,7 @@ package struct TerminalProfile: Equatable, Sendable {
         self.cellPixels = cellPixels
         self.graphemeClustering = graphemeClustering
         self.desktopNotifications = desktopNotifications
+        self.terminfoName = terminfoName
     }
 
     /// libghostty's defaults as Wietty's surface resolves them with no user

@@ -148,6 +148,7 @@ package final class GhosttyVtTerminal {
         // off here and nowhere else.
         setGraphemeClusteringDefault(profile.graphemeClustering)
         setColours(profile)
+        setTerminfoName(profile.terminfoName)
         installEffects()
         // The cell pixels, for what the library computes from the terminal's own
         // pixel size rather than from the size callback.
@@ -193,6 +194,17 @@ package final class GhosttyVtTerminal {
         var inForce = GhosttyTerminalModeConfig(mode: Self.graphemeClusterMode, value: clustering)
         ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_MODE, &inForce)
         setColours(profile)
+        setTerminfoName(profile.terminfoName)
+    }
+
+    /// What XTGETTCAP answers for `TN`. The library copies the string; empty
+    /// clears it, and `TN` is then not answered.
+    private func setTerminfoName(_ name: String) {
+        var bytes = Array(name.utf8)
+        bytes.withUnsafeMutableBufferPointer { buffer in
+            var value = GhosttyString(ptr: buffer.baseAddress.map { UnsafePointer($0) }, len: buffer.count)
+            ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_TERMINFO_NAME, &value)
+        }
     }
 
     /// The defaults `OSC 10`, `11`, `12` and `4` answer with while the program set

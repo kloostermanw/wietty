@@ -173,9 +173,9 @@ colour scheme, mode and keyboard reports (`CSI 0 n`, `CSI 3 n`, `CSI ? 997 ; n n
 `CSI ? … u`), the colours (`OSC 4`, `10`, `11`, `12` with a value, and kitty's `OSC 21`), XTVERSION
 (`DCS > | … ST`), DECRQSS (`DCS 0 $ r … ST` or `DCS 1 $ r … ST`), XTGETTCAP (`DCS 0 + r … ST` or
 `DCS 1 + r … ST`), and the sizes (`CSI 4`, `6`, `8`, `9`, `48 ; … t`). The model answers DECRQSS
-for any setting (`0 $ r` for one it does not know), XTGETTCAP only for the capabilities it knows
-(none for `TN`, whose terminfo name is not set), and `OSC 21` with its own colours, as
-`GhosttyVtTerminalTests` pins. Keys, mouse reports (SGR, and X10's `CSI M`
+for any setting (`0 $ r` for one it does not know), XTGETTCAP for the capabilities it knows (`TN`
+from the profile's `terminfoName`, which is the `TERM` the pty hands the child,
+`RawPTY.terminalType`), and `OSC 21` with its own colours, as `GhosttyVtTerminalTests` pins. Keys, mouse reports (SGR, and X10's `CSI M`
 with its three bytes), focus (`CSI I`, `CSI O`) and a clipboard reply (`OSC 52`, which this Mac's
 pane still gives its program) pass, and so does everything between the bracketed paste markers in the
 viewer's own input (`CSI 200 ~`, `CSI 201 ~`, never the terminal's mode 2004, which can change
@@ -1784,6 +1784,8 @@ a socket that then stays silent forever.
 - **Escape followed by `[` can be held too.** The pane's link coalesces input into frames of up to
   64 KiB, so the Escape key and a `[` typed right after it can reach the hub in one read as `ESC [`.
   That is held as above: delayed, and dropped only if the keys behind it complete an answer.
+- **XTGETTCAP for a capability the model does not know gets no answer.** The model sends nothing
+  for it, and a viewer's `DCS 0 + r` is dropped like every other XTGETTCAP reply.
 - **ENQ's answer is not filtered.** With `enquiry-response` set, the model answers `ENQ` and so does
   this Mac's pane's surface. The answer is arbitrary text the filter cannot tell from typing, so the
   program reads it twice while the terminal is on screen here.
