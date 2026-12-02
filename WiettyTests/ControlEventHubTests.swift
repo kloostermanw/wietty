@@ -175,18 +175,17 @@ private final class Received {
         #expect(store.events.handlerCount == before)
     }
 
-    @Test func aHubThatIsGoneHasNoHandlerInTheSink() async throws {
-        let (store, _) = try await makeStore()
-        let before = store.events.handlerCount
-        var hub: ControlEventHub? = ControlEventHub(store: store)
-        #expect(store.events.handlerCount == before + 1)
-        weak var weakHub = hub
+    /// A hub whose store is gone has nothing to cancel in: stopping it is no error and
+    /// no effect, and it still drops its subscribers.
+    @Test func aHubWhoseStoreIsGoneStopsWithoutEffect() async throws {
+        var made: (store: ProjectStore, row: TerminalRef)? = try await makeStore()
+        let hub = ControlEventHub(store: made!.store)
+        let (_, received) = listen(hub, showTerminal: false)
+        made = nil
 
-        hub = nil
-        // An isolated deinit runs on the main actor, which this test is on, once the
-        // last reference is gone.
-        for _ in 0..<100 where weakHub != nil { await Task.yield() }
-        #expect(weakHub == nil)
-        #expect(store.events.handlerCount == before)
+        hub.stop()
+        #expect(hub.subscriberCount == 0)
+        #expect(received.messages.isEmpty)
+        hub.stop()
     }
 }

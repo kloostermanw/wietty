@@ -178,7 +178,6 @@ import WiettyShared
             return (ServerRuntime(remoteHost: "127.0.0.1", remotePort: 0), store,
                     TerminalStack(ghosttyHost: FakeSurfaceHost(), helperPath: nil))
         }
-        defer { Task { @MainActor in runtime.stopControl(); stack.ghostty.shutDown() } }
         let folder = TestScratch.root.appendingPathComponent(UUID().uuidString).appendingPathComponent("proj")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let row = try await MainActor.run {
@@ -198,10 +197,10 @@ import WiettyShared
         let port = try #require(await runtime.remoteBoundPort)
         let token = await MainActor.run { store.remoteToken.value }
         let url = try #require(URL(string: "ws://127.0.0.1:\(port)/control?token=\(token)&protocol=1"))
-        let socketClient = ControlWebSocketClient(url: url)
-        defer { socketClient.close() }
-        try await socketClient.send(.hello(protocolVersion: ControlProtocol.version))
-        #expect(try await socketClient.next() == .hello(protocolVersion: ControlProtocol.version))
+        let webSocketClient = ControlWebSocketClient(url: url)
+        defer { webSocketClient.close() }
+        try await webSocketClient.send(.hello(protocolVersion: ControlProtocol.version))
+        #expect(try await webSocketClient.next() == .hello(protocolVersion: ControlProtocol.version))
         await controlUntil("both sessions subscribing to the hub") { hub.subscriberCount == 2 }
 
         // `show_terminal` for the row's session, then a bell.
@@ -221,12 +220,25 @@ import WiettyShared
         #expect(local == [show, bell])
 
         var remote: [ControlMessage] = []
-        while let message = try await socketClient.next() {
+        while let message = try await webSocketClient.next() {
             guard case .event = message else { continue }
             remote.append(message)
             if remote.count == 1 { break }
         }
         #expect(remote == [bell])
         #expect(await runtime.controlSource?.subscriberCount == 2)
+
+        // As the other runtime tests end: remote access off, then the control server
+        // and with it the hub, whose handler leaves the store's sink.
+        await MainActor.run { store.remoteEnabled = false }
+        await runtime.syncRemote(store: store, terminals: stack)
+        await MainActor.run {
+            let handlers = store.events.handlerCount
+            runtime.stopControl()
+            #expect(runtime.controlEvents == nil)
+            #expect(hub.subscriberCount == 0)
+            #expect(store.events.handlerCount == handlers - 1)
+            stack.ghostty.shutDown()
+        }
     }
 }

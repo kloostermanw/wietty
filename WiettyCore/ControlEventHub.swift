@@ -32,8 +32,9 @@ package extension ControlLog {
 ///
 /// **Ownership.** The hub holds the store weakly and the store's sink holds the hub's
 /// handler, which holds the hub weakly, so neither keeps the other. The hub keeps the
-/// id its handler was registered under and cancels it when it goes (`stop()`, and the
-/// isolated `deinit` that calls it), so a hub that is gone leaves nothing in the sink.
+/// id its handler was registered under, and its owner calls `stop()` where it ends (a
+/// `deinit` cannot: cancelling is main actor work). A hub that is dropped without a stop
+/// leaves a handler in the sink that does nothing, since it holds the hub weakly.
 @MainActor
 package final class ControlEventHub {
     private struct Subscriber {
@@ -69,11 +70,6 @@ package final class ControlEventHub {
         if let id = sinkSubscription { store?.events.cancel(id) }
         sinkSubscription = nil
         subscribers.removeAll()
-    }
-
-    /// A hub that is let go cancels its handler, which is main actor state.
-    isolated deinit {
-        stop()
     }
 
     /// `showTerminal`: whether this subscriber gets `show_terminal` (local socket only).

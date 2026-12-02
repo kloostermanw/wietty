@@ -358,9 +358,11 @@ private final class ChannelWorld {
         #expect(world.projects.attention.isEmpty)
     }
 
-    /// The bell and the notification arrive as events, each after a state that
-    /// already carries the flag it raised. The store reads each event right after the
-    /// message that carried it, so the flag it holds then is the proof of the order.
+    /// The bell and the notification arrive as events, and the row carried the flag
+    /// when each was read. That shows presence, and a reader that runs after the state
+    /// would pass an event written first too. The order itself is proved where it is
+    /// made, synchronously: `ControlSessionTests.aBellIsWrittenAfterTheStateThatShowsItsFlag`
+    /// and the cases after it.
     @Test(arguments: ControlTransport.allCases)
     func aBellAndANotificationArriveAsEventsAfterTheStateTheyFollow(transport: ControlTransport) async throws {
         let world = try await ChannelWorld(transport)
@@ -402,29 +404,36 @@ private final class ChannelWorld {
         #expect(store.workspaces == world.served)
     }
 
-    /// MCP's select moves the Mac's own pane and nobody else's. The bell after it is
-    /// the ordering proof: an event sent for the select would arrive before it.
+    /// MCP's spawn asks for the new terminal to be shown, which is `show_terminal` on
+    /// the Unix socket and nothing on the WebSocket. The row does not exist when the
+    /// client connects, so a client that holds it when it reads the event got the state
+    /// first. The bell after it is the ordering proof of the absence: an event sent over
+    /// the WebSocket for the spawn would arrive before it.
     @Test(arguments: ControlTransport.allCases)
     func showTerminalReachesTheLocalSocketAndNotTheWebSocket(transport: ControlTransport) async throws {
         let world = try await ChannelWorld(transport)
         defer { world.shutDown() }
-        let opened = try await openedRow(world)
         let store = await connected(world)
+        #expect(store.workspaces.flatMap(\.terminals).isEmpty)
         let log = EventLog(store)
         defer { log.stop() }
 
         let router = MCPToolRouter(store: world.projects)
-        _ = try await router.call("select_process", arguments: ["session_id": .string(opened.sessionId)])
-        world.projects.handle(.bell(sessionId: opened.sessionId))
-        await controlUntil("the bell") { log.events.contains(.bell(terminal: opened.id)) }
+        let spawned = try await router.call("spawn_process",
+                                            arguments: ["project_id": .string(world.projects.projects[0].id.uuidString)])
+        let session = try #require(spawned["session_id"]?.stringValue)
+        let spawnedRow = try #require(world.projects.projects[0].terminals.first { $0.sessionId == session })
+        world.projects.handle(.bell(sessionId: session))
+        await controlUntil("the bell") { log.events.contains(.bell(terminal: spawnedRow.id)) }
 
         switch transport {
         case .unixSocket:
-            #expect(log.events == [.showTerminal(terminal: opened.id), .bell(terminal: opened.id)])
-            // After the row: the store held it when it read the event.
+            #expect(log.events == [.showTerminal(terminal: spawnedRow.id), .bell(terminal: spawnedRow.id)])
+            // After the row: a row that did not exist at the connect was held when the
+            // event was read.
             #expect(log.rowHeldWhenRead == [true, true])
         case .webSocket:
-            #expect(log.events == [.bell(terminal: opened.id)])
+            #expect(log.events == [.bell(terminal: spawnedRow.id)])
         }
     }
 
