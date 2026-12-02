@@ -706,12 +706,33 @@ import WiettyCore
         ("\u{1b}P+q524742\u{1b}\\", "\u{1b}P1+r524742=38\u{1b}\\"),
         ("\u{1b}P+q436f\u{1b}\\", "\u{1b}P1+r436F=323536\u{1b}\\"),
         ("\u{1b}P+q78\u{1b}\\", ""),
+        ("\u{1b}P+q544e\u{1b}\\", "\u{1b}P1+r544E=\(hex(RawPTY.terminalType))\u{1b}\\"),
         ("\u{1b}]21;foreground=?;background=?\u{1b}\\",
          "\u{1b}]21;foreground=rgb:ff/ff/ff;background=rgb:28/2c/34\u{1b}\\"),
         ("\u{1b}]21;cursor=?\u{07}", "\u{1b}]21;cursor=\u{07}"),
     ])
     func theModelAnswersSettingsCapabilitiesAndKittyColours(_ query: String, _ answer: String) throws {
         #expect(try reply(to: query) == answer)
+    }
+
+    /// `text`'s bytes in upper case hex, as XTGETTCAP carries a value.
+    private static func hex(_ text: String) -> String {
+        text.utf8.map { String(format: "%02X", $0) }.joined()
+    }
+
+    /// `TN` answers the profile's name, a set one replaces it, and an empty one
+    /// answers nothing.
+    @Test func theTerminalNameFollowsTheProfile() throws {
+        #expect(TerminalProfile.ghosttyDefault.terminfoName == RawPTY.terminalType)
+        var profile = TerminalProfile.ghosttyDefault
+        profile.terminfoName = "xterm-256color"
+        #expect(try reply(to: "\u{1b}P+q544e\u{1b}\\", profile)
+                == "\u{1b}P1+r544E=\(Self.hex("xterm-256color"))\u{1b}\\")
+        let (terminal, recorder) = try answering()
+        profile.terminfoName = ""
+        terminal.apply(profile)
+        write("\u{1b}P+q544e\u{1b}\\", to: terminal)
+        #expect(recorder.replyText.isEmpty)
     }
 
     /// A terminal that answers with `profile`, and what it answered and reported.
