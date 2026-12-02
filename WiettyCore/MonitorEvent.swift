@@ -1,7 +1,7 @@
 import Foundation
 
-/// An event about one terminal, from libghostty's action callback or from the
-/// periodic job poll.
+/// An event about one terminal, from the server's terminal model (a title or a bell)
+/// or from the periodic job poll.
 package enum MonitorEvent: Equatable, Sendable {
     case title(sessionId: String, name: String)
     case bell(sessionId: String)

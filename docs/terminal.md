@@ -607,16 +607,16 @@ because it sees every byte every terminal prints.
 **The support query has to be answered, and answered first.** A program that implements the protocol
 asks `OSC 7501 ; ?` before it reports anything, and Claude Code puts a device attributes request right
 behind the query so that every terminal answers something. Whichever reply comes back first decides:
-if libghostty's answer to the device attributes request arrives before ours, the program concludes the
-terminal has no support and stays silent for the rest of its run. libghostty answers as soon as it
-reads the chunk, so `ProgramStatusTap` writes the reply (`OSC 7501 ; ? ST`, the only bytes the
-protocol ever lets a terminal send back) while the pty's read queue still holds that chunk, before the
-hub has it and so before any viewer, the pane's surface included, can read it. The reply goes through
-`RawPTY.write`'s serial queue, which is also the queue libghostty's own replies reach the master
-through (by way of the helper, the bridge, the link and the hub's writer), so ours is queued ahead of
-anything libghostty can say about the same chunk. That ordering is by construction; no test can show
-the race itself, because it needs a real surface. `GhosttyServiceTests` does show that a child asking
-the question reads the exact reply.
+if the model's answer to the device attributes request arrives before ours, the program concludes the
+terminal has no support and stays silent for the rest of its run. The model answers when the hub
+hands it the chunk, later on the same read thread, so `ProgramStatusTap` writes the reply (`OSC 7501 ; ? ST`, the only bytes the
+protocol ever lets a terminal send back) while the relay still holds that chunk, before the hub has
+it and so before the model or any viewer can read it. The reply goes through `RawPTY.write`'s serial
+queue, which is also the queue the model's replies reach the master through (the service's writer),
+so ours is queued ahead of anything the model can say about the same chunk. That ordering is by
+construction, and `GhosttyStackTests.theStatusAnswerStillPrecedesTheDeviceAttributes` shows it.
+`GhosttyServiceTests` shows that a child asking the question reads the exact reply. Viewers' own
+answers are dropped by the filter (see "Viewers are silent"), so they cannot race either.
 
 **`Pst` in the bundled terminfo** advertises support too, as the protocol suggests. It is a hint only:
 the query is authoritative, and over ssh or inside a multiplexer the entry may be missing.
@@ -1813,7 +1813,8 @@ a socket that then stays silent forever.
   colours gets the longer form.
 - **ENQ's answer is not filtered.** With `enquiry-response` set, the model answers `ENQ` and so does
   this Mac's pane's surface. The answer is arbitrary text the filter cannot tell from typing, so the
-  program reads it twice while the terminal is on screen here.
+  program reads it twice while the terminal has a surface here (every local terminal does, shown or
+  hidden).
 - **A paste whose end marker never comes turns the filter off for that viewer** until a
   `CSI 201 ~` arrives in its input, since everything after `CSI 200 ~` passes untouched.
 - **The model follows a switch to 132 columns by itself** (issue 92). After `ESC [ ? 40 h` a program's

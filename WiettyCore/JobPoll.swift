@@ -2,8 +2,8 @@ import Foundation
 
 /// The app-wide job name poll.
 ///
-/// libghostty pushes a terminal's title and its bell through its action callback
-/// but says nothing about its foreground command, so the only way to learn that an
+/// The server's terminal model reports a terminal's title and its bell (libghostty-vt's
+/// callbacks) but says nothing about its foreground command, so the only way to learn that an
 /// agent started or exited is to ask. One pass covers every live terminal, which
 /// makes this a single scheduled check for the whole app rather than one per
 /// workspace.
