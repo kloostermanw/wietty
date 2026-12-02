@@ -233,13 +233,6 @@ package final class GhosttyStack {
         writer(bytes)
     }
 
-    /// The pane's own keystrokes, by session, forwarded to the surface host.
-    ///
-    /// Here rather than on the host directly because the host is the seam onto an
-    /// unstable API and this stack is its one owner; the app points this at the
-    /// store, which drops a terminal's attention flag the moment the user types into
-    /// the surface it shows. Free to claim: unlike the host's other callbacks, no
-    /// part of this substrate reads input, so nothing here contends for it.
     /// Makes every terminal opened from now on keep as much history as `store` says.
     ///
     /// Called by whoever builds the store, because the stack is built first: the
@@ -256,6 +249,13 @@ package final class GhosttyStack {
         }
     }
 
+    /// The pane's own keystrokes, by session, forwarded to the surface host.
+    ///
+    /// Here rather than on the host directly because the host is the seam onto an
+    /// unstable API and this stack is its one owner; the frontend maps a typed key to
+    /// the local row of that session and hands it to `TypedKeyAttention`. Free to claim:
+    /// unlike the host's other callbacks, no part of this substrate reads input, so
+    /// nothing here contends for it.
     package var onInput: (@MainActor (String) -> Void)? {
         get { host.onInput }
         set { host.onInput = newValue }

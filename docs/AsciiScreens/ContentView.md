@@ -566,7 +566,7 @@ Legend:
   The local store's `show_terminal` (MCP's) selects its row. `task` also wires
   `bells.onTap` back to `showBell(_:)`,
   which brings this window forward and then takes the same path a row click does. The 🔔 on a row is
-  unrelated plumbing (`store.attention`) and shows with or without notification
+  unrelated plumbing (the row's `needs_attention` from its section's state) and shows with or without notification
   permission. See `../notifications.md`.
 - `SidebarSectionHeaderView`: one per section, title, chevron, and trailing
   icon buttons. The Local header has none: refresh git status and add a project
@@ -806,10 +806,10 @@ See `ConfigApprovalView.md`.
 The second sheet is `PromptTemplatePickerView`, on
 `promptTemplatePresentation.isPresented` (opened by ⌘P and the app menu item above).
 It reloads the templates as it appears, and its `onInject` calls
-`ContentView.injectTemplate`, which writes the rendered prompt to the focused local
-terminal through `GhosttyService.send`, with no trailing newline so the cursor is left
-in the prompt. With no local terminal selected it reports through `store.lastError`
-rather than dropping the text. See `PromptTemplatePickerView.md`.
+`ContentView.injectTemplate`, which writes the rendered prompt to the
+row the pane shows, of any section, through that section's `sendText` (`terminal.send`) on
+`TemplateTarget.row`, with no trailing newline so the cursor is left in the prompt. With no
+row shown it reports through `store.lastError` rather than dropping the text. See `PromptTemplatePickerView.md`.
 
 The `.task` also calls `store.clearDeadSessions()`, before the monitor starts. It
 never sets `store.lastError`: a PTY the app spawned cannot survive the app

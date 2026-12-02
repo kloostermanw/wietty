@@ -18,8 +18,8 @@ takes:
 - `extras` (`LocalWorkspaceExtras`, absent on a card of another Mac): what a local
   card shows that the models do not carry, read from `ProjectStore` by workspace id
   and by row id. That is the processes, the tests, the checks, the freshness
-  results, whether `wietty.json` changed, the agent list, a row's program status
-  and its `local` marker.
+  results, whether `wietty.json` changed and a row's `local` marker. The agent list and a
+  row's program status come from the section's state, not from `extras`.
 - `liveRow`: a row as it is now, with its live title, whether it runs or has
   exited, and its bell. Only the row's own leaf view calls it, so a title change
   draws that one row again and nothing above it. A section whose rows are complete as
@@ -293,7 +293,7 @@ one.
   check runs as a `short_running` `ManagedProcess` held by `CheckSupervisor`, the
   run-now twin of the `FreshnessService` path. With no checks configured the submenu
   holds one disabled line pointing at `wietty.json` (`WorkspaceMenu.noChecks`), for
-  the same reason the empty agent submenus do.
+  the same reason a disabled line stands for nothing to run.
 - "Add workspace…" (`actions.addWorkspace`) is the `+` in the Local header, offered here
   too because a right click on a card is where a user already is when they want one
   more.

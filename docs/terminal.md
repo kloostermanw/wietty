@@ -1856,7 +1856,7 @@ whether a session was alive and selected it while answering, so an MCP tool call
 tap on an iPad moved the Mac's pane as a side effect. `focus` is `probe` now and only
 answers. `TerminalService.open` asks nobody to show anything either: it names a session,
 and a client is told to show a row. Showing a terminal is a request the store raises:
-`ProjectStore.openSessionThrowing`, `activateThrowing` and `restart(sessionId:)` take `show`,
+`ProjectStore.openSessionThrowing`, `openAgentThrowing`, `activateThrowing` and `restart(sessionId:)` take `show`,
 true by default, and with it raise `StoreEvent.showTerminal` once the row holds its new
 session, never before. `ProjectStore.focus` raises it for a session that is asked for. MCP
 is the only caller left that uses those defaults: `select_process` goes through `focus`, and
@@ -1876,9 +1876,10 @@ place (`TerminalService.keepPlace(of:)` and the `replacing` parameter of `open`)
 gone, because the window selects a row and follows the session the row has, so there is
 no session to keep a place for.
 
-`TerminalSelection`, owned by `WiettyApp` and wired by `TerminalSelectionWiring`, turns
-a request, which names a session, into the row that has it (above, "A request from the
-core"). The service is still told which session is displayed, through
+`TerminalSelection`, owned by `WiettyApp` and wired by `TerminalSelectionWiring`, holds the
+selected row. It no longer turns a request into a row: on `show_terminal` the router selects
+the row by its id (above, "A request from the core"). `HoldTimer` stays for
+`LocalTerminalView`'s held back stopped screen only. The service is still told which session is displayed, through
 `displayedSessionChanged(from:to:)`, for every change of the session the pane shows, a
 restart of the selected row included. It only remembers it
 (`GhosttyService.displayedSession`) and acts on it nowhere. Nothing that can be read
