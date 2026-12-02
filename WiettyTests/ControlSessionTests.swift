@@ -4,6 +4,11 @@ import WiettyCore
 import WiettyShared
 @testable import Wietty
 
+private struct ControlTestFailure: Error {
+    let message: String
+    init(_ message: String) { self.message = message }
+}
+
 /// What a session did to its transport, in order.
 private enum Did: Equatable {
     case wrote(ControlMessage)
@@ -983,6 +988,46 @@ private func settle() async {
         let workspaces = try ControlJSON.decode([Workspace].self, from: value)
         #expect(workspaces[0].terminals.first { $0.id == row.id }?.needsAttention == true)
         #expect(after[1] == .wrote(try message(.bell(terminal: row.id))))
+    }
+
+    /// A restart clears the bell from inside its own mutation, and the session that is
+    /// handed the event writes the state as it is then. The first `workspaces` part
+    /// after the restart must already be the restarted row: running, with its new
+    /// session and no status of the program that was there.
+    @Test func theFirstStateAfterARestartThatClearsABellShowsTheRestartedRow() async throws {
+        let (store, row, source, hub) = try await makeEventWorld()
+        // A row whose program has ended with a result nobody has seen, and a bell.
+        store.handle(.programStatus(sessionId: row.sessionId, .report(.set(id: nil, ProgramStatusRecord(state: .done)))))
+        store.handle(.bell(sessionId: row.sessionId))
+        store.handle(.terminated(sessionId: row.sessionId))
+        let (session, transport) = makeSession(store, source, hub)
+        await send(session, hello())
+        session.writable()
+        let stale = try workspacesPart(transport.did.last, id: row.id)
+        #expect(stale.needsAttention && stale.exited && stale.status?.state == .done)
+        let before = transport.did.count
+
+        let restarted = try await store.restart(sessionId: row.sessionId, show: false)
+
+        let after = Array(transport.did.dropFirst(before))
+        let firstPart = try #require(after.first { if case .wrote(.state(ControlPart.workspaces, _)) = $0 { return true }; return false })
+        let first = try workspacesPart(firstPart, id: row.id)
+        #expect(first.session == restarted.sessionId)
+        #expect(first.session != row.sessionId)
+        #expect(first.running)
+        #expect(!first.exited)
+        #expect(!first.needsAttention)
+        #expect(first.status == nil)
+        // And the event follows that state.
+        #expect(after.contains(.wrote(try message(.attentionCleared(terminal: row.id)))))
+    }
+
+    private func workspacesPart(_ did: Did?, id: UUID) throws -> TerminalRow {
+        guard case let .wrote(.state(ControlPart.workspaces, value))? = did else {
+            throw ControlTestFailure("no workspaces part: \(String(describing: did))")
+        }
+        let workspaces = try ControlJSON.decode([Workspace].self, from: value)
+        return try #require(workspaces.lazy.flatMap(\.terminals).first { $0.id == id })
     }
 
     @Test func anEventWhileStateIsInFlightWaitsAndFollowsTheParts() async throws {

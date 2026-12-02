@@ -31,8 +31,9 @@ package extension ControlLog {
 /// reader on the other side would refuse the message.
 ///
 /// **Ownership.** The hub holds the store weakly and the store's sink holds the hub's
-/// handler, which holds the hub weakly, so neither keeps the other. A hub that is gone
-/// leaves a handler in the sink that does nothing.
+/// handler, which holds the hub weakly, so neither keeps the other. The hub keeps the
+/// id its handler was registered under and cancels it when it goes (`stop()`, and the
+/// isolated `deinit` that calls it), so a hub that is gone leaves nothing in the sink.
 @MainActor
 package final class ControlEventHub {
     private struct Subscriber {
@@ -42,6 +43,8 @@ package final class ControlEventHub {
     }
 
     private weak var store: ProjectStore?
+    /// The sink's id for this hub's handler, until `stop()` cancels it.
+    private var sinkSubscription: UUID?
     private let maxMessageSize: Int
     /// Ordered, so subscribers are handed an event in the order they subscribed.
     private var subscribers: [Subscriber] = []
@@ -57,7 +60,20 @@ package final class ControlEventHub {
     package init(store: ProjectStore, maxMessageSize: Int = ControlProtocol.maxMessageSize) {
         self.store = store
         self.maxMessageSize = maxMessageSize
-        store.events.subscribe { [weak self] event in self?.publish(event) }
+        sinkSubscription = store.events.subscribe { [weak self] event in self?.publish(event) }
+    }
+
+    /// Cancels the hub's handler in the store's sink and drops every subscriber, so
+    /// nothing is delivered afterwards. Idempotent.
+    package func stop() {
+        if let id = sinkSubscription { store?.events.cancel(id) }
+        sinkSubscription = nil
+        subscribers.removeAll()
+    }
+
+    /// A hub that is let go cancels its handler, which is main actor state.
+    isolated deinit {
+        stop()
     }
 
     /// `showTerminal`: whether this subscriber gets `show_terminal` (local socket only).

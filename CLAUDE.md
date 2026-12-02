@@ -17,7 +17,9 @@ Which side of the remote protocol lives where decides which repo a bug belongs i
 
 - **Served side, only here.** `RemoteServer`, `LocalStreamServer`,
   `RemoteAccessToken`, the control channel (`ControlDispatcher`, `ControlStateSource`,
-  `ControlSession`, and its two transports, which share one source and one dispatcher:
+  `ControlEventHub`, which hands the store's events to every session and `show_terminal` to those of
+  the local socket only, `ControlSession`, and its two transports, which share one source, one
+  dispatcher and one hub:
   `LocalControlServer`, which serves it on a Unix socket of its own whether or not remote access
   is on, and `ControlWebSocket`, which serves it on `RemoteServer`'s `WS /control?protocol=1`,
   with `GET /api/hello` as its client's probe), and the terminal itself: `GhosttyService`, `RawPTY`, `TerminalRelay` (which

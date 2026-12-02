@@ -26,11 +26,11 @@ private final class ChannelWorld {
         self.transport = transport
         switch transport {
         case .webSocket:
-            remote = try await RemoteControlFixture(version: version, served: served)
+            remote = try await RemoteControlFixture(version: version, served: served, events: true)
             local = nil
         case .unixSocket:
             remote = nil
-            local = try ControlServerFixture()
+            local = try ControlServerFixture(events: true)
         }
     }
 
@@ -258,6 +258,173 @@ private final class ChannelWorld {
         await controlUntil("the session ending") { world.source.subscriberCount == 0 }
         if let remote = world.remote {
             await controlUntil("the connection ending") { remote.sessionsMade == 1 && remote.everySessionEnded }
+        }
+    }
+
+    // MARK: Events, the four methods and the agents
+
+    /// What a store was told by the server's `event` messages, with what the store
+    /// held about the row at the moment each was read.
+    @MainActor
+    private final class EventLog {
+        private(set) var events: [ControlEvent] = []
+        private(set) var needsAttentionWhenRead: [Bool?] = []
+        private(set) var rowHeldWhenRead: [Bool] = []
+        private var reader: Task<Void, Never>?
+
+        init(_ store: WorkspaceStore) {
+            reader = Task { @MainActor [weak self, store] in
+                for await event in store.events {
+                    guard let self else { return }
+                    let row = store.workspaces.lazy.flatMap(\.terminals).first { $0.id == event.terminal }
+                    events.append(event)
+                    needsAttentionWhenRead.append(row?.needsAttention)
+                    rowHeldWhenRead.append(row != nil)
+                }
+            }
+        }
+
+        func stop() { reader?.cancel() }
+    }
+
+    private func openedRow(_ world: ChannelWorld) async throws -> TerminalRef {
+        try await world.projects.openSessionThrowing(for: world.projects.projects[0], kind: .terminal, show: false)
+    }
+
+    @Test(arguments: ControlTransport.allCases)
+    func aRenameChangesWhatASecondStoreSees(transport: ControlTransport) async throws {
+        let world = try await ChannelWorld(transport)
+        defer { world.shutDown() }
+        let opened = try await openedRow(world)
+        let acting = await connected(world)
+        let watching = await connected(world)
+
+        try await acting.rename(terminal: opened.id, to: "Build box")
+        #expect(world.projects.projects[0].terminals[0].displayName == "Build box")
+        await controlUntil("the second store seeing the new name") {
+            row(opened.id, in: watching)?.label == "Build box"
+        }
+        #expect(watching.workspaces == world.served)
+    }
+
+    @Test(arguments: ControlTransport.allCases)
+    func sendReachesTheRowsSession(transport: ControlTransport) async throws {
+        let world = try await ChannelWorld(transport)
+        defer { world.shutDown() }
+        let opened = try await openedRow(world)
+        let store = await connected(world)
+
+        try await store.send(terminal: opened.id, text: "ls -l")
+        #expect(world.fake.sendCalls.map(\.sessionId) == [opened.sessionId])
+        #expect(world.fake.sendCalls.map(\.text) == ["ls -l"])
+    }
+
+    @Test(arguments: ControlTransport.allCases)
+    func anAgentIsListedAndOpensItsDefaultLine(transport: ControlTransport) async throws {
+        let world = try await ChannelWorld(transport)
+        defer { world.shutDown() }
+        let agent = AgentDefinition(name: "Helper", command: "helper", defaultArguments: "--fast")
+        world.projects.agents.append(agent)
+        let store = await connected(world)
+        await controlUntil("the agents part") { store.agents == ControlStateEncoder.agents(from: world.projects) }
+        let listed = try #require(store.agents.first { $0.id == agent.id })
+        #expect(listed == Agent(id: agent.id, name: "Helper", command: "helper", defaultArguments: "--fast"))
+        #expect(store.agents.last == listed)
+
+        let opened = try await store.openTerminal(in: store.workspaces[0].id, kind: "claude", agent: agent.id)
+        #expect(world.fake.sendCalls.map(\.text) == ["helper --fast\n"])
+        #expect(row(opened.terminal, in: store)?.kind == "claude")
+        #expect(world.fake.openShows == [false])
+    }
+
+    @Test(arguments: ControlTransport.allCases)
+    func clearingAttentionLowersTheFlagOnASecondStore(transport: ControlTransport) async throws {
+        let world = try await ChannelWorld(transport)
+        defer { world.shutDown() }
+        let opened = try await openedRow(world)
+        let acting = await connected(world)
+        let watching = await connected(world)
+        let log = EventLog(watching)
+        defer { log.stop() }
+
+        world.projects.handle(.bell(sessionId: opened.sessionId))
+        await controlUntil("the second store seeing the bell") { row(opened.id, in: watching)?.needsAttention == true }
+        try await acting.clearAttention(terminal: opened.id)
+        await controlUntil("the second store seeing the flag lowered") {
+            row(opened.id, in: watching)?.needsAttention == false
+        }
+        await controlUntil("the second store told") { log.events.contains(.attentionCleared(terminal: opened.id)) }
+        #expect(log.events == [.bell(terminal: opened.id), .attentionCleared(terminal: opened.id)])
+        #expect(world.projects.attention.isEmpty)
+    }
+
+    /// The bell and the notification arrive as events, each after a state that
+    /// already carries the flag it raised. The store reads each event right after the
+    /// message that carried it, so the flag it holds then is the proof of the order.
+    @Test(arguments: ControlTransport.allCases)
+    func aBellAndANotificationArriveAsEventsAfterTheStateTheyFollow(transport: ControlTransport) async throws {
+        let world = try await ChannelWorld(transport)
+        defer { world.shutDown() }
+        let opened = try await openedRow(world)
+        let first = await connected(world)
+        let second = await connected(world)
+        let log = EventLog(second)
+        defer { log.stop() }
+        _ = first
+
+        world.projects.handle(.bell(sessionId: opened.sessionId))
+        await controlUntil("the bell") { !log.events.isEmpty }
+        world.projects.handle(.notification(sessionId: opened.sessionId, title: "Build", body: "failed"))
+        await controlUntil("the notification") { log.events.count == 2 }
+
+        #expect(log.events == [.bell(terminal: opened.id),
+                               .notification(terminal: opened.id, title: "Build", body: "failed")])
+        #expect(log.needsAttentionWhenRead == [true, true])
+    }
+
+    @Test(arguments: ControlTransport.allCases)
+    func aProgramStatusReachesTheRowAndTheEvent(transport: ControlTransport) async throws {
+        let world = try await ChannelWorld(transport)
+        defer { world.shutDown() }
+        world.projects.notificationSource = .programStatus
+        let opened = try await openedRow(world)
+        let store = await connected(world)
+        let log = EventLog(store)
+        defer { log.stop() }
+
+        world.projects.handle(.programStatus(sessionId: opened.sessionId, .report(.set(id: nil, ProgramStatusRecord(
+            state: .blocked, kind: .question, app: "agent", msg: "go on?")))))
+        let expected = ProgramStatus(state: .blocked, kind: .question, app: "agent", msg: "go on?")
+        await controlUntil("the status on the row") { row(opened.id, in: store)?.status == expected }
+        await controlUntil("the event") { !log.events.isEmpty }
+        #expect(log.events == [.programStatus(terminal: opened.id, status: expected)])
+        #expect(log.needsAttentionWhenRead == [true])
+        #expect(store.workspaces == world.served)
+    }
+
+    /// MCP's select moves the Mac's own pane and nobody else's. The bell after it is
+    /// the ordering proof: an event sent for the select would arrive before it.
+    @Test(arguments: ControlTransport.allCases)
+    func showTerminalReachesTheLocalSocketAndNotTheWebSocket(transport: ControlTransport) async throws {
+        let world = try await ChannelWorld(transport)
+        defer { world.shutDown() }
+        let opened = try await openedRow(world)
+        let store = await connected(world)
+        let log = EventLog(store)
+        defer { log.stop() }
+
+        let router = MCPToolRouter(store: world.projects)
+        _ = try await router.call("select_process", arguments: ["session_id": .string(opened.sessionId)])
+        world.projects.handle(.bell(sessionId: opened.sessionId))
+        await controlUntil("the bell") { log.events.contains(.bell(terminal: opened.id)) }
+
+        switch transport {
+        case .unixSocket:
+            #expect(log.events == [.showTerminal(terminal: opened.id), .bell(terminal: opened.id)])
+            // After the row: the store held it when it read the event.
+            #expect(log.rowHeldWhenRead == [true, true])
+        case .webSocket:
+            #expect(log.events == [.bell(terminal: opened.id)])
         }
     }
 

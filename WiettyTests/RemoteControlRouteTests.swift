@@ -270,6 +270,8 @@ final class RemoteControlFixture {
     let git = FakeGitInfoProvider()
     let source: ControlStateSource
     let dispatcher: ControlDispatcher
+    /// Made when `events` is asked for, and handed to the channel.
+    let events: ControlEventHub?
     let token: RemoteAccessToken
     private(set) var server: RemoteServer
     private(set) var port = 0
@@ -280,10 +282,12 @@ final class RemoteControlFixture {
     ///   - rows: declared rows of `rowBytes` each, to make the `workspaces` part
     ///     larger than the socket's buffers.
     ///   - served: false for a server made with no control channel.
+    ///   - events: true for a channel that is handed a `ControlEventHub`, as the app's is.
     init(rows: Int = 0, rowBytes: Int = 200_000, writeDeadline: Duration = .seconds(5),
          maxMessagesWaiting: Int = LocalControlServer.maxMessagesWaiting,
          version: Int = ControlProtocol.version,
-         closeGrace: Duration = RemoteServer.defaultCloseGrace, served: Bool = true) async throws {
+         closeGrace: Duration = RemoteServer.defaultCloseGrace, served: Bool = true,
+         events withEvents: Bool = false) async throws {
         suite = "test.remote.control.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         let folder = TestScratch.root.appendingPathComponent(UUID().uuidString).appendingPathComponent("proj")
@@ -296,8 +300,10 @@ final class RemoteControlFixture {
         let source = ControlStateSource(store: store)
         let dispatcher = ControlDispatcher(store: store)
         let token = RemoteAccessToken(defaults: defaults)
+        let events = withEvents ? ControlEventHub(store: store) : nil
         let control = served
-            ? RemoteControlChannel(source: source, dispatcher: dispatcher, writeDeadline: writeDeadline,
+            ? RemoteControlChannel(source: source, dispatcher: dispatcher, events: events,
+                                   writeDeadline: writeDeadline,
                                    maxMessagesWaiting: maxMessagesWaiting, version: version)
             : nil
         makeServer = { port in
@@ -307,6 +313,7 @@ final class RemoteControlFixture {
         self.store = store
         self.source = source
         self.dispatcher = dispatcher
+        self.events = events
         self.token = token
         server = makeServer(0)
         try await listen()
