@@ -39,7 +39,25 @@ package enum ControlStateEncoder {
                     kind: ref.kind.rawValue, running: store.isSessionRunning(ref),
                     exited: store.runState(for: ref) == .exited,
                     needsAttention: store.attention.contains(ref.id),
-                    jobName: store.jobNames[ref.id])
+                    jobName: store.jobNames[ref.id],
+                    status: store.programStatusSummary(for: ref).map(status))
+    }
+
+    /// The `agents` part: the Settings menu in its order. `store.agents` is a stored
+    /// property of the `@Observable` store, so adding one alone is reported.
+    package static func agents(from store: ProjectStore) -> [Agent] {
+        store.agents.map {
+            Agent(id: $0.id, name: $0.displayName, command: $0.command,
+                  defaultArguments: $0.defaultArguments)
+        }
+    }
+
+    /// A row's program status summary, every field as it is. `idle` is sent too: the
+    /// client draws nothing for it.
+    package static func status(_ record: ProgramStatusRecord) -> ProgramStatus {
+        ProgramStatus(state: ProgramStatus.State(rawValue: record.state.rawValue) ?? .idle,
+                      kind: record.kind.flatMap { ProgramStatus.Kind(rawValue: $0.rawValue) },
+                      progress: record.progress, app: record.app, title: record.title, msg: record.msg)
     }
 
     /// A workspace's git state. Unlike `WorkspaceSerializer.git`, nothing is left out
@@ -177,6 +195,7 @@ package final class ControlStateSource {
     private func encodeAll() -> [String: Data] {
         var result: [String: Data] = [:]
         offer(ControlPart.workspaces, ControlStateEncoder.workspaces(from: store), in: &result)
+        offer(ControlPart.agents, ControlStateEncoder.agents(from: store), in: &result)
         return result
     }
 

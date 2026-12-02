@@ -113,6 +113,14 @@ final class ControlSocketClient: @unchecked Sendable {
         }
     }
 
+    /// The next `workspaces` part: a session writes its parts in sorted name order,
+    /// so the `agents` part comes first and is skipped here.
+    func nextWorkspaces(within seconds: Double = 10) -> ControlMessage? {
+        let message = next(within: seconds)
+        if case .state(ControlPart.agents, _)? = message { return next(within: seconds) }
+        return message
+    }
+
     /// Whether the server ended the connection within `seconds`, and how many bytes
     /// came before it did (what was buffered already included).
     func readToEnd(within seconds: Double = 10) -> (ended: Bool, bytes: Int) {
@@ -191,6 +199,10 @@ final class ControlServerFixture {
         try server.start()
     }
 
+    var agents: ControlMessage? {
+        source.parts()[ControlPart.agents].map { .state(part: ControlPart.agents, value: $0) }
+    }
+
     var workspaces: ControlMessage? {
         source.parts()[ControlPart.workspaces].map { .state(part: ControlPart.workspaces, value: $0) }
     }
@@ -246,7 +258,7 @@ func controlUntil(_ what: String, sourceLocation: SourceLocation = #_sourceLocat
         client.send(hello())
         #expect(client.next() == hello(), sourceLocation: sourceLocation)
         let state = await fixture.workspaces
-        #expect(client.next() == state, sourceLocation: sourceLocation)
+        #expect(client.nextWorkspaces() == state, sourceLocation: sourceLocation)
         return client
     }
 
@@ -274,7 +286,7 @@ func controlUntil(_ what: String, sourceLocation: SourceLocation = #_sourceLocat
         client.send(hello())
         #expect(client.next() == hello())
         let state = try #require(await fixture.workspaces)
-        #expect(client.next() == state)
+        #expect(client.nextWorkspaces() == state)
         await controlUntil("the session subscribing") { fixture.source.subscriberCount == 1 }
         await fixture.server.stop()
     }
@@ -366,7 +378,7 @@ func controlUntil(_ what: String, sourceLocation: SourceLocation = #_sourceLocat
                 fixture.store.addTerminalRow(slot: slot, for: fixture.store.projects[0].id)
                 return fixture.workspaces
             }
-            #expect(client.next() == state)
+            #expect(client.nextWorkspaces() == state)
         }
         await fixture.server.stop()
     }
@@ -532,7 +544,7 @@ func controlUntil(_ what: String, sourceLocation: SourceLocation = #_sourceLocat
         await controlUntil("the session closing") { fixture.source.subscriberCount == 0 }
 
         #expect(client.next() == hello())
-        #expect(client.next() == state)
+        #expect(client.nextWorkspaces() == state)
         #expect(client.endsWithNothing())
         await controlUntil("the session ending") { fixture.everySessionEnded }
         await gate.release()
@@ -556,7 +568,7 @@ func controlUntil(_ what: String, sourceLocation: SourceLocation = #_sourceLocat
         let reading = try ControlSocketClient(path: fixture.path)
         reading.send(hello())
         #expect(reading.next() == hello())
-        #expect(reading.next() == state)
+        #expect(reading.nextWorkspaces() == state)
         reading.send(stopOfNothing(id: 1))
         #expect(reading.next() == answerToNothing(id: 1))
 

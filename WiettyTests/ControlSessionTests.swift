@@ -14,16 +14,26 @@ private enum Did: Equatable {
 /// by itself.
 @MainActor
 private final class Transport {
-    private(set) var did: [Did] = []
+    /// Everything, in order, the `agents` part included.
+    private(set) var everything: [Did] = []
+    /// What the tests of the `workspaces` part read: `everything` less the `agents`
+    /// part, which a session writes first (parts go in sorted name order) and which
+    /// has a test of its own.
+    var did: [Did] {
+        everything.filter {
+            if case .wrote(.state(ControlPart.agents, _)) = $0 { return false }
+            return true
+        }
+    }
     /// Called inside `write`, after the message is recorded.
     var onWrite: (() -> Void)?
 
     func write(_ message: ControlMessage) {
-        did.append(.wrote(message))
+        everything.append(.wrote(message))
         onWrite?()
     }
 
-    func close() { did.append(.closed) }
+    func close() { everything.append(.closed) }
 
     var closes: Int { did.filter { $0 == .closed }.count }
 
@@ -205,6 +215,18 @@ private func settle() async {
         await send(session, hello())
 
         #expect(transport.did == [.wrote(hello()), .wrote(try state(source))])
+    }
+
+    @Test func theAgentsPartComesBeforeTheWorkspacesPart() async throws {
+        let (store, _) = makeStore()
+        let source = ControlStateSource(store: store)
+        let (session, transport) = makeSession(store, source)
+
+        await send(session, hello())
+
+        let agents = ControlMessage.state(part: ControlPart.agents,
+                                          value: try #require(source.parts()[ControlPart.agents]))
+        #expect(transport.everything == [.wrote(hello()), .wrote(agents), .wrote(try state(source))])
     }
 
     @Test func anotherVersionIsAnsweredAndThenClosed() async throws {
@@ -393,7 +415,7 @@ private func settle() async {
         var told = heard.count
         store.handle(.title(sessionId: ref.sessionId, name: String(repeating: "x", count: 200)))
         await until("the source telling of a change") { heard.count > told }
-        #expect(source.parts().isEmpty)
+        #expect(source.parts()[ControlPart.workspaces] == nil)
         session.writable()
         #expect(transport.did == [.wrote(hello()), .wrote(first)])
 
