@@ -51,8 +51,9 @@ package enum GhosttyVtError: Error, Equatable {
 /// answerer, because a second one is a wrong answer the moment the two disagree:
 /// a viewer that still answers (the own pane's surface does) is a duplicate until
 /// the hub drops viewers' answers. Bell, title and notifications are reported the
-/// same way, through `TerminalModelEffects.report`, and nothing else reports them. A copy kept for its screen alone (a
-/// viewer's, a test's) is built with `.silent` effects.
+/// same way, through `TerminalModelEffects.report`, and nothing else reports them.
+/// A copy kept for its screen alone (a viewer's, a test's) is built with `.silent`
+/// effects.
 ///
 /// The effects run inside `vt_write`, on the thread that wrote the bytes and under
 /// its owner's lock: see `TerminalModelEffects` for what they may do. The answers

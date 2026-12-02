@@ -520,7 +520,14 @@ private final class Flag: @unchecked Sendable {
         stack.monitor.start { events.append($0) }
         let session = try await open(stack, #"printf '\033]9;gated\033\\\007\033]0;marker\007'; sleep 5"#)
         await controlUntil("the marker") { events.contains(.title(sessionId: session, name: "marker")) }
-        #expect(events == [.bell(sessionId: session), .title(sessionId: session, name: "marker")])
+        // This session's events, and only what the test is about: no notification and
+        // at least the one bell, so a title or a bell the shell itself sends cannot
+        // make it fail.
+        let notifications = events.filter {
+            if case let .notification(id, _, _) = $0 { id == session } else { false }
+        }
+        #expect(notifications.isEmpty)
+        #expect(events.contains(.bell(sessionId: session)))
     }
 
     /// The title, the bell and the notification are reported once, by the model,
