@@ -822,4 +822,24 @@ private final class Announced: @unchecked Sendable {
         #expect(app.pane == .local(second.id))
         #expect(app.showRequests.isEmpty)
     }
+
+    /// A `show_terminal` for a row the local state lacks (closed since, or not this
+    /// window's) selects nothing: the pane stays on its row, and what covers it stays.
+    @Test func showTerminalForARowTheStateLacksMovesNothing() async throws {
+        let app = try await LocalWindow()
+        defer { app.end() }
+        let first = try await app.openQuietly()
+        app.selection.select(row: first.id)
+        app.router.show(.settings)
+
+        app.events.handle(.showTerminal(terminal: UUID()), from: .local, workspaces: app.local.workspaces)
+        #expect(app.selection.row == first.id)
+        #expect(app.selection.current == first.sessionId)
+        #expect(app.router.override == .settings)
+
+        app.router.clear()
+        app.events.handle(.showTerminal(terminal: UUID()), from: .local, workspaces: app.local.workspaces)
+        #expect(app.pane == .local(first.id))
+        #expect(app.onScreen == first.sessionId)
+    }
 }

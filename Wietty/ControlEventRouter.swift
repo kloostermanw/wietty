@@ -50,6 +50,12 @@ final class ControlEventRouter {
         self.context = context
     }
 
+    /// Ends every reader, so a router that is let go of leaves none behind to take a
+    /// live store's events from the router that follows it.
+    deinit {
+        for reader in readers.values { reader.task.cancel() }
+    }
+
     /// Starts one reader for this store object; a second call for the same object does nothing.
     func follow(_ store: WorkspaceStore, as source: SectionSource) {
         let key = ObjectIdentifier(store)
