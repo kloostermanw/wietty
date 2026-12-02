@@ -694,6 +694,26 @@ import WiettyCore
 
     // MARK: - Answers
 
+    /// The answers the hub's `ViewerAnswerFilter` drops from viewers because the
+    /// model gives them: DECRQSS (`DCS $ q`, `1 $ r` for a setting it knows and
+    /// `0 $ r` for one it does not), XTGETTCAP (`DCS + q`, answered for the
+    /// capabilities it knows and not at all otherwise) and kitty's colour protocol
+    /// (`OSC 21`, ended as the query was).
+    @Test(arguments: [
+        ("\u{1b}P$qm\u{1b}\\", "\u{1b}P1$r0m\u{1b}\\"),
+        ("\u{1b}P$qr\u{1b}\\", "\u{1b}P1$r1;24r\u{1b}\\"),
+        ("\u{1b}P$q\"p\u{1b}\\", "\u{1b}P0$r\u{1b}\\"),
+        ("\u{1b}P+q524742\u{1b}\\", "\u{1b}P1+r524742=38\u{1b}\\"),
+        ("\u{1b}P+q436f\u{1b}\\", "\u{1b}P1+r436F=323536\u{1b}\\"),
+        ("\u{1b}P+q78\u{1b}\\", ""),
+        ("\u{1b}]21;foreground=?;background=?\u{1b}\\",
+         "\u{1b}]21;foreground=rgb:ff/ff/ff;background=rgb:28/2c/34\u{1b}\\"),
+        ("\u{1b}]21;cursor=?\u{07}", "\u{1b}]21;cursor=\u{07}"),
+    ])
+    func theModelAnswersSettingsCapabilitiesAndKittyColours(_ query: String, _ answer: String) throws {
+        #expect(try reply(to: query) == answer)
+    }
+
     /// A terminal that answers with `profile`, and what it answered and reported.
     private func answering(_ profile: TerminalProfile = .ghosttyDefault, cols: Int = 80,
                            rows: Int = 24) throws -> (GhosttyVtTerminal, EffectsRecorder) {

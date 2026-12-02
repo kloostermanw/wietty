@@ -170,8 +170,12 @@ made at `attach` and `attachLocal` and dropped with the viewer (`detach`, its en
 model gives and nothing else: device attributes (`CSI ? … c`, `CSI > … c`, `DCS ! | … ST`), the
 cursor position (`CSI r ; c R` except `CSI 1 ; 2..16 R`, and `CSI ? r ; c (; p) R`), the status,
 colour scheme, mode and keyboard reports (`CSI 0 n`, `CSI 3 n`, `CSI ? 997 ; n n`, `CSI (?) … $ y`,
-`CSI ? … u`), the colours (`OSC 4`, `10`, `11`, `12` with a value) and XTVERSION (`DCS > | … ST`),
-and the sizes (`CSI 4`, `6`, `8`, `9`, `48 ; … t`). Keys, mouse reports (SGR, and X10's `CSI M`
+`CSI ? … u`), the colours (`OSC 4`, `10`, `11`, `12` with a value, and kitty's `OSC 21`), XTVERSION
+(`DCS > | … ST`), DECRQSS (`DCS 0 $ r … ST` or `DCS 1 $ r … ST`), XTGETTCAP (`DCS 0 + r … ST` or
+`DCS 1 + r … ST`), and the sizes (`CSI 4`, `6`, `8`, `9`, `48 ; … t`). The model answers DECRQSS
+for any setting (`0 $ r` for one it does not know), XTGETTCAP only for the capabilities it knows
+(none for `TN`, whose terminfo name is not set), and `OSC 21` with its own colours, as
+`GhosttyVtTerminalTests` pins. Keys, mouse reports (SGR, and X10's `CSI M`
 with its three bytes), focus (`CSI I`, `CSI O`) and a clipboard reply (`OSC 52`, which this Mac's
 pane still gives its program) pass, and so does everything between the bracketed paste markers in the
 viewer's own input (`CSI 200 ~`, `CSI 201 ~`, never the terminal's mode 2004, which can change
@@ -180,7 +184,8 @@ and is not complete at the end of a read is held, and the rest of it in the next
 with it; when `ViewerAnswerFilter.holdLimit` (50 ms) passes first, a timer on the hub's
 `answerScheduler` hands what is held on unfiltered, under the same lock, so it cannot overtake that
 viewer's later input. A lone `ESC` at the end of a read is the Escape key and is never held, and a
-sequence still incomplete after `maxHeld` (4 KiB) goes on as it is. Input of an id that is not
+sequence still incomplete after `maxHeld` (4 KiB) goes on as it is. The limit counts from the last
+read: a read that still leaves the sequence incomplete starts it again. Input of an id that is not
 attached is logged and dropped.
 
 Nothing on these paths waits for the main actor past the keystroke itself, so a busy UI does not hold
@@ -634,7 +639,8 @@ the thread that wrote the bytes and under the model's lock: device attributes (`
 XTVERSION, ENQ, the colour scheme (`CSI ? 996 n`), the colours (`OSC 10`, `11`, `12` and `4`, ending
 as the query did), the sizes (`CSI 14`, `16`, `18` and `19 t`, and the in band report of mode 2048 on
 every resize) from the profile, and the cursor position, the device status and the mode reports from
-its own state. It reports titles (`OSC 0`, `OSC 2`), bells and desktop notifications (`OSC 9`,
+its own state. libghostty-vt also answers DECRQSS (`DCS $ q`), XTGETTCAP (`DCS + q`) and kitty's
+colour protocol (`OSC 21`) by itself. It reports titles (`OSC 0`, `OSC 2`), bells and desktop notifications (`OSC 9`,
 `OSC 777`, nothing while the profile's `desktopNotifications` is off, a bell for one with no body) the
 same way. The profile holds what the surface answers: `TerminalProfile.ghosttyDefault` is libghostty's
 defaults with no user configuration, and `apply` replaces it, under the lock. `DA3` (`CSI = c`) is
@@ -1769,9 +1775,20 @@ a socket that then stays silent forever.
   also F3 with a modifier, so a viewer's answer of that shape passes the filter.
 - **An answer split right after its `ESC` reaches the program as text**: the lone `ESC` at the end
   of a read goes on as the Escape key, and the rest is not an answer on its own. So does an answer
-  whose rest arrives more than 50 ms after its start.
-- **Alt with `[`, `]` or Shift+P waits up to 50 ms** when it ends a read: `ESC [`, `ESC ]` and
-  `ESC P` start answers, so they are held until the next read or the hold limit.
+  whose next read arrives more than 50 ms after the read before it: the hold limit counts from the
+  last read that left the sequence incomplete, and each such read starts it again.
+- **Alt with `[`, `]` or Shift+P is held** when it ends a read: `ESC [`, `ESC ]` and `ESC P` start
+  answers, so they wait for the viewer's next read, or 50 ms with no read. Keys typed within that
+  time are scanned behind them, so if they complete an answer (Alt+`[` then `0n`, a device status
+  report) all of it is dropped.
+- **Escape followed by `[` can be held too.** The pane's link coalesces input into frames of up to
+  64 KiB, so the Escape key and a `[` typed right after it can reach the hub in one read as `ESC [`.
+  That is held as above: delayed, and dropped only if the keys behind it complete an answer.
+- **ENQ's answer is not filtered.** With `enquiry-response` set, the model answers `ENQ` and so does
+  this Mac's pane's surface. The answer is arbitrary text the filter cannot tell from typing, so the
+  program reads it twice while the terminal is on screen here.
+- **A paste whose end marker never comes turns the filter off for that viewer** until a
+  `CSI 201 ~` arrives in its input, since everything after `CSI 200 ~` passes untouched.
 - **The model follows a switch to 132 columns by itself** (issue 92). After `ESC [ ? 40 h` a program's
   `ESC [ ? 3 h` or `ESC [ ? 3 l` changes the model's column count while the pty and the surface keep
   theirs. The model keeps that width until a claim for another grid resizes it, since a claim for the
