@@ -24,7 +24,8 @@ Which side of the remote protocol lives where decides which repo a bug belongs i
   is on, and `ControlWebSocket`, which serves it on `RemoteServer`'s `WS /control?protocol=1`,
   with `GET /api/hello` as its client's probe), and the terminal itself: `GhosttyService`, `RawPTY`, `TerminalRelay` (which
   only reads the pty; input reaches the pty through the writer the service registers),
-  `PaneStreamHub` (with `ViewerAnswerFilter`, which drops every viewer's answer to a query because the model gives it), the server's own screen model (`TerminalScreenModel`, `GhosttyVtTerminal`),
+  `PaneStreamHub` (with `ViewerAnswerFilter`, which drops every viewer's answer to a query because
+  the model gives it), the server's own screen model (`TerminalScreenModel`, `GhosttyVtTerminal`),
   `GhosttySurfaceHost` with the pane's bridge, and the bundled `wietty-pty` helper. All of those
   are in the `WiettyCore` target except `GhosttySurfaceHost` and the bridge, which stay in the app
   because the surface is the one thing that touches an `NSView`. A rendering or streaming fault

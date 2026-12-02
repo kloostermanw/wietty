@@ -42,7 +42,8 @@ setting rather than this app's: `OSC 9` and `OSC 777` are gated behind
 `ghostty_config_load_default_files`, so a user who turned that off in their own
 Ghostty config gets no report here and therefore no banner. The model applies the
 gate from its `TerminalProfile`, which the app fills from that resolved value at
-launch and again after every reload of the configuration, the toggle below's included. The bell is not gated that way.
+launch and again after every reload of the configuration, the toggle below's included. The bell is
+not gated that way.
 
 That gate is on the Notifications tab, because it used to be invisible: turned off,
 a program asking for a notification is answered by nothing at all, and the Settings
