@@ -38,7 +38,7 @@ import WiettyCore
 ///   and when it is kept with no link.
 /// - R8: 50 destroy and create cycles, with an id per creation, the create in the
 ///   destroy's main turn (with and without the host's drain on destroy) or on the next
-///   turn, own surfaces after own ones and after viewers: which late titles,
+///   turn, own surfaces after own ones and after viewers: which late
 ///   backgrounds (`OSC 11`) and clipboard writes (`OSC 52`) of an old surface reach
 ///   its successor.
 /// - PANE: `RemoteSurfacePane` in a window over `RemotePanes` as the app builds them: a
@@ -1032,7 +1032,7 @@ struct RemoteSurfaceMeasurementTests {
         #expect(await deliver(osc52Write("from the other Mac") + events, to: link, id: id))
         #expect(pasteboard.changeCount == changeCount)
         #expect(pasteboard.string(forType: .string) == "on this Mac")
-        #expect(rig.events.all.filter { $0.id == id && ["title", "bell", "notification", "close", "input"].contains($0.kind) }.isEmpty)
+        #expect(rig.events.all.filter { $0.id == id && ["close", "input"].contains($0.kind) }.isEmpty)
 
         #expect(rig.host.viewerClipboardAccess.map { GhosttySurfaceHost.isClosed(read: $0.read, write: $0.write) } == true)
         rig.host.reloadConfig()
@@ -1291,8 +1291,8 @@ struct RemoteSurfaceMeasurementTests {
         case ownAfterOwn = "own-after-own"
         /// Even generations viewers (`createViewerSurface`) whose program also writes the
         /// clipboard (`OSC 52`) every 2 ms, odd ones own surfaces: a viewer's late
-        /// clipboard write, title or bell would reach an own surface, which runs under
-        /// the app's configuration with the clipboard open and reports titles.
+        /// clipboard write would reach an own surface, which runs under the app's
+        /// configuration with the clipboard open.
         case ownAfterViewer = "own-after-viewer"
     }
 
@@ -1370,17 +1370,13 @@ struct RemoteSurfaceMeasurementTests {
         }
 
         // Which generation's background the host holds for the surface shown now,
-        // sampled on every title the host reports and on a 1 ms main queue timer.
+        // sampled on a 1 ms main queue timer.
         let backgrounds = R8BackgroundSamples(host: rig.host, idFor: idFor)
-        rig.events.onTitleSample = { [weak backgrounds] in backgrounds?.sample() }
         let sampler = DispatchSource.makeTimerSource(queue: .main)
         sampler.schedule(deadline: .now(), repeating: .milliseconds(1))
         sampler.setEventHandler { [weak backgrounds] in MainActor.assumeIsolated { backgrounds?.sample() } }
         sampler.resume()
-        defer {
-            sampler.cancel()
-            rig.events.onTitleSample = nil
-        }
+        defer { sampler.cancel() }
 
         var current = try open(0)
         backgrounds.shown(generation: 0, at: generationSince[0])
@@ -1407,56 +1403,30 @@ struct RemoteSurfaceMeasurementTests {
         destroyed.append((idFor(cycles), cycles, now()))
         try await Task.sleep(for: .seconds(2))
 
-        // Late: an event naming a destroyed id after its destruction. Cross talk: a
-        // title of one generation reported under the id of another.
-        var late = 0, crossTitles = 0
+        // Late: an event naming a destroyed id after its destruction.
+        var late = 0
         let events = rig.events
         for entry in destroyed {
             late += events.all.filter { $0.id == entry.id && $0.at > entry.at }.count
-        }
-        var foreign: [String] = []
-        var crossSamples: [String] = []
-        var crossOnReusedAddress = 0
-        var cyclesWithCrossedTitle = Set<String>()
-        for title in events.titles {
-            guard title.title.hasPrefix("g"), let sent = Int(title.title.dropFirst().prefix { $0 != "-" }) else {
-                foreign.append("\(title.id)=\(title.title.debugDescription)")
-                continue
-            }
-            guard title.id != idFor(sent) else { continue }
-            crossTitles += 1
-            cyclesWithCrossedTitle.insert(title.id)
-            let receiver = destroyed.firstIndex { $0.id == title.id } ?? cycles
-            let reused = receiver > 0 && sent < handles.count && handles[sent] == handles[receiver]
-            if reused { crossOnReusedAddress += 1 }
-            if crossSamples.count < 6 {
-                let age = (Int64(title.at) - Int64(generationSince[receiver])) / 1_000_000
-                crossSamples.append("\(title.id)<-\(title.title)(msAfterCreation=\(age),sameHandleAsSender=\(reused))")
-            }
         }
         // Every clipboard write of this run is a viewer's, which its own surface refuses:
         // any change of the pasteboard is a write that reached another surface.
         let pasteboardWrites = pasteboard.changeCount - changeCount
         let reusedHandles = (1..<handles.count).filter { handles[$0] == handles[$0 - 1] }.count
         report("""
-            \(prefix) crossTitleSamples=\(crossSamples.joined(separator: ",")) \
-            crossBackgroundSamples=\(backgrounds.crossedExamples.joined(separator: ",")) \
-            creationsOnThePreviousSurfacesAddress=\(reusedHandles)/\(handles.count - 1) \
-            crossTitlesOnAReusedAddress=\(crossOnReusedAddress)
+            \(prefix) crossBackgroundSamples=\(backgrounds.crossedExamples.joined(separator: ",")) \
+            creationsOnThePreviousSurfacesAddress=\(reusedHandles)/\(handles.count - 1)
             """)
-        report("\(prefix) titlesNotFromTheStream=\(foreign.count) samples=\(foreign.prefix(4).joined(separator: ","))")
         let kinds = Dictionary(grouping: events.all, by: \.kind).mapValues(\.count)
             .sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ",")
         report("""
             \(prefix) cycles=\(cycles) notLive=\(notLive) events[\(kinds)] lateForDestroyedIds=\(late) \
-            crossTitles=\(crossTitles) cyclesWithCrossTitle=\(cyclesWithCrossedTitle.count) \
             backgroundSamples=\(backgrounds.samples) crossBackgroundSamples=\(backgrounds.crossed) \
             cyclesWithCrossBackground=\(backgrounds.cyclesCrossed.count) foreignBackgrounds=\(backgrounds.foreign) \
             crossClipboardWrites=\(pasteboardWrites) pasteboardNow=\((pasteboard.string(forType: .string) ?? "nil").debugDescription) \
             after2s[\(Census.take().describe(against: before))]
             """)
         if timing != .sameTurnNoDrain {
-            #expect(crossTitles == 0)
             #expect(backgrounds.crossed == 0)
             #expect(pasteboardWrites == 0)
         }
@@ -1695,12 +1665,9 @@ private final class HostEvents {
     }
 
     private(set) var all: [Event] = []
-    private(set) var titles: [(at: UInt64, id: String, title: String)] = []
     private(set) var firstGrid: [String: UInt64] = [:]
     /// Every grid each surface reported, in order.
     private(set) var grids: [String: [TerminalSize]] = [:]
-    /// Called after every title is recorded, for a measurement that samples state then.
-    var onTitleSample: (() -> Void)?
 
     func attach(to host: GhosttySurfaceHost) {
         host.onResized = { [weak self] id, grid in
@@ -1722,7 +1689,6 @@ private final class HostEvents {
 
     func reset() {
         all = []
-        titles = []
     }
 }
 

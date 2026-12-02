@@ -629,13 +629,19 @@ bridge, so a terminal on screen here answers each query twice until the hub drop
 model when set; `apply` changes what a full reset restores for grapheme clustering and leaves the
 mode in force.
 
-**The profile comes from the ghostty configuration.** `GhosttySurfaceHost.terminalProfile` reads it
+**The profile comes from the ghostty configuration, with two exceptions that are read from the
+files** (below). `GhosttySurfaceHost.terminalProfile` reads it
 with `ghostty_config_get` (`foreground`, `background`, `palette`, `clipboard-write`,
 `grapheme-width-method`, `desktop-notifications`), each key measured before it was relied on.
 `cursor-color` and `enquiry-response` are not exposed by the getter (it answers false), so they are
-read from the configuration's files (`GhosttyConfigText`, as `GhosttyPadding` reads the padding),
-understanding `#rrggbb`, `rrggbb` and `#rgb` for the colour and plain text for the response. The
-cell size is the first own surface's `SurfaceMetrics` in device pixels. The version in XTVERSION is
+read from the configuration's files (`GhosttyConfigText`, sharing `GhosttyConfigLine`'s line parser
+with `GhosttyPadding`), understanding `#rrggbb`, `rrggbb` and `#rgb` for the colour and plain text
+for the response. A `theme` is resolved as libghostty does at finalize: the theme's keys first, the
+user's lines over them; a bare name is looked up in `$XDG_CONFIG_HOME/ghostty/themes` (else
+`~/.config/ghostty/themes`, the sandbox's home under the test host), an absolute path is used as it
+is, and `light:X,dark:Y` takes the light one. The app ships no themes directory (it does not set
+libghostty's resources directory). The cell size is that of the last own surface to report its
+`SurfaceMetrics`, in device pixels. The version in XTVERSION is
 the linked libghostty's own (`ghostty_info()`), `ghostty ` and the version, with
 `TerminalProfile.ghosttyDefault`'s literal as the fallback when it reports none. `TerminalStack`
 builds the `GhosttyStack` with that profile and sets `onProfileChanged` to `stack.profile`, which the
@@ -832,9 +838,10 @@ The reset is the hub's and appears once; the frame carries none of its own. Two 
 not in it:
 
 - The palette. The formatter can restore all 256 entries with `OSC 4`, but what it would write is the
-  model's own table, which nothing configures: the library's default colours, not the theme the
-  surface draws with and not the theme of the viewer. Sent, it would replace the viewer's colours with
-  a third set. Left out, a viewer draws indexed colours with its own theme, as it does for the stream.
+  model's own table, which is the profile's palette (the `palette` lines of this Mac's configuration
+  and what a program set with `OSC 4`), not the theme of the viewer and not the colours a theme gives
+  the surface, which the model's profile does not carry. Sent, it would replace the viewer's colours
+  with a third set. Left out, a viewer draws indexed colours with its own theme, as it does for the stream.
 - The screen underneath an alternate screen. A viewer attaching while a full screen program runs gets
   that program's screen. The hub remembers such a viewer, and sends it a fresh snapshot when the
   terminal leaves the alternate screen (see below).
@@ -1681,9 +1688,9 @@ a socket that then stays silent forever.
   rows, whatever its surface had kept. See "The link and the bridge".
 - **The palette is left out of the paint frame, on purpose.** A viewer draws indexed colours with its
   own theme, for the paint as for the stream, so the same terminal can look different on the Mac, in the
-  browser and on the iPad. What the model could send is the library's default table, which is neither
-  the surface's theme nor the viewer's, so sending it would be a third set of colours rather than the
-  right one. A program that changes the palette itself with `OSC 4` reaches a viewer attached at the
+  browser and on the iPad. What the model could send is its own table (the profile's palette, with a program's
+  `OSC 4` changes), which is neither the viewer's theme nor always the surface's, so sending it would
+  be a third set of colours rather than the right one. A program that changes the palette itself with `OSC 4` reaches a viewer attached at the
   time, through the stream, and not one that attaches later.
 - **An escape sequence cut exactly at the moment a viewer attaches shows its second half as text.**
   The model has consumed the first half, so the snapshot cannot hold it, and the new viewer's stream
@@ -1725,6 +1732,14 @@ a socket that then stays silent forever.
 - **A terminal shown in this Mac's pane answers each query twice**: once from its model and once
   from the pane's surface, whose answer still reaches the pty through its bridge. A terminal with no
   surface on the stream answers once, from the model.
+- **Two profile keys are read from the files, and not everything in them is understood.** For
+  `cursor-color` an X11 colour name (`red`), `cell-foreground` and `cell-background` are not read, a
+  theme only a Ghostty.app install carries (this app ships none) or one that cannot be found is
+  ignored, and `config-file` includes are not followed. The key is then unset and `OSC 12 ; ?` is
+  answered with nothing, where the surface would have answered.
+- **One profile is shared by every model.** A font size change on one surface, or a surface on a
+  display of another scale, moves the cell size in the size reports (`CSI 14 t`, `CSI 16 t`, mode
+  2048) of all terminals.
 - **A query is answered once more per attached viewer** (issue 91). The model answers, and so does
   every emulator viewing the terminal elsewhere (xterm.js in the browser, SwiftTerm on the iPad, the
   surface of another Mac showing it), and each answer reaches the pty as input. A program that reads

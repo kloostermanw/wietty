@@ -71,13 +71,8 @@ struct GhosttyPadding: Equatable {
     /// its default, as it does in Ghostty. A value Ghostty would reject leaves the
     /// key as it was, which is what a rejected line does to libghostty's own value.
     mutating func apply(line: String) {
-        let trimmed = line.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.hasPrefix("#"), let equals = trimmed.firstIndex(of: "=") else { return }
-        let key = trimmed[..<equals].trimmingCharacters(in: .whitespaces)
-        var value = trimmed[trimmed.index(after: equals)...].trimmingCharacters(in: .whitespaces)
-        if value.count >= 2, value.hasPrefix("\""), value.hasSuffix("\"") {
-            value = String(value.dropFirst().dropLast())
-        }
+        guard let parsed = GhosttyConfigLine.parse(line) else { return }
+        let (key, value) = (parsed.key, parsed.value)
         guard key == "window-padding-x" || key == "window-padding-y" else { return }
         let pair: (Int, Int)
         if value.isEmpty {
