@@ -97,6 +97,12 @@ package final class ControlDispatcher {
                 return .success(try await stop(try decode(TerminalParams.self, from: params)))
             case ControlMethod.terminalClose:
                 return .success(try await close(try decode(TerminalParams.self, from: params)))
+            case ControlMethod.terminalRename:
+                return .success(try rename(try decode(TerminalRenameParams.self, from: params)))
+            case ControlMethod.terminalSend:
+                return .success(try await send(try decode(TerminalSendParams.self, from: params)))
+            case ControlMethod.terminalClearAttention:
+                return .success(try clearAttention(try decode(TerminalParams.self, from: params)))
             case ControlMethod.gitRefresh:
                 // No params to read, so whatever came with it is not looked at.
                 startRefresh()
@@ -117,7 +123,7 @@ package final class ControlDispatcher {
     /// told too, but a revival that fails has already discarded the row's old
     /// screen, and nothing is left on either end to read the reason off afterwards.
     ///
-    /// The method is one of the six this type knows by the time anything can fail,
+    /// The method is one this type knows by the time anything can fail,
     /// and the words are the store's or this type's own, so nothing a client sent is
     /// written.
     private static func logged(_ error: ControlError, method: String) -> ControlError {
@@ -138,7 +144,20 @@ package final class ControlDispatcher {
         guard let project = store.projects.first(where: { $0.id == params.workspace }) else {
             throw Self.noWorkspace
         }
-        let ref = try await store.openSessionThrowing(for: project, kind: kind, show: false)
+        let ref: TerminalRef
+        if let agentId = params.agent {
+            // An agent is a Claude row with a line of its own.
+            guard kind == .claude else {
+                throw ControlError(code: Code.invalid, message: "An agent needs kind 'claude'.")
+            }
+            guard let agent = store.agents.first(where: { $0.id == agentId }) else {
+                throw ControlError(code: Code.notFound, message: "No agent has that id.")
+            }
+            ref = try await store.openAgentThrowing(agent, arguments: params.arguments,
+                                                    for: project, show: false)
+        } else {
+            ref = try await store.openSessionThrowing(for: project, kind: kind, show: false)
+        }
         return try encode(TerminalOpenResult(terminal: ref.id, session: ref.sessionId))
     }
 
@@ -173,6 +192,42 @@ package final class ControlDispatcher {
     private func close(_ params: TerminalParams) async throws -> Data {
         let found = try row(params.terminal)
         try await store.closeTerminalThrowing(found.ref, in: found.project)
+        return ControlJSON.emptyObject
+    }
+
+    /// An agent row's label is its agent's name and a number, so it is not the
+    /// user's to change. On the channel an empty name is refused too, which the
+    /// window's own rename does not do.
+    private func rename(_ params: TerminalRenameParams) throws -> Data {
+        let name = params.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else {
+            throw ControlError(code: Code.invalid, message: "The name is empty.")
+        }
+        let found = try row(params.terminal)
+        guard found.ref.kind != .claude else {
+            throw ControlError(code: Code.invalid, message: "An agent row cannot be renamed.")
+        }
+        store.rename(found.ref, in: found.project, to: name)
+        return ControlJSON.emptyObject
+    }
+
+    /// The text is written as it is, no newline added.
+    private func send(_ params: TerminalSendParams) async throws -> Data {
+        guard !params.text.isEmpty else {
+            throw ControlError(code: Code.invalid, message: "The text is empty.")
+        }
+        let found = try row(params.terminal)
+        let session = found.ref.sessionId
+        guard !session.isEmpty, !store.isSessionExited(sessionId: session) else {
+            throw ControlError(code: Code.failed, message: "The terminal is not running.")
+        }
+        try await store.sendText(params.text, toSessionId: session)
+        return ControlJSON.emptyObject
+    }
+
+    /// A row with nothing to clear answers success.
+    private func clearAttention(_ params: TerminalParams) throws -> Data {
+        store.clearAttention(try row(params.terminal).ref)
         return ControlJSON.emptyObject
     }
 

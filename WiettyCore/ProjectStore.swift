@@ -771,9 +771,27 @@ package final class ProjectStore: SettingsPairSource {
     /// - Parameter arguments: what "Add Agent with args" collected, or nil for a
     ///   plain "Add Agent", which uses the agent's defaults.
     package func openAgent(_ agent: AgentDefinition, arguments: String? = nil, for project: Project) async {
-        await openSession(for: project, kind: .claude,
-                          agent: (name: agent.displayName,
-                                  line: agent.launchCommand(arguments: arguments)))
+        do {
+            try await openAgentThrowing(agent, arguments: arguments, for: project)
+        } catch {
+            lastError = (error as? TerminalError)?.errorDescription
+                ?? (error as? StoreError)?.errorDescription
+                ?? error.localizedDescription
+        }
+    }
+
+    /// Opens a row for one of the configured agents and returns it, throwing what
+    /// `openSessionThrowing` throws. `openAgent` reports into `lastError` instead.
+    ///
+    /// - Parameter show: whether the open asks a frontend to show the new terminal.
+    ///   The control channel's dispatcher passes false.
+    @discardableResult
+    package func openAgentThrowing(_ agent: AgentDefinition, arguments: String? = nil,
+                                   for project: Project, show: Bool = true) async throws -> TerminalRef {
+        try await openSessionThrowing(for: project, kind: .claude,
+                                      agent: (name: agent.displayName,
+                                              line: agent.launchCommand(arguments: arguments)),
+                                      show: show)
     }
 
     /// The one way a row is ever started: a plain shell, with the row's command

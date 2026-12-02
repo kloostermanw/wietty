@@ -274,13 +274,248 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         #expect(store.lastError == sentinel)
     }
 
-    @Test(arguments: ["", "terminal.rename", "Terminal.Open", "git.refresh ", "workspaces"])
+    @Test(arguments: ["", "Terminal.Rename", "Terminal.Open", "git.refresh ", "workspaces"])
     func anUnknownMethodIsRefused(method: String) async throws {
         let (dispatcher, store, fake) = make()
         let result = await dispatcher.handle(method: method, params: ControlJSON.emptyObject)
 
         #expect(error(of: result)?.code == "unknown-method")
         #expect(fake.openCalls.isEmpty)
+        #expect(store.lastError == sentinel)
+    }
+
+    // MARK: - terminal.open with an agent
+
+    private func addAgent(_ store: ProjectStore, defaults: String = "--fast") -> AgentDefinition {
+        let agent = AgentDefinition(name: "Helper", command: "helper", defaultArguments: defaults)
+        store.agents.append(agent)
+        return agent
+    }
+
+    private func openAgent(_ dispatcher: ControlDispatcher, _ store: ProjectStore, agent: UUID,
+                           kind: String = "claude", arguments: String? = nil) async -> Result<Data, ControlError> {
+        await dispatcher.handle(
+            method: ControlMethod.terminalOpen,
+            params: (try? params(TerminalOpenParams(workspace: store.projects[0].id, kind: kind,
+                                                    agent: agent, arguments: arguments))) ?? Data())
+    }
+
+    @Test func openOfAnAgentTypesItsDefaultLineAndShowsNothing() async throws {
+        let (dispatcher, store, fake) = make()
+        let agent = addAgent(store)
+        let shown = Shown()
+        shown.listen(to: store)
+        let result = await openAgent(dispatcher, store, agent: agent.id)
+
+        let opened = try value(TerminalOpenResult.self, of: result)
+        let row = try #require(store.projects[0].terminals.first)
+        #expect(opened.terminal == row.id)
+        #expect(row.kind == .claude)
+        #expect(row.label == "Helper 1")
+        #expect(fake.sendCalls.map(\.text) == ["helper --fast\n"])
+        #expect(fake.openShows == [false])
+        #expect(shown.events.isEmpty)
+        #expect(store.lastError == sentinel)
+    }
+
+    @Test func openOfAnAgentWithArgumentsTypesThem() async throws {
+        let (dispatcher, store, fake) = make()
+        let agent = addAgent(store)
+        _ = try value(TerminalOpenResult.self,
+                      of: await openAgent(dispatcher, store, agent: agent.id, arguments: "--slow -x"))
+        #expect(fake.sendCalls.map(\.text) == ["helper --slow -x\n"])
+    }
+
+    @Test func openOfAnAgentWithEmptyArgumentsTypesTheBareCommand() async throws {
+        let (dispatcher, store, fake) = make()
+        let agent = addAgent(store)
+        _ = try value(TerminalOpenResult.self,
+                      of: await openAgent(dispatcher, store, agent: agent.id, arguments: ""))
+        #expect(fake.sendCalls.map(\.text) == ["helper\n"])
+    }
+
+    @Test func openOfAnUnknownAgentIsNotFound() async throws {
+        let (dispatcher, store, fake) = make()
+        let result = await openAgent(dispatcher, store, agent: UUID())
+        #expect(error(of: result) == ControlError(code: "not-found", message: "No agent has that id."))
+        #expect(fake.openCalls.isEmpty)
+        #expect(store.projects[0].terminals.isEmpty)
+        #expect(store.lastError == sentinel)
+    }
+
+    @Test func openOfAnAgentWithAKindOtherThanClaudeIsInvalid() async throws {
+        let (dispatcher, store, fake) = make()
+        let agent = addAgent(store)
+        let result = await openAgent(dispatcher, store, agent: agent.id, kind: "terminal")
+        #expect(error(of: result)?.code == "invalid")
+        #expect(fake.openCalls.isEmpty)
+        #expect(store.lastError == sentinel)
+    }
+
+    @Test func aRefusedAgentOpenIsFailed() async throws {
+        let (dispatcher, store, fake) = make()
+        let agent = addAgent(store)
+        fake.openErrorToThrow = .failed("no pty left")
+        let result = await openAgent(dispatcher, store, agent: agent.id)
+        #expect(error(of: result) == ControlError(code: "failed", message: "no pty left"))
+        #expect(store.lastError == sentinel)
+    }
+
+    // MARK: - terminal.rename
+
+    @Test func renameTrimsAndChangesTheRow() async throws {
+        let (dispatcher, store, _) = make()
+        let row = try await openRow(in: store)
+        let result = await dispatcher.handle(
+            method: ControlMethod.terminalRename,
+            params: try params(TerminalRenameParams(terminal: row.id, name: "  Build  ")))
+
+        #expect(isEmptyObject(result))
+        #expect(store.projects[0].terminals.first?.label == "Build")
+        #expect(store.projects[0].terminals.first?.slot == "Build")
+        #expect(store.lastError == sentinel)
+    }
+
+    @Test(arguments: ["", "   ", "\n\t "])
+    func renameToAnEmptyNameIsInvalid(name: String) async throws {
+        let (dispatcher, store, _) = make()
+        let row = try await openRow(in: store)
+        let result = await dispatcher.handle(
+            method: ControlMethod.terminalRename,
+            params: try params(TerminalRenameParams(terminal: row.id, name: name)))
+
+        #expect(error(of: result)?.code == "invalid")
+        #expect(store.projects[0].terminals.first?.label == row.label)
+        #expect(store.lastError == sentinel)
+    }
+
+    @Test func renameOfAnAgentRowIsInvalid() async throws {
+        let (dispatcher, store, _) = make()
+        let row = try await openRow(in: store, kind: .claude)
+        let result = await dispatcher.handle(
+            method: ControlMethod.terminalRename,
+            params: try params(TerminalRenameParams(terminal: row.id, name: "Other")))
+
+        #expect(error(of: result) == ControlError(code: "invalid", message: "An agent row cannot be renamed."))
+        #expect(store.projects[0].terminals.first?.label == row.label)
+        #expect(store.lastError == sentinel)
+    }
+
+    @Test func renameOfAnUnknownRowIsNotFound() async throws {
+        let (dispatcher, store, _) = make()
+        let result = await dispatcher.handle(
+            method: ControlMethod.terminalRename,
+            params: try params(TerminalRenameParams(terminal: UUID(), name: "x")))
+        #expect(error(of: result)?.code == "not-found")
+        #expect(store.lastError == sentinel)
+    }
+
+    // MARK: - terminal.send
+
+    @Test func sendWritesTheTextUnchanged() async throws {
+        let (dispatcher, store, fake) = make()
+        let row = try await openRow(in: store)
+        let result = await dispatcher.handle(
+            method: ControlMethod.terminalSend,
+            params: try params(TerminalSendParams(terminal: row.id, text: "ls -l")))
+
+        #expect(isEmptyObject(result))
+        #expect(fake.sendCalls.map(\.text) == ["ls -l"])
+        #expect(fake.sendCalls.map(\.sessionId) == [row.sessionId])
+        #expect(store.lastError == sentinel)
+    }
+
+    @Test func sendOfEmptyTextIsInvalid() async throws {
+        let (dispatcher, store, fake) = make()
+        let row = try await openRow(in: store)
+        let result = await dispatcher.handle(
+            method: ControlMethod.terminalSend,
+            params: try params(TerminalSendParams(terminal: row.id, text: "")))
+
+        #expect(error(of: result)?.code == "invalid")
+        #expect(fake.sendCalls.isEmpty)
+        #expect(store.lastError == sentinel)
+    }
+
+    @Test func sendToARowWithNoSessionIsFailed() async throws {
+        let (dispatcher, store, fake) = make()
+        let row = try idleRow(in: store)
+        let result = await dispatcher.handle(
+            method: ControlMethod.terminalSend,
+            params: try params(TerminalSendParams(terminal: row.id, text: "x")))
+
+        #expect(error(of: result) == ControlError(code: "failed", message: "The terminal is not running."))
+        #expect(fake.sendCalls.isEmpty)
+        #expect(store.lastError == sentinel)
+    }
+
+    @Test func sendToARowWhoseProgramEndedIsFailed() async throws {
+        let (dispatcher, store, fake) = make()
+        let row = try await openRow(in: store)
+        store.handle(.terminated(sessionId: row.sessionId))
+        let result = await dispatcher.handle(
+            method: ControlMethod.terminalSend,
+            params: try params(TerminalSendParams(terminal: row.id, text: "x")))
+
+        #expect(error(of: result) == ControlError(code: "failed", message: "The terminal is not running."))
+        #expect(fake.sendCalls.isEmpty)
+        #expect(store.lastError == sentinel)
+    }
+
+    @Test func sendToAnUnknownRowIsNotFound() async throws {
+        let (dispatcher, store, fake) = make()
+        let result = await dispatcher.handle(
+            method: ControlMethod.terminalSend,
+            params: try params(TerminalSendParams(terminal: UUID(), text: "x")))
+        #expect(error(of: result)?.code == "not-found")
+        #expect(fake.sendCalls.isEmpty)
+        #expect(store.lastError == sentinel)
+    }
+
+    @Test func aRefusedSendIsFailedWithTheStoresWords() async throws {
+        let (dispatcher, store, fake) = make()
+        let row = try await openRow(in: store)
+        fake.errorToThrow = .failed("pty gone")
+        let result = await dispatcher.handle(
+            method: ControlMethod.terminalSend,
+            params: try params(TerminalSendParams(terminal: row.id, text: "x")))
+        #expect(error(of: result) == ControlError(code: "failed", message: "pty gone"))
+        #expect(store.lastError == sentinel)
+    }
+
+    // MARK: - terminal.clear_attention
+
+    @Test func clearAttentionLowersTheFlagAndAcknowledgesADoneStatus() async throws {
+        let (dispatcher, store, _) = make()
+        let row = try await openRow(in: store)
+        store.handle(.programStatus(sessionId: row.sessionId,
+                                    .report(.set(id: nil, ProgramStatusRecord(state: .done)))))
+        store.handle(.bell(sessionId: row.sessionId))
+        #expect(store.attention.contains(row.id))
+        #expect(store.programStatusSummary(for: row)?.state == .done)
+        let result = await dispatcher.handle(method: ControlMethod.terminalClearAttention,
+                                             params: try params(TerminalParams(terminal: row.id)))
+
+        #expect(isEmptyObject(result))
+        #expect(!store.attention.contains(row.id))
+        #expect(store.programStatusSummary(for: row) == nil)
+        #expect(store.lastError == sentinel)
+    }
+
+    @Test func clearAttentionOnAQuietRowAnswersSuccess() async throws {
+        let (dispatcher, store, _) = make()
+        let row = try await openRow(in: store)
+        let result = await dispatcher.handle(method: ControlMethod.terminalClearAttention,
+                                             params: try params(TerminalParams(terminal: row.id)))
+        #expect(isEmptyObject(result))
+        #expect(store.lastError == sentinel)
+    }
+
+    @Test func clearAttentionOfAnUnknownRowIsNotFound() async throws {
+        let (dispatcher, store, _) = make()
+        let result = await dispatcher.handle(method: ControlMethod.terminalClearAttention,
+                                             params: try params(TerminalParams(terminal: UUID())))
+        #expect(error(of: result)?.code == "not-found")
         #expect(store.lastError == sentinel)
     }
 
