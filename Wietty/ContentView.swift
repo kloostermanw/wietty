@@ -75,16 +75,17 @@ struct ContentView: View {
     /// cleared on drop, so it moves on every frame but never writes the store: the
     /// reorder itself still happens once, in the `action` closure on release.
     @State private var dropTarget: WorkspaceDropTarget = .none
-    /// Watches connected Macs for bells. Held here so its Combine subscriptions live
-    /// as long as the window, and built once in `task`.
-    @State private var remoteBells: RemoteBellObserver?
+    /// Reads the events of every section's store: banners, their withdrawal, and
+    /// MCP's request to show a row of this Mac. Held here so its readers live as long
+    /// as the window, and built once in `task`. See `ControlEventRouter`.
+    @State private var eventRouter: ControlEventRouter?
     /// Whether an awaited action of a connection's section is under way, per
     /// connection. Held here, and not by the section's view, because the sidebar is
     /// lazy and an action outlives a section scrolled away, and because the pane's
     /// stopped screen acts through the same section's state.
     @State private var remoteBusy = SectionBusyStates()
     /// The same for the local section. While it is busy the whole sidebar is
-    /// disabled, as it is for a local action that has no method yet (`isBusy`).
+    /// disabled.
     @State private var localBusy = SectionBusy()
     /// The alert that is up, for a dismissal that names none. See `dismissAlert`.
     @State private var presentedAlert = PresentedAlert()
@@ -166,8 +167,8 @@ struct ContentView: View {
             // can arrive for an id that is about to be wiped.
             store.clearDeadSessions()
             // The selection is already wired, by `TerminalSelectionWiring` while the
-            // app built its object graph. Doing it here would drop any request raised
-            // before the first view appeared.
+            // app built its object graph. A `show_terminal` raised before the first
+            // view appeared waits in the local store's events until they are read.
             if terminals.ghostty.ghosttyService != nil {
                 // Typing into the pane answers whatever bell the terminal on screen
                 // rang: its attention flag comes down on the first keystroke, so a
@@ -175,7 +176,7 @@ struct ContentView: View {
                 // as the user starts replying, without a click on the row first.
                 terminals.ghostty.onInput = { session in store.clearAttention(sessionId: session) }
             }
-            startBellNotifications()
+            startEvents()
             terminals.monitor.start { event in store.handle(event) }
             // The local section's store is started as soon as the core's control
             // server listens, and before the other servers are awaited, so the
@@ -185,6 +186,13 @@ struct ContentView: View {
             // Before the stores exist, so every section is drawn with its state.
             remoteBusy.keep(remoteConnections.connections.map(\.id))
             remoteWorkspaces.sync()
+            followRemoteEvents()
+        }
+        // Every connection's store is read for its events, and the reader of a store
+        // that went or was replaced (an edited connection gets a new one) is ended.
+        // Keyed on the store objects, so a new state of a store is no change here.
+        .onChange(of: remoteWorkspaces.stores.mapValues(ObjectIdentifier.init)) {
+            followRemoteEvents()
         }
         // A connection removed while its terminal is on screen takes the terminal
         // with it and puts the local one back. Without this the pane would sit on
@@ -788,94 +796,41 @@ struct ContentView: View {
                            in: .connection(connection))
     }
 
-    // MARK: - Bells
+    // MARK: - Events and bells
 
-    /// Wires bells to Notification Center: local ones from the store, remote ones
-    /// from every connection's states, and a tap back to whatever shows a
-    /// terminal.
+    /// Reads the events of this Mac's store, and wires a tapped banner back to
+    /// whatever shows a terminal. The stores of other Macs are followed as they come
+    /// (`followRemoteEvents`). Idempotent: `task` can run again for the same window,
+    /// and a store's events have one reader.
     ///
-    /// Called before `terminals.monitor.start`, so no bell can arrive before there is
-    /// somewhere for it to go.
-    private func startBellNotifications() {
+    /// Called before `terminals.monitor.start`, so the tap has somewhere to go before
+    /// any bell can ring. An event raised before this ran waits in the store.
+    private func startEvents() {
         bells.onTap = { target in showBell(target) }
-        // One subscription for the four things the store used to hand over as four
-        // separate closures. Delivery is synchronous, so the two questions below are
-        // still answered at the instant of the event rather than a turn later: an
-        // event that arrived while the app was in the background must not be judged
-        // against a window that has since come forward. See `StoreEventSink`.
-        store.events.subscribe { event in
-            switch event {
-            case let .bell(project, ref):
-                guard BellAlert.shouldPost(
-                    appIsFrontmost: NSApp.isActive,
-                    terminalIsOnScreen: paneSelection.selects(.local(ref.id))) else { return }
-                let notification = BellNotification.local(workspace: project.name,
-                                                          label: ref.displayName, refId: ref.id,
-                                                          sound: preferences.bellSound)
-                Task { await bells.post(notification) }
-
-            // A notification the process asked for by name, with its own words. The
-            // same on screen rule as a bell: a terminal the user is already looking at
-            // needs no banner. The rule that differs is upstream, in the store, which
-            // reports every one of these rather than only the first per flag.
-            case let .notification(project, ref, title, body):
-                guard BellAlert.shouldPost(
-                    appIsFrontmost: NSApp.isActive,
-                    terminalIsOnScreen: paneSelection.selects(.local(ref.id))) else { return }
-                let notification = BellNotification.sent(workspace: project.name, label: ref.displayName,
-                                                         refId: ref.id, title: title, body: body,
-                                                         sound: preferences.bellSound)
-                Task { await bells.post(notification) }
-
-            // A program's status becoming something to come back for (`OSC 7501`),
-            // under the setting that makes it the banner's source. The same on screen
-            // rule as a bell; which transitions count, and the rate limit, are the
-            // store's.
-            case let .programStatus(project, ref, record):
-                guard BellAlert.shouldPost(
-                    appIsFrontmost: NSApp.isActive,
-                    terminalIsOnScreen: paneSelection.selects(.local(ref.id))) else { return }
-                let notification = BellNotification.programStatus(workspace: project.name,
-                                                                  label: ref.displayName,
-                                                                  refId: ref.id, record: record,
-                                                                  sound: preferences.bellSound)
-                Task { await bells.post(notification) }
-
-            // Visiting a row takes its notification back, so Notification Center does
-            // not keep bells that have already been dealt with.
-            case let .attentionCleared(ids):
-                bells.withdraw(ids.map { .local(refId: $0) })
-
-            // Handled by the subscription that owns the selection
-            // (`TerminalSelectionWiring`), not here.
-            case .showTerminal:
-                break
-            }
-        }
-        guard remoteBells == nil else { return }
-        let observer = RemoteBellObserver { connection, diff in
-            handleRemoteBells(connection: connection, diff: diff)
-        }
-        remoteBells = observer
-        observer.start(stores: { [remoteWorkspaces] in remoteWorkspaces.stores })
+        guard eventRouter == nil else { return }
+        let events = ControlEventRouter(bells: bells, context: .init(
+            appIsFrontmost: { NSApp.isActive },
+            selection: { paneSelection },
+            sound: { preferences.bellSound },
+            // The connection's own name, because a banner of another Mac says
+            // nothing useful without which Mac it came from.
+            connectionName: { id in remoteConnections.connections.first { $0.id == id }?.name },
+            // MCP asked for a row of this Mac: it becomes the selection, and takes
+            // away what covers the terminal, as a tap on it does.
+            showLocal: { row in router.show(row, local: selection) }))
+        eventRouter = events
+        events.follow(localWorkspaces, as: .local)
     }
 
-    private func handleRemoteBells(connection: UUID, diff: RemoteBellDiff) {
-        // The connection's own name, because a bell says nothing useful without which
-        // Mac it came from. Falls back rather than dropping the notification: a
-        // connection being renamed at that instant is not a reason to stay silent.
-        let name = remoteConnections.connections.first { $0.id == connection }?.name ?? "Remote"
-        for ringer in diff.ringing {
-            let row = RowAddress(source: .connection(connection), terminal: ringer.terminal)
-            guard BellAlert.shouldPost(
-                appIsFrontmost: NSApp.isActive,
-                terminalIsOnScreen: paneSelection.selects(row)) else { continue }
-            let notification = BellNotification.remote(connection: name, workspace: ringer.workspace,
-                                                       label: ringer.label, row: row,
-                                                       sound: preferences.bellSound)
-            Task { await bells.post(notification) }
+    /// Follows the events of every connection's store, and ends those of stores
+    /// that are no longer a connection's.
+    private func followRemoteEvents() {
+        guard let eventRouter else { return }
+        let stores = remoteWorkspaces.stores
+        eventRouter.keep(stores)
+        for (id, store) in stores {
+            eventRouter.follow(store, as: .connection(id))
         }
-        bells.withdraw(diff.cleared.map { .remote(connection: connection, terminal: $0) })
     }
 
     /// A tapped notification, which does exactly what clicking the row does, after

@@ -334,7 +334,7 @@ private final class ChannelWorld {
         let opened = try await store.openTerminal(in: store.workspaces[0].id, kind: "claude", agent: agent.id)
         #expect(world.fake.sendCalls.map(\.text) == ["helper --fast\n"])
         #expect(row(opened.terminal, in: store)?.kind == "claude")
-        #expect(world.fake.openShows == [false])
+        #expect(world.fake.opens == 1)
     }
 
     @Test(arguments: ControlTransport.allCases)

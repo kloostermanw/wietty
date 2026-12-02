@@ -196,7 +196,7 @@ import WiettyShared
         let workspace = try #require(world.store.workspaces.first)
 
         let opened = try await world.actions.openTerminal(workspace)
-        #expect(world.fixture.fake.openShows == [false])
+        #expect(world.fixture.fake.opens == 1)
         let row = try #require(world.store.workspaces.first?.terminals.first)
         #expect(row.id == opened.terminal)
         #expect(row.session == opened.session)
@@ -204,7 +204,7 @@ import WiettyShared
         #expect(world.window.shown == [.local(opened.terminal)])
 
         let agent = try await world.actions.openClaude(workspace)
-        #expect(world.fixture.fake.openShows == [false, false])
+        #expect(world.fixture.fake.opens == 2)
         #expect(world.store.workspaces.first?.terminals.last?.kind == RowKind.claude)
         #expect(world.window.shown == [.local(opened.terminal), .local(agent.terminal)])
         #expect(world.window.failures.isEmpty)
@@ -237,7 +237,7 @@ import WiettyShared
         (current, shownIn) = try row()
         let restarted = try await world.actions.restart(current, shownIn)
         #expect(fake.closeCalls == [opened.session])
-        #expect(fake.openShows == [false, false])
+        #expect(fake.opens == 2)
         #expect(restarted != opened.session)
         #expect(try row().0.session == restarted)
         #expect(world.window.shown.count == 2)

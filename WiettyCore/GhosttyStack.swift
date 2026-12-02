@@ -52,10 +52,6 @@ package final class GhosttyStack {
     package init(host: any TerminalSurfaceHosting, localSocketPath: String,
                  startupFailure: TerminalError? = nil,
                  readDelay: TimeInterval = GhosttyService.unattachedReadDelay) {
-        // Built first and captured by value below: the service is handed its hook
-        // while this initializer runs, before `self` can be read.
-        let requests = DisplayRequests()
-        self.displayRequests = requests
         let hub = PaneStreamHub(startTimer: true)
         self.hub = hub
         self.host = host
@@ -136,7 +132,6 @@ package final class GhosttyStack {
             // deliberately does not participate in it: a composition root that had
             // to remember to reap would be a seam that breaks the first time
             // someone builds a service another way.
-            onDisplayRequest: { session in requests.call(session) },
             onTerminated: { session in monitor.emit([.terminated(sessionId: session)]) })
 
         // Every hook below reads `shared`, never the service itself. The hub calls
@@ -245,22 +240,6 @@ package final class GhosttyStack {
     /// store, which drops a terminal's attention flag the moment the user types into
     /// the surface it shows. Free to claim: unlike the host's other callbacks, no
     /// part of this substrate reads input, so nothing here contends for it.
-    /// Where the service's "please show this terminal" requests go. The store asks
-    /// for none on an open (it raises `StoreEvent.showTerminal` once the row has the
-    /// session), so what comes here is the empty pane of `closeAll`.
-    ///
-    /// A box rather than a plain property because the service is handed its hook at
-    /// construction and the frontend that answers it is wired afterwards. Pointed at
-    /// `TerminalSelection` by the app; nil until then, and on a stack that could not
-    /// be built there is nothing to request.
-    package final class DisplayRequests {
-        package var handler: (@MainActor (String?) -> Void)?
-        package init() {}
-        @MainActor package func call(_ session: String?) { handler?(session) }
-    }
-
-    package let displayRequests: DisplayRequests
-
     /// Makes every terminal opened from now on keep as much history as `store` says.
     ///
     /// Called by whoever builds the store, because the stack is built first: the

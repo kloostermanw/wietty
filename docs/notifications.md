@@ -71,10 +71,10 @@ not the same code: telling a real bell from a
 has. Nothing in the byte stream path parses `OSC 9`. It does parse `OSC 7501`,
 because libghostty does not (see "Program status" below and `terminal.md`).
 
-Remote sessions have bells only. The LAN remote protocol carries `needs_attention`
-and no message that could hold a title, so a notification sent on a connected Mac
-reaches this one as a bell, and giving it words is a `wietty-shared` change. Program
-status does not travel either, for the same reason.
+A terminal of another Mac notifies as one of this Mac does. Its Mac sends the bell, the
+message with its title and body, and the program status as events of the control
+channel, so the banner here has the program's own words (see "One path for every
+section" below).
 
 ## Both raise the flag; only one of them is rationed
 
@@ -154,7 +154,7 @@ sequence banners come from (`NotificationSource`, persisted as `notification-sou
   desktop notifications, so a script using `OSC 9` is not silenced by a choice made for
   agents.
 
-The banner follows the layout of a sent message: the record's title (or else the
+The banner follows the layout of a sent message: the status's title (or else the
 program's name) on top, `workspace / terminal` underneath, and the program's message as
 the body, or the state in words when it sent none. The on screen rule below applies as
 it does to a bell.
@@ -171,8 +171,18 @@ terminal underneath, and its body as the body. With two agents running,
 terminal is still there. `OSC 9;text` sends no title, so in that case the terminal
 moves up into the title and the subtitle is left out rather than blank.
 
-`BellNotification` builds both, so what a banner says is asserted in tests rather
-than only visible when something rings.
+The terminal is named by the row's `label` as the control channel carries it, which is
+the live title a program set when it set one, and the configured name otherwise. A
+banner used to name a row of this Mac by its configured name only. The event names the
+row by its id, and the label is what the state has for it.
+
+A banner about a row of another Mac reads the same, and also says which Mac: the
+subtitle is `workspace / terminal on <Mac>`, or the Mac's name alone when the terminal is
+the title already (a bell, or a message with no title). A connection with no name at
+that instant is called "Remote".
+
+`BellNotification.forEvent` builds every one of them, so what a banner says is asserted
+in tests rather than only visible when something rings.
 
 ## What is suppressed
 
@@ -190,61 +200,36 @@ suppress. That is the `willPresent` delegate callback returning `[.banner, .soun
 and it is deliberate: being frontmost is not the same as watching the terminal that
 rang, and the narrower rule above is applied before anything is posted.
 
-## Local bells and remote bells arrive differently
+## One path for every section
 
-A local bell is an event, so it happens once by construction.
+Every section's `WorkspaceStore`, this Mac's and each connection's, yields the events
+of the control channel it is the client of (`docs/remote-access.md`, "Events"): `bell`,
+`notification`, `program_status`, `attention_cleared` and, on this Mac's Unix socket
+only, `show_terminal`. The serving core raises each where the store decides it (the
+rules above), so what rings and what is dropped is the same for every client.
 
-A remote bell is not. The LAN remote protocol has no bell message: the server
-pushes the complete workspace list on every change and a ringing session is one
-with `needs_attention` set (see `remote-access.md`). `RemoteBellWatcher` therefore
-keeps the set of flagged rows per connection, by row id, and reports the difference.
-By row and not by session, so a row that is restarted while it asks is not announced a
-second time for its new session. Two rules in it are load bearing:
+`ControlEventRouter` reads them, one reader per store. `ContentView` hands it this Mac's
+store when its `task` runs, and every connection's store as the controller makes it; a
+store that went, or was replaced because its connection was edited, has its reader
+ended. A store's events are read whether its section is drawn or not, which matters: the
+sidebar is a `LazyVStack`, and notifications are the feature that has to work while
+nobody is looking.
 
-- **The first snapshot from a connection is adopted in silence.** Connecting to a
-  Mac whose agent has been waiting for an hour must not announce it as news, and on
-  launch every connection delivers exactly such a snapshot.
-- **What is known survives a drop.** `WorkspaceStore` keeps its last state
-  through a disconnect and replaces it on reconnect, so treating a reconnect as a
-  first snapshot would re-announce every waiting agent on every network blip.
-  Keeping the set means a reconnect is silent while a bell that rang while the link
-  was down is still reported once it is back.
+For `bell`, `notification` and `program_status` the router finds the row and its
+workspace in the store's state (the state that has the row was sent before the event)
+and asks `BellAlert` whether to post, with the pane's selection and whether the app is
+frontmost as they are when the event is read. That is a main actor turn or more after
+the core raised it, where the in process path decided synchronously. An event for a
+row no state has posts nothing. `attention_cleared` withdraws the row's banner.
 
-A connection removed and added again is forgotten deliberately, so re-adding a Mac
-does not announce its backlog. An edited connection (name, host, port or token) is
-forgotten in the same way: the controller gives it a new store under its old id, and
-the host may now be another Mac.
+Events are not state. A connection that is made, or made again after a drop, is sent
+none of the past ones, so a Mac whose agent has been waiting for an hour is not
+announced when it connects, and a bell that rang while the link was down is not
+announced when it is back: what is still open shows as the row's 🔔 and its status.
+The rules a watcher of successive states needed for that (the first state adopted in
+silence, what was known kept through a drop) went with it.
 
-`RemoteBellObserver` is what feeds the watcher. It follows each connection's
-`WorkspaceStore` through a `WorkspaceStoresWatch`, which observes the stores and their
-`workspaces` (they are `@Observable`) rather than reading them from a view. That is a
-requirement, not a preference: the sidebar is a `LazyVStack`, so a remote section
-scrolled out of view is never built, and notifications are precisely the feature that
-has to work while nobody is looking.
-
-Observation announces a change before it is made, so the watch reads the stores one
-main actor turn later. Several states within one turn are one reading of the last of
-them, so a flag that went on and off again within a turn is never seen. A list that
-reads the same as the last time is not handed to the watcher again.
-
-Two things in the observer keep the watcher's rules true. It skips the value a store
-holds when it is first seen: a store just made holds no state, and adopting that
-nothing as the first state made the real first one announce every waiting agent.
-And the watch knows which store it read under each connection's id, so when the
-controller holds another one there (an edited connection) the old one is forgotten
-and the new one is found as a first one. `RemoteObserverTests` asserts both on the
-package's real stores.
-
-Known limits. Those rules leave two narrow gaps in which the first bell of a
-connection can be lost, at launch or after an edit of the connection:
-
-- A row that rings within the main actor turn in which the connection's first state
-  arrives is read together with that state, which is adopted in silence.
-- A store that already holds its first state when the watch first reads it has that
-  state skipped as the value of a store just made. The next state is then the one
-  adopted in silence, so a row that rang between the two is not announced.
-
-In both the 🔔 on the row is still drawn, since the row reads its flag from the state.
+Two Macs that are both the user's each post a banner for one bell, as they did.
 
 ## Tapping one
 
@@ -294,8 +279,8 @@ Visiting a row takes its notification back out of Notification Center, so bells
 already dealt with do not pile up. The hook is a `didSet` on `attention` rather than
 a call in `activate`, because a dozen paths clear a flag (activating, stopping, closing,
 restarting, removing a row, removing a workspace, typing into the terminal) and the
-next one added would forget to call it. Remote notifications are withdrawn the same
-way, from the watcher's `cleared` set.
+next one added would forget to call it. The core sends it as `attention_cleared`, so a
+banner of another Mac is withdrawn the same way, when that Mac's row is visited.
 
 Typing is one of those paths, and the one that needs no click. A bell can ring while
 Wietty is in the background for a terminal that is already the one the pane shows, so
@@ -386,8 +371,9 @@ the control names what is missing instead of appearing blank.
 
 ## What is not covered by tests
 
-The decisions all are: the target's round trip, the banner's text for both kinds,
-the suppression rule, the watcher's diff including reconnects, the store's two
+The decisions all are: the target's round trip, the banner's text for every event of
+this Mac and of another, the suppression rule, what each event does and which stores
+are read (`ControlEventRouterTests`), the store's two
 different posting rules, the sound preference's round trip and fallback, what the
 settings tab asks of the notifier (and that reading permission never prompts), and
 the delegate selectors existing (that last one guards the async delegate methods

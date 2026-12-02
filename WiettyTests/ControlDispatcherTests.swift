@@ -4,22 +4,16 @@ import WiettyCore
 import WiettyShared
 @testable import Wietty
 
-/// What a store and a stack asked a frontend to show.
+/// What a store asked a frontend to show.
 @MainActor
 private final class Shown {
     /// Every `StoreEvent.showTerminal`, in order.
     var events: [String] = []
-    /// Every display request of the service, in order. Nil is "empty the pane".
-    var requests: [String?] = []
 
     func listen(to store: ProjectStore) {
         store.events.subscribe { [weak self] event in
             if case let .showTerminal(sessionId) = event { self?.events.append(sessionId) }
         }
-    }
-
-    func listen(to stack: GhosttyStack) {
-        stack.displayRequests.handler = { [weak self] session in self?.requests.append(session) }
     }
 }
 
@@ -313,7 +307,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         #expect(row.kind == .claude)
         #expect(row.label == "Helper 1")
         #expect(fake.sendCalls.map(\.text) == ["helper --fast\n"])
-        #expect(fake.openShows == [false])
+        #expect(fake.opens == 1)
         #expect(shown.events.isEmpty)
         #expect(store.lastError == sentinel)
     }
@@ -928,7 +922,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         let opened = try value(TerminalOpenResult.self, of: await dispatcher.handle(
             method: ControlMethod.terminalOpen,
             params: try params(TerminalOpenParams(workspace: workspace, kind: "terminal"))))
-        #expect(fake.openShows == [false])
+        #expect(fake.opens == 1)
         let row = try params(TerminalParams(terminal: opened.terminal))
 
         // Activate a live row: the store's own `showTerminal`.
@@ -938,21 +932,21 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         fake.focusResult = FocusResult(found: false, jobName: nil, jobKnown: false)
         _ = try value(SessionResult.self, of: await dispatcher.handle(
             method: ControlMethod.terminalActivate, params: row))
-        #expect(fake.openShows == [false, false])
+        #expect(fake.opens == 2)
         // Restart: an open.
         _ = try value(SessionResult.self, of: await dispatcher.handle(
             method: ControlMethod.terminalRestart, params: row))
-        #expect(fake.openShows == [false, false, false])
+        #expect(fake.opens == 3)
         // Restart and activate of a row with no session: an open each.
         let idle = try params(TerminalParams(terminal: try idleRow(in: store).id))
         _ = try value(SessionResult.self, of: await dispatcher.handle(
             method: ControlMethod.terminalRestart, params: idle))
-        #expect(fake.openShows == [false, false, false, false])
+        #expect(fake.opens == 4)
         #expect(store.addTerminalRow(slot: "second spare", for: workspace))
         let other = try params(TerminalParams(terminal: try #require(store.projects[0].terminals.last).id))
         _ = try value(SessionResult.self, of: await dispatcher.handle(
             method: ControlMethod.terminalActivate, params: other))
-        #expect(fake.openShows == [false, false, false, false, false])
+        #expect(fake.opens == 5)
 
         #expect(shown.events.isEmpty)
     }
@@ -1006,20 +1000,19 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         #expect(shown.events.count == 8)
         #expect(shown.events.last == revived)
 
-        #expect(fake.openShows == Array(repeating: false, count: 5))
+        #expect(fake.opens == 5)
         #expect(rowHadIt == Array(repeating: true, count: 8))
     }
 
     /// The service as the app has it, with real terminals behind a host that draws
-    /// nothing: through the dispatcher no display request reaches the stack's
-    /// handler, and through MCP on the same store one does.
-    @Test func noDisplayRequestReachesTheFrontendThroughTheDispatcher() async throws {
+    /// nothing: through the dispatcher no request to show is raised, and through MCP
+    /// on the same store one is, once the row has the session.
+    @Test func noRequestToShowIsRaisedThroughTheDispatcher() async throws {
         let stack = GhosttyStack.testing(host: FakeSurfaceHost())
         defer { stack.shutDown() }
         let store = makeStore(service: stack.service)
         let dispatcher = ControlDispatcher(store: store)
         let shown = Shown()
-        shown.listen(to: stack)
         shown.listen(to: store)
         let workspace = store.projects[0].id
 
@@ -1046,12 +1039,11 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
             method: ControlMethod.terminalActivate, params: row)).session
         #expect(revived != restarted)
 
-        #expect(shown.requests.isEmpty)
         #expect(shown.events.isEmpty)
         #expect(store.lastError == sentinel)
 
         // The same store through MCP: the pane is asked to move, by the store once the
-        // row has the session, and still never by a display request.
+        // row has the session.
         var rowHadIt: [Bool] = []
         store.events.subscribe { [weak store] event in
             if case let .showTerminal(session) = event { rowHadIt.append(store?.terminal(paneId: session) != nil) }
@@ -1064,15 +1056,14 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         _ = try await router.call("select_process", arguments: ["session_id": .string(session)])
         #expect(shown.events == [session, session])
         #expect(rowHadIt == [true, true])
-        #expect(shown.requests.isEmpty)
     }
 
     // MARK: - The terminal on screen
 
     /// A store on the real service with two terminals, A and B, opened with a show
-    /// asked, and a frontend that records every request and tells the service what
-    /// is on screen. What the app's own frontend then makes of a request and of a
-    /// state is `LocalRowSelectionTests`.
+    /// asked, and a record of every request to show the store raises from then on.
+    /// What the app's own frontend then makes of a request and of a state is
+    /// `LocalRowSelectionTests`.
     private func makeDisplayed(second: Bool, host: FakeSurfaceHost = FakeSurfaceHost()) async throws
         -> (dispatcher: ControlDispatcher, store: ProjectStore, stack: GhosttyStack,
             service: GhosttyService, shown: Shown, a: TerminalRef, b: TerminalRef?) {
@@ -1082,12 +1073,6 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         let a = try await openRow(in: store)
         let b = second ? try await openRow(in: store) : nil
         let shown = Shown()
-        var displayed: String?
-        stack.displayRequests.handler = { [weak service] session in
-            shown.requests.append(session)
-            service?.displayedSessionChanged(from: displayed, to: session)
-            displayed = session
-        }
         shown.listen(to: store)
         return (ControlDispatcher(store: store), store, stack, service, shown, a, b)
     }
@@ -1104,7 +1089,6 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         let session = try value(SessionResult.self, of: await dispatcher.handle(
             method: ControlMethod.terminalRestart, params: try params(TerminalParams(terminal: a.id)))).session
         #expect(session != a.sessionId)
-        #expect(shown.requests.isEmpty)
         #expect(shown.events.isEmpty)
         #expect(store.lastError == sentinel)
     }
@@ -1122,7 +1106,6 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         let session = try value(SessionResult.self, of: await dispatcher.handle(
             method: ControlMethod.terminalActivate, params: row)).session
         #expect(session != a.sessionId)
-        #expect(shown.requests.isEmpty)
         #expect(shown.events.isEmpty)
         #expect(store.lastError == sentinel)
     }
@@ -1142,7 +1125,6 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         #expect(revived != restarted)
         #expect(isEmptyObject(await dispatcher.handle(method: ControlMethod.terminalClose, params: row)))
 
-        #expect(shown.requests.isEmpty)
         #expect(shown.events.isEmpty)
     }
 
@@ -1157,14 +1139,14 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
 
         #expect(isEmptyObject(await dispatcher.handle(
             method: ControlMethod.terminalClose, params: try params(TerminalParams(terminal: a.id)))))
-        #expect(shown.requests.isEmpty)
+        #expect(shown.events.isEmpty)
         // Nor does the service on its own, for a close that came from anywhere.
         #expect(service.displayedSession == a.sessionId)
     }
 
     /// The store's own restart, which MCP uses, asks once: for the new session, by
-    /// the store once the row has it, and not by a display request of the open. The
-    /// close of the old session asks for no other terminal first.
+    /// the store once the row has it. The close of the old session asks for no
+    /// other terminal first.
     @Test func theDefaultRestartOfTheDisplayedTerminalAsksOnceForItsNewSession() async throws {
         let (_, store, stack, service, shown, a, _) = try await makeDisplayed(second: true)
         defer { stack.shutDown() }
@@ -1172,16 +1154,15 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
 
         let restarted = try await store.restart(sessionId: a.sessionId)
         #expect(shown.events == [restarted.sessionId])
-        #expect(shown.requests.isEmpty)
     }
 
-    /// Everything torn down still empties the pane: the one request that names no
-    /// session.
-    @Test func tearingEverythingDownAsksForThePaneToBeEmptied() async throws {
+    /// Everything torn down asks for nothing. It happens at quit, and the selection
+    /// of the window that goes with it needs no request.
+    @Test func tearingEverythingDownAsksForNothing() async throws {
         let (_, _, stack, service, shown, a, _) = try await makeDisplayed(second: true)
         service.displayedSessionChanged(from: nil, to: a.sessionId)
         stack.shutDown()
-        #expect(shown.requests == [nil])
+        #expect(shown.events.isEmpty)
     }
 
     // MARK: - A replacement that cannot be opened
@@ -1202,7 +1183,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         let result = await dispatcher.handle(method: ControlMethod.terminalRestart,
                                              params: try params(TerminalParams(terminal: a.id)))
         #expect(error(of: result) == noSurface)
-        #expect(shown.requests.isEmpty)
+        #expect(shown.events.isEmpty)
         #expect(store.session(withRefId: a.id)?.ref.sessionId == a.sessionId)
         #expect(store.lastError == sentinel)
     }
@@ -1218,7 +1199,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
 
         let result = await dispatcher.handle(method: ControlMethod.terminalActivate, params: row)
         #expect(error(of: result) == noSurface)
-        #expect(shown.requests.isEmpty)
+        #expect(shown.events.isEmpty)
         #expect(store.lastError == sentinel)
     }
 }

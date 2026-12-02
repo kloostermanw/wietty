@@ -113,64 +113,71 @@ struct BellNotification: Equatable {
 
     var identifier: String { target.notificationIdentifier }
 
-    /// macOS puts the app's own name above the banner, so the title does not repeat
-    /// it and instead says which terminal of which workspace rang, which is the
-    /// thing that tells two agents apart.
-    static func local(workspace: String, label: String, refId: UUID,
-                      sound: BellSound = .systemDefault) -> BellNotification {
-        BellNotification(target: .local(refId: refId),
-                         title: "\(workspace) / \(label)",
-                         subtitle: "",
-                         body: Self.body,
-                         sound: sound)
-    }
-
-    /// A notification a process asked for, with the words it supplied.
+    /// The banner for one event of a section's store, or nil for an event that posts
+    /// none: `attention_cleared` and `show_terminal`, and an event for a row that no
+    /// workspace of `workspaces` has. The state comes before the event it is about
+    /// (`docs/remote-access.md`, "The control channel"), so a row that is not there
+    /// was closed, and there is nothing to name.
     ///
-    /// The process's own title goes on top, because it is the thing it wanted read,
-    /// and the terminal it came from goes underneath, because with two agents
-    /// running "Waiting for input" says nothing about which one. A process that sent
-    /// no title (`OSC 9;text`) leaves nothing to put on top, so the terminal moves up
-    /// into the title and the subtitle is empty rather than blank: an empty subtitle
-    /// closes the gap, a repeated one wastes the line.
-    static func sent(workspace: String, label: String, refId: UUID,
-                     title: String, body: String,
-                     sound: BellSound = .systemDefault) -> BellNotification {
-        let terminal = "\(workspace) / \(label)"
-        return BellNotification(target: .local(refId: refId),
-                                title: title.isEmpty ? terminal : title,
-                                subtitle: title.isEmpty ? "" : terminal,
-                                body: body,
-                                sound: sound)
-    }
-
-    /// A program's status (`OSC 7501`) that has just become something to come back
-    /// for: waiting on the user, finished, or failed.
+    /// The row is named by its `label` on the wire, which carries a live title when
+    /// the terminal has one, under its workspace's name. A row of another Mac gets
+    /// the same banner as a row of this Mac, and also says which Mac: the subtitle is
+    /// the terminal "on" it, or the Mac's name alone when the terminal is the title
+    /// already (a bell, or a message with no title of its own).
     ///
-    /// Laid out as a sent message is, because it is one: the program's own label on
-    /// top (the record's title, else the program's name), the terminal underneath,
-    /// and the program's message as the body, or the state in words when it sent
-    /// none.
-    static func programStatus(workspace: String, label: String, refId: UUID,
-                              record: ProgramStatusRecord,
-                              sound: BellSound = .systemDefault) -> BellNotification {
-        sent(workspace: workspace, label: label, refId: refId,
-             title: record.title ?? record.app ?? "",
-             body: record.msg ?? record.stateDescription,
-             sound: sound)
+    /// Whether to post it at all is not decided here (`BellAlert`).
+    ///
+    /// - Parameter connectionName: the connection's name for a row of another Mac.
+    ///   Nil falls back to "Remote" rather than dropping the banner: a connection
+    ///   being edited at that instant is no reason to stay silent. Unused for `.local`.
+    static func forEvent(_ event: ControlEvent, from source: SectionSource, workspaces: [Workspace],
+                         connectionName: String?, sound: BellSound) -> BellNotification? {
+        guard let found = SelectedRow.find(event.terminal, in: workspaces) else { return nil }
+        let place = Place(terminal: "\(found.workspace.name) / \(found.row.label)",
+                          target: BellTarget(RowAddress(source: source, terminal: event.terminal)),
+                          mac: source == .local ? nil : (connectionName ?? "Remote"))
+        switch event {
+        case .bell:
+            return place.banner(title: "", body: Self.body, sound: sound)
+        case let .notification(_, title, body):
+            return place.banner(title: title, body: body, sound: sound)
+        case let .programStatus(_, status):
+            // The program's own label on top (the status's title, else the program's
+            // name), and its message as the body, or the state in words when it sent
+            // none.
+            return place.banner(title: status.title ?? status.app ?? "",
+                                body: status.msg ?? status.stateDescription, sound: sound)
+        case .attentionCleared, .showTerminal:
+            return nil
+        }
     }
 
-    /// The connection's name goes in the subtitle, because a remote bell is
-    /// otherwise indistinguishable from a local one and "which Mac" is the first
-    /// thing you need to know.
-    static func remote(connection: String, workspace: String, label: String,
-                       row: RowAddress,
-                       sound: BellSound = .systemDefault) -> BellNotification {
-        BellNotification(target: BellTarget(row),
-                         title: "\(workspace) / \(label)",
-                         subtitle: connection,
-                         body: Self.body,
-                         sound: sound)
+    /// Where a banner comes from: the terminal, what a tap selects, and the Mac when
+    /// it is another one.
+    private struct Place {
+        let terminal: String
+        let target: BellTarget
+        let mac: String?
+
+        /// macOS puts the app's own name above the banner, so the title does not
+        /// repeat it. A title the program gave goes on top, because it is what it
+        /// wanted read, and the terminal goes underneath, because with two agents
+        /// running "Waiting for input" says nothing about which one. With no title
+        /// (a bell, or `OSC 9;text`) the terminal moves up into the title and the
+        /// subtitle is empty rather than repeated: an empty subtitle closes the gap.
+        /// Another Mac's name goes in the subtitle, since "which Mac" is the first
+        /// thing to know about a banner that is otherwise like a local one.
+        func banner(title: String, body: String, sound: BellSound) -> BellNotification {
+            let subtitle: String
+            switch (title.isEmpty, mac) {
+            case (true, nil): subtitle = ""
+            case (true, let mac?): subtitle = mac
+            case (false, nil): subtitle = terminal
+            case (false, let mac?): subtitle = "\(terminal) on \(mac)"
+            }
+            return BellNotification(target: target, title: title.isEmpty ? terminal : title,
+                                    subtitle: subtitle, body: body, sound: sound)
+        }
     }
 
     /// The one the Test button in Settings posts, so the whole path (permission,

@@ -61,30 +61,10 @@ struct ProgramStatusIndicator: Equatable {
     }
 }
 
-extension ProgramStatusRecord {
-    /// The state in words, for a record that carries no message of its own: the
-    /// row's tooltip and a banner both need something to say, and an empty banner
-    /// says less than none.
-    var stateDescription: String {
-        switch state {
-        case .idle: return "Ready"
-        case .working: return "Working"
-        case .blocked:
-            switch kind {
-            case .permission: return "Waiting for your permission"
-            case .question: return "Waiting for your answer"
-            case .auth: return "Waiting for you to sign in"
-            case nil: return "Waiting on you"
-            }
-        case .done: return "Finished"
-        case .error: return "Failed"
-        }
-    }
-}
-
 extension ProgramStatus {
     /// The state in words, for a status that carries no message of its own: the
-    /// row's tooltip needs something to say.
+    /// row's tooltip and a banner both need something to say, and an empty banner
+    /// says less than none.
     var stateDescription: String {
         switch state {
         case .idle: return "Ready"

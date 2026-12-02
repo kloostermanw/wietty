@@ -112,44 +112,63 @@ import WiettyShared
     }
 }
 
-/// The words in the banner.
+/// The words in the banner, for each event that posts one (`BellNotification.forEvent`).
 @Suite struct BellNotificationContentTests {
-    @Test func aLocalBellNamesTheWorkspaceAndTheRow() {
-        let refId = UUID()
-        let notification = BellNotification.local(workspace: "Wietty",
-                                                  label: "Claude Code", refId: refId)
+    private let terminal = UUID()
+    private let connection = UUID()
+
+    /// One workspace with the row the events are about. The label is the row's
+    /// `label` on the wire, which carries a live title when there is one.
+    private func state(label: String = "Claude Code", workspace: String = "Wietty") -> [Workspace] {
+        [Workspace(id: UUID(), name: workspace, terminals: [
+            TerminalRow(id: terminal, session: "gt:s", label: label, kind: RowKind.claude,
+                        running: true, exited: false, needsAttention: true),
+        ])]
+    }
+
+    private func local(_ event: ControlEvent, label: String = "Claude Code", workspace: String = "Wietty",
+                       sound: BellSound = .systemDefault) -> BellNotification? {
+        BellNotification.forEvent(event, from: .local, workspaces: state(label: label, workspace: workspace),
+                                  connectionName: nil, sound: sound)
+    }
+
+    private func remote(_ event: ControlEvent, name: String? = "mac-mini") -> BellNotification? {
+        BellNotification.forEvent(event, from: .connection(connection),
+                                  workspaces: state(label: "Claude Code", workspace: "api"),
+                                  connectionName: name, sound: .systemDefault)
+    }
+
+    @Test func aLocalBellNamesTheWorkspaceAndTheRow() throws {
+        let notification = try #require(local(.bell(terminal: terminal)))
         #expect(notification.title == "Wietty / Claude Code")
         // macOS already puts the app's name above the banner, so nothing here repeats
         // it, and there is no second Mac to name.
         #expect(notification.subtitle == "")
-        #expect(!notification.body.isEmpty)
-        #expect(notification.target == .local(refId: refId))
-        #expect(notification.identifier == BellTarget.local(refId: refId).notificationIdentifier)
+        #expect(notification.body == "Rang the bell.")
+        #expect(notification.target == .local(refId: terminal))
+        #expect(notification.identifier == BellTarget.local(refId: terminal).notificationIdentifier)
     }
 
     /// A notification a process sent says what the process wanted said, with the
     /// terminal underneath: with two agents running, "Waiting for input" on its own
     /// does not say which one.
-    @Test func aSentNotificationLeadsWithTheProcessesOwnTitle() {
-        let refId = UUID()
-        let notification = BellNotification.sent(workspace: "Wietty", label: "Claude Code",
-                                                 refId: refId,
-                                                 title: "Claude", body: "Waiting for input")
+    @Test func aSentNotificationLeadsWithTheProcessesOwnTitle() throws {
+        let notification = try #require(local(.notification(terminal: terminal, title: "Claude",
+                                                             body: "Waiting for input")))
         #expect(notification.title == "Claude")
         #expect(notification.subtitle == "Wietty / Claude Code")
         #expect(notification.body == "Waiting for input")
         // The same target a bell from that row has, so the newer banner replaces the
         // older one rather than the two stacking.
-        #expect(notification.target == .local(refId: refId))
+        #expect(notification.target == .local(refId: terminal))
     }
 
     /// `OSC 9;text` carries a body and no title, so the terminal moves up into the
     /// title rather than leaving it empty. A blank subtitle line is what
     /// `ContentUnavailableView` taught us to avoid, and the same holds in a banner.
-    @Test func aSentNotificationWithoutATitleNamesTheTerminalInstead() {
-        let notification = BellNotification.sent(workspace: "Wietty", label: "Claude Code",
-                                                 refId: UUID(),
-                                                 title: "", body: "Waiting for input")
+    @Test func aSentNotificationWithoutATitleNamesTheTerminalInstead() throws {
+        let notification = try #require(local(.notification(terminal: terminal, title: "",
+                                                             body: "Waiting for input")))
         #expect(notification.title == "Wietty / Claude Code")
         #expect(notification.subtitle == "")
         #expect(notification.body == "Waiting for input")
@@ -157,24 +176,22 @@ import WiettyShared
 
     /// A program status banner (`OSC 7501`) leads with what the program called the
     /// work, and says which terminal underneath, the same layout a sent message has.
-    @Test func aProgramStatusBannerLeadsWithTheProgramsOwnTitle() {
-        let refId = UUID()
-        let record = ProgramStatusRecord(state: .blocked, kind: .permission, app: "claude-code",
-                                         title: "Fix the parser", msg: "Allow Bash: make test?")
-        let notification = BellNotification.programStatus(workspace: "Wietty", label: "Claude 1",
-                                                          refId: refId, record: record,
-                                                          sound: .named("Ping"))
+    @Test func aProgramStatusBannerLeadsWithTheProgramsOwnTitle() throws {
+        let status = ProgramStatus(state: .blocked, kind: .permission, app: "claude-code",
+                                   title: "Fix the parser", msg: "Allow Bash: make test?")
+        let notification = try #require(local(.programStatus(terminal: terminal, status: status),
+                                              label: "Claude 1", sound: .named("Ping")))
         #expect(notification.title == "Fix the parser")
         #expect(notification.subtitle == "Wietty / Claude 1")
         #expect(notification.body == "Allow Bash: make test?")
-        #expect(notification.target == .local(refId: refId))
+        #expect(notification.target == .local(refId: terminal))
         #expect(notification.sound == .named("Ping"))
     }
 
-    @Test func aProgramStatusBannerWithoutATitleLeadsWithTheApp() {
-        let record = ProgramStatusRecord(state: .done, app: "brew", msg: "Upgraded 12 packages")
-        let notification = BellNotification.programStatus(workspace: "Wietty", label: "Terminal 1",
-                                                          refId: UUID(), record: record)
+    @Test func aProgramStatusBannerWithoutATitleLeadsWithTheApp() throws {
+        let status = ProgramStatus(state: .done, app: "brew", msg: "Upgraded 12 packages")
+        let notification = try #require(local(.programStatus(terminal: terminal, status: status),
+                                              label: "Terminal 1"))
         #expect(notification.title == "brew")
         #expect(notification.subtitle == "Wietty / Terminal 1")
     }
@@ -182,21 +199,21 @@ import WiettyShared
     /// A program may send nothing but its state, and an empty banner says less than
     /// none, so the state is put into words.
     @Test func aProgramStatusBannerWithoutWordsSaysWhatTheStateMeans() {
-        func body(_ record: ProgramStatusRecord) -> String {
-            BellNotification.programStatus(workspace: "w", label: "l", refId: UUID(), record: record).body
+        func body(_ status: ProgramStatus) -> String? {
+            local(.programStatus(terminal: terminal, status: status))?.body
         }
-        #expect(body(ProgramStatusRecord(state: .blocked)) == "Waiting on you")
-        #expect(body(ProgramStatusRecord(state: .blocked, kind: .permission)) == "Waiting for your permission")
-        #expect(body(ProgramStatusRecord(state: .blocked, kind: .question)) == "Waiting for your answer")
-        #expect(body(ProgramStatusRecord(state: .blocked, kind: .auth)) == "Waiting for you to sign in")
-        #expect(body(ProgramStatusRecord(state: .done)) == "Finished")
-        #expect(body(ProgramStatusRecord(state: .error)) == "Failed")
+        #expect(body(ProgramStatus(state: .blocked)) == "Waiting on you")
+        #expect(body(ProgramStatus(state: .blocked, kind: .permission)) == "Waiting for your permission")
+        #expect(body(ProgramStatus(state: .blocked, kind: .question)) == "Waiting for your answer")
+        #expect(body(ProgramStatus(state: .blocked, kind: .auth)) == "Waiting for you to sign in")
+        #expect(body(ProgramStatus(state: .done)) == "Finished")
+        #expect(body(ProgramStatus(state: .error)) == "Failed")
     }
 
-    @Test func aProgramStatusBannerWithNothingToLeadWithNamesTheTerminal() {
-        let notification = BellNotification.programStatus(workspace: "Wietty", label: "Terminal 1",
-                                                          refId: UUID(),
-                                                          record: ProgramStatusRecord(state: .error))
+    @Test func aProgramStatusBannerWithNothingToLeadWithNamesTheTerminal() throws {
+        let notification = try #require(local(.programStatus(terminal: terminal,
+                                                             status: ProgramStatus(state: .error)),
+                                              label: "Terminal 1"))
         #expect(notification.title == "Wietty / Terminal 1")
         #expect(notification.subtitle == "")
         #expect(notification.body == "Failed")
@@ -205,14 +222,10 @@ import WiettyShared
     /// The chosen sound rides on the notification rather than being read inside the
     /// sink, so it is the one thing about the preference that reaches a test.
     @Test func theChosenSoundIsCarried() {
-        #expect(BellNotification.local(workspace: "w", label: "l", refId: UUID(),
-                                       sound: .silent).sound == .silent)
-        #expect(BellNotification.sent(workspace: "w", label: "l", refId: UUID(),
-                                      title: "t", body: "b",
-                                      sound: .named("Ping")).sound == .named("Ping"))
-        // The default is what the app played before there was a setting.
-        #expect(BellNotification.local(workspace: "w", label: "l", refId: UUID()).sound
-                == .systemDefault)
+        #expect(local(.bell(terminal: terminal), sound: .silent)?.sound == .silent)
+        #expect(local(.notification(terminal: terminal, title: "t", body: "b"),
+                      sound: .named("Ping"))?.sound == .named("Ping"))
+        #expect(local(.bell(terminal: terminal))?.sound == .systemDefault)
     }
 
     /// The Test button's banner. Its target matches no row on purpose, and it is a
@@ -226,13 +239,49 @@ import WiettyShared
 
     /// A remote bell is otherwise indistinguishable from a local one, and which Mac
     /// rang is the first thing you need.
-    @Test func aRemoteBellNamesTheConnectionToo() {
-        let row = RowAddress(source: .connection(UUID()), terminal: UUID())
-        let notification = BellNotification.remote(connection: "mac-mini", workspace: "api",
-                                                   label: "Claude Code", row: row)
+    @Test func aRemoteBellNamesTheConnectionToo() throws {
+        let notification = try #require(remote(.bell(terminal: terminal)))
         #expect(notification.title == "api / Claude Code")
         #expect(notification.subtitle == "mac-mini")
-        #expect(notification.target == BellTarget(row))
+        #expect(notification.body == "Rang the bell.")
+        #expect(notification.target == .remote(connection: connection, terminal: terminal))
+    }
+
+    /// A message or a status from another Mac has the program's own words, as a
+    /// local one has, and says which Mac under the title: the terminal "on" it, or the
+    /// Mac alone when the terminal is the title already.
+    @Test func aRemoteMessageCarriesTheProgramsWordsAndTheMacsName() throws {
+        let sent = try #require(remote(.notification(terminal: terminal, title: "Claude",
+                                                     body: "Waiting for input")))
+        #expect(sent.title == "Claude")
+        #expect(sent.subtitle == "api / Claude Code on mac-mini")
+        #expect(sent.body == "Waiting for input")
+        #expect(sent.target == .remote(connection: connection, terminal: terminal))
+
+        let untitled = try #require(remote(.notification(terminal: terminal, title: "", body: "Done")))
+        #expect(untitled.title == "api / Claude Code")
+        #expect(untitled.subtitle == "mac-mini")
+
+        let status = try #require(remote(.programStatus(
+            terminal: terminal, status: ProgramStatus(state: .blocked, kind: .question, app: "claude"))))
+        #expect(status.title == "claude")
+        #expect(status.subtitle == "api / Claude Code on mac-mini")
+        #expect(status.body == "Waiting for your answer")
+    }
+
+    /// A connection with no name at that instant (being edited) still posts, under a
+    /// word that says it is not this Mac, as it did.
+    @Test func aRemoteBellOfAConnectionWithNoNameSaysRemote() {
+        #expect(remote(.bell(terminal: terminal), name: nil)?.subtitle == "Remote")
+    }
+
+    /// The row and its workspace come from the state, which came first. An event for
+    /// a row no state has posts nothing, and two events post no banner at all.
+    @Test func eventsThatPostNothing() {
+        #expect(BellNotification.forEvent(.bell(terminal: UUID()), from: .local, workspaces: state(),
+                                          connectionName: nil, sound: .systemDefault) == nil)
+        #expect(local(.attentionCleared(terminal: terminal)) == nil)
+        #expect(local(.showTerminal(terminal: terminal)) == nil)
     }
 }
 
@@ -352,7 +401,8 @@ import WiettyShared
     private typealias SinkRefusal = FakeSinkRefusal
 
     private func notification(_ label: String = "Claude Code") -> BellNotification {
-        BellNotification.local(workspace: "Wietty", label: label, refId: UUID())
+        BellNotification(target: .local(refId: UUID()), title: "Wietty / \(label)", subtitle: "",
+                         body: "Rang the bell.", sound: .systemDefault)
     }
 
     @Test func anAuthorizedBellIsPosted() async {
@@ -628,167 +678,6 @@ import WiettyShared
         #expect(class_getInstanceMethod(
             SystemNotificationSink.self,
             NSSelectorFromString("userNotificationCenter:openSettingsForNotification:")) == nil)
-    }
-}
-
-/// Turning whole snapshots into bell events.
-///
-/// The most bug prone part of the feature, because the remote protocol has no bell
-/// message: everything here is a difference between two complete workspace lists.
-@Suite struct RemoteBellWatcherTests {
-    private let connection = UUID()
-    private let other = UUID()
-
-    /// A row's id for a short name, the same id each time the name is asked.
-    private func id(_ name: String) -> UUID {
-        let digits = name.filter(\.isNumber)
-        return UUID(uuidString: "00000000-0000-0000-0000-" + String(repeating: "0", count: 12 - digits.count)
-                    + digits)!
-    }
-
-    private func ringer(_ name: String, label: String = "Claude Code",
-                        workspace: String = "api") -> RemoteRinger {
-        RemoteRinger(terminal: id(name), label: label, workspace: workspace)
-    }
-
-    /// Connecting to a Mac whose agent has been waiting for an hour must not announce
-    /// it as news. Every connection delivers such a snapshot on launch.
-    @Test func theFirstSnapshotIsAdoptedInSilence() {
-        var watcher = RemoteBellWatcher()
-        let diff = watcher.diff(connection: connection, flagged: [ringer("%1"), ringer("%2")])
-        #expect(diff.isEmpty)
-    }
-
-    @Test func aFlagThatTurnsOnIsReported() {
-        var watcher = RemoteBellWatcher()
-        _ = watcher.diff(connection: connection, flagged: [])
-        let diff = watcher.diff(connection: connection, flagged: [ringer("%1")])
-        #expect(diff.ringing == [ringer("%1")])
-        #expect(diff.cleared.isEmpty)
-    }
-
-    /// The snapshot is pushed again on every unrelated change (a git status, another
-    /// workspace's job), so a flag that is merely still on must not ring again.
-    @Test func aFlagThatStaysOnIsNotReportedTwice() {
-        var watcher = RemoteBellWatcher()
-        _ = watcher.diff(connection: connection, flagged: [])
-        _ = watcher.diff(connection: connection, flagged: [ringer("%1")])
-        let again = watcher.diff(connection: connection, flagged: [ringer("%1")])
-        #expect(again.isEmpty)
-    }
-
-    @Test func aFlagThatTurnsOffIsReportedAsCleared() {
-        var watcher = RemoteBellWatcher()
-        _ = watcher.diff(connection: connection, flagged: [])
-        _ = watcher.diff(connection: connection, flagged: [ringer("%1"), ringer("%2")])
-        let diff = watcher.diff(connection: connection, flagged: [ringer("%2")])
-        #expect(diff.ringing.isEmpty)
-        #expect(diff.cleared == [id("%1")])
-    }
-
-    /// Cleared and then set again is a new bell: the row was visited on the other Mac
-    /// and its agent is asking a second time.
-    @Test func aFlagThatComesBackRingsAgain() {
-        var watcher = RemoteBellWatcher()
-        _ = watcher.diff(connection: connection, flagged: [])
-        _ = watcher.diff(connection: connection, flagged: [ringer("%1")])
-        _ = watcher.diff(connection: connection, flagged: [])
-        let diff = watcher.diff(connection: connection, flagged: [ringer("%1")])
-        #expect(diff.ringing == [ringer("%1")])
-    }
-
-    /// `WorkspaceStore` keeps its last state through a drop and replaces it
-    /// on reconnect, so a reconnect resending the same state must not re-announce
-    /// every waiting agent. This is the network blip case.
-    @Test func aReconnectResendingTheSameStateIsSilent() {
-        var watcher = RemoteBellWatcher()
-        _ = watcher.diff(connection: connection, flagged: [])
-        _ = watcher.diff(connection: connection, flagged: [ringer("%1")])
-        // The link drops and comes back, and the first snapshot after it is identical.
-        let diff = watcher.diff(connection: connection, flagged: [ringer("%1")])
-        #expect(diff.isEmpty)
-    }
-
-    /// The other half of that: something that started ringing while the link was down
-    /// is still news when it comes back, which is what keeping the set rather than
-    /// resetting it buys.
-    @Test func aBellRungWhileDisconnectedIsStillReported() {
-        var watcher = RemoteBellWatcher()
-        _ = watcher.diff(connection: connection, flagged: [])
-        let diff = watcher.diff(connection: connection, flagged: [ringer("%7")])
-        #expect(diff.ringing == [ringer("%7")])
-    }
-
-    @Test func connectionsAreTrackedApart() {
-        var watcher = RemoteBellWatcher()
-        _ = watcher.diff(connection: connection, flagged: [])
-        _ = watcher.diff(connection: other, flagged: [])
-        _ = watcher.diff(connection: connection, flagged: [ringer("%1")])
-        // The same row id on the other Mac is a different terminal and still new.
-        let diff = watcher.diff(connection: other, flagged: [ringer("%1")])
-        #expect(diff.ringing == [ringer("%1")])
-    }
-
-    /// A connection removed and added again is a first snapshot again, or re-adding a
-    /// Mac would announce its whole backlog.
-    @Test func forgettingAConnectionRestoresTheSilentFirstSnapshot() {
-        var watcher = RemoteBellWatcher()
-        _ = watcher.diff(connection: connection, flagged: [])
-        watcher.forget(connection: connection)
-        let diff = watcher.diff(connection: connection, flagged: [ringer("%1")])
-        #expect(diff.isEmpty)
-    }
-
-    private func row(_ session: String, _ label: String, kind: String = RowKind.terminal,
-                     attention: Bool) -> TerminalRow {
-        TerminalRow(id: id(session), session: session, label: label, kind: kind, running: true,
-                    exited: false, needsAttention: attention)
-    }
-
-    /// Reads the control channel's models: the row's id and label, and the name of
-    /// the workspace it is in.
-    @Test func flaggedRowsAreReadFromTheSnapshot() {
-        let workspaces = [
-            Workspace(id: UUID(), name: "api", terminals: [
-                row("%1", "Terminal 1", attention: false),
-                row("%2", "Claude Code", kind: RowKind.claude, attention: true)
-            ]),
-            Workspace(id: UUID(), name: "web", terminals: [
-                row("%3", "Claude Code", kind: RowKind.claude, attention: true)
-            ])
-        ]
-        #expect(RemoteBellWatcher.flagged(in: workspaces) == [
-            RemoteRinger(terminal: id("%2"), label: "Claude Code", workspace: "api"),
-            RemoteRinger(terminal: id("%3"), label: "Claude Code", workspace: "web")
-        ])
-    }
-
-    /// A row that is restarted while it asks for attention keeps its id, so its flag
-    /// is one that stayed on: the row is not announced a second time for its new
-    /// session.
-    @Test func aRowRestartedWhileItAsksIsNotAnnouncedAgain() {
-        let asking = id("%1")
-        func state(session: String) -> [Workspace] {
-            [Workspace(id: UUID(), name: "api", terminals: [
-                TerminalRow(id: asking, session: session, label: "Claude Code", kind: RowKind.claude,
-                            running: true, exited: false, needsAttention: true)
-            ])]
-        }
-        var watcher = RemoteBellWatcher()
-        _ = watcher.diff(connection: connection, flagged: [])
-        let first = watcher.diff(connection: connection,
-                                 flagged: RemoteBellWatcher.flagged(in: state(session: "old")))
-        #expect(first.ringing.map(\.terminal) == [asking])
-        let restarted = watcher.diff(connection: connection,
-                                     flagged: RemoteBellWatcher.flagged(in: state(session: "new")))
-        #expect(restarted.isEmpty)
-    }
-
-    @Test func aSnapshotWithNothingFlaggedIsEmpty() {
-        let workspaces = [Workspace(id: UUID(), name: "api", terminals: [
-            row("%1", "Terminal 1", attention: false)
-        ])]
-        #expect(RemoteBellWatcher.flagged(in: workspaces).isEmpty)
     }
 }
 

@@ -2,32 +2,29 @@ import Foundation
 import WiettyCore
 import WiettyShared
 
-/// Connects the pane's selection to everything that moves it and everything that has
-/// to hear about it.
+/// Connects the pane's selection to everything it reads and everything that has to
+/// hear about it.
 ///
-/// Five connections, and they used to be made inside `ContentView`'s `.task`. That
-/// was wrong twice over. A request raised before the first view appeared was simply
-/// dropped, where the code this replaced recovered by reading the service's selection
-/// once as the view started. And wiring made inside a view's task is the one part of
-/// this path no test could drive, so the lines that join the halves together were
-/// the lines nothing checked.
+/// Three connections, and they used to be made inside `ContentView`'s `.task`. That
+/// was wrong: wiring made inside a view's task is the one part of this path no test
+/// could drive, so the lines that join the halves together were the lines nothing
+/// checked.
 ///
-/// Called while the app builds its object graph instead, before any scene exists.
+/// What moves the selection is not wired here. A tap, an answer, a tapped banner and
+/// MCP's `show_terminal` (read from the local store's events by `ControlEventRouter`)
+/// all go through `PaneRouter.show(_:local:)`.
+///
+/// Called while the app builds its object graph, before any scene exists.
 @MainActor
 enum TerminalSelectionWiring {
     /// - Parameter selection: what the pane reads.
-    /// - Parameter terminals: raises only the nil request of `closeAll`, when
-    ///   everything is torn down.
-    /// - Parameter store: raises `StoreEvent.showTerminal` for `select_process`, and
-    ///   for an open, a restart or a revival that asks to show, once the row holds
-    ///   the session.
+    /// - Parameter terminals: the service told which session is on screen.
     /// - Parameter router: told when a row of this Mac is put in the pane, so
     ///   whatever was covering the terminal is taken away.
     /// - Parameter local: this Mac's own section. The selection names one of its
     ///   rows and reads that row's session from it.
     static func connect(selection: TerminalSelection,
                         terminals: TerminalStack,
-                        store: ProjectStore,
                         router: PaneRouter,
                         local: WorkspaceStore) {
         // The session of the selected row, for every state the local store gets.
@@ -47,11 +44,5 @@ enum TerminalSelectionWiring {
         // here, so a restart or a close by another client leaves what covers the
         // terminal where it is.
         selection.onSelected = { router.localTerminalActivated() }
-        // Both name a session. The selection finds the row that has it, and holds
-        // the request while no row has (`TerminalSelection.show`).
-        terminals.ghostty.displayRequests.handler = { session in selection.show(session: session) }
-        store.events.subscribe { event in
-            if case let .showTerminal(sessionId) = event { selection.show(session: sessionId) }
-        }
     }
 }

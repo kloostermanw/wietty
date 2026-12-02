@@ -223,20 +223,10 @@ package final class GhosttyService: TerminalService {
     /// too. It stays, with `displayedSessionChanged`, because that report is the one
     /// thing the core is told about the window, and the plan of issue #84 keeps its
     /// meaning (the session on screen) through the move to selection by row for
-    /// whatever needs it next. No such reader exists yet. If the step that turns
-    /// the display request into an event for local clients finds none, both go.
+    /// whatever needs it next. No such reader exists yet, and the step that made
+    /// MCP's request to show a terminal an event of the control channel
+    /// (`show_terminal`) did not need one either.
     package private(set) var displayedSession: String?
-
-    /// The service would like a terminal shown, or the pane emptied.
-    ///
-    /// A request, not an instruction: a frontend may honour it, and with no frontend
-    /// attached there is nobody to, which is the whole point of phase 5. Raised when a
-    /// terminal is opened by a caller that asks to show it (see `open`), and when
-    /// everything is torn down, which empties the pane. Never when a terminal is
-    /// closed. `ProjectStore` never asks on an open: it raises
-    /// `StoreEvent.showTerminal` itself once the row has the session, so in the app
-    /// only the empty pane of `closeAll` comes this way.
-    private let onDisplayRequest: @MainActor (String?) -> Void
 
     /// The registry as `PaneStreamHub` sees it, off the main actor.
     ///
@@ -282,7 +272,6 @@ package final class GhosttyService: TerminalService {
          onOutput: @escaping @Sendable (String, [UInt8]) -> Void,
          onStreamEnded: @escaping @Sendable (String) -> Void = { _ in },
          onProgramStatus: @escaping @Sendable (String, ProgramStatusScanner.Event) -> Void = { _, _ in },
-         onDisplayRequest: @escaping @MainActor (String?) -> Void = { _ in },
          makeScreenModel: @escaping @MainActor (TerminalSize, _ scrollbackLines: Int,
                                                 _ graphemeClustering: Bool) throws
              -> any TerminalScreenModel
@@ -295,7 +284,6 @@ package final class GhosttyService: TerminalService {
         self.onOutput = onOutput
         self.onStreamEnded = onStreamEnded
         self.onProgramStatus = onProgramStatus
-        self.onDisplayRequest = onDisplayRequest
         self.makeScreenModel = makeScreenModel
         self.onTerminated = onTerminated
         // No handler for `host.onResized`, on purpose (decision P4). A surface's own
@@ -334,19 +322,10 @@ package final class GhosttyService: TerminalService {
     /// before `createSurface` returns, and an attach for a session the census does not
     /// hold is answered `ended`. A failed `createSurface` takes it out again.
     ///
-    /// - Parameter show: false leaves the display request out and changes nothing
-    ///   else: the terminal is opened, has its surface, and is read after the same
-    ///   wait. `ProjectStore` always passes false: a request raised here names a
-    ///   session no row has yet, so the store asks after the row has it instead.
-    package func open(folder: URL, existingWindowId: String?, command: String?,
-                      show: Bool) async throws -> TerminalHandle {
-        let handle = try spawn(folder: folder, existingWindowId: existingWindowId, command: command)
-        if show { onDisplayRequest(handle.sessionId) }
-        return handle
-    }
-
-    /// Everything an open does but the display request.
-    private func spawn(folder: URL, existingWindowId: String?, command: String?) throws -> TerminalHandle {
+    /// Asks nobody to show the terminal. The service names a session, and a client
+    /// is told to show a row: `ProjectStore` raises `StoreEvent.showTerminal` once
+    /// the row has the session, for MCP only.
+    package func open(folder: URL, existingWindowId: String?, command: String?) async throws -> TerminalHandle {
         let session = Self.sessionPrefix + UUID().uuidString.lowercased()
         // Before the pty, so a model that cannot be built leaves nothing to clean
         // up. At the grid the pty is about to be spawned with, which is the only
@@ -694,6 +673,5 @@ package final class GhosttyService: TerminalService {
         }
         terminals = [:]
         shared.note(live: [])
-        onDisplayRequest(nil)
     }
 }

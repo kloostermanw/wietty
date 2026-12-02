@@ -120,6 +120,11 @@ final class ServedStore {
         link.arrive(.response(id: request.id, outcome: .failure(error)))
     }
 
+    /// The server tells of an event, as an `event` message on the current link.
+    func event(_ event: ControlEvent) {
+        link.arrive(try! event.message())
+    }
+
     /// The server goes away: the link closes under the store.
     func drop() {
         link.stop()
