@@ -24,7 +24,7 @@ Which side of the remote protocol lives where decides which repo a bug belongs i
   is on, and `ControlWebSocket`, which serves it on `RemoteServer`'s `WS /control?protocol=1`,
   with `GET /api/hello` as its client's probe), and the terminal itself: `GhosttyService`, `RawPTY`, `TerminalRelay` (which
   only reads the pty; input reaches the pty through the writer the service registers),
-  `PaneStreamHub`, the server's own screen model (`TerminalScreenModel`, `GhosttyVtTerminal`),
+  `PaneStreamHub` (with `ViewerAnswerFilter`, which drops every viewer's answer to a query because the model gives it), the server's own screen model (`TerminalScreenModel`, `GhosttyVtTerminal`),
   `GhosttySurfaceHost` with the pane's bridge, and the bundled `wietty-pty` helper. All of those
   are in the `WiettyCore` target except `GhosttySurfaceHost` and the bridge, which stay in the app
   because the surface is the one thing that touches an `NSView`. A rendering or streaming fault
@@ -177,8 +177,13 @@ libghostty (the surface, linked into the app) and libghostty-vt (terminal state 
 linked into `WiettyCore`) share several hundred symbols and run in one process. That they can is
 proven by one test the normal suite skips, because it needs a real window and a Metal device:
 `GhosttyVtCoexistenceTests` feeds a real surface and a `GhosttyVtTerminal` the same five megabytes
-and compares their visible grids. Run it, with the address sanitizer, after changing the pin of
-either library:
+and compares their visible grids. A second gated test, `everyQueryIsAnsweredByTheModelAsTheSurfaceAnswersIt`,
+also compares query answers: a real surface at an imposed grid and a model with the host's
+`terminalProfile` are asked the same device attributes, colour, size, DECRQSS, XTGETTCAP and OSC 21
+queries, and each prints an `ANSWER` line with both answers in hex. Any difference fails the test and
+is a stop for the design's section 10, except DA3 (`CSI = c`) and `CSI 14 t`, which are printed with
+`recorded` and never fail. Run it, with the address sanitizer, after changing the pin of either
+library, the profile or the model's answers:
 
 ```sh
 scripts/coexistence-check.sh

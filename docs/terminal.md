@@ -175,10 +175,10 @@ colour scheme, mode and keyboard reports (`CSI 0 n`, `CSI 3 n`, `CSI ? 997 ; n n
 `DCS 1 + r … ST`), and the sizes (`CSI 4`, `6`, `8`, `9`, `48 ; … t`). The model answers DECRQSS
 for any setting (`0 $ r` for one it does not know), XTGETTCAP for the capabilities it knows (`TN`
 from the profile's `terminfoName`, which is the `TERM` the pty hands the child,
-`RawPTY.terminalType`), and `OSC 21` with its own colours, as `GhosttyVtTerminalTests` pins. Keys, mouse reports (SGR, and X10's `CSI M`
-with its three bytes), focus (`CSI I`, `CSI O`) and a clipboard reply (`OSC 52`, which this Mac's
-pane still gives its program) pass, and so does everything between the bracketed paste markers in the
-viewer's own input (`CSI 200 ~`, `CSI 201 ~`, never the terminal's mode 2004, which can change
+`RawPTY.terminalType`), and `OSC 21` with its own colours, as `GhosttyVtTerminalTests` pins. Keys,
+mouse reports (SGR, and X10's `CSI M` with its three bytes), focus (`CSI I`, `CSI O`) and a
+clipboard reply (`OSC 52`, which this Mac's pane still gives its program) pass, and so does
+everything between the bracketed paste markers in the viewer's own input (`CSI 200 ~`, `CSI 201 ~`, never the terminal's mode 2004, which can change
 between the viewer's encoding and the hub). A sequence that starts with `ESC [`, `ESC ]` or `ESC P`
 and is not complete at the end of a read is held, and the rest of it in the next read is scanned
 with it; when `ViewerAnswerFilter.holdLimit` (50 ms) passes first, a timer on the hub's
@@ -640,9 +640,11 @@ XTVERSION, ENQ, the colour scheme (`CSI ? 996 n`), the colours (`OSC 10`, `11`, 
 as the query did), the sizes (`CSI 14`, `16`, `18` and `19 t`, and the in band report of mode 2048 on
 every resize) from the profile, and the cursor position, the device status and the mode reports from
 its own state. libghostty-vt also answers DECRQSS (`DCS $ q`), XTGETTCAP (`DCS + q`) and kitty's
-colour protocol (`OSC 21`) by itself. It reports titles (`OSC 0`, `OSC 2`), bells and desktop notifications (`OSC 9`,
-`OSC 777`, nothing while the profile's `desktopNotifications` is off, a bell for one with no body) the
-same way. The profile holds what the surface answers: `TerminalProfile.ghosttyDefault` is libghostty's
+colour protocol (`OSC 21`) by itself. It reports titles (`OSC 0`, `OSC 2`), bells and desktop
+notifications (`OSC 9`, `OSC 777`, nothing while the profile's `desktopNotifications` is off, a bell
+for one with no body) the same way. The `desktop-notifications` gate therefore gates the model's
+reports, and `osc-color-report-format` is not followed: the model always answers a colour query in
+the `16-bit` form (`rgb:rrrr/gggg/bbbb`), which is the setting's default. The profile holds what the surface answers: `TerminalProfile.ghosttyDefault` is libghostty's
 defaults with no user configuration, and `apply` replaces it, under the lock. `DA3` (`CSI = c`) is
 always answered with libghostty-vt's own `DCS ! | 00000000 ST`, and `CSI 14 t` is the grid times the
 cell, with no padding; whether the surface answers those two differently is measured, not followed.
@@ -1718,10 +1720,11 @@ a socket that then stays silent forever.
   rows, whatever its surface had kept. See "The link and the bridge".
 - **The palette is left out of the paint frame, on purpose.** A viewer draws indexed colours with its
   own theme, for the paint as for the stream, so the same terminal can look different on the Mac, in the
-  browser and on the iPad. What the model could send is its own table (the profile's palette, with a program's
-  `OSC 4` changes), which is neither the viewer's theme nor always the surface's, so sending it would
-  be a third set of colours rather than the right one. A program that changes the palette itself with `OSC 4` reaches a viewer attached at the
-  time, through the stream, and not one that attaches later.
+  browser and on the iPad. What the model could send is its own table (the profile's palette, with a
+  program's `OSC 4` changes), which is neither the viewer's theme nor always the surface's, so
+  sending it would be a third set of colours rather than the right one. A program that changes the
+  palette itself with `OSC 4` reaches a viewer attached at the time, through the stream, and not one
+  that attaches later.
 - **An escape sequence cut exactly at the moment a viewer attaches shows its second half as text.**
   The model has consumed the first half, so the snapshot cannot hold it, and the new viewer's stream
   starts in the middle of the sequence. It takes an attach landing between the two reads that cut a
@@ -1780,12 +1783,30 @@ a socket that then stays silent forever.
 - **Alt with `[`, `]` or Shift+P is held** when it ends a read: `ESC [`, `ESC ]` and `ESC P` start
   answers, so they wait for the viewer's next read, or 50 ms with no read. Keys typed within that
   time are scanned behind them, so if they complete an answer (Alt+`[` then `0n`, a device status
-  report) all of it is dropped.
+  report; Alt+Shift+P then a typed `1$r0m` and the Escape that ends a DCS reply) all of it is
+  dropped. That is the Alt collision: a key encoded as `ESC` plus a character is, for the filter,
+  the start of an answer until the next read shows otherwise.
 - **Escape followed by `[` can be held too.** The pane's link coalesces input into frames of up to
   64 KiB, so the Escape key and a `[` typed right after it can reach the hub in one read as `ESC [`.
   That is held as above: delayed, and dropped only if the keys behind it complete an answer.
 - **XTGETTCAP for a capability the model does not know gets no answer.** The model sends nothing
-  for it, and a viewer's `DCS 0 + r` is dropped like every other XTGETTCAP reply.
+  for it, and a viewer's `DCS 0 + r` is dropped like every other XTGETTCAP reply. A program that
+  waits for a reply to an unknown capability waits for its own timeout.
+- **The model's `TN` can differ from a surface's `term`.** The model answers `TN` with the `TERM` the
+  pty gave the child (`RawPTY.terminalType`), which is `xterm-256color` in a build without the
+  bundled terminfo entry, while a surface answers from its configuration's `term`. In an ordinary
+  build both are `xterm-ghostty`.
+- **A theme's light and dark halves are not told apart.** For `light:X,dark:Y` the profile reads
+  the light theme, whatever the runtime appearance is, so a dark appearance with a theme whose
+  light half has other colours gives a cursor colour the surface does not show. A theme written as
+  `dark:Y` alone is not understood and is ignored (the cursor colour is then unset).
+- **A user's `GHOSTTY_RESOURCES_DIR` is not followed.** libghostty may find themes in a resources
+  directory the user exports, which the reader does not look in (it reads `$XDG_CONFIG_HOME/ghostty/themes`
+  and `~/.config/ghostty/themes`), so a theme only found there is ignored and `OSC 12 ; ?` is
+  answered with nothing.
+- **A colour query answers in `16-bit` form only.** A user's `osc-color-report-format` of `8-bit`
+  or `none` is not followed by the model, which has no option for it, so a program reading the
+  colours gets the longer form.
 - **ENQ's answer is not filtered.** With `enquiry-response` set, the model answers `ENQ` and so does
   this Mac's pane's surface. The answer is arbitrary text the filter cannot tell from typing, so the
   program reads it twice while the terminal is on screen here.

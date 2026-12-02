@@ -148,9 +148,8 @@ import WiettyCore
         try write("theme = mine\ncursor-color = #0a0b0c\n", to: user)
         text = GhosttyConfigText.resolve(files: [user], themesDirectory: dir)
         #expect(text.cursorColor == .init(r: 0x0A, g: 0x0B, b: 0x0C))
-        // The key before the theme line is still overridden by the theme's, as in
-        // libghostty, which replays the user's lines after the theme: here the user's
-        // line comes first in the file and still wins over the theme.
+        // libghostty replays the user's own lines after the theme, so a key the user
+        // wrote before the theme line still wins over the theme's.
         try write("cursor-color = #0a0b0c\ntheme = mine\n", to: user)
         text = GhosttyConfigText.resolve(files: [user], themesDirectory: dir)
         #expect(text.cursorColor == .init(r: 0x0A, g: 0x0B, b: 0x0C))

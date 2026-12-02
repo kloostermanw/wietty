@@ -202,6 +202,148 @@ import WiettyCore
         #expect(recorded == "1\n[\(socket)]\n")
     }
 
+    /// What a real surface answers to each query a program asks, against what the
+    /// model answers to the same bytes. The model is the one answerer of the app now,
+    /// so any difference between the two is a stop (spec section 10), except for the
+    /// two the user ruled on: DA3 (`CSI = c`, which libghostty-vt always answers and
+    /// a surface does not) and `CSI 14 t` (the text area in pixels, which may differ
+    /// by the padding). Those are printed with `recorded` and do not fail.
+    ///
+    /// The surface sits at an imposed grid, as the pane has it, and its child is
+    /// `/bin/sh`: raw mode with a 0.5 second read timeout, then the query printed
+    /// through the surface, then everything that arrives on its input copied to a
+    /// file with `dd`. Every query starts with a full reset on both sides.
+    @Test func everyQueryIsAnsweredByTheModelAsTheSurfaceAnswersIt() async throws {
+        let directory = TestScratch.root
+            .appendingPathComponent("wietty-answers-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let esc = "\u{1b}"
+        let queries: [(name: String, bytes: String)] = [
+            ("DA1", "\(esc)[c"),
+            ("DA2", "\(esc)[>c"),
+            ("DA3", "\(esc)[=c"),
+            ("XTVERSION", "\(esc)[>q"),
+            ("CSI 14 t", "\(esc)[14t"),
+            ("CSI 16 t", "\(esc)[16t"),
+            ("CSI 18 t", "\(esc)[18t"),
+            ("CSI 19 t", "\(esc)[19t"),
+            ("OSC 10 BEL", "\(esc)]10;?\u{07}"),
+            ("OSC 10 ST", "\(esc)]10;?\(esc)\\"),
+            ("OSC 11 BEL", "\(esc)]11;?\u{07}"),
+            ("OSC 11 ST", "\(esc)]11;?\(esc)\\"),
+            ("OSC 12 BEL", "\(esc)]12;?\u{07}"),
+            ("OSC 12 ST", "\(esc)]12;?\(esc)\\"),
+            ("OSC 4 BEL", "\(esc)]4;1;?\u{07}"),
+            ("OSC 4 ST", "\(esc)]4;200;?\(esc)\\"),
+            ("ENQ", "\u{05}"),
+            ("CSI ? 996 n", "\(esc)[?996n"),
+            ("DSR status", "\(esc)[5n"),
+            ("CPR", "\(esc)[5;5H\(esc)[6n"),
+            ("DECRQM 2004", "\(esc)[?2004$p"),
+            ("mode 2048", "\(esc)[?2048h"),
+            ("DECRQSS m", "\(esc)P$qm\(esc)\\"),
+            ("XTGETTCAP TN", "\(esc)P+q544e\(esc)\\"),
+            ("XTGETTCAP RGB", "\(esc)P+q524742\(esc)\\"),
+            ("XTGETTCAP unknown", "\(esc)P+q78\(esc)\\"),
+            ("OSC 21", "\(esc)]21;foreground=?;background=?\(esc)\\"),
+            ("OSC 21 cursor", "\(esc)]21;cursor=?\u{07}"),
+        ]
+        let recordedOnly: Set<String> = ["DA3", "CSI 14 t"]
+
+        let script = """
+        stty raw -echo min 0 time 5
+        i=0
+        while [ $i -lt \(queries.count) ]; do
+          while [ ! -e "\(directory.path)/go.$i" ]; do sleep 0.02; done
+          cat "\(directory.path)/query.$i"
+          dd bs=1 of="\(directory.path)/answer.$i" 2>/dev/null
+          : > "\(directory.path)/done.$i"
+          i=$((i+1))
+        done
+        exec sleep 600
+        """
+        let scriptURL = directory.appendingPathComponent("run.sh")
+        try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+
+        let host = try GhosttySurfaceHost()
+        let id = "answers"
+        try host.createSurface(id: id, command: "/bin/sh \(scriptURL.path)", directory: directory)
+        defer { host.destroySurface(id: id) }
+
+        let window = NSWindow(contentRect: NSRect(x: 80, y: 80, width: 1000, height: 700),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let view = try #require(host.view(id: id))
+        let container = SurfaceContainerView()
+        container.translatesAutoresizingMaskIntoConstraints = false
+        let content = try #require(window.contentView)
+        content.addSubview(container)
+        NSLayoutConstraint.activate([
+            container.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            container.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            container.topAnchor.constraint(equalTo: content.topAnchor),
+            container.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+        ])
+        SurfaceContainer.attach(view, to: container)
+        window.orderFrontRegardless()
+        defer { window.close() }
+        content.layoutSubtreeIfNeeded()
+        _ = try await settledSize(of: id, in: host)
+
+        // A grid other than the window's own, as another viewer's would be.
+        let grid = TerminalSize(cols: 97, rows: 31)
+        host.impose(grid: grid, on: id)
+        content.layoutSubtreeIfNeeded()
+        let size = try await settledSize(of: id, in: host)
+        #expect(size == grid, "the surface did not take the imposed grid: \(size)")
+
+        // The profile the app gives its models, with the cell the surface measured
+        // when no surface has reported one to the host yet.
+        var profile = host.terminalProfile
+        if profile.cellPixels == nil, let metrics = host.metrics(id: id) {
+            profile.cellPixels = GhosttySurfaceHost.cellPixels(of: metrics)
+        }
+
+        func hex(_ bytes: [UInt8]) -> String {
+            bytes.isEmpty ? "none" : bytes.map { String(format: "%02x", $0) }.joined()
+        }
+        func text(_ bytes: [UInt8]) -> String {
+            String(decoding: bytes, as: UTF8.self).debugDescription
+        }
+
+        for (index, query) in queries.enumerated() {
+            let bytes = Array("\(esc)c\(query.bytes)".utf8)
+            try Data(bytes).write(to: directory.appendingPathComponent("query.\(index)"))
+            FileManager.default.createFile(atPath: directory.appendingPathComponent("go.\(index)").path,
+                                           contents: nil)
+            let done = directory.appendingPathComponent("done.\(index)").path
+            let deadline = Date().addingTimeInterval(15)
+            while Date() < deadline, !FileManager.default.fileExists(atPath: done) {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            #expect(FileManager.default.fileExists(atPath: done), "\(query.name): the child never finished reading")
+            let surfaceAnswer = (try? Data(contentsOf: directory.appendingPathComponent("answer.\(index)")))
+                .map { [UInt8]($0) } ?? []
+
+            let recorder = EffectsRecorder()
+            let model = try GhosttyVtTerminal(size: size, scrollbackLines: 100, profile: profile,
+                                              effects: recorder.effects)
+            model.write(bytes)
+            let modelAnswer = recorder.replies.flatMap { $0 }
+
+            let equal = surfaceAnswer == modelAnswer
+            let note = recordedOnly.contains(query.name) ? " recorded" : ""
+            print("ANSWER \(query.name) surface=\(hex(surfaceAnswer)) model=\(hex(modelAnswer)) "
+                  + "\(equal ? "EQUAL" : "DIFFERENT")\(note) surface-text=\(text(surfaceAnswer)) "
+                  + "model-text=\(text(modelAnswer))")
+            if !recordedOnly.contains(query.name) {
+                #expect(equal, "\(query.name): surface \(text(surfaceAnswer)), model \(text(modelAnswer))")
+            }
+        }
+    }
+
     private func settledSize(of id: String, in host: GhosttySurfaceHost) async throws -> TerminalSize {
         var last: TerminalSize?
         var stableSince = Date()
