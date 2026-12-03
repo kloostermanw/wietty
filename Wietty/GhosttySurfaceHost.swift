@@ -498,6 +498,17 @@ final class GhosttySurfaceHost: GhosttyConfiguring {
         return terminalProfile(in: config, text: GhosttyConfigText.resolve(files: [file]), cellPixels: nil)
     }
 
+    /// What the app's configuration resolves to now, built from the same files a
+    /// `reloadConfig()` reads (the user's Ghostty config, then Wietty's overlay), with
+    /// no cell size. Makes no host and no `ghostty_app_t`, so a host already made stays
+    /// the one libghostty's callbacks reach: for the reload check, which compares what a
+    /// reload told with this.
+    package static func appConfigurationProfile() -> TerminalProfile {
+        let config = buildConfig()
+        defer { ghostty_config_free(config) }
+        return terminalProfile(in: config, text: GhosttyConfigText.resolveHostConfiguration(), cellPixels: nil)
+    }
+
     /// Each key is read with `ghostty_config_get`, which exposes a subset of the
     /// configuration, so each was measured before it was relied on (see
     /// `GhosttyProfileConfigTests`). A key the getter refuses keeps

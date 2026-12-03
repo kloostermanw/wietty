@@ -2013,6 +2013,36 @@ private final class Rig {
         #expect(rig.host.destroyed == [id])
     }
 
+    /// A pane of another Mac takes the request as its helper gone too: one whose helper
+    /// never connected is refused rather than left retrying links no helper carries
+    /// (and, after its 2 minutes, offering a Reconnect that could not help), and one
+    /// that was live is refused as the bridge's report would refuse it. Neither closes
+    /// a row: a remote pane's close request never does.
+    @Test func aCloseRequestOfAnExitedHelperOfARemotePaneIsTheHelperGone() throws {
+        let rig = Rig()
+        var closed: [PaneSessionRef] = []
+        rig.panes.onCloseRow = { closed.append($0) }
+        let pane = rig.shown(rig.ref)
+        let id = try #require(pane.surfaceId)
+        #expect(pane.state == .connecting)
+        rig.panes.closeRequested(surface: id, processAlive: false)
+        rig.main.drain()
+        #expect(pane.state == .refused(TerminalPane.helperGoneText))
+        #expect(rig.host.destroyed == [id])
+        #expect(closed.isEmpty)
+        rig.panes.close(rig.ref)
+
+        let live = rig.shown(rig.ref)
+        let liveId = try #require(live.surfaceId)
+        rig.snapshot()
+        #expect(live.state == .live)
+        rig.panes.closeRequested(surface: liveId, processAlive: false)
+        rig.main.drain()
+        #expect(live.state == .refused(TerminalPane.helperGoneText))
+        #expect(rig.host.destroyed == [id, liveId])
+        #expect(closed.isEmpty)
+    }
+
     /// Of a pane whose session ended, the request keeps the last screen, as the
     /// bridge's report of the helper's end does there.
     @Test func aCloseRequestOfAnExitedHelperOfAnEndedPaneKeepsItsSurface() throws {

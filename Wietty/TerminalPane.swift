@@ -1070,7 +1070,9 @@ final class TerminalPanes {
     /// no row and is the pane's helper gone (`TerminalPane.childExited`), which matters
     /// for a helper that exits before it connects: the bridge reports only a helper it
     /// accepted, so without this the pane would retry links no helper carries, with no
-    /// Reconnect and no rebuild. One with the child alive is the `close_surface`
+    /// Reconnect and no rebuild. libghostty sends that request with the next key typed
+    /// into the dead surface, not when the child exits, so it is that key that fails
+    /// such a pane. One with the child alive is the `close_surface`
     /// binding: decided on the next main turn, so a helper's end already on its way to
     /// the main actor lands first, and `onCloseRow` is then called once for a pane
     /// whose policy closes the row and which is live. Nothing for any other surface.
