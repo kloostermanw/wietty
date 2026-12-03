@@ -120,9 +120,9 @@ struct WorkspaceSectionView: View {
                 }
             }
         case let .local(local):
-            // Drawn when titled, or untitled to hold the group picker alone: the
-            // section's buttons live in `SidebarTopBar`, so an untitled header with
-            // no picker would be an empty row. No Reconnect: the store tries again by
+            // Drawn when titled, or untitled to hold the group picker and the `+`
+            // (refresh is in `SidebarTopBar`), so with no picker an untitled header
+            // would be an empty row. No Reconnect: the store tries again by
             // itself, and there is no other Mac to wait for. No spinner: a local
             // action dims the whole sidebar (`ContentView`).
             let picker = groupPicker

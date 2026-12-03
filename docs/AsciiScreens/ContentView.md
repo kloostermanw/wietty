@@ -31,6 +31,7 @@ rather than on the pane. See `StatusBarView.md`.
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │ ● ● ●                   ⟳        │ Wietty                                 ⚙ │
 │                                  ├──────────────────────────────────────────┤
+│ All ⌄                      ( + ) │                                          │
 │ ▾ Wietty                         │ > implement the parser                   │
 │             origin/develop ↑1 ↓0 │ ⏺ Reading files…                         │
 │   │  > Terminal 1                │                                          │
@@ -59,9 +60,9 @@ The sidebar's top bar offers refreshing git status and nothing else. See
 `ContentView.localSectionButtons(refresh:)`. It used to sit in the Local header,
 and moved up so it stays put while the list scrolls. Adding a folder is the `+` of
 each section's header.
-There is no Local header above, because this window has no remote connection: the
+The Local header above is untitled, because this window has no remote connection: the
 word Local and its chevron only appear once there is a remote section to tell it
-apart from. See "The sidebar" below.
+apart from, so the row holds the group picker and the `+` alone. See "The sidebar" below.
 
 ## What the pane shows
 
@@ -534,7 +535,7 @@ section whose store manages (`WorkspaceSectionView.groupItems(of:)` is nil other
 It is a menu labelled with the selected group, or "All":
 
 ```
-  ▾ Office Mac   Work ⌄                         ( ⟳ )  ( - )
+  ▾ Office Mac   Work ⌄                  ( ⟳ )  ( - )  ( + )
                 ┌──────────────────┐
                 │   All            │   group.select with no group
                 │ ✓ Work           │   group.select with the group
@@ -574,7 +575,7 @@ none, so it shows the other one.
 
 ```
 ┌───────────────────────────────────────────────────────────────────┐
-│ ▾ Local  All ⌄                                                     │  SidebarSectionHeaderView
+│ ▾ Local  All ⌄                                                ( + ) │  SidebarSectionHeaderView
 ├───────────────────────────────────────────────────────────────────┤
 │ ▾ laravel-test                                                      │  WorkspaceCardView
 │                                           origin/develop     ↑1 ↓0 │
@@ -588,9 +589,9 @@ none, so it shows the other one.
 │                                                                     │
 │                       (drop zone: drag a card here to move to end)  │
 ├───────────────────────────────────────────────────────────────────┤
-│ ▾ Office Mac  Work ⌄  ◌                              ( ⟳ )  ( - )  │  SidebarSectionHeaderView (remote)
+│ ▾ Office Mac  Work ⌄  ◌                       ( ⟳ )  ( - )  ( + )  │  SidebarSectionHeaderView (remote)
 ├───────────────────────────────────────────────────────────────────┤
-│ ⚠ A group needs a name.                                        ✕   │  SectionRequests.message
+│ ⚠ A name cannot be empty.                                        ✕   │  SectionRequests.message
 │ ▾ web-app                                                           │  WorkspaceCardView (remote)
 │                                           origin/develop     ↑3 ↓0 │
 │   2                                          origin/main     ↑0 ↓2 │
@@ -900,7 +901,7 @@ every pane connects to failing to bind. There is nothing to fall back
 to, so that message is all the user gets and it has to say what they can do about
 it.
 
-Alongside the six alerts, `ContentView` hosts two sheets. `ConfigApprovalView`, on
+Alongside the six alerts, `ContentView` hosts four sheets. Two are the section's management: Manage groups… (`ManageGroupsSheet`, see `ManageGroupsSheet.md`) and the `+`'s folder browser (`DirectoryBrowserView`, see `DirectoryBrowserView.md`). The other two follow. `ConfigApprovalView`, on
 `store.pendingConfigApproval`, asks whether the shell lines in a workspace's
 `wietty.json` may run, and it can also appear on launch, since `load()` reconciles
 every workspace that has a file. A sheet rather than an alert because the commands
@@ -908,7 +909,7 @@ are the whole question and an alert gives a list of shell lines no room. Its bin
 treats any dismissal as declining, so there is no way to run the file by accident.
 See `ConfigApprovalView.md`.
 
-The second sheet is `PromptTemplatePickerView`, on
+The fourth sheet is `PromptTemplatePickerView`, on
 `promptTemplatePresentation.isPresented` (opened by ⌘P and the app menu item above).
 It reloads the templates as it appears, and its `onInject` calls
 `ContentView.injectTemplate`, which writes the rendered prompt to the

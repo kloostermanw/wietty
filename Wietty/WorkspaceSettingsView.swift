@@ -14,7 +14,6 @@ import WiettyCore
 /// workspace's live state and agrees to the lines it now runs: typing a command
 /// here is the consent the config-approval prompt would otherwise ask for.
 struct WorkspaceSettingsView: View {
-    static let systemImage = "slider.horizontal.3"
     static let shellInitSectionTitle = "Shell init"
     static let agentsSectionTitle = "Agents"
     static let terminalsSectionTitle = "Terminals"

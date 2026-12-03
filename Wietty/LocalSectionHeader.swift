@@ -3,9 +3,10 @@
 ///
 /// The title exists to tell the local Mac's workspaces apart from one section per
 /// remote connection. With no connection configured there is no second section, so
-/// the word and its chevron say nothing and the header is not drawn at all. Its
-/// buttons are not lost with it: refreshing git status and adding a folder live in
-/// the window's top row (`SidebarTopBar`), not in this header.
+/// the word and its chevron say nothing, so this header then has no title. The section
+/// still draws the row untitled when it has a group picker or the `+` to put in it
+/// (`WorkspaceSectionView`). Refreshing git status lives in the window's top row
+/// (`SidebarTopBar`), not in this header.
 ///
 /// Dropping the chevron takes the only way to expand the section with it, so a
 /// stored collapse is ignored rather than obeyed while the title is hidden. Ignored,

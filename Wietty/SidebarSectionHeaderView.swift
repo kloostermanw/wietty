@@ -3,8 +3,8 @@ import SwiftUI
 struct SidebarSectionHeaderView: View {
     /// Nil leaves the group picker and the buttons alone in the row, with no chevron
     /// and nothing to click to collapse the section. The Local section asks for that
-    /// only to hold its group picker: its buttons are in `SidebarTopBar`, so untitled
-    /// and without a picker it draws no header at all (`LocalSectionHeader`).
+    /// to hold its group picker and the `+` when no connection gives it a title; with
+    /// neither it draws no header at all (`WorkspaceSectionView`, `LocalSectionHeader`).
     let title: String?
     let collapsed: Bool
     let onToggle: () -> Void

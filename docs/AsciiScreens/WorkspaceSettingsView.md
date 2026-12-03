@@ -125,7 +125,7 @@ than silently dropping the change.
 
 The section titles are statics on the view (`WorkspaceSettingsView.shellInitSectionTitle`,
 `.agentsSectionTitle`, `.terminalsSectionTitle`, `.processesSectionTitle`,
-`.testsSectionTitle`, `.checksSectionTitle`, `.enableSyncTitle`, plus `.systemImage`) for the same reason `SettingsTab` is a pure type: what a screen
+`.testsSectionTitle`, `.checksSectionTitle`, `.enableSyncTitle`) for the same reason `SettingsTab` is a pure type: what a screen
 says is a fact about the app, and a fact about the app belongs in CI
 (`WorkspacePaneTests`, `WorkspaceConfigEditorViewTests`).
 
