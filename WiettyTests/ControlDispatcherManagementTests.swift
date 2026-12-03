@@ -310,6 +310,38 @@ import WiettyShared
                     ControlErrorCode.invalid, "Not a folder.")
     }
 
+    /// Records whether the file system was asked on the main thread.
+    private final class ThreadRecordingFileManager: FileManager, @unchecked Sendable {
+        private let lock = NSLock()
+        private var _calls: [Bool] = []
+        var calls: [Bool] { lock.withLock { _calls } }
+
+        override func fileExists(atPath path: String, isDirectory: UnsafeMutablePointer<ObjCBool>?) -> Bool {
+            lock.withLock { _calls.append(Thread.isMainThread) }
+            return super.fileExists(atPath: path, isDirectory: isDirectory)
+        }
+
+        override func contentsOfDirectory(atPath path: String) throws -> [String] {
+            lock.withLock { _calls.append(Thread.isMainThread) }
+            return try super.contentsOfDirectory(atPath: path)
+        }
+    }
+
+    @Test func fsListReadsTheFileSystemOffTheMainThread() async throws {
+        let store = ProjectStore(defaults: UserDefaults(suiteName: "test.\(UUID().uuidString)")!,
+                                 service: FakeTerminalService(), gitProvider: FakeGitInfoProvider())
+        let recorder = ThreadRecordingFileManager()
+        let dispatcher = ControlDispatcher(store: store, listingFileManager: recorder)
+        let parent = makeFolder(named: "parent")
+        try FileManager.default.createDirectory(at: parent.appendingPathComponent("child"),
+                                                withIntermediateDirectories: true)
+        let listing = try value(DirectoryListing.self, try await call(
+            dispatcher, ControlMethod.fsList, DirectoryListParams(path: parent.path)))
+        #expect(listing.entries.map(\.name) == ["child"])
+        #expect(recorder.calls.count >= 3)
+        #expect(!recorder.calls.contains(true))
+    }
+
     // MARK: params
 
     @Test func malformedParamsAreInvalid() async throws {

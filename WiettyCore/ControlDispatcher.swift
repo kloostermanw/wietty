@@ -27,12 +27,19 @@ package extension ControlLog {
 ///
 /// A failure goes back to the client that asked and nowhere else: this type never
 /// writes `store.lastError`, which is the alert of the Mac that serves, and calls
-/// only the store's throwing variants.
+/// only the store's throwing variants. One exception comes from the store, not from
+/// here: `workspace.create` on a folder that holds a `wietty.json` reconciles with
+/// it, as adding the folder in the window does, so a file that cannot be read sets
+/// `lastError` and one nobody approved raises the approval sheet, both on the Mac
+/// that serves. The rows of that workspace wait for someone at that Mac. The client
+/// is answered success, as it was for the workspace.
 @MainActor
 package final class ControlDispatcher {
     private let store: ProjectStore
     /// The server user's home folder: where `fs.list` starts and what `~` means.
     private let home: String
+    /// What `fs.list` reads folders with. A test passes one that records the thread.
+    private nonisolated(unsafe) let listingFileManager: FileManager
 
     /// The refresh of git state that `git.refresh` started and that still runs.
     private var refresh: Task<Void, Never>?
@@ -44,9 +51,11 @@ package final class ControlDispatcher {
     package var isRefreshing: Bool { refresh != nil }
 
     package init(store: ProjectStore,
-                 home: String = FileManager.default.homeDirectoryForCurrentUser.path) {
+                 home: String = FileManager.default.homeDirectoryForCurrentUser.path,
+                 listingFileManager: FileManager = .default) {
         self.store = store
         self.home = home
+        self.listingFileManager = listingFileManager
     }
 
     /// Starts a refresh of every workspace's git state. `git.refresh` answers at
@@ -134,7 +143,7 @@ package final class ControlDispatcher {
             case ControlMethod.groupSelect:
                 return .success(try selectGroup(try decode(GroupSelectParams.self, from: params)))
             case ControlMethod.fsList:
-                return .success(try listDirectory(try decode(DirectoryListParams.self, from: params)))
+                return .success(try await listDirectory(try decode(DirectoryListParams.self, from: params)))
             default:
                 // The method's name is not repeated: it is the client's own, and as
                 // long as the client made it.
@@ -351,11 +360,29 @@ package final class ControlDispatcher {
         return ControlJSON.emptyObject
     }
 
-    private func listDirectory(_ params: DirectoryListParams) throws -> Data {
+    /// The inputs are taken here, on the main actor, and the listing runs off it: a
+    /// folder on a stalled network mount, or one behind a privacy prompt, blocks the
+    /// thread that reads it, and that must not be the one the serving Mac's window
+    /// and every other client are served on. Requests of one connection are answered
+    /// one at a time, so this connection waits for the listing, the others do not.
+    private func listDirectory(_ params: DirectoryListParams) async throws -> Data {
         // Once per call, so an entry is looked up in a map and not by a scan of the workspaces.
-        let listing = try DirectoryLister.list(path: params.path, hidden: params.hidden, home: home,
-                                               workspaces: store.workspacesByResolvedPath())
-        return try encode(listing)
+        let workspaces = store.workspacesByResolvedPath()
+        let home = home
+        let fileManager = listingFileManager
+        nonisolated(unsafe) let unsafeFileManager = fileManager
+        let result: Result<DirectoryListing, ControlError> = await Task.detached {
+            do {
+                return .success(try DirectoryLister.list(path: params.path, hidden: params.hidden, home: home,
+                                                         workspaces: workspaces,
+                                                         fileManager: unsafeFileManager))
+            } catch let error as ControlError {
+                return .failure(error)
+            } catch {
+                return .failure(ControlError(code: Code.failed, message: "The folder could not be read."))
+            }
+        }.value
+        return try encode(try result.get())
     }
 
     // MARK: - Rows
