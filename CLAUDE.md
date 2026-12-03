@@ -16,7 +16,8 @@ in `wietty-shared`, so a protocol change must not be applied twice.
 Which side of the remote protocol lives where decides which repo a bug belongs in:
 
 - **Served side, only here.** `RemoteServer`, `LocalStreamServer`,
-  `RemoteAccessToken`, the control channel (`ControlDispatcher`, `ControlStateSource`,
+  `RemoteAccessToken`, the control channel (`ControlDispatcher`, which also manages the workspaces
+  and groups and answers `fs.list` through `DirectoryLister`, `ControlStateSource`,
   `ControlEventHub`, which hands the store's events to every session and `show_terminal` to those of
   the local socket only, `ControlSession`, and its two transports, which share one source, one
   dispatcher and one hub:
@@ -92,7 +93,8 @@ The app is split in two, and the split is enforced by the compiler rather than b
   is being held years before the process is cut.
 - **`Wietty/`** is the frontend: every view, `WiettyApp`, `GhosttySurfaceHost` (with
   `GhosttyConfiguring`, what Settings and the stack read of the ghostty configuration),
-  `UIPreferences`, `ServerRuntime`, `TerminalSelection`, and the pane's side of the terminal stream:
+  `UIPreferences` (not the selected group, which is the store's), `ServerRuntime`,
+  `TerminalSelection`, and the pane's side of the terminal stream:
   the bridge each surface's helper connects to (`TerminalBridge`, made per pane by `TerminalPanes`),
   its link to `LocalStreamServer` (`LocalSocketLink`, behind `TerminalStreamLink`), and what decides
   when the pane claims the grid (`PaneGrid`, carried out by `OwnPaneGrid`). The core holds no
