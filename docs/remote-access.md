@@ -655,7 +655,7 @@ client sent, except that `fs.list` names the folder it was asked for.
 |---|---|---|---|
 | `workspace.create` | `path` (`~` and `~/…` are expanded against the serving user's home) | `workspace` (the new id) | `invalid`: "The folder does not exist.", "The path is not a folder." (also a path that is not absolute after the expansion), "The folder is already a workspace." (also when it is named through a symlink). `failed`: "The folder could not be added." |
 | `workspace.delete` | `workspace` | `{}` | `not-found` "No such workspace." Removes the workspace and closes its terminals, as the window's Remove does. |
-| `workspace.rename` | `workspace`, optional `name` | `{}` | `not-found`. `invalid` "A name cannot be empty." for a name that is empty or only spaces. No `name` gives the workspace its folder's name back. |
+| `workspace.rename` | `workspace`, optional `name` | `{}` | `not-found`. `invalid` "A name cannot be empty." for a name that is empty or only spaces. No `name` resets it to the name in the folder's `wietty.json`, or else the folder's name. The name is trimmed. |
 | `workspace.move` | `workspace`, optional `before` | `{}` | `not-found` "No such workspace." for either id. No `before` moves it to the end. `before` equal to `workspace` succeeds and changes nothing. |
 | `workspace.set_collapsed` | `workspace`, `collapsed` | `{}` | `not-found` |
 | `workspace.set_group` | `workspace`, optional `group` | `{}` | `not-found`: "No such workspace." or "No such group." No `group` unfiles it. |
@@ -738,9 +738,10 @@ false (`customName` in Swift). A 2.1.0 client ignores them in a 2.2.0 server's p
 
 **The `agents` part** is a JSON array of the agents of the Settings menu, in menu order. Each has
 `id` (UUID), `name` (the trimmed display name), `command` and `default_arguments` (a string, empty
-for none). A session writes its parts in this order after `hello`: `agents`, `groups`, `workspaces`
-(the order the encoder offers them, not the alphabet). `groups` comes before `workspaces`
-so that a client that knows management is offered, by the part's arrival, has it by the
+for none). A session writes its parts in alphabetical order of their names after `hello`:
+`agents`, `groups`, `workspaces` (`ControlSession` sorts the names, whatever order the
+encoder offers them in, so a part added later is placed by its name). `groups` comes
+before `workspaces` so that a client that knows management is offered, by the part's arrival, has it by the
 time it holds the workspaces. A 2.0.0 client ignores the part.
 
 **The `groups` part** is `{"groups": [{"id", "name"}], "selected": id}`: the groups in the
@@ -776,7 +777,7 @@ and safe to show.
 | Code | From | Meaning |
 |---|---|---|
 | `not-found` | server | no workspace, group or row has that id |
-| `invalid` | server | params that are missing or malformed, a kind this Mac cannot open, or a message that could not be read (also one that is too large) |
+| `invalid` | server | params that are missing or malformed, a kind this Mac cannot open, a folder that cannot be added (missing, not a folder, already a workspace), a blank name, a path `fs.list` cannot list, or a message that could not be read (also one that is too large) |
 | `failed` | server | the store refused. The message is the store's own, the words a local failure shows. |
 | `unknown-method` | server | |
 | `timeout` | client | no response within the request timeout |
