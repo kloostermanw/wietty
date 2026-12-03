@@ -14,7 +14,7 @@ It is also the window's title bar, or the right half of it. The window is
 `.hiddenTitleBar` and `ContentView` lets its content run up under that strip
 (`ignoresSafeArea(.container, edges: .top)`), so the traffic lights sit in the same
 28 point row as this bar and `SidebarTopBar`, the sidebar's half, which holds the
-refresh and add buttons. `TitleBarRow.swift` holds both halves' shared parts: the
+refresh button. `TitleBarRow.swift` holds both halves' shared parts: the
 button (`TitleBarButton`) and `WindowDragArea`, the background of both bars. With the
 content covering the title bar nothing of AppKit's is under the pointer there, so
 the drag area is what moves the window, and a double click on it does what System
@@ -24,7 +24,7 @@ a hit target, so a drag that starts on it moves the window too.
 
 ```
 ┌───────────────────────────────────────────────────────────┐
-│ ● ● ●          ⟳  +     │ Office Mac / web-app          ⚙ │  SidebarTopBar, NavBarView, 28 points
+│ ● ● ●          ⟳        │ Office Mac / web-app          ⚙ │  SidebarTopBar, NavBarView, 28 points
 │                         │─────────────────────────────────│  Divider
 │ ▾ Local                 │                                 │
 │ ▾ genotool              │                                 │

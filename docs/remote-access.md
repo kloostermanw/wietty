@@ -905,10 +905,10 @@ The sidebar is grouped into collapsible sections: one "Local" section, and
 one section per remote connection, each titled with the connection's name.
 Every section starts with a `SidebarSectionHeaderView` (a title, a collapse
 chevron, the group picker, and trailing icon buttons); collapsing a section
-persists across launches. The Local header has no buttons, and is titled only while
+persists across launches. The Local header has the `+` (where its store manages) and is titled only while
 there is a connection to tell it apart from (untitled, it holds the group picker
-alone): refreshing git status and adding a project folder are in the bar above the
-sidebar. Each remote section's buttons reconnect the control channel
+and the `+`): refreshing git status is in the bar above the sidebar. Each remote
+section's buttons are the `+` (where that Mac manages), reconnect for the control channel
 (`store.stop(); store.start()`) and remove that connection from Settings.
 
 The group picker is in the header of every section whose Mac manages (a `groups`
@@ -972,7 +972,13 @@ manages, the card also offers Rename workspace…, Reset name (for a workspace w
 `custom_name`), a Group submenu (the groups, None, New group…) and Remove, which
 asks first with the workspace's name and the number of its running terminals; each
 is one of the methods above, and a failure shows under the section's header with
-the server's words, a `not-found` excepted. An action with no method
+the server's words, a `not-found` excepted. A workspace is added through the `+` of a
+section's header, which opens `DirectoryBrowserView` on a `DirectoryBrowserModel` of that
+section's store: the folders it lists are the serving Mac's own, read with `fs.list`
+(this Mac's included, so the app uses no open panel), and a chosen folder is one
+`workspace.create`. A client holding the token may do all of it (see "Known exposure"
+above), and a Mac of 2.1.0, which has no `groups` part, offers neither the `+` nor any
+other management. An action with no method
 (remove a terminal, enable sync, apply config, process controls)
 does not exist in a remote section, and the card offers no item for it. "Remove" is
 not in any row menu, local or remote: a row of the config is deleted on the
