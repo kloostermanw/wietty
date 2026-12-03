@@ -219,6 +219,14 @@ final class StartingBridge: ViewerBridging, @unchecked Sendable {
     }
     func claim(cols: Int, rows: Int) -> Bool { true }
     func resetClaims() {}
+
+    /// The helper went away by itself: as the real bridge, the link is stopped and the
+    /// owner told.
+    func helperWentAway() {
+        let current = lock.withLock { link }
+        current?.stop()
+        onHelperGone?()
+    }
     func reconnect(with newLink: any TerminalStreamLink) {
         let old = lock.withLock { link }
         start(newLink)
@@ -263,17 +271,28 @@ final class HandEndedLink: TerminalStreamLink, @unchecked Sendable {
     func end(_ reason: TerminalEndReason) { onEnded?(reason) }
 }
 
+/// Every bridge `TerminalPanes.plain` made, in order.
+@MainActor
+final class PlainBridges {
+    private(set) var all: [StartingBridge] = []
+    func add(_ bridge: StartingBridge) { all.append(bridge) }
+}
+
 extension TerminalPanes {
     /// Panes on the main queue and the real clock, with plain surfaces and bridges that
     /// start their link at once, and every link made by `makeLink`.
-    static func plain(host: PlainPaneHost = PlainPaneHost(),
+    static func plain(host: PlainPaneHost = PlainPaneHost(), bridges: PlainBridges = PlainBridges(),
                       makeLink: @escaping @MainActor (PaneSessionRef) -> (any TerminalStreamLink)?)
         -> TerminalPanes {
         TerminalPanes(dependencies: Dependencies(
             host: host,
             helperPath: "/usr/bin/true",
             makeLink: makeLink,
-            makeBridge: { StartingBridge(link: $0) },
+            makeBridge: {
+                let bridge = StartingBridge(link: $0)
+                bridges.add(bridge)
+                return bridge
+            },
             now: { ProcessInfo.processInfo.systemUptime },
             schedule: { delay, work in
                 let item = DispatchWorkItem { MainActor.assumeIsolated { work() } }

@@ -220,14 +220,17 @@ says:
 | Its session's child exited by itself or was stopped | the stopped screen with Restart, at once |
 | It has no session (never started) and nothing of this window is awaited on it | the stopped screen with Restart, at once. Restart starts it |
 | It has no session, and an action of this window on this row is awaited (its start) | nothing, until the answer. The state that settles it arrives before the answer |
-| Its pane's link ended, the session gone, and the row is in the state (a restart or close by this window, by another client or by MCP that is on its way, or a restart that closed the session and could not open the next) | the stopped screen with Restart, held back for 250 ms (`LocalTerminalView.endedDelay`). On its way, the state arrives long before that and the screen is never seen. After a failed restart it stays |
+| Its pane's link ended, the session gone, and an action of this window on the row is awaited (its restart, its close) | nothing, until the answer, however long the action takes. The state that settles it arrives before the answer |
+| Its pane's link ended, the session gone, nothing is awaited on this row, and the row is in the state (a restart or close by another client or by MCP that is on its way, or a restart that closed the session and could not open the next) | the stopped screen with Restart, held back for 250 ms (`LocalTerminalView.endedDelay`). On its way, the state arrives long before that and the screen is never seen. After a failed restart it stays |
 | Its pane's link ended and no state has the row (it was just closed, and the selection moves with the next reading) | the same held back stopped screen, with no Restart, since nothing can name the row. The selection moves long before it would be seen |
-| Its pane's link was refused by the server | the same held back stopped screen, with no Restart |
+| Its pane's helper went away (the session still runs) | nothing for one turn, then the pane is made again by itself: a new surface, bridge and link. Once per showing |
+| Its pane's link was refused by the server, its surface could not be made, or its helper went away a second time | "Cannot show this terminal" with the reason and a Reconnect button, at once, as a refused pane of another Mac. Reconnect makes the pane again. Never "The process has exited", since nothing says the session ended |
 | It has no session and no state has the row | the same held back stopped screen, with no Restart |
 
-So with a row selected, the pane draws nothing in three cases only: while this window's
-own start of that row is awaited, for the one turn before a pane's surface exists, and
-during the 250 ms a stopped screen is held back. An awaited action on another row, an
+So with a row selected, the pane draws nothing in four cases only: while this window's
+own action on that row is awaited and the row has nothing to show, for the one turn
+before a pane's surface exists or is made again, and during the 250 ms a stopped screen
+is held back. An awaited action on another row, an
 open, or a tapped notification for another row takes nothing off the screen
 (`SectionBusy.actingOn` says which row an action is for).
 

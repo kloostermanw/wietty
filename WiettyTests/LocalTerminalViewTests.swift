@@ -523,37 +523,51 @@ import WiettyShared
 }
 
 /// The pane of a terminal of this Mac (`LocalSurfacePane`, through its model): its
-/// surface while its link is made or live, and the stopped screen, held back for
-/// `LocalTerminalView.endedDelay`, once the link ended or was refused. What
-/// `GhosttyPaneState.ended` was for a session with no surface.
+/// surface while its link is made or live; once the session ended, the stopped screen
+/// with Restart, held back for `LocalTerminalView.endedDelay` and never while this
+/// window acts on the row; once the link was refused, the refusal with a Reconnect
+/// that makes the pane again, which a helper that went away gets once by itself.
 @MainActor
 @Suite struct LocalSurfacePaneTests {
-    /// A model on panes whose every link is `link`, shown, with its surface made.
-    private func shown(_ link: HandEndedLink, host: PlainPaneHost = PlainPaneHost())
-        async -> (LocalSurfacePaneModel, TerminalPanes) {
-        let panes = TerminalPanes.plain(host: host) { _ in link }
-        let model = LocalSurfacePaneModel(panes: panes, session: "gt:1")
-        model.appear()
-        await controlUntil("the pane's surface") { model.pane?.surfaceId != nil }
-        return (model, panes)
+    /// A model on panes whose every link is a new `HandEndedLink`, shown, with its
+    /// surface made.
+    @MainActor
+    private final class Rig {
+        let host = PlainPaneHost()
+        let bridges = PlainBridges()
+        private(set) var links: [HandEndedLink] = []
+        var link: HandEndedLink { links.last! }
+        private(set) var panes: TerminalPanes!
+        private(set) var model: LocalSurfacePaneModel!
+
+        init() async {
+            panes = TerminalPanes.plain(host: host, bridges: bridges) { [unowned self] _ in
+                let link = HandEndedLink()
+                links.append(link)
+                return link
+            }
+            model = LocalSurfacePaneModel(panes: panes, session: "gt:1")
+            model.appear()
+            await controlUntil("the pane's surface") { self.model.pane?.surfaceId != nil }
+        }
     }
 
     @Test func aShownPaneDrawsItsSurface() async {
-        let host = PlainPaneHost()
-        let (model, panes) = await shown(HandEndedLink(), host: host)
+        let rig = await Rig()
+        let model = rig.model!
         #expect(model.pane?.ref == PaneSessionRef(source: .local, session: "gt:1"))
         #expect(model.drawn(canRestart: true) == .surface)
         #expect(model.surfaceView != nil)
         model.disappear()
-        #expect(panes.count == 0)
-        await controlUntil("the surface destroyed") { host.destroyed.count == 1 }
+        #expect(rig.panes.count == 0)
+        await controlUntil("the surface destroyed") { rig.host.destroyed.count == 1 }
     }
 
     @Test func anEndedLinkDrawsTheStoppedScreenAfterTheDelayWithRestart() async {
-        let link = HandEndedLink()
-        let (model, panes) = await shown(link)
+        let rig = await Rig()
+        let model = rig.model!
         let timer = ManualHoldTimer()
-        link.end(.sessionEnded)
+        rig.link.end(.sessionEnded)
         await controlUntil("the pane told the session ended") { model.pane?.state == .ended }
         model.update(timer: timer.timer)
         #expect(timer.delays == [LocalTerminalView.endedDelay])
@@ -566,36 +580,115 @@ import WiettyShared
         model.update(timer: timer.timer)
         #expect(timer.delays.count == 1)
         model.disappear()
-        #expect(panes.count == 0)
+        #expect(rig.panes.count == 0)
     }
 
-    @Test func aRefusedLinkDrawsTheStoppedScreenAfterTheDelayWithoutRestart() async {
-        let link = HandEndedLink()
-        let (model, _) = await shown(link)
+    /// A restart from this window that takes longer than the hold: the old session's
+    /// link ended, and while the restart is awaited the pane draws nothing rather than
+    /// a stopped screen whose Restart the section would refuse.
+    @Test func whileThisWindowActsOnTheRowTheStoppedScreenIsNotDrawn() async {
+        let rig = await Rig()
+        let model = rig.model!
         let timer = ManualHoldTimer()
-        link.end(.refused(code: "busy", message: "this Wietty serves as many panes as it can"))
+        rig.link.end(.sessionEnded)
+        await controlUntil("the pane told the session ended") { model.pane?.state == .ended }
+        model.update(timer: timer.timer)
+        timer.fire()
+        #expect(model.drawn(canRestart: true, acting: true) == .nothing)
+        #expect(model.drawn(canRestart: true, acting: false) == .stopped(restart: true))
+        // A live pane draws its surface while acted on, as before.
+        let other = await Rig()
+        #expect(other.model.drawn(canRestart: true, acting: true) == .surface)
+    }
+
+    /// A link the server refused: its message, at once, with Reconnect, never "The
+    /// process has exited", since the session has not ended. Reconnect makes the pane
+    /// again from nothing: a new surface, bridge and link.
+    @Test func aRefusedLinkDrawsItsMessageWithAReconnectThatMakesThePaneAgain() async {
+        let rig = await Rig()
+        let model = rig.model!
+        let message = "this Wietty serves as many panes as it can"
+        rig.link.end(.refused(code: "busy", message: message))
         await controlUntil("the pane refused") {
+            if case .refused = model.pane?.state { true } else { false }
+        }
+        let timer = ManualHoldTimer()
+        model.update(timer: timer.timer)
+        #expect(timer.delays.isEmpty)
+        #expect(model.drawn(canRestart: true) == .refused(message))
+        #expect(rig.links.count == 1)
+        // Not by itself: only a helper that went away is made again unasked.
+        await Task { @MainActor in }.value
+        #expect(rig.links.count == 1)
+
+        model.reconnect()
+        await controlUntil("a new surface") { model.pane?.surfaceId != nil }
+        #expect(rig.links.count == 2)
+        #expect(rig.bridges.all.count == 2)
+        #expect(rig.host.created.count == 2)
+        #expect(model.drawn(canRestart: true) == .surface)
+        #expect(rig.panes.count == 1)
+        #expect(rig.panes.opens(of: model.ref) == 1)
+        model.disappear()
+        #expect(rig.panes.count == 0)
+    }
+
+    /// The helper went away while the session runs: the pane is made again once, by
+    /// itself, on the next turn, drawing nothing meanwhile. If the helper goes again,
+    /// the refusal stays with its Reconnect.
+    @Test func aHelperThatWentIsMadeAgainOnceByItself() async {
+        let rig = await Rig()
+        let model = rig.model!
+        let timer = ManualHoldTimer()
+        rig.bridges.all[0].helperWentAway()
+        await controlUntil("the pane failed") {
             if case .refused = model.pane?.state { true } else { false }
         }
         model.update(timer: timer.timer)
         #expect(model.drawn(canRestart: true) == .nothing)
-        timer.fire()
-        #expect(model.drawn(canRestart: true) == .stopped(restart: false))
+        await controlUntil("the pane made again") { rig.bridges.all.count == 2 && model.pane?.surfaceId != nil }
+        model.update(timer: timer.timer)
+        #expect(model.drawn(canRestart: true) == .surface)
+        #expect(rig.host.created.count == 2)
+
+        rig.bridges.all[1].helperWentAway()
+        await controlUntil("the pane failed again") {
+            if case .refused = model.pane?.state { true } else { false }
+        }
+        model.update(timer: timer.timer)
+        #expect(model.drawn(canRestart: true) == .refused(TerminalPane.helperGoneText))
+        await Task { @MainActor in }.value
+        await Task { @MainActor in }.value
+        #expect(rig.bridges.all.count == 2)
         model.disappear()
     }
 
-    /// The view itself: appearing opens the session's pane, and going closes it.
+    /// The view itself: appearing opens the session's pane, an ended link starts the
+    /// held back wait through the view's own `onChange` (nothing calls `update` by
+    /// hand here), and going closes the pane.
     @Test func theViewOpensItsPaneOnAppearAndClosesItWhenItGoes() async {
-        let panes = TerminalPanes.plain { _ in HandEndedLink() }
+        var links: [HandEndedLink] = []
+        let panes = TerminalPanes.plain { _ in
+            let link = HandEndedLink()
+            links.append(link)
+            return link
+        }
         let ref = PaneSessionRef(source: .local, session: "gt:1")
+        let timer = ManualHoldTimer()
         let host = NSHostingView(rootView: AnyView(
             LocalSurfacePane(panes: panes, session: "gt:1", isAgent: false, canRestart: true,
-                             onRestart: {}, endedTimer: ManualHoldTimer().timer)))
+                             onRestart: {}, endedTimer: timer.timer)))
         host.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
         host.layoutSubtreeIfNeeded()
         await controlUntil("the pane opened") {
             host.layoutSubtreeIfNeeded()
-            return panes.opens(of: ref) == 1
+            return panes.pane(for: ref)?.surfaceId != nil
+        }
+        #expect(timer.delays.isEmpty)
+        links.last?.end(.sessionEnded)
+        await controlUntil("the view started the held back wait") {
+            host.layoutSubtreeIfNeeded()
+            return timer.delays == [LocalTerminalView.endedDelay]
         }
         host.rootView = AnyView(Color.clear)
         await controlUntil("the pane closed") {

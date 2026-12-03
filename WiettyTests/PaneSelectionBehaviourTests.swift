@@ -399,6 +399,16 @@ final class LocalWindow {
 /// a sendable closure. Only ever touched on the main actor here.
 private final class Announced: @unchecked Sendable {
     var count = 0
+
+    /// Counts every change of what `read` reads, tracking it again after each
+    /// announcement (on the next main turn), so a change announced twice counts twice.
+    @MainActor
+    func track(_ read: @escaping @MainActor () -> Any) {
+        _ = withObservationTracking { read() } onChange: { [self] in
+            count += 1
+            DispatchQueue.main.async { MainActor.assumeIsolated { self.track(read) } }
+        }
+    }
 }
 
 @MainActor
@@ -535,11 +545,11 @@ private final class SentRows {
         let model = app.paneModel(session: shown.sessionId)
         await controlUntil("the pane live") { model.pane?.state == .live }
 
+        // Tracked again after every announcement, so a change announced twice is
+        // counted twice.
         let announced = Announced()
-        let before = withObservationTracking { model.drawn(canRestart: true) } onChange: {
-            announced.count += 1
-        }
-        #expect(before == .surface)
+        #expect(model.drawn(canRestart: true) == .surface)
+        announced.track { model.drawn(canRestart: true) }
         let state = app.local.workspaces
 
         app.host.failNextCreate = true
@@ -548,6 +558,8 @@ private final class SentRows {
                                        arguments: ["session_id": .string(shown.sessionId)])
         }
         await controlUntil("the pane told the session ended") { model.pane?.state == .ended }
+        // Turns for anything else that would announce to land.
+        for _ in 0..<20 { await Task { @MainActor in }.value }
         #expect(announced.count == 1)
         #expect(app.store.session(withRefId: shown.id)?.ref.sessionId == shown.sessionId)
         #expect(app.local.workspaces == state)
@@ -560,6 +572,7 @@ private final class SentRows {
         #expect(model.drawn(canRestart: true) == .nothing)
         timer.fire()
         #expect(model.drawn(canRestart: true) == .stopped(restart: true))
+        await controlUntil("the screen shown announced") { announced.count == 2 }
     }
 
     /// The other way round: a surface that is made is announced too, which is what
@@ -644,6 +657,47 @@ private final class SentRows {
         await controlUntil("the shown row's flag lowered") { !flagged(shown) }
         #expect(sent.rows == [.local(shown.id)])
         #expect(flagged(other))
+    }
+
+    // MARK: The close binding in the pane
+
+    /// The `close_surface` binding pressed in the live pane of a terminal of this Mac
+    /// closes its row through the local section, as `ContentView` wires it
+    /// (`LocalRows.closeHandler`), and the row leaves the state.
+    @Test func theCloseBindingInALocalPaneClosesItsRow() async throws {
+        let app = try await LocalWindow()
+        defer { app.end() }
+        let kept = try await app.openQuietly()
+        let shown = try await app.openQuietly()
+        let panes = app.panes()
+        let actions = app.actions
+        panes.onCloseRow = LocalRows.closeHandler(workspaces: { app.local.workspaces },
+                                                  close: { try await actions.close($0, $1) })
+        let pane = panes.open(PaneSessionRef(source: .local, session: shown.sessionId))
+        await controlUntil("the pane live") { pane.state == .live }
+        let surface = try #require(pane.surfaceId)
+        panes.closeRequested(surface: surface, processAlive: true)
+        await app.seesGone(shown.id)
+        #expect(SelectedRow.find(kept.id, in: app.local.workspaces) != nil)
+        #expect(app.failures.isEmpty)
+    }
+
+    /// Which row the handler closes: the row of the local state with the ref's
+    /// session; nothing for a session no row has, nor for a ref of another Mac.
+    @Test func theCloseHandlerClosesOnlyTheLocalRowWithThePanesSession() async {
+        let row = TerminalRow(id: UUID(), session: "gt:1", label: "zsh", kind: RowKind.terminal,
+                              running: true, exited: false, needsAttention: false)
+        let workspace = Workspace(id: UUID(), name: "demo", terminals: [row])
+        let closed = SentRows()
+        let handler = LocalRows.closeHandler(workspaces: { [workspace] }, close: { row, _ in
+            closed.rows.append(.local(row.id))
+        })
+        handler(PaneSessionRef(source: .connection(UUID()), session: "gt:1"))
+        handler(PaneSessionRef(source: .local, session: "gt:other"))
+        handler(PaneSessionRef(source: .local, session: "gt:1"))
+        await controlUntil("the close") { !closed.rows.isEmpty }
+        for _ in 0..<20 { await Task { @MainActor in }.value }
+        #expect(closed.rows == [.local(row.id)])
     }
 
     // MARK: Another client does not move this window's pane

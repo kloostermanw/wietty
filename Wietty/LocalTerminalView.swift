@@ -177,7 +177,9 @@ final class HeldBackModel {
     func end() {
         waiting?.cancel()
         waiting = nil
-        shown = nil
+        // Only when something was shown, so a view drawn from this is not told of a
+        // change that changed nothing.
+        if shown != nil { shown = nil }
     }
 }
 
@@ -254,7 +256,7 @@ struct LocalTerminalView: View {
                 // `.terminal` for one.
                 if let panes, let session {
                     LocalSurfacePane(panes: panes, session: session, isAgent: isAgent,
-                                     canRestart: rowKnown, onRestart: onRestart,
+                                     canRestart: rowKnown, acting: acting, onRestart: onRestart,
                                      endedTimer: endedTimer)
                         // Load bearing, as for a remote pane: the pane opens its
                         // session in `onAppear` and closes it in `onDisappear`, so a

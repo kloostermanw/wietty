@@ -859,12 +859,9 @@ struct ContentView: View {
     /// has is not closed. A pane of another Mac's terminal never asks
     /// (`TerminalPanePolicy.closeRequestClosesRow`).
     private func wirePaneCloses() {
-        terminals.panes?.onCloseRow = { ref in
-            guard case .local = ref.source,
-                  let found = LocalRows.find(session: ref.session, in: localWorkspaces.workspaces) else { return }
-            let close = localActions().close
-            Task { try? await close(found.row, found.workspace) }
-        }
+        terminals.panes?.onCloseRow = LocalRows.closeHandler(
+            workspaces: { localWorkspaces.workspaces },
+            close: { row, workspace in try await localActions().close(row, workspace) })
     }
 
     /// Follows the events of every connection's store, and ends those of stores
