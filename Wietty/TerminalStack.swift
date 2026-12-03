@@ -44,7 +44,8 @@ struct TerminalStack {
     /// place that builds the concrete host is the one place that knows it is both.
     private let surfaces: any TerminalSurfaceViewing
 
-    /// Told the id of every surface the user typed a key in, a pane's or the core's.
+    /// Told the id of every surface the user typed a key in, a pane's or the core's
+    /// (the core's are never shown, so in practice a pane's).
     /// A stack with no real host (a test's) has no surface to type in, so nothing is set.
     func onUserTyped(_ handler: (@MainActor (String) -> Void)?) {
         (surfaces as? GhosttySurfaceHost)?.onUserTyped = handler
@@ -54,11 +55,12 @@ struct TerminalStack {
     /// whoever reads a surface is told when the answer may have changed.
     let surfaceChanges = SurfaceChanges()
 
-    /// The view a session's surface renders into, for the pane. Nil for a session
-    /// with no surface, which is every session on a stack that failed to build.
+    /// The view of the surface the core made for a session. Nil for a session with no
+    /// surface, which is every session on a stack that failed to build.
     ///
-    /// The pane goes through here rather than holding the host itself: the host is
-    /// the seam onto an unstable API, and one owner is the point of the seam.
+    /// The pane no longer shows it: it shows a surface of its own, made by `panes`
+    /// while it is shown. The core's surface stays, hidden, until the core stops making
+    /// surfaces, and this goes with it.
     ///
     /// Observed. The host's table of surfaces is a plain dictionary, and a surface
     /// goes without anything a view observes changing: a restart that closed the
@@ -73,8 +75,8 @@ struct TerminalStack {
 
     /// The panes, of this Mac's terminals and of other Macs', nil when there is no real
     /// surface host or no helper (a stack that failed to build, or one a test built on
-    /// a fake host), or when no connection store was given. Today only the panes of
-    /// other Macs' terminals are shown through it.
+    /// a fake host). Every terminal the main window's pane shows is shown through it.
+    /// Without a connection store it shows this Mac's terminals only.
     ///
     /// Built here because this is the one place that has the concrete host, the helper
     /// and the local socket together. `TerminalQuitTeardown` closes them at quit, before
@@ -102,7 +104,7 @@ struct TerminalStack {
     /// - Parameter readDelay: how long a terminal waits for its pane's viewer before
     ///   its pty is read anyway. Shorter in tests, whose fake hosts have no pane.
     /// - Parameter remoteConnections: the connections a pane of another Mac reads its
-    ///   connection from at every attempt. Nil builds no `panes`.
+    ///   connection from at every attempt. Nil: no pane of another Mac can be made.
     init(ghosttyHost: (any TerminalSurfaceHosting & TerminalSurfaceViewing)? = nil,
          helperPath: String? = Self.helperPath(),
          localSocketPath: String? = nil,
@@ -152,7 +154,7 @@ struct TerminalStack {
         built.host.onProfileChanged = { [weak stack] in stack?.profile = $0 }
         ghosttyColors = GhosttyColorSettings(host: built.host)
         surfaces = built.host
-        if let host = built.host as? GhosttySurfaceHost, let helper, let remoteConnections {
+        if let host = built.host as? GhosttySurfaceHost, let helper {
             let panes = TerminalPanes(host: host, helperPath: helper, serverPath: serverPath,
                                       connections: remoteConnections)
             // Every surface's close request, with whether its helper was alive. The

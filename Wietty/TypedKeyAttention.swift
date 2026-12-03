@@ -32,6 +32,26 @@ final class TypedKeyAttention {
         row.needsAttention || row.status?.state == .done || row.status?.state == .error
     }
 
+    /// A key was typed in surface `id`. The pane that has the surface says which row it
+    /// answers: for a terminal of this Mac, the row of the local state that has the
+    /// pane's session (`LocalRows.find`), whatever is selected; for one of another Mac,
+    /// the selected row of another Mac, the one the pane shows. A surface no pane has
+    /// (one of the core's, never shown) answers nothing here.
+    ///
+    /// - Parameter workspaces: the state of a section.
+    func typed(inSurface id: String, panes: TerminalPanes?, selection: PaneSelection,
+               workspaces: (SectionSource) -> [Workspace]) {
+        guard let ref = panes?.pane(ofSurface: id)?.ref else { return }
+        switch ref.source {
+        case .local:
+            guard let found = LocalRows.find(session: ref.session, in: workspaces(.local)) else { return }
+            typed(in: .local(found.row.id), current: found.row)
+        case .connection:
+            guard case let .row(address) = selection, address.connection != nil else { return }
+            typed(in: address, current: SelectedRow.find(address.terminal, in: workspaces(address.source))?.row)
+        }
+    }
+
     /// A key was typed in the pane showing `row`, whose state is `current` (nil when no
     /// state has it).
     func typed(in row: RowAddress, current: TerminalRow?) {
