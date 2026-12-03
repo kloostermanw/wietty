@@ -19,8 +19,13 @@ import WiettyShared
 @Suite struct WorkspaceMenuTests {
     private let claude = Agent(id: UUID(), name: "Claude", command: "claude", defaultArguments: "")
 
+    /// A card of a store that manages, whose workspace has no name of its own.
+    private let managed = WorkspaceCardActions(canManage: true, canResetName: false,
+                                               groups: [], currentGroup: nil)
+
     private func full(syncEnabled: Bool = true) -> [WorkspaceMenuItem] {
-        WorkspaceMenu.items(actions: .everything(), agents: [claude], syncEnabled: syncEnabled)
+        WorkspaceMenu.items(actions: .everything(), agents: [claude], syncEnabled: syncEnabled,
+                            card: managed)
     }
 
     @Test func aSectionWithEveryActionOpensWithTheThingsThatAddSomething() {
@@ -40,7 +45,8 @@ import WiettyShared
     /// the other.
     @Test func actingOnTheWorkspaceItselfIsBelowASeparator() {
         #expect(full() == [.addTerminal, .addAgent, .addAgentWithArgs, .checks, .addWorkspace,
-                           .separator, .editWorkspace, .renameWorkspace, .removeWorkspace])
+                           .separator, .editWorkspace, .renameWorkspace, .workspaceGroup,
+                           .removeWorkspace])
     }
 
     /// Sync can only be turned on, so the item is there only while it is off. It was
@@ -102,7 +108,10 @@ import WiettyShared
 
     /// Each item follows its own action: added alone to the six, an action adds its
     /// item and no other. The items below the separator bring the separator with them.
+    /// The card is one of a store that manages, with a name of its own, so every
+    /// management item can be offered.
     @Test func eachItemFollowsItsOwnAction() {
+        let card = WorkspaceCardActions(canManage: true, canResetName: true, groups: [], currentGroup: nil)
         let cases: [(String, (inout SectionActions) -> Void, [WorkspaceMenuItem])] = [
             ("addAgentWithArgs", { $0.askAgentArguments = { _, _ in } },
              [.addTerminal, .addAgent, .addAgentWithArgs]),
@@ -112,6 +121,10 @@ import WiettyShared
              [.addTerminal, .addClaude, .separator, .editWorkspace]),
             ("renameWorkspace", { $0.renameWorkspace = { _ in } },
              [.addTerminal, .addClaude, .separator, .renameWorkspace]),
+            ("resetWorkspaceName", { $0.resetWorkspaceName = { _ in } },
+             [.addTerminal, .addClaude, .separator, .resetWorkspaceName]),
+            ("setWorkspaceGroup", { $0.setWorkspaceGroup = { _, _ in } },
+             [.addTerminal, .addClaude, .separator, .workspaceGroup]),
             ("enableConfigSync", { $0.enableConfigSync = { _ in } },
              [.addTerminal, .addClaude, .separator, .enableConfigSync]),
             ("removeWorkspace", { $0.removeWorkspace = { _ in } },
@@ -121,7 +134,7 @@ import WiettyShared
             var actions = SectionActions.requestsOnly()
             add(&actions)
             #expect(WorkspaceMenu.items(actions: actions, agents: name.hasPrefix("addAgent") ? [claude] : [],
-                                        syncEnabled: false) == expected,
+                                        syncEnabled: false, card: card) == expected,
                     "\(name)")
         }
     }

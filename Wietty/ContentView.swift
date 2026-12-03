@@ -41,10 +41,17 @@ struct ContentView: View {
     /// calls that section's `rename`. Held here because the dialog is the window's.
     @State private var renameTarget: (source: SectionSource, row: TerminalRow, workspace: Workspace)?
     @State private var renameText = ""
-    /// The workspace being renamed, and the name typed for it. Held here rather
-    /// than on the card because the alert is the window's, not the row's.
-    @State private var workspaceRenameTarget: Project?
+    /// The workspace being renamed, with the section it belongs to, and the name
+    /// typed for it. Held here rather than on the card because the alert is the
+    /// window's, not the row's.
+    @State private var workspaceRenameTarget: (source: SectionSource, workspace: UUID)?
     @State private var workspaceRenameText = ""
+    /// The workspace Remove was chosen for, and what the confirmation says of it.
+    @State private var workspaceRemoval: WorkspaceRemoval?
+    /// The workspace New group… was chosen for, with its section, and the name typed
+    /// for the group.
+    @State private var newGroupTarget: (source: SectionSource, workspace: UUID)?
+    @State private var newGroupText = ""
     /// The section, workspace and agent "Add Agent with args" was chosen for, and the
     /// arguments typed for it. Held here for the same reason the renames are: the
     /// dialog is the window's, not the card's.
@@ -70,11 +77,6 @@ struct ContentView: View {
     /// The width the current drag started from, so the gesture offsets a fixed
     /// origin instead of accumulating rounding on every frame.
     @State private var dragStartWidth: Double?
-    /// Where the insertion line sits while a workspace card is being dragged over the
-    /// local sidebar. Set from each drop destination's `isTargeted` closure and
-    /// cleared on drop, so it moves on every frame but never writes the store: the
-    /// reorder itself still happens once, in the `action` closure on release.
-    @State private var dropTarget: WorkspaceDropTarget = .none
     /// Reads the events of every section's store: banners, their withdrawal, and
     /// MCP's request to show a row of this Mac. Held here so its readers live as long
     /// as the window, and built once in `task`. See `ControlEventRouter`.
@@ -87,6 +89,12 @@ struct ContentView: View {
     /// The same for the local section. While it is busy the whole sidebar is
     /// disabled.
     @State private var localBusy = SectionBusy()
+    /// The management requests of each connection's section, and the message of the
+    /// last that failed, which the section shows. Held here for the reason
+    /// `remoteBusy` is.
+    @State private var remoteRequests = SectionRequestsStates()
+    /// The same for the local section.
+    @State private var localRequests = SectionRequests()
     /// The alert that is up, for a dismissal that names none. See `dismissAlert`.
     @State private var presentedAlert = PresentedAlert()
     /// One of the awaited requests threw, and this is what the alert says of it.
@@ -179,6 +187,7 @@ struct ContentView: View {
                                 whenControlIsUp: { localWorkspaces.start() })
             // Before the stores exist, so every section is drawn with its state.
             remoteBusy.keep(remoteConnections.connections.map(\.id))
+            remoteRequests.keep(remoteConnections.connections.map(\.id))
             remoteWorkspaces.sync()
             followRemoteEvents()
         }
@@ -198,6 +207,7 @@ struct ContentView: View {
         .onChange(of: remoteConnections.connections.map(\.id)) { _, ids in
             router.connectionsChanged(to: ids)
             remoteBusy.keep(ids)
+            remoteRequests.keep(ids)
         }
         // Remembered here and not where the alert is built, so nothing is written
         // while a view is drawn.
@@ -233,13 +243,37 @@ struct ContentView: View {
             Button("Cancel", role: .cancel) { workspaceRenameTarget = nil }
             Button("Rename") {
                 if let target = workspaceRenameTarget {
-                    store.renameWorkspace(target, to: workspaceRenameText)
+                    management(for: target.source)?.rename(target.workspace, to: workspaceRenameText)
                 }
                 workspaceRenameTarget = nil
             }
         } message: {
             Text("The folder on disk keeps its own name. Clear the field to go back "
                  + "to that name, or to the one in this workspace's wietty.json.")
+        }
+        // Remove asks first: the workspace goes with its terminals, on whichever Mac
+        // serves it.
+        .alert(workspaceRemoval?.title ?? "", isPresented: workspaceRemovalIsPresented,
+               presenting: workspaceRemoval) { removal in
+            Button("Cancel", role: .cancel) { workspaceRemoval = nil }
+            Button("Remove", role: .destructive) {
+                management(for: removal.source)?.delete(removal.workspace)
+                workspaceRemoval = nil
+            }
+        } message: { removal in
+            Text(removal.message)
+        }
+        .alert("New group", isPresented: newGroupIsPresented) {
+            TextField("Name", text: $newGroupText)
+            Button("Cancel", role: .cancel) { newGroupTarget = nil }
+            Button("Create") {
+                if let target = newGroupTarget {
+                    management(for: target.source)?.createGroup(named: newGroupText, for: target.workspace)
+                }
+                newGroupTarget = nil
+            }
+        } message: {
+            Text("The workspace is put in the new group.")
         }
         .alert("Arguments for \(agentArgumentsTarget?.agent.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")",
                isPresented: agentArgumentsIsPresented) {
@@ -349,6 +383,42 @@ struct ContentView: View {
         }
     }
 
+    /// The management of a section's workspaces, on its store, or nil for a
+    /// connection that has none any more.
+    private func management(for source: SectionSource) -> WorkspaceManagement? {
+        switch source {
+        case .local:
+            return WorkspaceManagement(store: localWorkspaces, requests: localRequests)
+        case .connection(let id):
+            guard let remoteStore = remoteWorkspaces.stores[id],
+                  let requests = remoteRequests.state(for: id) else { return nil }
+            return WorkspaceManagement(store: remoteStore, requests: requests)
+        }
+    }
+
+    /// Sets the management of a section's workspaces on its actions, with the
+    /// window's three dialogs for it, for every section. A card offers it only where
+    /// the section's store manages (`WorkspaceCardActions.canManage`).
+    private func withManagement(_ actions: SectionActions, in source: SectionSource) -> SectionActions {
+        guard let management = management(for: source) else { return actions }
+        return actions.managing(management, dialogs: WorkspaceDialogs(
+            rename: { workspace in
+                // Pre-filled with the name the workspace shows now, so the user edits
+                // rather than retypes, and clearing the field is visibly the way to
+                // undo a rename.
+                workspaceRenameText = workspace.name
+                workspaceRenameTarget = (source, workspace.id)
+            },
+            remove: { workspace in
+                // Asked of the state as it is now, for the rows that run.
+                workspaceRemoval = management.removal(of: workspace.id, in: source)
+            },
+            newGroup: { workspace in
+                newGroupText = ""
+                newGroupTarget = (source, workspace.id)
+            }))
+    }
+
     /// Sets the window's two dialogs on a section's actions, for every section.
     private func withDialogs(_ actions: SectionActions, in source: SectionSource) -> SectionActions {
         var actions = actions
@@ -424,12 +494,18 @@ struct ContentView: View {
         )
     }
 
-    /// Opens the rename dialog pre-filled with the name the workspace shows now, so
-    /// the user edits rather than retypes, and so clearing the field is visibly the
-    /// way to undo a rename.
-    private func startWorkspaceRename(for project: Project) {
-        workspaceRenameText = project.name
-        workspaceRenameTarget = project
+    private var workspaceRemovalIsPresented: Binding<Bool> {
+        Binding(
+            get: { workspaceRemoval != nil },
+            set: { presented in if !presented { workspaceRemoval = nil } }
+        )
+    }
+
+    private var newGroupIsPresented: Binding<Bool> {
+        Binding(
+            get: { newGroupTarget != nil },
+            set: { presented in if !presented { newGroupTarget = nil } }
+        )
     }
 
     private var agentArgumentsIsPresented: Binding<Bool> {
@@ -456,13 +532,15 @@ struct ContentView: View {
                     // stops. A stopped store keeps the state it had, and must not be
                     // drawn.
                     if let remoteStore = remoteWorkspaces.stores[connection.id],
-                       let busy = remoteBusy.state(for: connection.id) {
+                       let busy = remoteBusy.state(for: connection.id),
+                       let requests = remoteRequests.state(for: connection.id) {
                         WorkspaceSectionView(
                             store: remoteStore,
                             connection: connection,
                             sections: sections,
                             actions: remoteActions(on: remoteStore, connection: connection.id, busy: busy),
                             busy: busy,
+                            requests: requests,
                             selectedRow: paneSelection.row(in: .connection(connection.id)),
                             onRemoveConnection: {
                                 remoteConnections.remove(id: connection.id)
@@ -537,19 +615,11 @@ struct ContentView: View {
                 visible: WorkspaceGroupMenu.visibleIds(store.projects,
                                                        selected: preferences.selectedGroupId),
                 selection: paneSelection,
-                syncEnabledAt: syncEnabledAt,
-                dropTarget: $dropTarget,
-                onToggleCollapsed: { toggleCollapsed($0) },
-                onMove: { dragged, before in
-                    if let before {
-                        store.move(id: dragged, before: before)
-                    } else {
-                        store.moveToEnd(id: dragged)
-                    }
-                }),
+                syncEnabledAt: syncEnabledAt),
             sections: sections,
             actions: localActions(),
-            busy: localBusy)
+            busy: localBusy,
+            requests: localRequests)
     }
 
     /// The top bar's refresh button: `git.refresh` on the local store, so through
@@ -613,6 +683,10 @@ struct ContentView: View {
     /// A failure is always said: nothing the user does here ends the local store.
     /// The one exception is `reports`, for an activation nobody clicked a card for.
     ///
+    /// Renaming, grouping, removing, moving and collapsing a workspace are the
+    /// channel's too, as in every section (`withManagement`), and report in the
+    /// section (`SectionRequests`).
+    ///
     /// Every other action has no method yet and still calls `ProjectStore`, looking
     /// its workspace up there by id (`project(for:)`). Those report in
     /// `store.lastError`.
@@ -620,7 +694,7 @@ struct ContentView: View {
     /// - Parameter reports: whether a failure of one of the requests is put in the alert.
     private func localActions(reports: @escaping @MainActor (any Error) -> Bool = { _ in true })
         -> SectionActions {
-        var actions = withDialogs(SectionActions.local(
+        var actions = withManagement(withDialogs(SectionActions.local(
             on: localWorkspaces, busy: localBusy,
             failed: { action, error in
                 guard reports(error) else { return }
@@ -629,21 +703,13 @@ struct ContentView: View {
                 }
             },
             selection: { paneSelection },
-            show: { router.show($0, local: selection) }), in: .local)
+            show: { router.show($0, local: selection) }), in: .local), in: .local)
         actions.addWorkspace = addProject
         actions.editWorkspace = { router.show(.workspaceSettings($0.id)) }
-        actions.renameWorkspace = { workspace in
-            guard let project = project(for: workspace) else { return }
-            startWorkspaceRename(for: project)
-        }
         actions.enableConfigSync = { workspace in
             guard let project = project(for: workspace) else { return }
             store.enableConfigSync(for: project)
             syncEnabledAt += 1
-        }
-        actions.removeWorkspace = { workspace in
-            guard let project = project(for: workspace) else { return }
-            store.remove(project)
         }
         actions.applyConfig = { workspace in
             guard let project = project(for: workspace) else { return }
@@ -664,13 +730,6 @@ struct ContentView: View {
         }
         actions.openCheckLog = { check, workspace in openCheckLog(check, in: workspace.id) }
         return actions
-    }
-
-    /// A tap on a card's header. By id, so the closure the card keeps holds no copy
-    /// of the workspace.
-    private func toggleCollapsed(_ workspace: UUID) {
-        guard let project = store.projects.first(where: { $0.id == workspace }) else { return }
-        store.toggleCollapsed(project)
     }
 
     /// The store's own value for a workspace the card names. Nil when it has been
@@ -742,7 +801,9 @@ struct ContentView: View {
 
     /// What a section of another Mac can do: the nine requests of its `WorkspaceStore`,
     /// awaited one at a time per connection (`SectionBusy`), with what three of them
-    /// mean for this window's pane. A thrown error is put in the window's alert.
+    /// mean for this window's pane. A thrown error is put in the window's alert. And
+    /// the management of its workspaces, offered where that Mac manages
+    /// (`withManagement`), which reports in the section.
     ///
     /// Nothing here holds a workspace or a row: the closures capture the store, the
     /// connection's id and this view's state, and are handed the row when the user
@@ -784,12 +845,13 @@ struct ContentView: View {
                 actionFailure = alert
             }
         }
-        return withDialogs(actions.selecting(in: .connection(connection),
-                                             isBusy: { busy.isBusy },
-                                             selection: { paneSelection },
-                                             storeIsCurrent: { storeIsCurrent() },
-                                             show: { router.show($0, local: selection) }),
-                           in: .connection(connection))
+        let selecting = actions.selecting(in: .connection(connection),
+                                          isBusy: { busy.isBusy },
+                                          selection: { paneSelection },
+                                          storeIsCurrent: { storeIsCurrent() },
+                                          show: { router.show($0, local: selection) })
+        return withManagement(withDialogs(selecting, in: .connection(connection)),
+                              in: .connection(connection))
     }
 
     // MARK: - Events and bells

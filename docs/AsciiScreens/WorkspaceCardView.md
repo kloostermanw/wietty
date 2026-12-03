@@ -24,7 +24,16 @@ takes:
   exited, and its bell. Only the row's own leaf view calls it, so a title change
   draws that one row again and nothing above it. A section whose rows are complete as
   they are handed over passes none.
-- `collapsed`, `onToggleCollapsed`, `selectedRow` (the id of the row the pane shows,
+- `management` (`WorkspaceCardActions`, made by the section from its store and the
+  workspace): whether the store manages its workspaces (`supportsManagement`), whether
+  the workspace has a name of its own to reset (`customName`), the store's groups and
+  the workspace's group, which the menu's management items and Group submenu are
+  drawn from.
+- `collapsed`, which the section hands over as the state's `Workspace.collapsed`
+  (the serving Mac's, shared by every viewer), and `onToggleCollapsed`, which asks
+  the store for the opposite (`workspace.set_collapsed`); the card keeps no collapse
+  of its own and is drawn again when the state answers.
+- `selectedRow` (the id of the row the pane shows,
   for the local section and for a section of another Mac alike: the row stays marked
   through a restart and while it has no session), `selectedProcess` (the process whose log the
   pane shows) and
@@ -35,7 +44,7 @@ themselves. It is `Equatable`, and a section builds it with `.equatable()`, so a
 card whose compared content is the same is not drawn again when its section is.
 Compared are the workspace's id, name and git state, each row's id, session and
 kind, which rows and which process row are marked, `collapsed`, `syncEnabled`,
-which optional actions the section has, whether there are extras and a
+`management`, which optional actions the section has, whether there are extras and a
 `liveRow`, and which store the card's actions act on (the extras' store, or
 `actingOn` for a remote section). Without a `liveRow` each row's label, run state and bell are compared
 too. That matters because drawing a card again closes its open context menu, and a
@@ -264,11 +273,20 @@ one.
 │ ────────────────────── │  from Settings › Agents
 │ Edit workspace...      │
 │ Rename workspace...    │┌──────────────────┐
-│ Enable config sync     ││ lint           > │┌──────────────┐
-│ Remove                 ││ deps           > ││ Run          │
-└────────────────────────┘└──────────────────┘│ Open log     │
-   (Checks: one entry per configured check)    │ Clear log    │
-                                               └──────────────┘
+│ Reset name             ││ lint           > │┌──────────────┐
+│ Group                > ││ deps           > ││ Run          │
+│ Enable config sync     │└──────────────────┘│ Open log     │
+│ Remove                 │                    │ Clear log    │
+└────────────────────────┘                    └──────────────┘
+   (Checks: one entry per configured check)
+
+  Group >  ┌────────────────────┐
+           │ ✓ Work             │  the store's groups, in the server's order,
+           │   Home             │  the workspace's own marked
+           │   None             │  marked when it has no group
+           │ ────────────────── │
+           │ New group...       │
+           └────────────────────┘
 ```
 
 - Everything above the separator adds something; everything below it acts on the
@@ -299,21 +317,33 @@ one.
   more.
 - "Edit workspace…" (`actions.editWorkspace`) puts this workspace's own page in the pane,
   the way the gear puts the app's settings there. See `WorkspaceSettingsView.md`.
+- "Rename workspace…", "Reset name", "Group" and "Remove" manage the workspace on the
+  section's store, and are offered only where that store manages
+  (`management.canManage`): in every section of a Mac that sends a `groups` part,
+  this Mac's own and another's, and in none of a Mac of 2.1.0. Each is a request on
+  the section's store, and a failure shows in the section, not in an alert
+  (`SectionRequests`, see "The sidebar" in `ContentView.md`).
 - "Rename workspace…" (`actions.renameWorkspace`) opens the rename dialog, described
   under "Overlays and alerts" in `ContentView.md`.
+- "Reset name" (`actions.resetWorkspaceName`) is there only for a workspace with a
+  name of its own (`management.canResetName`), and sends `workspace.rename` with no
+  name.
+- "Group" (`actions.setWorkspaceGroup`) is a submenu of the store's groups and None,
+  the workspace's own marked; picking one sends `workspace.set_group`. "New group…"
+  (`actions.askNewGroup`) asks a name, creates the group and puts the workspace in it.
 - "Enable config sync" (`actions.enableConfigSync`) appears only while sync is off, since sync
   can only be turned on.
-- "Remove" (`actions.removeWorkspace`) drops the workspace and its rows, so it closes
-  their terminals too.
+- "Remove" (`actions.removeWorkspace`) asks first, naming the workspace and how many
+  of its terminals run, and then sends `workspace.delete`, which drops the workspace
+  and its rows and closes their terminals too.
 
 A remote card offers "Add Terminal", the two agent submenus over that Mac's agents
-(or "Claude" by name when its list is empty), and no separator. Those are what the
-control channel carries: a remote section has the nine requests and the window's
-two dialogs, and no other action. The agent list is the serving Mac's, from the
-channel's state. The
-workspace itself is not this app's to edit, rename or remove: every item below the
-separator is absent whenever its action is nil, which is every remote card, and the
-separator goes with them.
+(or "Claude" by name when its list is empty), and below a separator the four
+management items when that Mac manages. Those are what the control channel carries.
+The agent list is the serving Mac's, from the channel's state. The workspace itself
+is not this app's to edit or to sync: those items are absent whenever their action
+is nil, which is every remote card. A card of a Mac of 2.1.0 has no item below the
+separator, and the separator goes with them.
 
 The change indicator and the enable action only appear for workspaces that have,
 or can have, a `wietty.json`. "Enable config sync" lives in the header's
@@ -321,6 +351,10 @@ context menu, shown only while sync is off, and writes the file from the
 workspace's current rows.
 
 ## Collapsed card
+
+Whether a card is collapsed is the serving Mac's, the same for every viewer: a tap
+on the header sends `workspace.set_collapsed`, and the card flips when the state
+carries it. A card of a Mac of 2.1.0 is always expanded, and the tap does nothing.
 
 When collapsed, the chevron flips and everything below and beside the header is
 hidden: the terminal tree, the Processes group, the Issue/PR pills, the checks

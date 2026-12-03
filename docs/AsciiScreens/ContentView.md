@@ -455,16 +455,24 @@ Every section is rendered by `WorkspaceSectionView`, which reads its store's
 `WorkspaceStore` the app makes on `LocalControlLink`, the control channel of this
 Mac's own core over its Unix socket (`WorkspaceStore.local`). `ContentView` starts
 it once `ServerRuntime` has that socket listening. What the channel does not carry
-(processes, tests, checks, the config flags, the group filter, collapse and the
-reorder) reaches the section beside the store, as a `LocalSection`. The store and the controller are
+(processes, tests, checks, the config flags and the group filter) reaches the
+section beside the store, as a `LocalSection`. A card's collapse and the order of the
+cards are the channel's, in every section: the card draws `Workspace.collapsed`, and
+a drop is one `workspace.move`. The store and the controller are
 `@Observable`, so the section is drawn again for every state the store is sent,
 and each card is built so that it stays as it is when only a title, a run state
 or a bell changed (`WorkspaceCardView.md`).
 Each section starts with a `SidebarSectionHeaderView` and, unless collapsed
 (`sections: SectionCollapseState`, keyed `"local"` / `"remote-<connection id>"`,
 and for the Local section resolved by `LocalSectionHeader`),
-lists one `WorkspaceCardView` per workspace with a `Divider` between cards. Only
-the Local section has the trailing drop zone and drag-to-reorder support. A
+lists one `WorkspaceCardView` per workspace with a `Divider` between cards. Every
+section whose store manages its workspaces (`WorkspaceStore.supportsManagement`,
+true once a `groups` part arrived) has drag to reorder and the trailing drop zone,
+this Mac's own and another Mac's alike; a section of a Mac of 2.1.0 has neither. A
+management request that fails (rename, reset, group, remove, move, collapse) shows
+its message under the header, with the server's words and a dismiss button
+(`SectionRequests.message`); a `not-found` shows nothing, since the state already
+shows what another client changed. A
 section shows a status line in place of cards whenever its store isn't
 `.connected`. For a Remote section (`WorkspaceSectionView.statusText`):
 
@@ -549,10 +557,13 @@ none, so it shows the other one.
 ├───────────────────────────────────────────────────────────────────┤
 │ ▾ Office Mac  ◌                                      ( ⟳ )  ( - )  │  SidebarSectionHeaderView (remote)
 ├───────────────────────────────────────────────────────────────────┤
+│ ⚠ A group needs a name.                                        ✕   │  SectionRequests.message
 │ ▾ web-app                                                           │  WorkspaceCardView (remote)
 │                                           origin/develop     ↑3 ↓0 │
 │   2                                          origin/main     ↑0 ↓2 │
 │   │  > Terminal 1                                                   │
+│                                                                     │
+│                       (drop zone: drag a card here to move to end)  │
 ├───────────────────────────────────────────────────────────────────┤
 │ ▾ Home Mac                                           ( ⟳ )  ( - )  │
 │   Unreachable. Retrying…                                            │
@@ -595,10 +606,15 @@ Legend:
   between. Each remote card gets a `liveRow` that looks its row up by id in the
   store's current `workspaces` (`WorkspaceSectionView.liveRow`), and
   `actingOn` the store. Actions that
-  have no remote equivalent (remove project, enable sync, apply config, process
+  have no remote equivalent (edit, enable sync, apply config, process
   controls) do not exist in a remote section's `SectionActions`
   (`SectionActions.requests`), so the card offers no item for them. Rename, an
-  agent of the other Mac and a prompt template do exist, as requests like the rest. Local cards get the same
+  agent of the other Mac and a prompt template do exist, as requests like the rest.
+  So does the management of the workspace (Rename workspace…, Reset name, Group,
+  Remove, set on every section's actions by `withManagement`), offered by a card
+  only where its store manages (`WorkspaceCardActions.canManage`). Each is a request
+  on the section's store through `WorkspaceManagement`, and `ProjectStore` is not
+  called for any of them, the Local section's included. Local cards get the same
   models the same way, from the local store's `workspaces`, with the same `liveRow`
   and `actingOn`, and what the models do not
   carry from the `LocalWorkspaceExtras`. Tapping a remote
@@ -635,35 +651,37 @@ Legend:
   (`SelectionAfterRemoval`).
 - `Divider`: drawn between cards, not after the last one, in both Local and
   Remote sections.
-- Drop zone: a `Color.clear` region at the bottom of the Local section that
-  accepts a dragged card to move it to the end. Remote sections don't support
-  reordering.
+- Drop zone: a `Color.clear` region at the bottom of a section that manages its
+  workspaces, which accepts a dragged card to move it to the end. A section of a Mac
+  of 2.1.0 has none, and its cards are not draggable.
 - Drop indicator: while a card is dragged, a thin accent insertion line
   (`WorkspaceInsertionIndicator`) shows where it will land. Each card's
   `dropDestination` reports its `isTargeted` state into `dropTarget`
-  (`WorkspaceDropTarget`), and the line is overlaid at that card's top edge, since
-  `ProjectStore.move(id:before:)` always inserts before the card under the pointer.
+  (`WorkspaceDropTarget`, `@State` of the section), and the line is overlaid at that
+  card's top edge, since a drop on a card moves the dragged one before it.
   The trailing drop zone gets the same treatment for "drop at the end", drawing the
   line after the last card. The indicator is overlaid (its opacity toggled) rather
   than inserted into the layout, so it appears and clears without shifting the cards.
-  `isTargeted` only moves this `@State`; the store is still written once, in the drop
-  `action` on release, so one reorder is one file write. `WorkspaceDropTargetTests`
+  `isTargeted` only moves this `@State`; the request is made once, in the drop
+  `action` on release (`SectionActions.moveWorkspace`, `workspace.move` with the card
+  dropped on as `before`, or none for the end), so one reorder is one request. The
+  cards move when the state that follows arrives. A card of another section dropped
+  here names a workspace this store does not have, which the server answers with
+  `not-found`, and nothing shows. `WorkspaceDropTargetTests`
   covers where the line sits.
 - `minWidth: 240`: the sidebar has a minimum width. It is also
   `SidebarWidth.minimum`, the floor a divider drag stops at, since the outer
   explicit width never goes below it.
-- Collapse state (both the section chevron and each remote card's own chevron)
-  lives in one `SectionCollapseState`, held as `@State` in `ContentView` and
-  backed by `UserDefaults`, so both survive a relaunch. A section is stored under
-  `"local"` or `"remote-<connectionId>"` and is overruled for the Local section
-  while its header has no chevron. A remote card is stored under
-  `WorkspaceSectionView.cardKey(connectionId:workspaceId:)`, both ids because a
-  workspace id is only unique on the Mac that owns it. A remote card nobody has
-  toggled starts **collapsed**, unlike a section and unlike a local card, so a
-  connection serving a dozen workspaces does not fill the sidebar the moment it
-  connects. The collapse is the viewing Mac's own preference and is never sent
-  upstream. Local project cards persist their collapse through
-  `ProjectStore.toggleCollapsed` instead.
+- Collapse state of a section's chevron lives in one `SectionCollapseState`, held
+  as `@State` in `ContentView` and backed by `UserDefaults`, so it survives a
+  relaunch. It is this Mac's own preference. A section is stored under `"local"` or
+  `"remote-<connectionId>"` and is overruled for the Local section while its header
+  has no chevron. A card's collapse is not there: it is the serving Mac's, shared by
+  every viewer. The card draws `Workspace.collapsed` from its store, and its chevron
+  sends `workspace.set_collapsed` with the opposite (`SectionActions.toggleWorkspaceCollapsed`),
+  with nothing drawn ahead of the state that answers. A card of a Mac of 2.1.0 is
+  always open and its chevron does nothing. Entries this map once kept for remote
+  cards are dropped when it is read.
 
 ## Overlays and alerts
 
@@ -698,9 +716,10 @@ started (`RemoteActivation.shows`). A revival can take
 seconds, and the rest of the sidebar stays usable meanwhile, so a user who has
 selected something else by then keeps it. The row is started all the same.
 
-`ContentView` also hosts four alerts. The error alert is the one alert for a
-failed action (`ActionAlert`). A local action that has no method on the control
-channel yet (config, the workspace's own actions) reports a
+`ContentView` also hosts six alerts. The error alert is the one alert for a
+failed action (`ActionAlert`); the management of a workspace is not one of those,
+and says a failure in its section instead (`SectionRequests`). A local action that
+has no method on the control channel yet (config, processes, tests, checks) reports a
 sentence in `store.lastError`, drawn as the title alone, as before. An action that
 has a method throws, in the Local section as in a remote one: open terminal, open
 Claude, open an agent, activate, restart, stop, close, rename, type text, and the
@@ -761,6 +780,27 @@ is said by the action alert below, naming the section.
   (workspaceRenameTarget != nil)
 
 ┌────────────────────────────────────────┐
+│ Remove “api-service”?                  │
+│                                        │
+│ Its 2 running terminals are closed.    │
+│ Its folder on disk is left as it is.   │
+│                                        │
+│                  [ Cancel ] [ Remove ] │
+└────────────────────────────────────────┘
+  (workspaceRemoval != nil)
+
+┌────────────────────────────────────────┐
+│ New group                              │
+│                                        │
+│ The workspace is put in the new group. │
+│                                        │
+│  [ Name______________________ ]        │
+│                                        │
+│                  [ Cancel ] [ Create ] │
+└────────────────────────────────────────┘
+  (newGroupTarget != nil)
+
+┌────────────────────────────────────────┐
 │ Arguments for Codex                    │
 │                                        │
 │ Typed after the agent's command. Clear │
@@ -789,17 +829,30 @@ The workspace rename dialog is opened from the workspace header's context menu
 (`WorkspaceCardView.md` covers which cards offer the item at all). Its field is
 pre-filled with the name the workspace shows now, so the user edits rather than
 retypes, and so clearing the field is visibly the way to undo a rename.
-`ContentView` holds both halves of its state, `workspaceRenameTarget` and
-`workspaceRenameText`, which is why the alert lives here rather than on the card.
+`ContentView` holds both halves of its state, `workspaceRenameTarget` (the section
+and the workspace's id) and `workspaceRenameText`, which is why the alert lives here
+rather than on the card. It is the same dialog for a workspace of this Mac and of
+another.
 
-Confirming hands the typed name to `ProjectStore.renameWorkspace`, which trims it
-and stores it in `Project.displayName`. An empty or blank name clears the override
-instead of storing one, which is the only way back to whatever the workspace would
-be called without it: the `name` in its `wietty.json` if it has one, otherwise
-its folder. The name is local to this Mac and never written to the workspace's
-config file, because renaming must not change a file inside the user's git working
-tree as a side effect. `NavBarView` shows the result, since the bar reads
-`Project.name`.
+Confirming sends `workspace.rename` on the section's store
+(`WorkspaceManagement.rename`) with the typed name trimmed. An empty or blank name
+is sent as no name, which resets it, as "Reset name" in the card's menu does: the
+only way back to whatever the workspace would be called without it, the `name` in
+its `wietty.json` if it has one, otherwise its folder. The serving Mac keeps the name
+and never writes it to the workspace's config file, because renaming must not change
+a file inside the user's git working tree as a side effect. The card and
+`NavBarView` show the result when the state carries it.
+
+"Remove" in the card's menu asks first (`workspaceRemoval`, a `WorkspaceRemoval`
+made from the store's state when the item is picked): the workspace's name, and how
+many of its rows are running, since they are closed with it. Confirming sends
+`workspace.delete` on the section's store; Cancel sends nothing.
+
+"New group…" in the card's Group submenu asks a name (`newGroupTarget`,
+`newGroupText`). Confirming sends `group.create` with it, and then `workspace.set_group`
+with the id the server answered, so the workspace lands in the new group
+(`WorkspaceManagement.createGroup`). A name the server refuses is the section's
+message, and the workspace stays where it was.
 
 The `store.lastError` alert can appear on launch, before the user has clicked
 anything, and one thing sets it from the `.task`: `terminals.setupError`, which is
@@ -808,7 +861,7 @@ every pane connects to failing to bind. There is nothing to fall back
 to, so that message is all the user gets and it has to say what they can do about
 it.
 
-Alongside the four alerts, `ContentView` hosts two sheets. `ConfigApprovalView`, on
+Alongside the six alerts, `ContentView` hosts two sheets. `ConfigApprovalView`, on
 `store.pendingConfigApproval`, asks whether the shell lines in a workspace's
 `wietty.json` may run, and it can also appear on launch, since `load()` reconciles
 every workspace that has a file. A sheet rather than an alert because the commands

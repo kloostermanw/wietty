@@ -89,9 +89,15 @@ struct WorkspaceCardView: View, Equatable {
     ///
     /// Compared.
     let agents: [Agent]
-    /// A tap on the header. Not one of `actions`, because every section has it and
-    /// each keeps the answer somewhere else: the local section in its store, a
-    /// remote one as a preference of this Mac.
+    /// What the menu offers of the workspace's management, from the section's store:
+    /// whether it manages at all, Reset name, and the Group submenu's groups and mark.
+    ///
+    /// Compared.
+    let management: WorkspaceCardActions
+    /// A tap on the header. The section asks its store for the opposite of the
+    /// collapse the state carries (`SectionActions.toggleWorkspaceCollapsed`), and
+    /// the card is drawn again with the state that answers: it keeps no collapse of
+    /// its own.
     ///
     /// Only acts.
     let onToggleCollapsed: () -> Void
@@ -119,6 +125,7 @@ struct WorkspaceCardView: View, Equatable {
         let extrasStore: ObjectIdentifier?
         let actingOn: ObjectIdentifier?
         let agents: [Agent]
+        let management: WorkspaceCardActions
         let hasLiveRow: Bool
         let offered: [Bool]
     }
@@ -134,6 +141,7 @@ struct WorkspaceCardView: View, Equatable {
          selectedProcess: String? = nil,
          syncEnabled: Bool = true, actingOn: ObjectIdentifier? = nil,
          agents: [Agent] = [],
+         management: WorkspaceCardActions = .unmanaged,
          onToggleCollapsed: @escaping () -> Void) {
         self.workspace = workspace
         self.collapsed = collapsed
@@ -145,6 +153,7 @@ struct WorkspaceCardView: View, Equatable {
         self.syncEnabled = syncEnabled
         self.actingOn = actingOn
         self.agents = agents
+        self.management = management
         self.onToggleCollapsed = onToggleCollapsed
         self.compared = Compared(
             id: workspace.id, name: workspace.name, git: workspace.git, collapsed: collapsed,
@@ -158,6 +167,7 @@ struct WorkspaceCardView: View, Equatable {
             extrasStore: extras.map { ObjectIdentifier($0.store) },
             actingOn: actingOn,
             agents: agents,
+            management: management,
             hasLiveRow: liveRow != nil,
             offered: actions.offered)
     }
@@ -400,7 +410,8 @@ struct WorkspaceCardView: View, Equatable {
             // items a card offers is asserted in CI rather than only by right
             // clicking one. This view supplies the actions, which is the half that
             // needs a card.
-            ForEach(WorkspaceMenu.items(actions: actions, agents: agents, syncEnabled: syncEnabled)) { item in
+            ForEach(WorkspaceMenu.items(actions: actions, agents: agents, syncEnabled: syncEnabled,
+                                        card: management)) { item in
                 menuItem(item)
             }
         }
@@ -439,6 +450,14 @@ struct WorkspaceCardView: View, Equatable {
             if let renameWorkspace = actions.renameWorkspace {
                 Button(item.title) { renameWorkspace(workspace) }
             }
+        case .resetWorkspaceName:
+            if let resetWorkspaceName = actions.resetWorkspaceName {
+                Button(item.title) { resetWorkspaceName(workspace) }
+            }
+        case .workspaceGroup:
+            if let setWorkspaceGroup = actions.setWorkspaceGroup {
+                groupSubmenu(item, setGroup: setWorkspaceGroup)
+            }
         case .enableConfigSync:
             if let enableConfigSync = actions.enableConfigSync {
                 Button(item.title) { enableConfigSync(workspace) }
@@ -459,6 +478,35 @@ struct WorkspaceCardView: View, Equatable {
             ForEach(agents) { agent in
                 Button(agent.name.trimmingCharacters(in: .whitespacesAndNewlines)) { action(agent) }
             }
+        }
+    }
+
+    /// The Group submenu: the section's groups in the server's order, then None, each
+    /// marked when it is the workspace's, and New group…, which asks a name.
+    @ViewBuilder private func groupSubmenu(_ item: WorkspaceMenuItem,
+                                           setGroup: @escaping (Workspace, UUID?) -> Void) -> some View {
+        Menu(item.title) {
+            ForEach(management.groups) { group in
+                Button { setGroup(workspace, group.id) } label: {
+                    markedLabel(group.name, marked: management.currentGroup == group.id)
+                }
+            }
+            Button { setGroup(workspace, nil) } label: {
+                markedLabel("None", marked: management.currentGroup == nil)
+            }
+            if let askNewGroup = actions.askNewGroup {
+                Divider()
+                Button("New group…") { askNewGroup(workspace) }
+            }
+        }
+    }
+
+    /// A menu entry, with a checkmark when it is the one in force.
+    @ViewBuilder private func markedLabel(_ title: String, marked: Bool) -> some View {
+        if marked {
+            Label(title, systemImage: "checkmark")
+        } else {
+            Text(title)
         }
     }
 

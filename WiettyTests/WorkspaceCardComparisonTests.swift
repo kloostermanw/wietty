@@ -227,10 +227,36 @@ import WiettyShared
         #expect(answers == [true, false])
     }
 
+    /// What the menu offers of the workspace's management is compared: a group
+    /// added on the serving Mac, a workspace moved to another group or renamed, or a
+    /// store that starts to manage, each draws the card again, so its menu is right
+    /// the next time it opens.
+    @Test func theManagementTheMenuOffersIsCompared() {
+        func card(_ management: WorkspaceCardActions) -> WorkspaceCardView {
+            WorkspaceCardView(workspace: workspace, collapsed: false, actions: .everything(),
+                              management: management, onToggleCollapsed: {})
+        }
+        let work = GroupItem(id: UUID(), name: "Work")
+        let base = WorkspaceCardActions(canManage: true, canResetName: false, groups: [work], currentGroup: nil)
+        #expect(card(base) == card(base))
+        var other = base
+        other.canManage = false
+        #expect(card(base) != card(other))
+        other = base
+        other.canResetName = true
+        #expect(card(base) != card(other))
+        other = base
+        other.groups.append(GroupItem(id: UUID(), name: "Home"))
+        #expect(card(base) != card(other))
+        other = base
+        other.currentGroup = work.id
+        #expect(card(base) != card(other))
+    }
+
     /// Every optional action has its own place in what is compared.
     @Test func everyOptionalActionIsOneOfTheOffered() {
-        #expect(SectionActions.requestsOnly().offered == Array(repeating: false, count: 18))
-        #expect(SectionActions.everything().offered == Array(repeating: true, count: 18))
+        #expect(SectionActions.requestsOnly().offered == Array(repeating: false, count: 23))
+        #expect(SectionActions.everything().offered == Array(repeating: true, count: 23))
         var seen: Set<[Bool]> = []
         let setters: [(inout SectionActions) -> Void] = [
             { $0.askRename = { _, _ in } }, { $0.askAgentArguments = { _, _ in } },
@@ -242,6 +268,9 @@ import WiettyShared
             { $0.openProcessLog = { _, _ in } }, { $0.runTest = { _, _ in } },
             { $0.runAllTests = { _ in } }, { $0.openTestLog = { _, _ in } },
             { $0.runCheck = { _, _ in } }, { $0.openCheckLog = { _, _ in } },
+            { $0.resetWorkspaceName = { _ in } }, { $0.setWorkspaceGroup = { _, _ in } },
+            { $0.askNewGroup = { _ in } }, { $0.moveWorkspace = { _, _ in } },
+            { $0.toggleWorkspaceCollapsed = { _ in } },
         ]
         for set in setters {
             var actions = SectionActions.requestsOnly()
@@ -249,7 +278,7 @@ import WiettyShared
             #expect(actions.offered.filter { $0 }.count == 1)
             seen.insert(actions.offered)
         }
-        #expect(seen.count == 18)
+        #expect(seen.count == 23)
     }
 
     /// A section that hands over complete rows has nothing else to draw them from, so
