@@ -208,11 +208,14 @@ surface and from `stty size` in its child, at the display's scale and at the oth
 simulated by a window that reports it, so the display is never touched), with the default padding,
 with one that is not, and with two values per axis and `window-padding-balance` on. Each grid is set
 by hand on the bare view and then through the pane's own API (`impose(grid:on:)` with the view in
-its `SurfaceContainerView`, sized from `metrics(id:)`). It prints one line per grid and variant
-starting with `IMPOSED`, and `IMPOSED-EXTRA` lines for paths that need a real surface: a grid imposed
-off screen and then shown, a scale change with a grid imposed, a reload that changes the padding, and
-a program setting and resetting the background (`OSC 11`, `OSC 111`), which the margin follows. Run it after changing the pin of libghostty, or the way a pane sizes its
-surface:
+its `SurfaceContainerView`, sized from `metrics(id:)`), and once more through a local
+`TerminalPane` of a real `TerminalStack`, the view in its `SurfaceContainerView`, with a second viewer
+claiming each grid so the pane imposes the grid in force. It prints one line per grid and variant
+starting with `IMPOSED` (`pane` for the last), and `IMPOSED-EXTRA` lines for paths that need a real
+surface: a grid imposed before the container holds the view, a scale change with a grid imposed, a
+reload that changes the padding, and a program setting and resetting the background (`OSC 11`,
+`OSC 111`), which the margin follows. Run it after changing the pin of libghostty, or the way a pane
+sizes its surface:
 
 ```sh
 scripts/imposed-grid-check.sh
@@ -225,11 +228,14 @@ Quit Wietty first. It opens a window for about a minute. The padding goes into t
 
 A colour change in Settings calls `reloadConfig()` on the one `GhosttySurfaceHost`, and the next
 terminal opened creates a surface on it. `ReloadThenCreateSurfaceTests` runs reload then create 25
-times in each of four ways: a fresh host each time, one host, one host with the sandbox's
-`ghostty.cfg` changed before every reload, and one host with a surface kept alive through every
-reload. It prints one line per way starting with `RELOAD`. Run it after changing the pin of
-libghostty or `reloadConfig()`, and with `--asan` for the address sanitizer (that build replaces the
-normal one in derived data, as the coexistence check's does):
+times in each of five ways: a fresh host each time, one host, one host with the sandbox's
+`ghostty.cfg` changed before every reload, one host with a surface kept alive through every reload,
+and one host making each surface as a pane makes it (`createSurface(id:command:grid:clipboard:)`, the
+clipboard open and closed in turn). It prints one line per way starting with `RELOAD`, and a
+`RELOAD profile` line saying whether the profile the host told after each reload equals its
+`terminalProfile`. Run it after changing the pin of libghostty or `reloadConfig()`, and with `--asan`
+for the address sanitizer (that build replaces the normal one in derived data, as the coexistence
+check's does):
 
 ```sh
 scripts/reload-surface-check.sh [--asan]
@@ -250,11 +256,15 @@ through the package's WebSocket client (R2); the cost of a show and a hide throu
 100 of each (R3); large snapshots through the helper (R4); the ends that stop the helper (R7); fast
 hides and shows, with and without the host's drain on destroy (R8); a reconnect on a kept dirty surface
 through `TerminalPanes`, the server dropped and back, compared with the server's terminal (RECONNECT); a
-viewer surface's clipboard and dropped events; and `RemoteSurfacePane` in a window (PANE). It prints
-lines starting with `STEP5`. Run it after changing the pin of libghostty, the bridge, the helper, the
-remote pane, the package's stream client or `GhosttySurfaceHost` (its viewer surfaces, `reloadConfig`,
-`destroySurface`): the closed clipboard, the dropped events and the drain on destroy are covered by
-this gated suite only.
+viewer surface's clipboard and dropped events; `RemoteSurfacePane` in a window (PANE); a terminal of
+this Mac on a real stack shown through `TerminalPanes`, its surface compared with the model, also
+after a hide and a show (LOCAL); and the time from `open` to the pane's first `live` and to the
+snapshot written to the helper for a terminal of this Mac with 10,000 lines of history, 20 shows,
+with the median and the worst (`STEP5 SHOW-LOCAL`; above 150 ms at the median is a stop of the step
+2b design). It prints lines starting with `STEP5`. Run it after changing the pin of libghostty, the
+bridge, the helper, the panes (`TerminalPanes`), the package's stream client or `GhosttySurfaceHost`
+(its viewer surfaces, `reloadConfig`, `destroySurface`): the closed clipboard, the dropped events and
+the drain on destroy are covered by this gated suite only.
 
 ```sh
 scripts/remote-surface-check.sh [test name]
