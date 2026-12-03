@@ -20,7 +20,8 @@ package enum ControlStateEncoder {
     /// The `workspaces` part as model values, in sidebar order.
     ///
     /// Everything it reads is a stored property of the `@Observable` store
-    /// (`projects`, `liveLabels`, `jobNames`, `attention`, `gitInfo`), which is what
+    /// (`projects`, `liveLabels`, `jobNames`, `attention`, `gitInfo`; of a project, its
+    /// path, `groupId`, `collapsed` and `displayName`), which is what
     /// lets `ControlStateSource` watch it by running it inside observation tracking.
     /// Whatever is added here has to be observable too, or a change to it alone is
     /// never sent.
@@ -28,8 +29,19 @@ package enum ControlStateEncoder {
         store.projects.map { project in
             Workspace(id: project.id, name: project.name,
                       terminals: project.terminals.map { row($0, in: store) },
-                      git: store.gitInfo[project.id].map(git))
+                      git: store.gitInfo[project.id].map(git),
+                      path: project.url.standardizedFileURL.path,
+                      group: project.groupId, collapsed: project.collapsed,
+                      customName: project.displayName != nil)
         }
+    }
+
+    /// The `groups` part: the groups in the order they are shown and the selected one.
+    /// `groups` and the selection are stored properties of the `@Observable` store, so
+    /// a rename, a move or a selection alone is reported.
+    package static func groups(from store: ProjectStore) -> GroupList {
+        GroupList(groups: store.groups.map { GroupItem(id: $0.id, name: $0.name) },
+                  selected: store.selectedGroupId)
     }
 
     /// One row. `running` and `exited` are two questions and not each other's
@@ -196,6 +208,7 @@ package final class ControlStateSource {
         var result: [String: Data] = [:]
         offer(ControlPart.workspaces, ControlStateEncoder.workspaces(from: store), in: &result)
         offer(ControlPart.agents, ControlStateEncoder.agents(from: store), in: &result)
+        offer(ControlPart.groups, ControlStateEncoder.groups(from: store), in: &result)
         return result
     }
 

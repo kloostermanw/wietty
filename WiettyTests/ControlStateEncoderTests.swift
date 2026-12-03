@@ -271,12 +271,111 @@ private func oneMoreTurn() async {
         #expect(source.parts()[ControlPart.workspaces] == before[ControlPart.workspaces])
     }
 
+    // MARK: Workspace details and the groups part
+
+    @Test func aRenamedGroupedCollapsedWorkspaceSendsItsFourFields() throws {
+        let (store, _) = makeSmallStore()
+        let group = store.createGroup(named: "Work")
+        let project = store.projects[0]
+        #expect(store.renameWorkspace(id: project.id, to: "Custom"))
+        #expect(store.setGroup(of: project.id, to: group.id))
+        #expect(store.setCollapsed(project.id, true))
+
+        let workspace = ControlStateEncoder.workspaces(from: store)[0]
+
+        #expect(workspace.name == "Custom")
+        #expect(workspace.customName)
+        #expect(workspace.group == group.id)
+        #expect(workspace.collapsed)
+        #expect(workspace.path == project.url.standardizedFileURL.path)
+        let json = try text(of: ControlStateSource(store: store), ControlPart.workspaces)
+        #expect(json.contains(#""custom_name":true"#))
+    }
+
+    @Test func aPlainWorkspaceSendsItsPathAndNoDetails() {
+        let (store, _) = makeSmallStore()
+        let workspace = ControlStateEncoder.workspaces(from: store)[0]
+        #expect(workspace.path == store.projects[0].url.standardizedFileURL.path)
+        #expect(workspace.group == nil)
+        #expect(!workspace.collapsed)
+        #expect(!workspace.customName)
+    }
+
+    @Test func theGroupsPartIsTheGroupsInOrderWithTheSelectedOne() throws {
+        let (store, _) = makeSmallStore()
+        let first = store.createGroup(named: "Work")
+        let second = store.createGroup(named: "Home")
+        store.selectedGroupId = second.id
+        let source = ControlStateSource(store: store)
+
+        let list = try ControlJSON.decode(GroupList.self, from: try #require(source.parts()[ControlPart.groups]))
+
+        #expect(list == GroupList(groups: [GroupItem(id: first.id, name: "Work"),
+                                           GroupItem(id: second.id, name: "Home")], selected: second.id))
+        #expect(list == ControlStateEncoder.groups(from: store))
+    }
+
+    @Test func theGroupsPartIsSentWithNoGroups() throws {
+        let (store, _) = makeSmallStore()
+        let source = ControlStateSource(store: store)
+        let list = try ControlJSON.decode(GroupList.self, from: try #require(source.parts()[ControlPart.groups]))
+        #expect(list == GroupList(groups: [], selected: nil))
+    }
+
+    @Test func aCollapseAloneIsReported() async throws {
+        let (store, _) = makeSmallStore()
+        let source = ControlStateSource(store: store)
+        let heard = Heard()
+        _ = source.subscribe { heard.call() }
+        let before = source.parts()
+
+        store.toggleCollapsed(store.projects[0])
+        await heard.next()
+
+        #expect(source.parts()[ControlPart.workspaces] != before[ControlPart.workspaces])
+        #expect(try decoded(source)[0].collapsed)
+    }
+
+    @Test func aSelectedGroupAloneIsReported() async throws {
+        let (store, _) = makeSmallStore()
+        let group = store.createGroup(named: "Work")
+        let source = ControlStateSource(store: store)
+        let heard = Heard()
+        _ = source.subscribe { heard.call() }
+        let before = source.parts()
+
+        store.selectedGroupId = group.id
+        await heard.next()
+
+        let after = source.parts()
+        #expect(after[ControlPart.groups] != before[ControlPart.groups])
+        #expect(after[ControlPart.workspaces] == before[ControlPart.workspaces])
+        let list = try ControlJSON.decode(GroupList.self, from: try #require(after[ControlPart.groups]))
+        #expect(list.selected == group.id)
+    }
+
+    @Test func aGroupRenamedAloneIsReported() async throws {
+        let (store, _) = makeSmallStore()
+        let group = store.createGroup(named: "Work")
+        let source = ControlStateSource(store: store)
+        let heard = Heard()
+        _ = source.subscribe { heard.call() }
+        let before = source.parts()
+
+        #expect(store.renameGroup(id: group.id, to: "Play"))
+        await heard.next()
+
+        let list = try ControlJSON.decode(GroupList.self, from: try #require(source.parts()[ControlPart.groups]))
+        #expect(list.groups.map(\.name) == ["Play"])
+        #expect(source.parts()[ControlPart.groups] != before[ControlPart.groups])
+    }
+
     // MARK: The source
 
     @Test func partsAreTheEncodedWorkspaces() throws {
         let (store, _) = makeSmallStore()
         let source = ControlStateSource(store: store)
-        #expect(Set(source.parts().keys) == [ControlPart.workspaces, ControlPart.agents])
+        #expect(Set(source.parts().keys) == [ControlPart.workspaces, ControlPart.agents, ControlPart.groups])
         #expect(try decoded(source) == ControlStateEncoder.workspaces(from: store))
     }
 
@@ -509,8 +608,8 @@ private func oneMoreTurn() async {
     }
 
     /// The decision this suite pins: a subscriber is told that something read has
-    /// changed, also when the bytes come out the same. Collapsing a card writes
-    /// `projects`, and no field of the part carries it.
+    /// changed, also when the bytes of a part come out the same. An agent added changes
+    /// `agents` and no byte of the `workspaces` part, which the encode still read.
     @Test func aChangeThatGivesTheSameBytesIsStillReported() async {
         let (store, _) = makeSmallStore()
         let source = ControlStateSource(store: store)
@@ -518,11 +617,11 @@ private func oneMoreTurn() async {
         _ = source.subscribe { heard.call() }
         let before = source.parts()
 
-        store.toggleCollapsed(store.projects[0])
+        store.agents.append(AgentDefinition(name: "Aider", command: "aider"))
         await heard.next()
 
         #expect(heard.count == 1)
-        #expect(source.parts() == before)
+        #expect(source.parts()[ControlPart.workspaces] == before[ControlPart.workspaces])
     }
 
     /// Two sources on one store hear of the same change in the same turn. The one
