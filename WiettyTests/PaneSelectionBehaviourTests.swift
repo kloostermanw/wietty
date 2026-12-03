@@ -109,15 +109,12 @@ final class LocalWindow {
     /// does it: from the store's state, the selection and the section's busy state,
     /// with the state of the session's pane when there is one (`paneModel(session:)`).
     func drawn(pane state: RemoteReconnectPolicy.State? = nil) -> TerminalPaneContent {
-        let row = pane.localRow
-        let found = row.flatMap { SelectedRow.find($0, in: local.workspaces)?.row }
-        let session = TerminalPaneContent.session(state: found, lastSession: selection.current)
-        return TerminalPaneContent.resolve(
-            setupError: terminals.setupError, row: row.map(RowAddress.local), state: found,
-            lastSession: selection.current,
-            exited: session.map { store.isSessionExited(sessionId: $0) } ?? false,
-            acting: row != nil && busy.actingOn == row, pane: state,
-            agentOfSession: { [store] in store.terminal(paneId: $0)?.ref.kind == .claude })
+        TerminalPaneInputs.make(
+            setupError: terminals.setupError, row: pane.localRow.map(RowAddress.local),
+            workspaces: local.workspaces, lastSession: selection.current, actingOn: busy.actingOn,
+            exited: { [store] in store.isSessionExited(sessionId: $0) })
+            .content(pane: state,
+                     agentOfSession: { [store] in store.terminal(paneId: $0)?.ref.kind == .claude })
     }
 
     /// What the pane draws for the selected row, with the state of `model`'s pane.

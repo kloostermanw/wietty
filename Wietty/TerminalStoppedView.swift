@@ -4,8 +4,9 @@ import SwiftUI
 /// button.
 ///
 /// Drawn by the one pane (`TerminalPaneView`), so a terminal of this Mac and one of
-/// another Mac cannot come to look or work differently once they have ended. What Restart does is the caller's: this Mac's store for a local row,
-/// the other Mac's for a remote one.
+/// another Mac cannot come to look or work differently once they have ended. What
+/// Restart does is the caller's: this Mac's store for a local row, the other Mac's for
+/// a remote one.
 struct TerminalStoppedView: View {
     /// Whether the row is an agent, which only changes the wording.
     let isAgent: Bool

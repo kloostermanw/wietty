@@ -192,9 +192,11 @@ closes that pane and destroys its surface; showing the row again makes a new sur
 fed from this Mac's own stream (`LocalSocketLink` to `LocalStreamServer`), whose first
 snapshot carries the terminal's history from the model. A terminal keeps running while
 another is on screen, because its pty and its model are the core's, not the surface's.
-The pane reads `TerminalSelection.current`: the session the
-selected row has in the local store's state, read again for every state, so a row
-that was restarted is drawn with its new session. The window's own actions select a
+The pane reads the selected row's session from the local store where it is drawn, as
+the pane of a row of another Mac does (`TerminalPaneContent.session`), read again for
+every state, so a row that was restarted is drawn with its new session.
+`TerminalSelection` holds the row and decides which row takes its place when it
+leaves. The window's own actions select a
 row (`TerminalSelection.select(row:)`). MCP can ask for a row to be shown: the core
 sends `show_terminal` to the local store once the state has the row, and the window
 selects it when it reads the event (`ControlEventRouter`). Closing the terminal on
@@ -220,6 +222,8 @@ says:
 | Its session's child exited by itself or was stopped | the stopped screen with Restart, at once |
 | It has no session (never started) and nothing of this window is awaited on it | the stopped screen with Restart, at once. Restart starts it |
 | It has no session, and an action of this window on this row is awaited (its start) | nothing, until the answer. The state that settles it arrives before the answer |
+| Any stopped screen while an action of the local section is awaited, on this row or another | its Restart drawn but disabled, as on a row of another Mac. The section would refuse a second press anyway (`SectionBusy`) |
+| Its pane's link ended during this window's action on the row, and the action ended with no new session | the stopped screen, held back for 250 ms from the end of the action |
 | Its pane's link ended, the session gone, and an action of this window on the row is awaited (its restart, its close) | nothing, until the answer, however long the action takes. The state that settles it arrives before the answer |
 | Its pane's link ended, the session gone, nothing is awaited on this row, and the row is in the state (a restart or close by another client or by MCP that is on its way, or a restart that closed the session and could not open the next) | the stopped screen with Restart, held back for 250 ms (`TerminalPaneView.endedDelay`). On its way, the state arrives long before that and the screen is never seen. After a failed restart it stays |
 | Its pane's link ended and no state has the row (it was just closed, and the selection moves with the next reading) | the same held back stopped screen, with no Restart, since nothing can name the row. The selection moves long before it would be seen |

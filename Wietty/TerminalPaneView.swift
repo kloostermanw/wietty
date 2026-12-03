@@ -143,6 +143,60 @@ enum TerminalPaneContent: Equatable {
     }
 }
 
+/// What the window knows of the selected row, turned into what the pane is drawn from:
+/// the row in its section's state, the session it shows, whether this window acts on
+/// it, whether that session exited, and the session whose pane opens.
+///
+/// A value made by one pure function, so the composition the view really does is what
+/// the tests of the pane's states go through (`TerminalPaneView` and the tests call
+/// the same `make`).
+struct TerminalPaneInputs: Equatable {
+    let setupError: String?
+    let row: RowAddress?
+    /// The row in its section's state, or nil when no state has it.
+    let state: TerminalRow?
+    /// The session the row last had (`SelectedRowTrack.session`).
+    let lastSession: String?
+    /// The session the pane shows (`TerminalPaneContent.session`), or nil.
+    let session: String?
+    /// Whether an awaited action of this window is for this row. An action for another
+    /// row, or for none (an open, a tapped notification), is not.
+    let acting: Bool
+    /// Whether the session shown has exited as this Mac knows it.
+    let exited: Bool
+    /// The session whose pane is opened, or nil: none for a setup error, no row, no
+    /// session, or a session that exited, which the stopped screen replaces.
+    let opens: PaneSessionRef?
+
+    /// - Parameter workspaces: the row's section's state.
+    /// - Parameter actingOn: the row an awaited action of the row's section is for
+    ///   (`SectionBusy.actingOn`), or nil.
+    /// - Parameter exited: whether a session has exited (`ProjectStore.isSessionExited`
+    ///   for a row of this Mac; never for a row of another).
+    static func make(setupError: String?, row: RowAddress?, workspaces: [Workspace],
+                     lastSession: String?, actingOn: UUID?,
+                     exited: (String) -> Bool) -> TerminalPaneInputs {
+        let state = row.flatMap { SelectedRow.find($0.terminal, in: workspaces)?.row }
+        let session = TerminalPaneContent.session(state: state, lastSession: lastSession)
+        let hasExited = session.map(exited) ?? false
+        let acting = row.map { actingOn == $0.terminal } ?? false
+        var opens: PaneSessionRef?
+        if setupError == nil, !hasExited, let row, let session {
+            opens = PaneSessionRef(source: row.source, session: session)
+        }
+        return TerminalPaneInputs(setupError: setupError, row: row, state: state, lastSession: lastSession,
+                                  session: session, acting: acting, exited: hasExited, opens: opens)
+    }
+
+    /// What the pane draws, with `pane` the state of the session's pane (nil while
+    /// there is none).
+    func content(pane: RemoteReconnectPolicy.State?,
+                 agentOfSession: (String) -> Bool = { _ in false }) -> TerminalPaneContent {
+        TerminalPaneContent.resolve(setupError: setupError, row: row, state: state, lastSession: lastSession,
+                                    exited: exited, acting: acting, pane: pane, agentOfSession: agentOfSession)
+    }
+}
+
 /// What the pane of one session draws from: the session's pane in `TerminalPanes`,
 /// opened while the view is shown, and the one rebuild of a pane whose helper went.
 ///
@@ -338,20 +392,14 @@ private struct TerminalPaneRow: View {
 
     var body: some View {
         let seen = Seen(workspaces: view.store?.workspaces ?? [], connected: view.store?.state == .connected)
-        let row = view.row
-        let state = row.flatMap { SelectedRow.find($0.terminal, in: seen.workspaces)?.row }
-        let last = memory.track.session
-        let session = TerminalPaneContent.session(state: state, lastSession: last)
-        let exited = session.map(view.exited) ?? false
-        let acting = row.map { view.busy?.actingOn == $0.terminal } ?? false
+        let inputs = TerminalPaneInputs.make(setupError: view.setupError, row: view.row,
+                                             workspaces: seen.workspaces, lastSession: memory.track.session,
+                                             actingOn: view.busy?.actingOn, exited: view.exited)
         let content = { (pane: RemoteReconnectPolicy.State?) in
-            TerminalPaneContent.resolve(setupError: view.setupError, row: row, state: state,
-                                        lastSession: last, exited: exited, acting: acting, pane: pane,
-                                        agentOfSession: view.agentOfSession)
+            inputs.content(pane: pane, agentOfSession: view.agentOfSession)
         }
         Group {
-            if view.setupError == nil, !exited, let row, let session, let panes = view.panes {
-                let ref = PaneSessionRef(source: row.source, session: session)
+            if let ref = inputs.opens, let panes = view.panes {
                 TerminalSessionPane(panes: panes, ref: ref, content: content, view: view)
                     // Load bearing. The pane opens its session in `onAppear` and closes
                     // it in `onDisappear`, and one pane position does not get a new view
@@ -360,11 +408,11 @@ private struct TerminalPaneRow: View {
                     // the session that ended.
                     .id(ref)
             } else {
-                PaneContentView(content: content(nil), key: session ?? "", surface: nil, view: view)
+                PaneContentView(content: content(nil), key: inputs.session ?? "", surface: nil, view: view)
             }
         }
         .onChange(of: seen, initial: true) { _, seen in
-            guard let row else { return }
+            guard let row = view.row else { return }
             switch memory.track.saw(seen.workspaces, connected: seen.connected, row: row.terminal) {
             case .keep: break
             case let .select(next): view.onRowGone(next)
