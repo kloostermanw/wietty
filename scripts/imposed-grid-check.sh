@@ -10,7 +10,8 @@
 # and variant starting with IMPOSED. Four variants set the size by hand on the
 # bare view; the fifth (api) imposes the grid through the API the pane uses,
 # impose(grid:on:) on the host with the view in the pane's container, sized from
-# the host's own metrics(id:).
+# the host's own metrics(id:); the sixth (pane) imposes it through a local
+# TerminalPane of a real TerminalStack.
 #
 # It runs five configurations in one go: the attached display's backing scale
 # and the other one (1 or 2, simulated by a window that reports it, since the
@@ -66,9 +67,9 @@ if [ "${STATUS}" -ne 0 ]; then
   echo "The imposed grid check FAILED (xcodebuild exited ${STATUS}). See ${LOG}" >&2
   exit "${STATUS}"
 fi
-if [ "$(grep -c '^IMPOSED ' "${LOG}")" -ne 175 ]; then
+if [ "$(grep -c '^IMPOSED ' "${LOG}")" -ne 210 ]; then
   KEEP_LOG=1
-  echo "The run did not print 175 IMPOSED lines, so it measured less than it should. See ${LOG}" >&2
+  echo "The run did not print 210 IMPOSED lines, so it measured less than it should. See ${LOG}" >&2
   exit 1
 fi
 echo "The imposed grid check passed: every grid was exact in every configuration, by hand and through the API."
