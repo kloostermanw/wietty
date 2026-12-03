@@ -661,4 +661,3 @@ private let sources: [SectionSource] = [.local, .connection(otherMac)]
         }
     }
 }
-

@@ -1163,8 +1163,8 @@ count of unanswered claims over; whether it claims again is decided by the new l
 surface under the stopped screen until it is hidden. A `.refused` link (the server is at its cap and
 answered `busy`) is final: the pane shows the refusal with a Reconnect button. The helper going away
 is the pane's too: it shows `TerminalPane.helperGoneText`, its surface and bridge go, and
-`TerminalPaneView` makes the pane again once by itself (`TerminalPanePolicy.reopensRefused`); the terminal keeps running throughout. The
-pane learns of it from the bridge for a helper that had connected. For one that exits before it
+`TerminalPaneView` makes the pane again once by itself (`TerminalPanePolicy.reopensRefused`); the
+terminal keeps running throughout. The pane learns of it from the bridge for a helper that had connected. For one that exits before it
 connects (a crash at start, a socket it cannot reach), which the bridge never accepted and so never
 reports, it learns of it from libghostty's close request for the exited child (below), which libghostty
 sends with the next key typed into the pane (see "An exited shell leaves a notice on its surface" under
@@ -1270,6 +1270,14 @@ is `TerminalPanePolicy`, and nothing else:
 | Clipboard (`OSC 52`) | allowed | denied |
 | A lost link | made again for ever, with no bar | the bar, two minutes, then the button |
 | A close request of a live surface | closes the row (`onCloseRow`) | nothing |
+| The stopped screen of an ended link | held back 250 ms, and nothing while this window acts on the row | at once |
+| A refused pane | offers Reconnect, and is made again once by itself after its helper went | the message only |
+
+The view reads three of the fields (`TerminalPaneContent.resolve`, `PaneSessionModel`): the bar
+(`showsReconnectBar`), the stopped screen (`holdsBackStoppedScreen`) and the refusal
+(`reopensRefused`). `TerminalPane` reads the rest: the claim, the clipboard, how long a lost link is
+made again (`retriesForever`) and the close request. Not a difference: every stopped screen draws its
+Restart disabled while an action of its section is awaited.
 
 A surface whose helper went away asks to close too. libghostty says so (`process_alive` false, the
 helper being the surface's child), and such a request closes no row: it is the pane's helper gone
@@ -1289,9 +1297,9 @@ typed key (`onUserTyped`), which for a pane of another Mac clears the row's bell
 (`TypedKeyAttention`, `docs/notifications.md`), and a close request (`onSurfaceCloseRequested`),
 which `TerminalPanes` decides on. A program's title still
 becomes the surface view's accessibility label, for a terminal of another Mac too, and reaches nothing
-else. A bell of a session on another Mac still reaches
-Notification Center, through the workspace state its section receives (`docs/notifications.md`). A viewer surface runs under a
-configuration of its own: the app's, with `clipboard-read = deny` and `clipboard-write = deny` loaded
+else. A bell or a notification of a session on another Mac still reaches Notification Center, as an
+event of the control channel that Mac's model reported (`docs/notifications.md`). A viewer surface
+runs under a configuration of its own: the app's, with `clipboard-read = deny` and `clipboard-write = deny` loaded
 last, so libghostty itself refuses a program's `OSC 52` read and write. The host reads both keys back
 from the configuration it built, and makes no surface with the clipboard closed at all if either is not
 `deny`; a reload gives those surfaces a configuration that passed the same check. The one decision the
@@ -1375,7 +1383,7 @@ that goes away after the end stops the bridge and still keeps the surface. A ref
 other Mac refused, runs an older or a newer Wietty, the connection was removed, this Mac could not make
 the surface or the bridge, or the helper went away before the session ended) keeps nothing: the bridge
 is stopped and the surface destroyed at once. What the pane draws in each state is in
-`docs/AsciiScreens/RemoteSurfacePane.md`.
+`docs/AsciiScreens/TerminalPaneView.md`.
 
 **A destroy and the next create.** A surface created in the main turn of another's destroy often gets
 the freed `ghostty_surface_t` address, and the messages the destroyed surface's IO thread had queued
@@ -1586,28 +1594,29 @@ and the pane's selection is then a `RowAddress` with the local section as its so
 (`PaneSelection.row`), the same shape a row of another Mac has. The session the pane shows is
 derived: it is the session that row has in the local store's state, read again for every state, by
 the pane's view itself (`TerminalPaneInputs`), with the session it last had when no state has it.
-`TerminalSelection.current` derives the same session for `displayedSessionChanged`. So a restart or a revival of the selected row, from this
-window, from another client of the channel or from MCP, is followed with nothing asked and nothing
-kept, and what covers the terminal (Settings, a log, a row of another Mac) stays where it is. The
-selection follows the store by observation and not from a view, because the pane's view is not
-drawn while something covers the terminal. Only a row the local store's state has can be selected.
+`TerminalSelection.current` derives the same session for `displayedSessionChanged`. So a restart or
+a revival of the selected row, from this window, from another client of the channel or from MCP, is
+followed with nothing asked and nothing kept, and what covers the terminal (Settings, a log, a row
+of another Mac) stays where it is. The selection follows the store by observation and not from a
+view, because the pane's view is not drawn while something covers the terminal. Only a row the local
+store's state has can be selected.
 
 The pane's view reads the row's session from the store where it is drawn
-(`TerminalPaneContent.session`, the rule a row of another Mac has), so it is
-on a restarted row's new session in the draw the state causes. A selected row never draws the "No
-terminal selected" placeholder. A selected row with a session that has not exited is the terminal
-(`TerminalPaneContent.resolve`), shown by `TerminalPaneView`; a row with no session draws nothing while
-an action of this window on it is awaited (`SectionBusy.actingOn`). When the pane's link ends (the
-server's `ended`: the session went), the pane draws the stopped screen, held back for 250 ms
+(`TerminalPaneContent.session`, the rule a row of another Mac has), so it is on a restarted row's
+new session in the draw the state causes. A selected row never draws the "No terminal selected"
+placeholder. A selected row with a session that has not exited is the terminal
+(`TerminalPaneContent.resolve`), shown by `TerminalPaneView`; a row with no session draws nothing
+while an action of this window on it is awaited (`SectionBusy.actingOn`). When the pane's link ends
+(the server's `ended`: the session went), the pane draws the stopped screen, held back for 250 ms
 (`HeldBackModel`) and not at all while this window's action on the row is awaited: a restart or a
 close is settled by a state long before that, and a restart that could not open its replacement is
 left with a Restart to press. A row no state has gets that screen without the button. A refused link
 or a failed pane draws its reason with Reconnect, which makes the pane again
 (`TerminalPanes.reopen`); a helper that went away is made again once by itself, since the session
-still runs. An awaited action on another row changes nothing
-of this. While any action of the local section is awaited, a stopped screen's Restart is drawn
-disabled, as on a row of another Mac, and a stopped screen held back during this window's action on
-the row starts its 250 ms when the action ends. The pane hears of an ended session from its link, with nothing else changing.
+still runs. An awaited action on another row changes nothing of this. While any action of the local
+section is awaited, a stopped screen's Restart is drawn disabled, as on a row of another Mac, and a
+stopped screen held back during this window's action on the row starts its 250 ms when the action
+ends. The pane hears of an ended session from its link, with nothing else changing.
 `docs/AsciiScreens/ContentView.md` has the table.
 
 A row of this Mac is the selection that is covered, never a cover: `PaneRouter.show(_:local:)` is
@@ -2047,8 +2056,8 @@ no session to keep a place for.
 `TerminalSelection`, owned by `WiettyApp` and wired by `TerminalSelectionWiring`, holds the
 selected row. It no longer turns a request into a row: on `show_terminal` the router selects
 the row by its id (above, "A request from the core"). `HoldTimer` stays for
-the local pane's held back stopped screen only (`TerminalPaneView`). The service is still told which session is displayed, through
-`displayedSessionChanged(from:to:)`, for every change of the session the pane shows, a
+the local pane's held back stopped screen only (`TerminalPaneView`). The service is still told
+which session is displayed, through `displayedSessionChanged(from:to:)`, for every change of the session the pane shows, a
 restart of the selected row included. It only remembers it
 (`GhosttyService.displayedSession`) and acts on it nowhere. Nothing that can be read
 depends on it, since a terminal's screen is held by its model.

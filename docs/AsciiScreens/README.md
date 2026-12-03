@@ -167,8 +167,8 @@ Every view type, and where its layout is documented.
 | `RowActionButton` | `RowActionButton.swift` | no file of its own. The buttons it draws are described under "Action buttons" in both `TerminalRowView.md` and `ProcessRowView.md`, which are its two callers |
 | `ProcessRowView` | `ProcessRowView.swift` | `ProcessRowView.md` |
 | `SurfaceContainer`, `HeldBack` | `SurfaceContainer.swift` | `ContentView.md` |
-| `TerminalPaneView` | `TerminalPaneView.swift` | `ContentView.md`, under "The local terminal in the pane", and `RemoteSurfacePane.md`. What it draws is `TerminalPaneContent` and `PaneSessionModel`, in the same file; its pane is `TerminalPane.swift`, which is not a view. Which row takes the pane when the selected one left is `SelectionAfterRemoval.swift`, which is not a view |
-| `TerminalStoppedView` | `TerminalStoppedView.swift` | `ContentView.md`, under the local terminal's stopped screen, and `RemoteSurfacePane.md`, under "A session that ended". The one pane draws it for both |
+| `TerminalPaneView` | `TerminalPaneView.swift` | `TerminalPaneView.md`, every state for a row of either Mac, and `ContentView.md`, under "The local terminal in the pane", for what is particular to a row of this Mac. What it draws is `TerminalPaneContent` and `PaneSessionModel`, in the same file; its pane is `TerminalPane.swift`, which is not a view. Which row takes the pane when the selected one left is `SelectionAfterRemoval.swift`, which is not a view |
+| `TerminalStoppedView` | `TerminalStoppedView.swift` | `ContentView.md`, under the local terminal's stopped screen, and `TerminalPaneView.md`, under "A session that ended". The one pane draws it for both |
 | `RightTerminalView` | `RightTerminalView.swift` | `ContentView.md`, under "What the pane shows". Its selection rule is `PaneSelection.swift`, which is not a view |
 | `ProcessLogView` | `ProcessLogView.swift` | `ContentView.md`, under "What the pane shows" |
 | `NavBarView` | `NavBarView.swift` | `NavBarView.md`. What it says is `NavBarTitle.swift`, which is not a view |

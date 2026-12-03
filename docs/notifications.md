@@ -40,10 +40,12 @@ One thing that decides whether a notification is reported at all is libghostty's
 setting rather than this app's: `OSC 9` and `OSC 777` are gated behind
 `desktop-notifications`, and `GhosttySurfaceHost` calls
 `ghostty_config_load_default_files`, so a user who turned that off in their own
-Ghostty config gets no report here and therefore no banner. The model applies the
-gate from its `TerminalProfile`, which the app fills from that resolved value at
-launch and again after every reload of the configuration, the toggle below's included. The bell is
-not gated that way.
+Ghostty config gets no report here and therefore no banner. The core reads no
+configuration: the frontend reads the resolved value from the configuration the
+surface host loads (`GhosttySurfaceHost.terminalProfile`) and hands it to the core in
+the `TerminalProfile` the stack builds its models with, and again after every reload
+of the configuration (`onProfileChanged`), the toggle below's included. The model
+applies the gate from that profile. The bell is not gated that way.
 
 That gate is on the Notifications tab, because it used to be invisible: turned off,
 a program asking for a notification is answered by nothing at all, and the Settings
