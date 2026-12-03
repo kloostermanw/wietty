@@ -86,6 +86,12 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
     /// `close_surface` key binding fired. For a pane's surface `TerminalPanes` decides
     /// what it means (`closeRequested(surface:)`); for one of the core's, the core.
     var onCloseRequested: (@MainActor (String) -> Void)?
+    /// The same request, with libghostty's `process_alive`: false when the surface's
+    /// child (the helper) exited, which is never the user's binding. What
+    /// `TerminalPanes.closeRequested(surface:processAlive:)` is told. Apart from
+    /// `onCloseRequested` because that one is the core's (`TerminalSurfaceHosting`)
+    /// until the core makes no surface; then the two become one.
+    var onSurfaceCloseRequested: (@MainActor (_ surfaceId: String, _ processAlive: Bool) -> Void)?
     /// Told a key typed in a surface the core made (`createSurface(id:directory:)`),
     /// by its session. Not for a pane's surface: `onUserTyped` reports those.
     var onInput: (@MainActor (String) -> Void)?
@@ -197,8 +203,8 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
                 }
             }
         }
-        runtime.close_surface_cb = { userdata, _ in
-            GhosttySurfaceHost.closeSurface(userdata: userdata)
+        runtime.close_surface_cb = { userdata, processAlive in
+            GhosttySurfaceHost.closeSurface(userdata: userdata, processAlive: processAlive)
         }
 
         guard let app = ghostty_app_new(&runtime, config) else {
@@ -1086,7 +1092,11 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
     /// Verified against the pinned package's own AppKit wrapper, which casts
     /// exactly this argument to its per surface bridge while casting the wakeup's
     /// to its app object.
-    private nonisolated static func closeSurface(userdata: UnsafeMutableRawPointer?) {
+    ///
+    /// `processAlive` is libghostty's second argument: whether the surface's child (on
+    /// this substrate the helper) was still running when the close was asked for. True
+    /// for the `close_surface` binding on a live terminal, false once the child exited.
+    private nonisolated static func closeSurface(userdata: UnsafeMutableRawPointer?, processAlive: Bool) {
         guard let userdata else { return }
         // The id, not the view: after the hop the surface may be gone, and a
         // stale object pointer would be a use after free where a missing
@@ -1095,7 +1105,7 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
         // an immutable nonisolated field.
         let id = Unmanaged<GhosttySurfaceView>.fromOpaque(userdata).takeUnretainedValue().id
         DispatchQueue.main.async {
-            MainActor.assumeIsolated { GhosttySurfaceHost.current?.requestClose(id) }
+            MainActor.assumeIsolated { GhosttySurfaceHost.current?.requestClose(id, processAlive: processAlive) }
         }
     }
 
@@ -1106,9 +1116,10 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
     /// screen a command left behind is what the user wants to read. The handler's
     /// job is to retire the terminal, and `close`/`closeAll` remain the only
     /// things that destroy a surface.
-    private func requestClose(_ id: String) {
+    private func requestClose(_ id: String, processAlive: Bool) {
         guard surfaces[id] != nil, passesOn(.closeRequest, for: id) else { return }
         onCloseRequested?(id)
+        onSurfaceCloseRequested?(id, processAlive)
     }
 
     // MARK: - Clipboard

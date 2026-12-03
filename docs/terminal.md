@@ -1276,15 +1276,21 @@ is `TerminalPanePolicy`, and nothing else:
 | A lost link | made again for ever, with no bar | the bar, two minutes, then the button |
 | A close request of a live surface | closes the row (`onCloseRow`) | nothing |
 
-A close request is decided on the main turn after it arrives, so the end of a helper already on its
-way lands first: a surface whose helper went away asks to close too, and that closes nothing.
+A surface whose helper went away asks to close too. libghostty says so (`process_alive` false, the
+helper being the surface's child), and such a request closes nothing. One with the helper alive is the
+`close_surface` binding: it is decided on the main turn after it arrives, so the end of a helper
+already on its way lands first and leaves the pane not live, and it closes the row once however often
+the binding is pressed. Host side the request reaches `onSurfaceCloseRequested` with that flag, apart
+from the core's `onCloseRequested` until the core makes no surface.
 
 **The viewer surface.** `GhosttySurfaceHost.createSurface(id:command:grid:clipboard:)` makes a
 pane's surface, with the clipboard closed for a terminal of another Mac. No surface reports titles,
 bells or desktop notifications to the app: the server's model does (piece A). Every surface reports a
 typed key (`onUserTyped`), which for a pane of another Mac clears the row's bell there
 (`TypedKeyAttention`, `docs/notifications.md`), and a close request (`onCloseRequested`), which
-`TerminalPanes` decides on; `onInput` stays for the core's own surfaces. A bell of a session on another Mac still reaches
+`TerminalPanes` decides on; `onInput` stays for the core's own surfaces. A program's title still
+becomes the surface view's accessibility label, for a terminal of another Mac too, and reaches nothing
+else. A bell of a session on another Mac still reaches
 Notification Center, through the workspace state its section receives (`docs/notifications.md`). A viewer surface runs under a
 configuration of its own: the app's, with `clipboard-read = deny` and `clipboard-write = deny` loaded
 last, so libghostty itself refuses a program's `OSC 52` read and write. The host reads both keys back
