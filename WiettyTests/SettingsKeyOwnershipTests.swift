@@ -71,7 +71,7 @@ import WiettyCore
             pillForeground: ColorHex.color(from: "#667788"))
         let group = WorkspaceGroup(name: "Research")
         fixture.store.groups = [group]
-        fixture.preferences.selectedGroupId = group.id
+        fixture.store.selectedGroupId = group.id
 
         for source in [fixture.store as any SettingsPairSource, fixture.preferences] {
             let emittedScalars = Set(source.settingsPairs.map(\.key))
@@ -95,7 +95,7 @@ import WiettyCore
             pillForeground: ColorHex.color(from: "#667788"))
         let group = WorkspaceGroup(name: "Research")
         fixture.store.groups = [group]
-        fixture.preferences.selectedGroupId = group.id
+        fixture.store.selectedGroupId = group.id
 
         let emitted = Set(fixture.store.settingsPairs.map(\.key))
             .union(fixture.preferences.settingsPairs.map(\.key))

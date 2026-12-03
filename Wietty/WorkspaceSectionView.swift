@@ -38,6 +38,9 @@ struct WorkspaceSectionView: View {
     /// The section's management requests, and the message of the last that failed,
     /// drawn under the header until it is dismissed. See `SectionRequests`.
     let requests: SectionRequests
+    /// What the header's group picker does: select a group, and open Manage groups….
+    /// Offered only where the store manages (`groupItems(of:)`).
+    let groupActions: SectionGroupActions
     /// The row of this connection the main window's pane is showing, or nil.
     /// Answered by `ContentView`, which is where the pane's selection lives. Nil for
     /// the local section, which reads its row from the whole selection it is handed
@@ -57,7 +60,8 @@ struct WorkspaceSectionView: View {
     /// - Parameter connection: the connection the store serves, for the header's
     ///   title and the key the section's collapse is stored under.
     init(store: WorkspaceStore, connection: RemoteConnection, sections: SectionCollapseState,
-         actions: SectionActions, busy: SectionBusy, requests: SectionRequests, selectedRow: UUID?,
+         actions: SectionActions, busy: SectionBusy, requests: SectionRequests,
+         groupActions: SectionGroupActions, selectedRow: UUID?,
          onRemoveConnection: @escaping () -> Void) {
         self.store = store
         place = .connection(connection, onRemove: onRemoveConnection)
@@ -65,18 +69,21 @@ struct WorkspaceSectionView: View {
         self.actions = actions
         self.busy = busy
         self.requests = requests
+        self.groupActions = groupActions
         self.selectedRow = selectedRow
     }
 
     /// This Mac's own section, on the store of its own core.
     init(store: WorkspaceStore, local: LocalSection, sections: SectionCollapseState,
-         actions: SectionActions, busy: SectionBusy, requests: SectionRequests) {
+         actions: SectionActions, busy: SectionBusy, requests: SectionRequests,
+         groupActions: SectionGroupActions) {
         self.store = store
         place = .local(local)
         self.sections = sections
         self.actions = actions
         self.busy = busy
         self.requests = requests
+        self.groupActions = groupActions
         selectedRow = nil
     }
 
@@ -101,29 +108,33 @@ struct WorkspaceSectionView: View {
                           action: { [store, busy] in busy.abandon(); store.stop(); store.start() }),
                     .init(system: "minus.circle", help: "Remove connection", action: onRemove)
                 ],
-                busy: busy.isBusy
+                busy: busy.isBusy,
+                groupPicker: groupPicker
             )
             if !sections.isCollapsed(key) {
                 failureBanner
                 if let status = Self.statusText(store.state, name: connection.name) {
                     statusLine(status)
                 } else {
-                    cards(store.workspaces) { card($0) }
+                    cards(Self.shown(store.workspaces, groups: store.groups)) { card($0) }
                 }
             }
         case let .local(local):
-            // Drawn only when titled: the section's buttons live in `SidebarTopBar`,
-            // so an untitled header would be an empty row. No Reconnect: the store
-            // tries again by itself, and there is no other Mac to wait for. No
-            // spinner: a local action dims the whole sidebar (`ContentView`).
-            if let title = local.header.title {
+            // Drawn when titled, or untitled to hold the group picker alone: the
+            // section's buttons live in `SidebarTopBar`, so an untitled header with
+            // no picker would be an empty row. No Reconnect: the store tries again by
+            // itself, and there is no other Mac to wait for. No spinner: a local
+            // action dims the whole sidebar (`ContentView`).
+            let picker = groupPicker
+            if local.header.title != nil || picker != nil {
                 SidebarSectionHeaderView(
-                    title: title,
+                    title: local.header.title,
                     collapsed: local.header.collapsed,
                     onToggle: { [sections] in
                         sections.setCollapsed(Self.localKey, !sections.isCollapsed(Self.localKey))
                     },
-                    buttons: []
+                    buttons: [],
+                    groupPicker: picker
                 )
             }
             if !local.header.collapsed {
@@ -131,7 +142,7 @@ struct WorkspaceSectionView: View {
                 if let status = Self.localStatusText(store.state) {
                     statusLine(status)
                 } else if store.state == .connected {
-                    cards(LocalSection.shown(store.workspaces, visible: local.visible)) {
+                    cards(Self.shown(store.workspaces, groups: store.groups)) {
                         localCard($0, local)
                     }
                 }
@@ -139,6 +150,31 @@ struct WorkspaceSectionView: View {
                 // its first state.
             }
         }
+    }
+
+    /// The header's group picker, or nil where the store does not manage.
+    private var groupPicker: SectionGroupPicker? {
+        guard let items = Self.groupItems(of: store) else { return nil }
+        return SectionGroupPicker(items: items, actions: groupActions)
+    }
+
+    /// The picker's entries ("All", then the groups, the selected one checked), or
+    /// nil for a store without a `groups` part: a Mac of 2.1.0 has no groups, so its
+    /// section has no picker and no filter (D7).
+    static func groupItems(of store: WorkspaceStore) -> [WorkspaceGroupMenuItem]? {
+        guard let groups = store.groups else { return nil }
+        return WorkspaceGroupMenu.items(groups: groups.groups, selected: groups.selected)
+    }
+
+    /// The workspaces a section draws out of a state: those of its own selected
+    /// group, in the order they were served, which is the order of the sidebar. All
+    /// of them under "All", and for a store without a `groups` part (D3, D7). The
+    /// filter hides cards without removing anything, so a hidden workspace's
+    /// terminal keeps running and the pane is left undisturbed.
+    nonisolated static func shown(_ workspaces: [Workspace], groups: GroupList?) -> [Workspace] {
+        guard let selected = groups?.selected else { return workspaces }
+        let visible = WorkspaceGroupMenu.visibleIds(workspaces, selected: selected)
+        return workspaces.filter { visible.contains($0.id) }
     }
 
     private func statusLine(_ status: String) -> some View {
@@ -376,10 +412,6 @@ struct LocalSection {
     /// and whether the section is collapsed.
     let header: LocalSectionHeader
     let extras: LocalWorkspaceExtras
-    /// The workspaces the active group shows, or nil for all of them. A group is
-    /// this Mac's own filing, which the channel does not carry, so the section is
-    /// told which ids to draw. See `WorkspaceGroupMenu.visibleIds`.
-    let visible: Set<UUID>?
     /// What the pane shows, for the row and the process row a card marks.
     let selection: PaneSelection
     /// Raised each time "Enable config sync" is used. Whether a workspace syncs is
@@ -387,11 +419,52 @@ struct LocalSection {
     /// nothing the section observes. Not read: a value that differs is what makes
     /// the section be drawn again.
     let syncEnabledAt: Int
+}
 
-    /// The workspaces a section draws out of a state: all of them in the order they
-    /// were served, which is the order of the sidebar, or those of the active group.
-    nonisolated static func shown(_ workspaces: [Workspace], visible: Set<UUID>?) -> [Workspace] {
-        guard let visible else { return workspaces }
-        return workspaces.filter { visible.contains($0.id) }
+/// What a section header's group picker does, built by `ContentView` for each
+/// section: both act on that section's store.
+struct SectionGroupActions {
+    /// Selects a group, or All for nil: `group.select` on the section's store.
+    let select: (UUID?) -> Void
+    /// Opens Manage groups… for the section.
+    let manage: () -> Void
+
+    /// Does nothing. For a section hosted on its own, in a test.
+    static var none: SectionGroupActions { SectionGroupActions(select: { _ in }, manage: {}) }
+}
+
+/// A section header's group picker: a menu labelled with the selected group, which
+/// lists "All" and the section's groups with the selected one checked, and Manage
+/// groups… under them. The selection is the server's, so the label changes once the
+/// state answering a choice comes in, and when another client chooses.
+struct SectionGroupPicker: View {
+    static let manageTitle = "Manage groups…"
+
+    let items: [WorkspaceGroupMenuItem]
+    let actions: SectionGroupActions
+
+    var body: some View {
+        Menu {
+            ForEach(items) { item in
+                Button {
+                    actions.select(item.id)
+                } label: {
+                    if item.isSelected {
+                        Label(item.title, systemImage: "checkmark")
+                    } else {
+                        Text(item.title)
+                    }
+                }
+            }
+            Divider()
+            Button(Self.manageTitle, action: actions.manage)
+        } label: {
+            Text(items.first(where: \.isSelected)?.title ?? WorkspaceGroupMenu.allTitle)
+                .font(.caption)
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("Group")
+        .accessibilityLabel("Group")
     }
 }

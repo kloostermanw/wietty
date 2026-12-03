@@ -23,9 +23,8 @@ import WiettyCore
         ProjectStore(defaults: defaults, service: FakeTerminalService())
     }
 
-    /// The active group is the store's, and `UIPreferences` forwards to it until the
-    /// menu and the sidebar read the store, so these build the pair the app builds
-    /// and go through the forwarder the app still uses.
+    /// The active group is the store's, so these build the pair the app builds and
+    /// read and write the selection on the store.
     private func fixture(_ defaults: UserDefaults) -> SettingsFixture {
         SettingsFixture(defaults: defaults)
     }
@@ -35,7 +34,7 @@ import WiettyCore
     @Test func aFreshStoreHasNoGroupsAndNoSelection() {
         let fixture = fixture(makeDefaults())
         #expect(fixture.store.groups.isEmpty)
-        #expect(fixture.preferences.selectedGroupId == nil)
+        #expect(fixture.store.selectedGroupId == nil)
     }
 
     @Test func anAddedGroupSurvivesARelaunch() {
@@ -127,9 +126,9 @@ import WiettyCore
         let fixture = fixture(makeDefaults())
         fixture.store.addGroup(WorkspaceGroup(name: "Work"))
         let id = fixture.store.groups[0].id
-        fixture.preferences.selectedGroupId = id
+        fixture.store.selectedGroupId = id
         fixture.store.removeGroup(id: id)
-        #expect(fixture.preferences.selectedGroupId == nil)
+        #expect(fixture.store.selectedGroupId == nil)
     }
 
     @Test func theActiveGroupSurvivesARelaunch() {
@@ -137,8 +136,8 @@ import WiettyCore
         let first = fixture(defaults)
         first.store.addGroup(WorkspaceGroup(name: "Work"))
         let id = first.store.groups[0].id
-        first.preferences.selectedGroupId = id
-        #expect(fixture(defaults).preferences.selectedGroupId == id)
+        first.store.selectedGroupId = id
+        #expect(fixture(defaults).store.selectedGroupId == id)
     }
 
     /// A stored selection that no group answers to (a hand-edited file, or a group
@@ -147,8 +146,8 @@ import WiettyCore
     @Test func aSelectionForAMissingGroupFallsBackToAll() {
         let defaults = makeDefaults()
         let first = fixture(defaults)
-        first.preferences.selectedGroupId = UUID()  // no group has this id
-        #expect(fixture(defaults).preferences.selectedGroupId == nil)
+        first.store.selectedGroupId = UUID()  // no group has this id
+        #expect(fixture(defaults).store.selectedGroupId == nil)
     }
 }
 

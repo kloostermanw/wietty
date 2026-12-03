@@ -5,8 +5,7 @@ so the intended structure stays readable without running the app.
 
 The view is a segmented tab control above a grouped `Form`, and the tab decides
 what the form holds. Six tabs (`SettingsTab`), in this order: "General" (the
-scrollback stepper, the groups editor, the three interval steppers, and the two
-colour sections),
+scrollback stepper, the three interval steppers, and the two colour sections),
 "Notifications" (the permission
 state, a test notification, and the sound), "Agents" (the agents a workspace's
 menu can start), "Prompts" (the prompt templates the ⌘P popup lists),
@@ -98,14 +97,6 @@ menu spell the feature out in full.
 │    10 MiB each. Applies to terminals opened after  │
 │    a change.                                       │
 │                                                    │
-│  Groups                                     Add   │
-│    Work                                (✎) (🗑)   │
-│    Private                             (✎) (🗑)   │
-│    A group is one entry in the app menu's Group    │
-│    submenu. Pick it there to show only the         │
-│    workspaces filed under it. Assign a workspace   │
-│    to a group from "Edit workspace…" in its menu.  │
-│                                                    │
 │  Periodic checks                                  │
 │    Fast                          15 s   [－][＋]   │
 │    Normal                        60 s   [－][＋]   │
@@ -188,24 +179,17 @@ says nothing about MCP, because a `get_process_output` read is capped at 200 lin
 The setting is persisted as `scrollback-lines` (see settings-storage.md) and
 described in terminal.md, "The server's own terminal".
 
-The Groups section (`SettingsView.groupsSection`) is a `ListSettingsSection`: the
-title with an Add button on the right, then one row per `store.groups` (`GroupRow`):
-the group's name with an edit `(✎)` and delete `(🗑)` button. The rows are draggable
-to reorder the list (`ReorderableForEach` calling `store.moveGroup`), which is the
-order the app menu's Group submenu shows them in. Editing swaps the row
-for an inline Name field with Cancel and Save; Save is disabled until the name is
-non-blank (`WorkspaceGroup.isValid`). The add form (a Name field and "Add Group") is
-hidden until the list is empty or Add is pressed, and folds away again on a
-successful add; "Add Group" is disabled by the same non-blank rule. When shown, the
-add form of every `ListSettingsSection` (here and in the list sections below) sits in
-a bordered box, so it reads as a distinct thing to fill in rather than another row. A
-group is the same preference the agents are: held on `ProjectStore`,
-persisted to `~/.config/wietty/config` as `group.0.id`/`.name` (see
-settings-storage.md), and never seeded, so an install with no groups shows every
-workspace under "All". Deleting a group unfiles the workspaces that were in it and
-clears the active selection if it was that group. Which group is active drives the app
-menu's Group submenu and the sidebar filter (see ContentView.md); assigning a
-workspace to one is done on its own page (see WorkspaceSettingsView.md).
+There is no Groups section. The groups are the server's, shared by every client of
+this Mac (D3 of the workspaces and groups design), so they are managed over the
+control channel like another Mac's: from the Local header's group picker, whose
+Manage groups… opens a sheet that makes, renames, deletes and orders them (see
+ManageGroupsSheet.md), and the app menu's Group submenu selects one (see
+ContentView.md). A workspace is put in a group from its card's Group submenu (see
+WorkspaceCardView.md).
+
+When shown, the add form of every `ListSettingsSection` (in the list sections below)
+sits in a bordered box, so it reads as a distinct thing to fill in rather than another
+row.
 
 The two colour sections are `SettingsView.colorsSection` and
 `terminalColorsSection`. Each row is a `ColorSettingRow`: a label, a reset button
@@ -414,7 +398,7 @@ name is non-blank (`PromptTemplate.isValid`). The add form, the same set of fiel
 hidden until the list is empty or Add is pressed, and folds away on a successful add;
 "Add Template" is disabled by the same rule.
 
-Unlike the groups and agents, a template is not a flat-config list on `ProjectStore`:
+Unlike the agents, a template is not a flat-config list on `ProjectStore`:
 it is one markdown file, so it has its own store (`PromptTemplateStore`) over a
 directory of files (`PromptTemplateFile`), and it never touches
 `~/.config/wietty/config`. Adding writes a new file named from a slug of the name,

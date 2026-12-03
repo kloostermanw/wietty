@@ -20,7 +20,6 @@ struct SettingsFixture {
         self.store = store
         self.preferences = UIPreferences(
             launch: store.launch,
-            writer: store.settingsWriter,
-            store: store)
+            writer: store.settingsWriter)
     }
 }
