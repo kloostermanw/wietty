@@ -124,8 +124,11 @@ final class RefusingModels {
 
     var make: @MainActor (TerminalSize, Int, TerminalProfile, TerminalModelEffects) throws
         -> any TerminalScreenModel {
-        { [weak self] size, lines, profile, effects in
-            if let self, self.refuseNext {
+        // Strongly: the closure holds this box and the box holds nothing back, so
+        // there is no cycle, and a test that drops its own reference to the box
+        // still has its refusals.
+        { size, lines, profile, effects in
+            if self.refuseNext {
                 self.refuseNext = false
                 throw Refused()
             }

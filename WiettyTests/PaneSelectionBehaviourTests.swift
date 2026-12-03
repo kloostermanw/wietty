@@ -628,7 +628,7 @@ private final class SentRows {
             try await local.clearAttention(terminal: address.terminal)
         }
         let workspaces: (SectionSource) -> [Workspace] = { _ in app.local.workspaces }
-        // A key in a surface no pane has (one of the core's) is not this path's.
+        // A key in a surface whose id no pane has is not this path's.
         attention.typed(inSurface: shown.sessionId, panes: panes, selection: app.pane, workspaces: workspaces)
         for _ in 0..<3 {
             attention.typed(inSurface: surface, panes: panes, selection: app.pane, workspaces: workspaces)

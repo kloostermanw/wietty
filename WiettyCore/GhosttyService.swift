@@ -190,7 +190,7 @@ package final class GhosttyService: TerminalService {
     /// Read by `open`; setting it applies it to every model that is open, so a
     /// colour changed in Settings is the next answer of every terminal. A model
     /// that is open keeps the grapheme clustering in force (the profile only
-    /// changes what a reset restores), as its surface's default modes do.
+    /// changes what a reset restores), as a libghostty surface's default modes do.
     package var profile: TerminalProfile = .ghosttyDefault {
         didSet {
             guard profile != oldValue else { return }
@@ -301,8 +301,8 @@ package final class GhosttyService: TerminalService {
         // grid there is until a viewer claims one.
         //
         // The profile is read here, and with it grapheme clustering, which a
-        // terminal that is already open keeps as it started, as its surface's
-        // default modes do. The scrollback limit is read here for the same reason
+        // terminal that is already open keeps as it started, as a libghostty
+        // surface's default modes do. The scrollback limit is read here for the same reason
         // and with the same consequence. Clamped here as well as where the setting
         // is stored, so no caller can build a model outside the documented range.
         //

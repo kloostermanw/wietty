@@ -15,7 +15,7 @@ import WiettyCore
 /// after free of the configuration the reload replaces. The log of that run shows
 /// otherwise: CoreVideo found no active display just before, and the pinned
 /// renderer reports a display link it cannot create as `error.OutOfMemory`. This
-/// runs the sequence many times, in four ways, and records every surface that
+/// runs the sequence many times, in five ways, and records every surface that
 /// could not be created:
 ///
 /// - `fresh`: a new host, one reload, one surface, the three steps as first seen.
@@ -23,6 +23,15 @@ import WiettyCore
 /// - `changed`: the same, with the overlay changed before every reload.
 /// - `alive`: the same, with one surface kept alive through every reload, and
 ///   checked to still have a grid at the end.
+/// - `pane`: one host, a reload then a surface made as a pane makes it
+///   (`createSurface(id:command:grid:clipboard:)`), the clipboard open and closed
+///   in turn, the overlay changed before every reload as in `changed`, with the
+///   surface `alive` kept still alive.
+///
+/// After every reload of the four ways on the one host, the profile the host told
+/// its listener (`onProfileChanged`, which the stack points at the core) is checked
+/// to be the `terminalProfile` the host answers then; a `RELOAD profile` line says
+/// how many matched.
 ///
 /// The overlay is the sandbox's `ghostty.cfg`, never the user's own.
 ///
@@ -81,9 +90,19 @@ import WiettyCore
 
         // repeat: one host, reload then create, no surface alive at the reload.
         let host = try GhosttySurfaceHost()
+        // What the host tells its listener after every reload, against what it answers.
+        let told = ToldProfiles()
+        host.onProfileChanged = { told.last = $0 }
+        var reloads = 0, profilesMatching = 0
+        func reload() {
+            told.last = nil
+            host.reloadConfig()
+            reloads += 1
+            if let last = told.last, last == host.terminalProfile { profilesMatching += 1 }
+        }
         created = 0
         for index in 0..<Self.iterations {
-            host.reloadConfig()
+            reload()
             if try await attempt(host, id: "repeat-\(index)", in: window, directory: directory) { created += 1 }
         }
         print("RELOAD repeat: \(created) of \(Self.iterations) surfaces created")
@@ -93,7 +112,7 @@ import WiettyCore
         created = 0
         for index in 0..<Self.iterations {
             try Self.overlays[index % Self.overlays.count].write(to: overlay, atomically: true, encoding: .utf8)
-            host.reloadConfig()
+            reload()
             if try await attempt(host, id: "changed-\(index)", in: window, directory: directory) { created += 1 }
         }
         print("RELOAD changed: \(created) of \(Self.iterations) surfaces created")
@@ -101,7 +120,7 @@ import WiettyCore
 
         // alive: one surface lives through every reload.
         try? FileManager.default.removeItem(at: overlay)
-        host.reloadConfig()
+        reload()
         try host.createSurface(id: "keeper", command: "/bin/sleep 600", directory: directory)
         defer { host.destroySurface(id: "keeper") }
         let keeper = try #require(host.view(id: "keeper"))
@@ -110,7 +129,7 @@ import WiettyCore
         created = 0
         for index in 0..<Self.iterations {
             try Self.overlays[index % Self.overlays.count].write(to: overlay, atomically: true, encoding: .utf8)
-            host.reloadConfig()
+            reload()
             if try await attempt(host, id: "alive-\(index)", in: window, directory: directory) { created += 1 }
         }
         try await Task.sleep(for: .milliseconds(200))
@@ -119,16 +138,42 @@ import WiettyCore
         failures += Self.iterations - created
         #expect(keeperGrid != nil)
 
-        print("RELOAD-RESULT: \(failures) failures in \(4 * Self.iterations) creations")
+        // pane: reload then a pane's surface, the clipboard open and closed in turn.
+        created = 0
+        var closed = 0
+        for index in 0..<Self.iterations {
+            try Self.overlays[index % Self.overlays.count].write(to: overlay, atomically: true, encoding: .utf8)
+            reload()
+            let clipboard = index % 2 == 0
+            if !clipboard { closed += 1 }
+            if try await attempt(host, id: "pane-\(index)", in: window, directory: directory, clipboard: clipboard) {
+                created += 1
+            }
+        }
+        print("RELOAD pane: \(created) of \(Self.iterations) surfaces created, \(closed) with the clipboard closed")
+        failures += Self.iterations - created
+
+        print("RELOAD profile: \(profilesMatching) of \(reloads) reloads told the profile the host answers")
+        #expect(profilesMatching == reloads)
+
+        print("RELOAD-RESULT: \(failures) failures in \(5 * Self.iterations) creations")
         #expect(failures == 0)
     }
 
     /// Creates surface `id`, shows it, waits for it to report a grid, and destroys
     /// it. False when it could not be created or never reported a grid.
+    ///
+    /// - Parameter clipboard: nil for a surface made as the measurements make one
+    ///   (`createSurface(id:command:directory:)`); otherwise one made as a pane makes it
+    ///   (`createSurface(id:command:grid:clipboard:)`, with no grid), with this clipboard.
     private func attempt(_ host: GhosttySurfaceHost, id: String, in window: NSWindow,
-                         directory: URL) async throws -> Bool {
+                         directory: URL, clipboard: Bool? = nil) async throws -> Bool {
         do {
-            try host.createSurface(id: id, command: "/bin/sleep 600", directory: directory)
+            if let clipboard {
+                try host.createSurface(id: id, command: "/bin/sleep 600", grid: nil, clipboard: clipboard)
+            } else {
+                try host.createSurface(id: id, command: "/bin/sleep 600", directory: directory)
+            }
         } catch {
             print("RELOAD-FAIL \(id): createSurface threw \(error)")
             return false
@@ -154,6 +199,12 @@ import WiettyCore
     static var addressSanitizerIsOn: Bool {
         dlsym(UnsafeMutableRawPointer(bitPattern: -2), "__asan_init") != nil
     }
+}
+
+/// The last profile the host told its listener, on the main actor.
+@MainActor
+private final class ToldProfiles {
+    var last: TerminalProfile?
 }
 
 /// Outside the suite, because a suite's own traits cannot refer to its members.

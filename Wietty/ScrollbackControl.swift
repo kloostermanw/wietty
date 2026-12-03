@@ -48,29 +48,32 @@ enum ScrollbackControl {
     /// applies, and what it does not bound. Each sentence is a statement about the
     /// code:
     ///
-    /// - The history is the screen model's (`GhosttyVtTerminal`), and a viewer that
-    ///   attaches over `WS /attach` is sent all of it: a snapshot is every row the
-    ///   model holds (`PaneStreamHub`, `snapshotFrame()`).
-    /// - The pane of another Mac is a libghostty surface and the browser page's
-    ///   xterm.js is given the setting's ceiling as its `scrollback`
-    ///   (`remote_index.html`), so both can scroll into what they were sent. The
-    ///   iPad's terminal view has scrolling turned off.
+    /// - The history is the screen model's (`GhosttyVtTerminal`), and every viewer
+    ///   is sent all of it when it attaches: a snapshot is every row the model holds
+    ///   (`PaneStreamHub`, `snapshotFrame()`). A pane of this Mac's terminal attaches
+    ///   each time it is shown, since its surface exists only while it is shown
+    ///   (`TerminalPanes`), and so does the pane of another Mac's terminal (over
+    ///   `WS /attach`) and the browser.
+    /// - A pane's surface is a libghostty surface and the browser page's xterm.js is
+    ///   given the setting's ceiling as its `scrollback` (`remote_index.html`), so
+    ///   each can scroll into what it was sent. The iPad's terminal view has
+    ///   scrolling turned off.
+    /// - While a pane shows the terminal, the output that arrives is the surface's
+    ///   too, whose history Ghostty's own configuration sizes and Wietty never
+    ///   writes, so it piles up there beyond this setting: with 1,000 set,
+    ///   `seq 1 200000` in a shown pane can be scrolled back about 46,000 lines,
+    ///   until the pane is hidden and shown again.
     /// - The cost is `TerminalScrollback`'s: about 1 KiB per retained row at 120
     ///   columns, paid once the rows exist, hence "a full terminal". The example is
     ///   worked out for the default.
     /// - `GhosttyService.open` reads the setting once per terminal.
-    /// - A pane that shows the terminal, here or on another Mac, scrolls its
-    ///   surface's history, which Ghostty's own configuration sizes and Wietty
-    ///   never writes. Output that arrives while the pane shows the terminal piles
-    ///   up there whatever this setting is: with 1,000 set, `seq 1 200000` in a
-    ///   shown pane can be scrolled back about 46,000 lines.
     ///
     /// Nothing about MCP: `get_process_output` returns at most 200 lines.
     static func caption(locale: Locale = .current) -> String {
         let lines = TerminalScrollback.defaultLines
         // 1 KiB per line, in MiB, to the nearest whole one: 10 at the default.
         let mebibytes = Int((Double(lines) / 1_024).rounded())
-        return "Lines of history Wietty keeps for each terminal. It is what a viewer on another device is sent when it opens the terminal: another Mac and the browser can scroll back through it; the iPad shows the screen only. It does not limit how far back a pane that already shows the terminal can scroll, on this Mac or another. A full terminal costs about 1 KiB per line, so \(count(lines, locale: locale)) lines is about \(count(mebibytes, locale: locale)) MiB each. Applies to terminals opened after a change."
+        return "Lines of history Wietty keeps for each terminal. It is what every pane that shows the terminal is sent when it shows it, on this Mac or another, and what the browser is sent; the iPad shows the screen only. While a pane shows the terminal, what arrives piles up in that pane beyond this limit. A full terminal costs about 1 KiB per line, so \(count(lines, locale: locale)) lines is about \(count(mebibytes, locale: locale)) MiB each. Applies to terminals opened after a change."
     }
 }
 

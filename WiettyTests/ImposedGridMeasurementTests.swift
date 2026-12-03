@@ -31,11 +31,17 @@ import WiettyCore
 /// `impose(grid:on:)` and sized from `metrics(id:)`, whose padding comes from the
 /// configuration files rather than from the sweep. Then, through the same API, the
 /// paths that need a real surface (`IMPOSED-EXTRA` lines, not counted): a grid
-/// imposed while the view is off screen, read while it still is and again once it is
-/// shown, a move to the
+/// imposed before the container holds the view, read once it does, a move to the
 /// other scale and back with a grid imposed, a reload that changes the padding (last
 /// configuration), and a program setting and resetting the background (first
 /// configuration), which the margin follows.
+///
+/// Last, each grid once more through a local `TerminalPane` (`pane`), as the app shows
+/// a terminal of this Mac: a real `TerminalStack` on the configuration's host, a
+/// terminal opened in it, its pane opened through `TerminalPanes` with its surface's
+/// view in the `SurfaceContainerView`, and a second viewer of the terminal that claims
+/// each grid, so the pane, no longer the grid's owner, imposes the grid in force. The
+/// child that answers `stty size` there is the terminal's own, on the core's pty.
 ///
 /// **This does not run in the normal suite, by design.** It needs a window and a
 /// Metal device. It runs only when `WIETTY_IMPOSED_GRID_CHECK=1` is in the
@@ -288,16 +294,16 @@ import WiettyCore
                     "\(configuration.label) \(name): frame \(view.frame.size), expected \(expected)")
         }
 
-        // Imposed while off screen: the surface takes the grid at once, read while
-        // it is still off screen (the pty and the model are at the grid in force, so
-        // the surface must be too). Then shown, with the grid unchanged.
-        let offscreen = TerminalSize(cols: 97, rows: 31)
+        // Imposed before the container holds the view, as a pane imposes the grid an
+        // attach names before its surface is laid out: a view no container holds keeps
+        // its frame, so it is read only once the container holds it again, which sizes
+        // it for the grid imposed meanwhile.
+        let early = TerminalSize(cols: 97, rows: 31)
         view.removeFromSuperview()
-        host.impose(grid: offscreen, on: id)
-        try await check("offscreen-while-hidden", offscreen)
+        host.impose(grid: early, on: id)
         #expect(view.superview == nil && view.window == nil)
         SurfaceContainer.attach(view, to: container)
-        try await check("offscreen-then-shown", offscreen)
+        try await check("imposed-before-container", early)
 
         // The window moves to the other scale with a grid imposed: the host sizes the
         // view again from the new metrics, with no new impose, and back.
@@ -347,6 +353,97 @@ import WiettyCore
             #expect(rgb(set) == "102030")
             #expect(rgb(reset) == rgb(configured))
             #expect(container.margin?.color == reset || container.margin == nil)
+        }
+
+        // The pane takes the container over from the bare view.
+        view.removeFromSuperview()
+        try await measurePane(configuration, number: number, host: host, content: content, container: container)
+    }
+
+    /// Each grid through a local `TerminalPane` in `container`, imposed by the pane's own
+    /// grid because a second viewer claimed it. Prints an `IMPOSED <label> pane` line per
+    /// grid, asserted as the `api` lines are.
+    private func measurePane(_ configuration: Configuration, number: Int, host: GhosttySurfaceHost,
+                             content: NSView, container: SurfaceContainerView) async throws {
+        let directory = TestScratch.root.appendingPathComponent("wietty-imposed-pane-\(number)-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        // The terminal's own child, on the core's pty: what it reports is the grid in
+        // force, which the second viewer's claims set.
+        let script = """
+        i=0
+        while :; do
+          while [ ! -e "\(directory.path)/ask.$i" ]; do sleep 0.02; done
+          stty size > "\(directory.path)/answer.$i.part"
+          mv "\(directory.path)/answer.$i.part" "\(directory.path)/answer.$i"
+          i=$((i+1))
+        done
+        """
+        let scriptURL = directory.appendingPathComponent("run.sh")
+        try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+
+        // As the app builds it, on this configuration's host.
+        let serverPath = testServerSocketPath()
+        let stack = TerminalStack(ghosttyHost: host, helperPath: try bundledHelperURL().path,
+                                  localSocketPath: serverPath)
+        try #require(stack.setupError == nil)
+        let panes = try #require(stack.panes)
+        defer {
+            panes.closeAll()
+            stack.ghostty.shutDown()
+        }
+        let session = try await stack.service.open(folder: directory, existingWindowId: nil,
+                                                   command: "/bin/sh \(scriptURL.path)").sessionId
+        let pane = panes.open(PaneSessionRef(source: .local, session: session))
+        // As `LocalSurfacePane` holds it: the surface's view in the pane's container as
+        // soon as the pane has made it, on a later main turn.
+        let deadline = Date().addingTimeInterval(10)
+        while pane.surfaceView == nil, Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        let id = try #require(pane.surfaceId)
+        let paneView = try #require(pane.surfaceView)
+        SurfaceContainer.attach(paneView, to: container)
+        content.layoutSubtreeIfNeeded()
+        while pane.state != .live, Date() < deadline.addingTimeInterval(10) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(pane.state == .live, "\(configuration.label) pane: \(pane.state)")
+        _ = try await settled(id, host)
+
+        // A second viewer of the terminal, which claims each grid in turn.
+        let other = LocalSocketLink(path: serverPath, session: session)
+        other.onMessage = { _ in }
+        other.onEnded = { _ in }
+        other.start()
+        defer { other.stop() }
+
+        var question = 0
+        for grid in Self.grids {
+            other.claim(cols: grid.cols, rows: grid.rows)
+            let until = Date().addingTimeInterval(10)
+            while host.size(id: id) != grid, Date() < until {
+                content.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            content.layoutSubtreeIfNeeded()
+            let after = try await settled(id, host)
+            let child = try await childSize(directory, question: &question, expecting: grid)
+            let metrics = try #require(host.metrics(id: id))
+            let expected = metrics.viewSize(for: grid)
+            let frame = paneView.frame
+            let surfaceExact = after.columns == grid.cols && after.rows == grid.rows
+            let childExact = child == grid
+            print("""
+            IMPOSED \(configuration.label) pane: asked \(grid.cols)x\(grid.rows) \
+            surface \(after.columns)x\(after.rows) child \(child.map { "\($0.cols)x\($0.rows)" } ?? "none") \
+            \(surfaceExact && childExact ? "EXACT" : "OFF") scale \(metrics.scale) \
+            cell \(after.cellWidthPx)x\(after.cellHeightPx)px padding \(metrics.paddingX)x\(metrics.paddingY)px \
+            view \(frame.width)x\(frame.height)pt size \(after.widthPx)x\(after.heightPx)px
+            """)
+            #expect(surfaceExact, "\(configuration.label) pane \(grid.cols)x\(grid.rows): surface \(after.columns)x\(after.rows)")
+            #expect(childExact, "\(configuration.label) pane \(grid.cols)x\(grid.rows): child \(String(describing: child))")
+            #expect(Double(frame.width) == expected.width && Double(frame.height) == expected.height,
+                    "\(configuration.label) pane \(grid.cols)x\(grid.rows): frame \(frame.size), expected \(expected)")
+            #expect(frame.maxY == container.bounds.maxY && frame.minX == 0)
         }
     }
 

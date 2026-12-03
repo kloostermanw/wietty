@@ -51,9 +51,10 @@ colours are libghostty's to apply, so they live in `ghostty.cfg` rather than her
 "What does not live in the file" below).
 
 `scrollback-lines` is how much history each terminal's screen model keeps, which is
-the history a viewer on another device is sent when it attaches. The pane of another
-Mac and the browser page can scroll back through it; the iPad is sent it and shows
-the screen only. It costs memory: about 1 KiB
+the history every viewer is sent when it attaches: a pane that shows the terminal, on
+this Mac or another, each time it shows it (its surface is made on show), and the
+browser page, which can scroll back through it; the iPad is sent it and shows the
+screen only. It costs memory: about 1 KiB
 per line once a terminal has filled it, so the default of 10,000 lines is about 10 MiB
 per terminal and the maximum of 100,000 about 100 MiB. A value outside 1,000 to
 100,000 is brought to the nearer end when the file is read, and one that is not a
@@ -62,10 +63,11 @@ control is the "Scrollback" stepper in Settings, General, under "Terminal histor
 (see `docs/AsciiScreens/SettingsView.md`). A value typed into the file by hand need
 not be a multiple of 1,000: it is kept and shown as it is, opening Settings does not
 rewrite it, and a click on the stepper moves it to the next multiple of 1,000 in that
-direction (1,500 goes up to 2,000 and down to 1,000). The setting does not bound the
-history this Mac's own pane scrolls through, nor what the pane of a terminal on
-another Mac keeps: both are the surface's, sized by Ghostty's `scrollback-limit` (in
-bytes) in your Ghostty configuration, a key Wietty never writes. At the default and
+direction (1,500 goes up to 2,000 and down to 1,000). While a pane shows the
+terminal, on this Mac or another, the output that arrives piles up in its surface
+beyond the setting: the surface's history is sized by Ghostty's `scrollback-limit` (in
+bytes) in your Ghostty configuration, a key Wietty never writes, until the pane is
+hidden and shown again. At the default and
 above it does not decide how far an MCP read reaches either, since
 `get_process_output` returns at most 200 lines; set near the floor it can shorten a
 read of long, wrapped lines (see terminal.md, "Reading a terminal's output").
