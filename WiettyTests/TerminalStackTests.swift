@@ -61,9 +61,10 @@ import WiettyShared
     }
 
     /// The stack builds the panes only on the real surface host with a helper: a fake
-    /// one (or the inert host of a stack that failed) has no surfaces to give. The positive case needs a real `GhosttySurfaceHost`, which the normal
-    /// suite cannot build (a second host takes libghostty's callbacks over from the
-    /// test host's), so only the gated checks build panes the app's way.
+    /// one (or the inert host of a stack that failed) has no surfaces to give. The
+    /// positive case needs a real `GhosttySurfaceHost`, which the normal suite cannot
+    /// build (a second host takes libghostty's callbacks over from the test host's), so
+    /// only the gated checks build panes the app's way.
     @Test func panesNeedTheRealHost() {
         let connections = RemoteConnectionsStore(defaults: UserDefaults(suiteName: UUID().uuidString)!)
         let stack = TerminalStack(ghosttyHost: FakeSurfaceHost(), helperPath: "/usr/bin/true",

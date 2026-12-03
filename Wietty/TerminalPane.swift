@@ -379,9 +379,9 @@ final class TerminalPane {
     private let dependencies: TerminalPanes.Dependencies
     private let gate: ViewerSurfaceGate
     @ObservationIgnored private var reconnect: RemoteReconnectPolicy
-    /// The bridge reported its helper gone: a close request that follows is the
-    /// helper's exit, not the user's binding.
-    @ObservationIgnored private var helperWentAway = false
+    /// A close request of this pane's surface was passed on as a row close: the row
+    /// is closed once, however often the binding is pressed.
+    @ObservationIgnored private var closeRequestPassed = false
     @ObservationIgnored private var bridge: (any ViewerBridging)?
     @ObservationIgnored private var grid: OwnPaneGrid?
     /// The generation of the current link; what an older one reports is dropped.
@@ -477,12 +477,14 @@ final class TerminalPane {
         tearDown()
     }
 
-    /// Whether a close request of the surface now closes the row: only for a source
-    /// whose policy says so, while the pane is live and its helper is there. A request
-    /// that comes with the helper's end (libghostty asks to close a surface whose child
-    /// exited) is the helper's, and closes nothing.
-    fileprivate var closeRequestClosesRow: Bool {
-        !closed && policy.closeRequestClosesRow && state == .live && !helperWentAway
+    /// Takes a close request of the surface whose child (the helper) is alive, and says
+    /// whether it closes the row: only for a source whose policy says so, while the
+    /// pane is live, and once. A helper's end leaves the pane not live (`helperGone`
+    /// fails it, or it had ended already), so a request decided after it closes nothing.
+    fileprivate func takeCloseRequest() -> Bool {
+        guard !closed, policy.closeRequestClosesRow, state == .live, !closeRequestPassed else { return false }
+        closeRequestPassed = true
+        return true
     }
 
     // MARK: Showing
@@ -615,7 +617,6 @@ final class TerminalPane {
     private func helperGone() {
         guard !closed, bridge != nil else { return }
         Self.log.error("the helper of a pane went away")
-        helperWentAway = true
         if reconnect.isFinal {
             cancelWatchdog()
             bridge?.stop()
@@ -1039,16 +1040,18 @@ final class TerminalPanes {
         for pane in all { pane.close() }
     }
 
-    /// libghostty asked to close surface `id` (`GhosttySurfaceHost.onCloseRequested`,
-    /// for every surface). Decided on the next main turn, so a helper's end already on
-    /// its way to the main actor lands first: then the request is the helper's exit
-    /// and closes nothing. Otherwise `onCloseRow` is called for a pane whose policy
-    /// closes the row and which is live. Nothing for any other surface.
-    func closeRequested(surface id: String) {
-        guard let pane = pane(ofSurface: id) else { return }
+    /// libghostty asked to close surface `id` (`GhosttySurfaceHost.onSurfaceCloseRequested`,
+    /// for every surface). `processAlive` is libghostty's: false when the surface's
+    /// child exited, which on this substrate is the helper ending, so that request
+    /// closes nothing. One with the child alive is the `close_surface` binding: decided
+    /// on the next main turn, so a helper's end already on its way to the main actor
+    /// lands first, and `onCloseRow` is then called once for a pane whose policy closes
+    /// the row and which is live. Nothing for any other surface.
+    func closeRequested(surface id: String, processAlive: Bool) {
+        guard processAlive, let pane = pane(ofSurface: id) else { return }
         dependencies.nextTurn { [weak self, weak pane] in
             guard let self, let pane, self.panes[pane.ref]?.pane === pane,
-                  pane.surfaceId == id, pane.closeRequestClosesRow else { return }
+                  pane.surfaceId == id, pane.takeCloseRequest() else { return }
             self.onCloseRow?(pane.ref)
         }
     }

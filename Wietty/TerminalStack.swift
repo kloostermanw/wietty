@@ -155,13 +155,10 @@ struct TerminalStack {
         if let host = built.host as? GhosttySurfaceHost, let helper, let remoteConnections {
             let panes = TerminalPanes(host: host, helperPath: helper, serverPath: serverPath,
                                       connections: remoteConnections)
-            // Every surface's close request reaches the panes too, after the core's
-            // handler, which the stack set above and which does nothing for a pane's
-            // surface. The panes do nothing for the core's (`closeRequested(surface:)`).
-            let core = host.onCloseRequested
-            host.onCloseRequested = { [weak panes] id in
-                core?(id)
-                panes?.closeRequested(surface: id)
+            // Every surface's close request, with whether its helper was alive. The
+            // panes do nothing for the core's surfaces, nor the core for theirs.
+            host.onSurfaceCloseRequested = { [weak panes] id, processAlive in
+                panes?.closeRequested(surface: id, processAlive: processAlive)
             }
             self.panes = panes
         } else {

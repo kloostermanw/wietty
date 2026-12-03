@@ -61,6 +61,11 @@ struct RemotePaneLayout: Equatable {
     }
 }
 
+extension TerminalPane {
+    /// What the pane's view draws now.
+    var layout: RemotePaneLayout { RemotePaneLayout(state: state, showsBar: policy.showsReconnectBar) }
+}
+
 /// What the stopped screen of a row on another Mac says and offers.
 ///
 /// A row that is in the connection's state can be restarted, whether it has a
@@ -265,7 +270,7 @@ struct RemoteSurfacePane: View {
     @State private var pane: TerminalPane?
 
     var body: some View {
-        let layout = RemotePaneLayout(state: pane?.state)
+        let layout = pane?.layout ?? RemotePaneLayout(state: nil)
         Group {
             switch layout.content {
             case .surface:

@@ -1898,6 +1898,17 @@ private final class Rig {
         #expect(rig.host.clipboards[id] == false)
     }
 
+    /// What the view draws is the pane's layout, with its policy's bar: a remote pane
+    /// that lost its link shows the bar where a local one does not.
+    @Test func aRemotePaneThatLostItsLinkShowsTheBar() {
+        let rig = Rig()
+        let pane = rig.shown()
+        rig.snapshot()
+        rig.lose()
+        #expect(pane.state == .reconnecting)
+        #expect(pane.layout.bar != nil)
+    }
+
     @Test func aLocalLostLinkReconnectsWithNoBarAndStillAfterTheAutomaticPhase() {
         let rig = Rig()
         let pane = rig.shown(rig.localRef)
@@ -1909,7 +1920,8 @@ private final class Rig {
             rig.lose()
             losses += 1
             #expect(pane.state == .reconnecting)
-            #expect(RemotePaneLayout(state: pane.state, showsBar: pane.policy.showsReconnectBar).bar == nil)
+            #expect(pane.layout.bar == nil)
+            #expect(pane.layout.content == .surface)
             if let retry = rig.timers.retries.first { rig.timers.fire(retry) }
             #expect(rig.links.count == links + 1)
             links = rig.links.count
@@ -1932,7 +1944,7 @@ private final class Rig {
         rig.link.end(.sessionEnded)
         rig.main.drain()
         #expect(pane.state == .ended)
-        #expect(RemotePaneLayout(state: pane.state, showsBar: pane.policy.showsReconnectBar).content == .stopped)
+        #expect(pane.layout.content == .stopped)
         #expect(pane.surfaceId == id)
         #expect(rig.host.destroyed.isEmpty)
         #expect(rig.timers.retries.isEmpty)
@@ -1945,12 +1957,44 @@ private final class Rig {
         let pane = rig.shown(rig.localRef)
         let id = try #require(pane.surfaceId)
         rig.snapshot()
-        rig.panes.closeRequested(surface: id)
+        rig.panes.closeRequested(surface: id, processAlive: true)
         #expect(closed.isEmpty)
         rig.main.runOne()
         #expect(closed == [rig.localRef])
         rig.main.drain()
         #expect(closed == [rig.localRef])
+    }
+
+    /// The binding pressed twice, or libghostty asking twice: the row is closed once.
+    @Test func aSecondCloseRequestWhileLiveClosesTheRowNoMore() throws {
+        let rig = Rig()
+        var closed: [PaneSessionRef] = []
+        rig.panes.onCloseRow = { closed.append($0) }
+        let pane = rig.shown(rig.localRef)
+        let id = try #require(pane.surfaceId)
+        rig.snapshot()
+        rig.panes.closeRequested(surface: id, processAlive: true)
+        rig.panes.closeRequested(surface: id, processAlive: true)
+        rig.main.drain()
+        rig.panes.closeRequested(surface: id, processAlive: true)
+        rig.main.drain()
+        #expect(closed == [rig.localRef])
+    }
+
+    /// libghostty asks to close a surface whose child exited with `process_alive`
+    /// false: on this substrate the child is the helper, so that is the helper ending,
+    /// never the user's binding, even while the pane is still live.
+    @Test func aLocalCloseRequestOfAnExitedHelperClosesNothing() throws {
+        let rig = Rig()
+        var closed: [PaneSessionRef] = []
+        rig.panes.onCloseRow = { closed.append($0) }
+        let pane = rig.shown(rig.localRef)
+        let id = try #require(pane.surfaceId)
+        rig.snapshot()
+        rig.panes.closeRequested(surface: id, processAlive: false)
+        rig.main.drain()
+        #expect(pane.state == .live)
+        #expect(closed.isEmpty)
     }
 
     @Test func aLocalCloseRequestAfterTheHelperWentClosesNothing() throws {
@@ -1963,11 +2007,11 @@ private final class Rig {
         // The helper's end is on its way to the main actor when the close request comes
         // (libghostty asks to close a surface whose child exited): it lands first.
         rig.bridge.helperWentAway()
-        rig.panes.closeRequested(surface: id)
+        rig.panes.closeRequested(surface: id, processAlive: true)
         rig.main.drain()
         #expect(closed.isEmpty)
         // And one that comes after the helper's end landed.
-        rig.panes.closeRequested(surface: id)
+        rig.panes.closeRequested(surface: id, processAlive: true)
         rig.main.drain()
         #expect(closed.isEmpty)
     }
@@ -1978,7 +2022,7 @@ private final class Rig {
         rig.panes.onCloseRow = { closed.append($0) }
         let pane = rig.shown(rig.localRef)
         let id = try #require(pane.surfaceId)
-        rig.panes.closeRequested(surface: id)
+        rig.panes.closeRequested(surface: id, processAlive: true)
         rig.main.drain()
         #expect(closed.isEmpty)
     }
@@ -1990,11 +2034,11 @@ private final class Rig {
         let pane = rig.shown()
         let id = try #require(pane.surfaceId)
         rig.snapshot()
-        rig.panes.closeRequested(surface: id)
+        rig.panes.closeRequested(surface: id, processAlive: true)
         rig.main.drain()
         #expect(closed.isEmpty)
         // Nor one of a surface no pane has.
-        rig.panes.closeRequested(surface: "s1")
+        rig.panes.closeRequested(surface: "s1", processAlive: true)
         rig.main.drain()
         #expect(closed.isEmpty)
     }
