@@ -20,9 +20,10 @@ enum GhosttyPaneState: Equatable {
     /// A selected row with a session that has not exited. The pane shows it through
     /// a pane of its own (`LocalSurfacePane`), whose surface exists while it is shown,
     /// and which draws the stopped screen, held back for `LocalTerminalView.endedDelay`,
-    /// when its link to the session ended or was refused: a restart or a close by
-    /// another client or by MCP on its way, or a restart that closed the session and
-    /// could not open its replacement.
+    /// when its link to the session ended: a restart or a close by another client or by
+    /// MCP on its way, or a restart that closed the session and could not open its
+    /// replacement. A refused or failed pane draws its message with Reconnect instead
+    /// (`LocalSurfacePaneModel.Drawn.refused`).
     case terminal
     /// A selected row whose terminal has ended, whether stopped from its row or
     /// because its shell exited, and a selected row that has no session at all. A

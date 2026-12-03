@@ -614,6 +614,14 @@ final class TerminalPane {
         carryOut(step)
     }
 
+    /// libghostty saw the surface's child, the helper, exit (a close request with
+    /// `processAlive` false). The same as the bridge's report of the helper gone, which
+    /// never comes for a helper that exited before it connected; whichever lands second
+    /// finds the bridge gone and does nothing.
+    fileprivate func childExited() {
+        helperGone()
+    }
+
     private func helperGone() {
         guard !closed, bridge != nil else { return }
         Self.log.error("the helper of a pane went away")
@@ -1058,13 +1066,20 @@ final class TerminalPanes {
 
     /// libghostty asked to close surface `id` (`GhosttySurfaceHost.onSurfaceCloseRequested`,
     /// for every surface). `processAlive` is libghostty's: false when the surface's
-    /// child exited, which on this substrate is the helper ending, so that request
-    /// closes nothing. One with the child alive is the `close_surface` binding: decided
-    /// on the next main turn, so a helper's end already on its way to the main actor
-    /// lands first, and `onCloseRow` is then called once for a pane whose policy closes
-    /// the row and which is live. Nothing for any other surface.
+    /// child exited, which on this substrate is the helper ending. That request closes
+    /// no row and is the pane's helper gone (`TerminalPane.childExited`), which matters
+    /// for a helper that exits before it connects: the bridge reports only a helper it
+    /// accepted, so without this the pane would retry links no helper carries, with no
+    /// Reconnect and no rebuild. One with the child alive is the `close_surface`
+    /// binding: decided on the next main turn, so a helper's end already on its way to
+    /// the main actor lands first, and `onCloseRow` is then called once for a pane
+    /// whose policy closes the row and which is live. Nothing for any other surface.
     func closeRequested(surface id: String, processAlive: Bool) {
-        guard processAlive, let pane = pane(ofSurface: id) else { return }
+        guard let pane = pane(ofSurface: id) else { return }
+        guard processAlive else {
+            pane.childExited()
+            return
+        }
         dependencies.nextTurn { [weak self, weak pane] in
             guard let self, let pane, self.panes[pane.ref]?.pane === pane,
                   pane.surfaceId == id, pane.takeCloseRequest() else { return }

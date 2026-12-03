@@ -604,7 +604,7 @@ struct RemoteSurfaceMeasurementTests {
         dependencies.makeLink = { [weak connections] ref in
             guard case .connection(let id) = ref.source,
                   let connection = connections?.connections.first(where: { $0.id == id }) else { return nil }
-            let link = ProbedLink(RemoteSocketLink(connection: connection, session: ref.session))
+            let link = ProbedLink(RemoteSocketLink(connection: connection, session: ref.session), sent: links.sent)
             links.all.append(link)
             return link
         }
@@ -812,25 +812,29 @@ struct RemoteSurfaceMeasurementTests {
     /// comes back on the same port, and the pane makes a new link by itself on the same
     /// surface. Then the surface is compared with the server's terminal: history,
     /// viewport, modes, kitty flags and cursor (a second terminal fed the same bytes
-    /// stands in for the model, which exposes no modes).
+    /// stands in for the model, which exposes no modes). The surface's answers to the
+    /// queries are read from what the pane's links were given to send (each product
+    /// link wrapped in a `ProbedLink`), since the server's hub drops every viewer's
+    /// answer (`ViewerAnswerFilter`) and none reaches the terminal's input.
     @Test func reconnectOnAKeptDirtySurfaceThroughRemotePane() async throws {
         let server = try await ServerRig.start()
         defer { server.stop() }
         let rig = try await SurfaceRig.make(width: 1100, height: 760, container: true)
         defer { rig.close() }
         let (connections, connection) = server.connections()
-        let panes = TerminalPanes(host: rig.host, helperPath: rig.helper, serverPath: "", connections: connections)
+        let links = ProbedLinks()
+        let panes = probedPanes(rig, connections: connections, links: links)
         defer { panes.closeAll() }
         for run in 1...Self.runs {
             for scenario in ReconnectScenario.allCases {
-                try await reconnect(rig, server: server, panes: panes, connectionId: connection.id,
+                try await reconnect(rig, server: server, panes: panes, sent: links.sent, connectionId: connection.id,
                                     run: run, scenario: scenario)
             }
         }
     }
 
-    private func reconnect(_ rig: SurfaceRig, server: ServerRig, panes: TerminalPanes, connectionId: UUID,
-                           run: Int, scenario: ReconnectScenario) async throws {
+    private func reconnect(_ rig: SurfaceRig, server: ServerRig, panes: TerminalPanes, sent: SentBytes,
+                           connectionId: UUID, run: Int, scenario: ReconnectScenario) async throws {
         let session = "rc-\(run)-\(scenario.rawValue)"
         let prefix = "STEP5 RECONNECT run=\(run) scenario=\(scenario.rawValue)"
         let streams = server.rig
@@ -850,12 +854,13 @@ struct RemoteSurfaceMeasurementTests {
             return text(200).contains { $0.contains(marker) }
         }
         /// Sends `bytes` through the server, then a status report, and waits for the
-        /// surface's answer, which follows every answer to what came before it.
+        /// surface's answer, which follows every answer to what came before it. The
+        /// answers are what the pane gave its link to send, before the hub's filter.
         func through(_ bytes: [UInt8]) async -> String {
-            _ = streams.takeInput()
+            _ = sent.take()
             streams.write(session, bytes + Array("\u{1B}[5n".utf8))
-            _ = await waitUntil(10) { String(decoding: streams.inputSoFar, as: UTF8.self).contains("\u{1B}[0n") }
-            return String(decoding: streams.takeInput(), as: UTF8.self)
+            _ = await waitUntil(10) { String(decoding: sent.soFar, as: UTF8.self).contains("\u{1B}[0n") }
+            return String(decoding: sent.take(), as: UTF8.self)
         }
 
         let shown = await waitUntil(20) { pane.state == .live && visible("STEP5-RC-SHOWN") }
@@ -996,9 +1001,13 @@ struct RemoteSurfaceMeasurementTests {
     }
 
     private func localPane(_ rig: SurfaceRig, local: LocalRig, run: Int) async throws {
+        try await local.withTerminal(command: "/bin/sh \(try local.lineRunner().path)") { session in
+            try await localPane(rig, local: local, run: run, session: session)
+        }
+    }
+
+    private func localPane(_ rig: SurfaceRig, local: LocalRig, run: Int, session: String) async throws {
         let prefix = "STEP5 LOCAL run=\(run)"
-        let session = try await local.open(command: "/bin/sh \(try local.lineRunner().path)")
-        defer { Task { try? await local.stack.service.close(sessionId: session) } }
         let panes = local.appPanes
         let ref = PaneSessionRef(source: .local, session: session)
         let model = try #require(local.model(session))
@@ -1009,6 +1018,15 @@ struct RemoteSurfaceMeasurementTests {
         }
         func written(_ marker: String) async -> Bool {
             await waitUntil(20) { model.text(maxLines: 5).contains(marker) }
+        }
+        /// Until the surface holds the model's whole history: the snapshot is through
+        /// the helper and drawn, rather than a fixed time after the marker showed.
+        func settled(_ pane: TerminalPane) async {
+            _ = await waitUntil(10) {
+                guard let id = pane.surfaceId else { return false }
+                return normalised(rig.host.readText(id: id, maxLines: 1_000_000) ?? [])
+                    == normalised(model.text(maxLines: 1_000_000).components(separatedBy: "\n"))
+            }
         }
 
         // The first show: the pane claims its grid, on a terminal with nothing in it.
@@ -1033,7 +1051,7 @@ struct RemoteSurfaceMeasurementTests {
             shown.state == .live && visible(shown, "STEP5-LOCAL-SHOWN-\(run)")
                 && rig.host.size(id: shown.surfaceId ?? "") == model.size
         }
-        try await Task.sleep(for: .milliseconds(300))
+        await settled(shown)
         let firstSurface = shown.surfaceId
         compareLocal(rig, pane: shown, model: model, step: "first-show",
                      prefix: "\(prefix) live=\(live ? "yes" : "NO") claimed=\(claimedGrid.cols)x\(claimedGrid.rows)")
@@ -1053,7 +1071,7 @@ struct RemoteSurfaceMeasurementTests {
             again.state == .live && visible(again, "STEP5-LOCAL-BACK-\(run)")
                 && rig.host.size(id: again.surfaceId ?? "") == model.size
         }
-        try await Task.sleep(for: .milliseconds(300))
+        await settled(again)
         compareLocal(rig, pane: again, model: model, step: "after-hide-and-show",
                      prefix: "\(prefix) live=\(back ? "yes" : "NO") newSurface=\(again.surfaceId != firstSurface ? "yes" : "NO")")
         #expect(back && again.surfaceId != firstSurface)
@@ -1115,8 +1133,12 @@ struct RemoteSurfaceMeasurementTests {
         echo STEP5-SHOW-LOCAL-END
         exec sleep 600
         """.write(to: script, atomically: true, encoding: .utf8)
-        let session = try await local.open(command: "/bin/sh \(script.path)")
-        defer { Task { try? await local.stack.service.close(sessionId: session) } }
+        try await local.withTerminal(command: "/bin/sh \(script.path)") { session in
+            try await snapshotOnShow(rig, local: local, session: session)
+        }
+    }
+
+    private func snapshotOnShow(_ rig: SurfaceRig, local: LocalRig, session: String) async throws {
         let model = try #require(local.model(session))
         #expect(await waitUntil(60) { model.text(maxLines: 5).contains("STEP5-SHOW-LOCAL-END") })
         let ref = PaneSessionRef(source: .local, session: session)
@@ -1894,6 +1916,17 @@ private final class LocalRig {
         try await stack.service.open(folder: directory, existingWindowId: nil, command: command).sessionId
     }
 
+    /// Opens a terminal running `command`, runs `body` with its session, and closes the
+    /// terminal before returning or throwing, so its close is finished when the next
+    /// step starts.
+    func withTerminal(command: String, _ body: (String) async throws -> Void) async throws {
+        let session = try await open(command: command)
+        var failure: (any Error)?
+        do { try await body(session) } catch { failure = error }
+        try? await stack.service.close(sessionId: session)
+        if let failure { throw failure }
+    }
+
     func model(_ session: String) -> (any TerminalScreenModel)? {
         stack.ghostty.ghosttyService?.screenModel(for: session)
     }
@@ -2090,10 +2123,30 @@ private final class LinkOnce: @unchecked Sendable {
     }
 }
 
-/// The links `probedPanes` made, in order.
+/// The links `probedPanes` made, in order, and what all of them were given to send.
 @MainActor
 private final class ProbedLinks {
     var all: [ProbedLink] = []
+    let sent = SentBytes()
+}
+
+/// Every byte a pane gave its links to send, in order: the surface's own answers and
+/// keys as they leave the pane, before any server's `ViewerAnswerFilter` drops them.
+private final class SentBytes: @unchecked Sendable {
+    private let lock = NSLock()
+    private var bytes: [UInt8] = []
+
+    var soFar: [UInt8] { lock.withLock { bytes } }
+
+    func append(_ more: [UInt8]) { lock.withLock { bytes += more } }
+
+    /// What was sent since the last take, and forgets it.
+    func take() -> [UInt8] {
+        lock.withLock {
+            defer { bytes.removeAll() }
+            return bytes
+        }
+    }
 }
 
 /// When each step of a link's life happened.
@@ -2132,6 +2185,7 @@ private final class LinkProbe: @unchecked Sendable {
 private final class ProbedLink: TerminalStreamLink, @unchecked Sendable {
     let probe = LinkProbe()
     private let link: any TerminalStreamLink
+    private let sent: SentBytes?
     private let lock = NSLock()
     private var messageHandler: (@Sendable (StreamMessage) -> Void)?
 
@@ -2141,8 +2195,9 @@ private final class ProbedLink: TerminalStreamLink, @unchecked Sendable {
             session: session))
     }
 
-    init(_ link: any TerminalStreamLink) {
+    init(_ link: any TerminalStreamLink, sent: SentBytes? = nil) {
         self.link = link
+        self.sent = sent
         link.onMessage = { [weak self] message in self?.deliver(message) }
     }
 
@@ -2162,7 +2217,11 @@ private final class ProbedLink: TerminalStreamLink, @unchecked Sendable {
     }
 
     func stop() { link.stop() }
-    func send(_ bytes: [UInt8]) { link.send(bytes) }
+    func send(_ bytes: [UInt8]) {
+        sent?.append(bytes)
+        link.send(bytes)
+    }
+
     func claim(cols: Int, rows: Int) { link.claim(cols: cols, rows: rows) }
 
     private func deliver(_ message: StreamMessage) {
