@@ -478,6 +478,33 @@ private func makeTempFolder(named name: String) -> URL {
         #expect(store.projects.count == 1)
     }
 
+    /// The other order: the workspace is stored under the link's path, and the real
+    /// folder is still found to be it.
+    @Test func addingTheRealFolderOfAWorkspaceAddedThroughASymlinkThrowsAlreadyAWorkspace() throws {
+        let store = store()
+        let real = makeTempFolder(named: "real")
+        let link = real.deletingLastPathComponent().appendingPathComponent("link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+        let existing = try store.addProject(url: link)
+        #expect(throws: AddWorkspaceError.alreadyAWorkspace(existing.id)) {
+            try store.addProject(url: real)
+        }
+        #expect(store.projects.count == 1)
+    }
+
+    /// Adding a workspace writes nothing into its folder (spec, section 12).
+    @Test func addingAFolderWritesNothingIntoIt() throws {
+        let store = store()
+        let folder = makeTempFolder(named: "untouched")
+        try Data("keep".utf8).write(to: folder.appendingPathComponent("README"))
+        let before = try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted()
+        try store.addProject(url: folder)
+        let after = try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted()
+        #expect(before == ["README"])
+        #expect(after == before)
+        #expect(try Data(contentsOf: folder.appendingPathComponent("README")) == Data("keep".utf8))
+    }
+
     /// One sentence per refusal, said the same by MCP's `create_project` and by the
     /// control channel's `workspace.create`, and never quoting the path it was given.
     @Test func eachRefusalHasItsOwnSentence() {
