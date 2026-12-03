@@ -1248,31 +1248,50 @@ in the app target:
 
 | Piece | File | What it is |
 | --- | --- | --- |
-| `RemotePanes` | `Wietty/RemotePane.swift` | The registry, built by `TerminalStack` on the app's surface host. Opens a pane when `RemoteSurfacePane` appears and closes it when it disappears, counted per session; `closeAll` at quit, after which nothing opens. |
-| `RemotePane` | `Wietty/RemotePane.swift` | The owner of one shown session: its viewer surface, its `TerminalBridge`, its grid, the current link, the reconnect policy and its timers. |
+| `TerminalPanes` | `Wietty/TerminalPane.swift` | The registry, built by `TerminalStack` on the app's surface host, keyed by section and session (`PaneSessionRef`), for a terminal of this Mac as for one of another. Opens a pane when `RemoteSurfacePane` appears and closes it when it disappears, counted per session; `closeAll` at quit, after which nothing opens. Hears every surface's close request (`closeRequested(surface:)`). Only panes of other Macs are shown through it so far. |
+| `TerminalPane` | `Wietty/TerminalPane.swift` | The owner of one shown session: its surface, its `TerminalBridge`, its grid, the current link, the reconnect policy and its timers. |
+| `TerminalPanePolicy` | `Wietty/TerminalPane.swift` | What a pane does differently by its source (below). |
 | `RemoteSocketLink` | `Wietty/RemoteSocketLink.swift` | The link: the package's `TerminalStreamConnection` (`WS /attach`, `resize` mode `reflow`) behind `TerminalStreamLink`. Used once, then a new one is made. |
-| `ObservedLink` | `Wietty/RemotePane.swift` | Wraps each link so the owner hears of its snapshot, its `resize` and its end, and holds a snapshot (below). |
+| `ObservedLink` | `Wietty/TerminalPane.swift` | Wraps each link so the owner hears of its snapshot, its `resize` and its end, and holds a snapshot (below). |
 | `SizeAnswerFilter` | `Wietty/SizeAnswerFilter.swift` | Takes the answers to the pane's own size queries out of the input before it reaches the other Mac. |
 | `RemoteReconnectPolicy` | `Wietty/RemoteReconnectPolicy.swift` | When the next link is made and what the pane shows meanwhile. Pure. |
 | `RemoteRowPane`, `RemoteRowContent` | `Wietty/RemoteSurfacePane.swift` | The view of a selected row of another Mac. It reads the row's session from the connection's `WorkspaceStore` each time it is drawn and shows a `RemoteSurfacePane` keyed by that session, so a row that got another session (a restart, by anyone) gets another pane with nothing told to do so. A row with no session gets the stopped screen and no pane. |
-| `RowAddress`, `SectionSource` | `Wietty/PaneSelection.swift` | What a selected terminal is, of this Mac or of another: its section (local, or a connection) and the row's id, never a session. `RemoteSessionRef` is only what a remote pane is keyed by. |
+| `RowAddress`, `SectionSource` | `Wietty/PaneSelection.swift` | What a selected terminal is, of this Mac or of another: its section (local, or a connection) and the row's id, never a session. `PaneSessionRef` is only what a pane is keyed by. |
 | `SelectionAfterRemoval`, `SelectedRowTrack`, `RowTap` | `Wietty/SelectionAfterRemoval.swift` | Pure. Which row takes the pane when the selected one left its section, what is remembered of the selected row between states (nothing is decided while the section's store is not connected), and whether a tap shows a row before or after `activate`. Fed by `RemoteRowPane` for a row of another Mac and by `TerminalSelection` for a row of this Mac. |
-| `ViewerSurfaceGate` | `Wietty/RemotePane.swift` | Puts every create of a viewer surface on a main turn queued after every viewer destroy. |
+| `ViewerSurfaceGate` | `Wietty/TerminalPane.swift` | Puts every create of a pane's surface on a main turn queued after every pane surface destroy. |
 
 **It exists only while it is shown.** Showing the session makes the pane, which makes its surface, its
 bridge and its first link on the next main turn; hiding it (another row selected) destroys all three. Showing it again makes new ones and attaches again, and the server paints its history and
 screen. Each surface has an id of its own, `rv:<connection>:<session>:<n>`, with `n` counting every
-creation. The bridge's socket is named from the same sequence as the own pane's bridges.
+creation (`lv:<session>:<n>` for a pane of this Mac's own terminal). The bridge's socket is named from
+the same sequence as the own pane's bridges (`TerminalPanes.nextSequence`).
 
-**The viewer surface.** `GhosttySurfaceHost.createViewerSurface` records the surface as a viewer and
-drops for it what would reach this Mac's terminals, store or Notification Center: titles, bells,
-desktop notifications, close requests and `onInput`; a key the user types in it reaches `onViewerInput` instead, which
-clears the row's bell on the other Mac (`TypedKeyAttention`, `docs/notifications.md`). A bell of a session on another Mac still reaches
+**What differs by source.** One owner serves a terminal of this Mac and one of another; what differs
+is `TerminalPanePolicy`, and nothing else:
+
+| | This Mac | Another Mac |
+| --- | --- | --- |
+| Grid claim | on show | on a user action |
+| Clipboard (`OSC 52`) | allowed | denied |
+| A lost link | made again for ever, with no bar | the bar, two minutes, then the button |
+| A close request of a live surface | closes the row (`onCloseRow`) | nothing |
+
+A close request is decided on the main turn after it arrives, so the end of a helper already on its
+way lands first: a surface whose helper went away asks to close too, and that closes nothing.
+
+**The viewer surface.** `GhosttySurfaceHost.createSurface(id:command:grid:clipboard:)` makes a
+pane's surface, with the clipboard closed for a terminal of another Mac. No surface reports titles,
+bells or desktop notifications to the app: the server's model does (piece A). Every surface reports a
+typed key (`onUserTyped`), which for a pane of another Mac clears the row's bell there
+(`TypedKeyAttention`, `docs/notifications.md`), and a close request (`onCloseRequested`), which
+`TerminalPanes` decides on; `onInput` stays for the core's own surfaces. A bell of a session on another Mac still reaches
 Notification Center, through the workspace state its section receives (`docs/notifications.md`). A viewer surface runs under a
 configuration of its own: the app's, with `clipboard-read = deny` and `clipboard-write = deny` loaded
 last, so libghostty itself refuses a program's `OSC 52` read and write. The host reads both keys back
-from the configuration it built, and makes no viewer surface at all if either is not `deny`; a reload
-gives the viewers a configuration that passed the same check. For a write the configuration is the
+from the configuration it built, and makes no surface with the clipboard closed at all if either is not
+`deny`; a reload gives those surfaces a configuration that passed the same check. The one decision the
+host still takes by surface (`passesOn(_:clipboard:)`) is that a program's clipboard request on such a
+surface is never put to the user. For a write the configuration is the
 only line: the write callback is not told whether a program or a copy binding of the user's own asked.
 What the user does works as in the own pane: select and copy, paste, drop a file. Everything else is
 this Mac's: font, theme, padding and the `scrollback-limit` of this Mac's Ghostty configuration.

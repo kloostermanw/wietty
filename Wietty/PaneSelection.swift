@@ -35,14 +35,15 @@ struct RowAddress: Equatable, Hashable {
     }
 }
 
-/// One session of another Mac, by the connection it lives on and its id there.
+/// One session of one section, this Mac's or another's, by the section and the
+/// session's id there.
 ///
-/// What a pane is keyed by (`RemotePanes`): a pane attaches to one session and ends
+/// What a pane is keyed by (`TerminalPanes`): a pane attaches to one session and ends
 /// with it. It is not what is selected. A selection names a row (`RowAddress`), and
 /// the pane's view asks which session that row has each time it is drawn.
-struct RemoteSessionRef: Equatable, Hashable {
-    let connectionId: UUID
-    let sessionId: String
+struct PaneSessionRef: Equatable, Hashable {
+    let source: SectionSource
+    let session: String
 }
 
 /// One process's log, by the workspace it belongs to and its name there.

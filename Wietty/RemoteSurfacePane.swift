@@ -13,7 +13,7 @@ struct RemotePaneLayout: Equatable {
     struct Bar: Equatable {
         let text: String
         /// The button's title. Whatever it says, it calls
-        /// `RemotePane.reconnectPressed()`, which knows what it means in each state.
+        /// `TerminalPane.reconnectPressed()`, which knows what it means in each state.
         let button: String
     }
 
@@ -37,16 +37,19 @@ struct RemotePaneLayout: Equatable {
 
     /// - Parameter state: the pane's state, nil before the registry has handed the
     ///   view its pane, which is drawn as `connecting`.
-    init(state: RemoteReconnectPolicy.State?) {
+    /// - Parameter showsBar: the pane's `TerminalPanePolicy.showsReconnectBar`. False
+    ///   (a pane of this Mac's own terminal) draws the surface with no bar while the
+    ///   link is made again.
+    init(state: RemoteReconnectPolicy.State?, showsBar: Bool = true) {
         switch state ?? .connecting {
         case .connecting, .live:
             bar = nil
             content = .surface
         case .reconnecting:
-            bar = Bar(text: "Connection lost. Reconnecting…", button: "Reconnect now")
+            bar = showsBar ? Bar(text: "Connection lost. Reconnecting…", button: "Reconnect now") : nil
             content = .surface
         case .waiting:
-            bar = Bar(text: "Connection lost.", button: "Reconnect")
+            bar = showsBar ? Bar(text: "Connection lost.", button: "Reconnect") : nil
             content = .surface
         case .ended:
             bar = nil
@@ -123,7 +126,7 @@ enum RemoteRowContent: Equatable {
 /// the row's address, so another row in the same pane position starts with nothing
 /// remembered, whoever built this view and however.
 struct RemoteRowPane: View {
-    let panes: RemotePanes
+    let panes: TerminalPanes
     let connection: UUID
     let terminal: UUID
     /// The connection's store. Nil when the controller has none for it, which draws
@@ -152,7 +155,7 @@ struct RemoteRowPane: View {
 
 /// `RemoteRowPane` for one row: what it draws and what it remembers.
 private struct RemoteRowPaneContent: View {
-    let panes: RemotePanes
+    let panes: TerminalPanes
     let connection: UUID
     let terminal: UUID
     /// The connection's store. Nil when the controller has none for it, which draws
@@ -186,7 +189,7 @@ private struct RemoteRowPaneContent: View {
         Group {
             switch RemoteRowContent.resolve(row: row, lastSession: memory.track.session) {
             case let .session(sessionId):
-                let session = RemoteSessionRef(connectionId: connection, sessionId: sessionId)
+                let session = PaneSessionRef(source: .connection(connection), session: sessionId)
                 RemoteSurfacePane(panes: panes, session: session,
                                   stopped: RemoteStoppedContent(row: row), busy: busy,
                                   onRestart: onRestart)
@@ -217,7 +220,7 @@ private struct RemoteRowPaneContent: View {
 /// A terminal that lives on another Mac, in the main window's pane, on a libghostty
 /// surface fed through the app's `TerminalBridge`.
 ///
-/// The view owns nothing. Appearing opens the session's pane in `RemotePanes` and
+/// The view owns nothing. Appearing opens the session's pane in `TerminalPanes` and
 /// disappearing closes it, one close for one open, so the registry's count stays
 /// right when SwiftUI runs a new view's appear before the old one's disappear. The
 /// caller keys this view by its session, so a different session or connection is a
@@ -246,8 +249,8 @@ private struct RemoteRowPaneContent: View {
 /// (`RemoteRowPane`) then shows that session, so this view goes and one for the
 /// replacement comes.
 struct RemoteSurfacePane: View {
-    let panes: RemotePanes
-    let session: RemoteSessionRef
+    let panes: TerminalPanes
+    let session: PaneSessionRef
     /// What the stopped screen says and offers, from the session's row. Without a row
     /// it has the terminal wording and no Restart.
     var stopped = RemoteStoppedContent(row: nil)
@@ -259,7 +262,7 @@ struct RemoteSurfacePane: View {
 
     /// The pane this view opened, nil before `onAppear` and after `onDisappear`.
     /// Also what pairs the two: a close only for an open this view made.
-    @State private var pane: RemotePane?
+    @State private var pane: TerminalPane?
 
     var body: some View {
         let layout = RemotePaneLayout(state: pane?.state)

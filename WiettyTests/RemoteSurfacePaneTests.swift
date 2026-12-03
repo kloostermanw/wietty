@@ -61,8 +61,8 @@ import WiettyShared
     @Test @MainActor func everyRefusalTextTheOwnerSetsIsShownAsItIs() {
         for message in [RemoteReconnectPolicy.tooOldText,
                         RemoteReconnectPolicy.connectionRemovedText,
-                        RemotePane.surfaceFailedText,
-                        RemotePane.helperGoneText] {
+                        TerminalPane.surfaceFailedText,
+                        TerminalPane.helperGoneText] {
             #expect(Layout(state: .refused(message)).content == .refused(message))
         }
     }

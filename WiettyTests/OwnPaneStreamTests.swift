@@ -813,7 +813,7 @@ private final class ScriptedLinks: @unchecked Sendable {
         """.write(to: script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
         let socket = "/tmp/a b'c $HOME `x`.sock"
-        let command = PaneBridges.command(helper: script.path, socket: socket)
+        let command = TerminalPanes.command(helper: script.path, socket: socket)
 
         for (shell, arguments) in [("/bin/sh", ["-c", "exec " + command]),
                                    ("/bin/bash", ["--noprofile", "--norc", "-c", "exec -l " + command])] {

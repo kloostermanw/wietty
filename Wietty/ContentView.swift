@@ -839,7 +839,10 @@ struct ContentView: View {
                 attention.typed(in: .local(found.row.id), current: found.row)
             }
         }
-        terminals.onViewerInput { _ in
+        // Every surface reports its keys here. A key in this Mac's own pane is the core's
+        // (`onInput` above) and finds no row of another Mac selected; one in a pane of
+        // another Mac's terminal is for the row the pane shows.
+        terminals.onUserTyped { _ in
             guard case let .row(address) = paneSelection, address.connection != nil else { return }
             let row = SelectedRow.find(address.terminal, in: workspaces(of: address.source))?.row
             attention.typed(in: address, current: row)

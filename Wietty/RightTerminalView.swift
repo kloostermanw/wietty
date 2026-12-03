@@ -141,7 +141,7 @@ struct RightTerminalView: View {
     /// The pane of a row of another Mac. A row of this Mac is not drawn here: it is
     /// the branch above.
     @ViewBuilder private func remote(_ row: RowAddress) -> some View {
-        if let panes = terminals.remotePanes, let connection = row.connection,
+        if let panes = terminals.panes, let connection = row.connection,
            remoteConnections.connections.contains(where: { $0.id == connection }) {
             RemoteRowPane(panes: panes, connection: connection, terminal: row.terminal,
                           store: remoteWorkspaces.stores[connection],
@@ -153,7 +153,7 @@ struct RightTerminalView: View {
                 .frame(minWidth: SidebarWidth.paneMinimum,
                        minHeight: SidebarWidth.paneMinimumHeight,
                        maxHeight: .infinity)
-        } else if terminals.remotePanes == nil {
+        } else if terminals.panes == nil {
             // No surface host or no helper this launch: no terminal, local or
             // remote, can be shown, and the reason is the stack's.
             ContentUnavailableView {

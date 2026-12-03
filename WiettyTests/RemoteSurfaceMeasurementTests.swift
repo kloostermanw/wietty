@@ -22,16 +22,16 @@ import WiettyCore
 ///   model on the alternate screen (then leaving it, and the fresh snapshot after), and
 ///   with the model at a grid other than the surface's, imposed on a viewer surface by
 ///   the product's `OwnPaneGrid`, in the product's order and with the grid settled first.
-/// - RECONNECT: through `RemotePanes` as the app builds them, a surface the program left
+/// - RECONNECT: through `TerminalPanes` as the app builds them, a surface the program left
 ///   dirty, the server dropped and back on the same port, the pane's own new link on
 ///   the same surface, and the surface compared with the server's terminal (same grid
 ///   and a smaller one, entering and leaving the alternate screen).
 /// - R2: a real `RemoteServer` on 127.0.0.1 flooding one `TerminalStreamConnection`
 ///   whose callback is fast, slow (50 ms per message) or stalled: this process's
 ///   memory, the sockets' queues and the server's resyncs over time.
-/// - R3: the cost of a show through `RemotePanes.open` (the turn the pane waits, surface,
+/// - R3: the cost of a show through `TerminalPanes.open` (the turn the pane waits, surface,
 ///   helper, WebSocket, snapshot) for 1,000, 10,000 and 100,000 lines of history, the
-///   hide through `RemotePanes.close`, and what 100 shows and hides leave behind.
+///   hide through `TerminalPanes.close`, and what 100 shows and hides leave behind.
 /// - R4: the largest snapshots through the helper's 4 KiB pump: the blocking write and
 ///   the longest gap of a main queue heartbeat meanwhile.
 /// - R7: what the surface shows and does when the bridge stops after the session ended,
@@ -41,7 +41,7 @@ import WiettyCore
 ///   turn, own surfaces after own ones and after viewers: which late
 ///   backgrounds (`OSC 11`) and clipboard writes (`OSC 52`) of an old surface reach
 ///   its successor.
-/// - PANE: `RemoteSurfacePane` in a window over `RemotePanes` as the app builds them: a
+/// - PANE: `RemoteSurfacePane` in a window over `TerminalPanes` as the app builds them: a
 ///   show, a hide and a second show, a user action, the server stopped and back on the
 ///   same port, a change of session, the session ended on the server and the last hide,
 ///   with the state, the claims and where the surface's container sits at each step.
@@ -52,7 +52,7 @@ import WiettyCore
 /// `GhosttySurfaceHost` of its own beside the app's, which takes the host callbacks over
 /// for the run. The scripted link below lives in the test target only; the link to the
 /// server is the product's `RemoteSocketLink`, timed by a thin wrapper, and R3, RECONNECT
-/// and PANE go through the product's `RemotePane`.
+/// and PANE go through the product's `TerminalPane`.
 @MainActor
 @Suite(.enabled(if: RemoteSurfaceCheck.isRequested), .serialized)
 struct RemoteSurfaceMeasurementTests {
@@ -86,8 +86,8 @@ struct RemoteSurfaceMeasurementTests {
 
     /// R1 with the model at a grid other than the surface's, smaller and larger: the
     /// snapshot of a reconnect after another viewer changed the grid, and of every show
-    /// whose pane is not the grid's size. The surface is a `RemotePane`'s, opened through
-    /// `RemotePanes` (the product path: its `ObservedLink` holds the snapshot until the
+    /// whose pane is not the grid's size. The surface is a `TerminalPane`'s, opened through
+    /// `TerminalPanes` (the product path: its `ObservedLink` holds the snapshot until the
     /// surface has the grid its `OwnPaneGrid` imposed). Clean and dirty are compared as
     /// in R1, once the surface has taken the model's grid; each case runs with the
     /// messages sent as the server sends them, and with the test also waiting for the
@@ -209,7 +209,7 @@ struct RemoteSurfaceMeasurementTests {
 
     /// - Parameter shift: nil for a model at the surface's own grid. Otherwise the model
     ///   is that many columns and rows off the surface's grid, and the surface is a
-    ///   `RemotePane`'s, opened through `RemotePanes` with the app's dependencies and
+    ///   `TerminalPane`'s, opened through `TerminalPanes` with the app's dependencies and
     ///   this scripted link: the `resize` before the snapshot reaches the pane's grid on
     ///   the main queue, and the pane holds the snapshot until the surface has that grid
     ///   (the snapshot of a reconnect after another viewer changed the grid).
@@ -221,12 +221,12 @@ struct RemoteSurfaceMeasurementTests {
         let link = ScriptedLink()
         let shiftLabel = shift.map { "-grid\($0.cols)x\($0.rows)\(settledFirst ? "-settled-first" : "")" } ?? ""
         let id: String
-        // At another grid the surface is the product's: a `RemotePane` opened through
-        // `RemotePanes` with the app's dependencies, its one link this scripted one (so
+        // At another grid the surface is the product's: a `TerminalPane` opened through
+        // `TerminalPanes` with the app's dependencies, its one link this scripted one (so
         // the pane's `ObservedLink`, its snapshot hold and its grid are in the path).
-        var panes: RemotePanes?
-        var paneRef: RemoteSessionRef?
-        var shownPane: RemotePane?
+        var panes: TerminalPanes?
+        var paneRef: PaneSessionRef?
+        var shownPane: TerminalPane?
         var surface: OpenSurface?
         if shift != nil {
             let suite = "step5-r1-\(UUID().uuidString)"
@@ -235,13 +235,13 @@ struct RemoteSurfaceMeasurementTests {
                                                      secretStore: PaneSecrets())
             let connection = RemoteConnection(id: UUID(), name: "R1", host: "127.0.0.1", port: 1, token: "r1")
             connections.add(connection)
-            var dependencies = RemotePane.Dependencies.app(host: rig.host, helperPath: rig.helper,
+            var dependencies = TerminalPanes.Dependencies.app(host: rig.host, helperPath: rig.helper, serverPath: "",
                                                            connections: connections)
             let first = LinkOnce(link)
-            dependencies.makeLink = { _, _ in first.take() }
-            let made = RemotePanes(dependencies: dependencies)
-            let ref = RemoteSessionRef(connectionId: connection.id,
-                                       sessionId: "r1-\(run)-\(variant.rawValue)\(shiftLabel)-\(dirty ? "dirty" : "clean")")
+            dependencies.makeLink = { _ in first.take() }
+            let made = TerminalPanes(dependencies: dependencies)
+            let ref = PaneSessionRef(source: .connection(connection.id),
+                                       session: "r1-\(run)-\(variant.rawValue)\(shiftLabel)-\(dirty ? "dirty" : "clean")")
             let pane = made.open(ref)
             #expect(await waitUntil(10) { pane.surfaceId != nil })
             rig.attach(pane)
@@ -305,7 +305,7 @@ struct RemoteSurfaceMeasurementTests {
                 \(prefix) held-show live=\(live ? "yes" : "NO") heldMs=\(String(format: "%.1f", heldMs)) \
                 inputToServer=\(input.count) bytes
                 """)
-            #expect(heldMs < RemotePane.snapshotHoldLimit * 1000)
+            #expect(heldMs < TerminalPane.snapshotHoldLimit * 1000)
             #expect(live)
             #expect(input.isEmpty)
         }
@@ -583,30 +583,32 @@ struct RemoteSurfaceMeasurementTests {
         for run in 1...Self.runs {
             for item in Self.showCases {
                 try await show(rig, panes: panes, links: links,
-                               ref: RemoteSessionRef(connectionId: connection.id, sessionId: item.label),
+                               ref: PaneSessionRef(source: .connection(connection.id), session: item.label),
                                item: item, run: run, heartbeat: heartbeat)
             }
         }
     }
 
-    /// `RemotePanes` as the app builds them on this rig's host, but each link the
+    /// `TerminalPanes` as the app builds them on this rig's host, but each link the
     /// product's `RemoteSocketLink` wrapped in a `ProbedRemoteLink`, kept in `links`.
     private func probedPanes(_ rig: SurfaceRig, connections: RemoteConnectionsStore,
-                             links: ProbedLinks) -> RemotePanes {
-        var dependencies = RemotePane.Dependencies.app(host: rig.host, helperPath: rig.helper,
+                             links: ProbedLinks) -> TerminalPanes {
+        var dependencies = TerminalPanes.Dependencies.app(host: rig.host, helperPath: rig.helper, serverPath: "",
                                                        connections: connections)
-        dependencies.makeLink = { connection, session in
-            let link = ProbedRemoteLink(RemoteSocketLink(connection: connection, session: session))
+        dependencies.makeLink = { [weak connections] ref in
+            guard case .connection(let id) = ref.source,
+                  let connection = connections?.connections.first(where: { $0.id == id }) else { return nil }
+            let link = ProbedRemoteLink(RemoteSocketLink(connection: connection, session: ref.session))
             links.all.append(link)
             return link
         }
-        return RemotePanes(dependencies: dependencies)
+        return TerminalPanes(dependencies: dependencies)
     }
 
-    /// A show through `RemotePanes.open`, the pane's surface put in the window as soon
+    /// A show through `TerminalPanes.open`, the pane's surface put in the window as soon
     /// as it exists (as `RemoteSurfacePane` puts it there), and the hide through
-    /// `RemotePanes.close`.
-    private func show(_ rig: SurfaceRig, panes: RemotePanes, links: ProbedLinks, ref: RemoteSessionRef,
+    /// `TerminalPanes.close`.
+    private func show(_ rig: SurfaceRig, panes: TerminalPanes, links: ProbedLinks, ref: PaneSessionRef,
                       item: ShowCase, run: Int, heartbeat: Heartbeat) async throws {
         let marker = "STEP5-END \(item.label)"
         let linksBefore = links.all.count
@@ -635,7 +637,7 @@ struct RemoteSurfaceMeasurementTests {
         // The whole screen read is slow on a deep scrollback; after the timing.
         let kept = normalised(rig.host.readText(id: id, maxLines: 1_000_000) ?? []).count
         report("""
-            STEP5 R3 run=\(run) hist=\(item.label) via=RemotePane visible=\(visible ? "yes" : "NO") state=\(state) \
+            STEP5 R3 run=\(run) hist=\(item.label) via=TerminalPane visible=\(visible ? "yes" : "NO") state=\(state) \
             links=\(links.all.count - linksBefore) \
             snapshotBytes=\(probe.snapshotBytes) toSurfaceMs=\(created.map { ms($0 &- start) } ?? "none") \
             toFirstGridMs=\(grid.map { ms($0 &- start) } ?? "none") \
@@ -678,7 +680,7 @@ struct RemoteSurfaceMeasurementTests {
         let links = ProbedLinks()
         let panes = probedPanes(rig, connections: connections, links: links)
         defer { panes.closeAll() }
-        let ref = RemoteSessionRef(connectionId: connection.id, sessionId: session)
+        let ref = PaneSessionRef(source: .connection(connection.id), session: session)
         // One show first, so what is created once per process (the renderer's caches,
         // URLSession, the helper's image in the page cache) is not counted as a leak.
         _ = await cycle(rig, panes: panes, ref: ref)
@@ -708,8 +710,8 @@ struct RemoteSurfaceMeasurementTests {
         }
     }
 
-    /// Show then hide through `RemotePanes`: true when the snapshot became visible.
-    private func cycle(_ rig: SurfaceRig, panes: RemotePanes, ref: RemoteSessionRef) async -> Bool {
+    /// Show then hide through `TerminalPanes`: true when the snapshot became visible.
+    private func cycle(_ rig: SurfaceRig, panes: TerminalPanes, ref: PaneSessionRef) async -> Bool {
         let pane = panes.open(ref)
         defer { panes.close(ref) }
         return await waitUntil(10, poll: .milliseconds(2)) {
@@ -784,7 +786,7 @@ struct RemoteSurfaceMeasurementTests {
         report("\(prefix) after-hide2s[\(Census.take().describe(against: before))]")
     }
 
-    // MARK: RECONNECT. A kept dirty surface, through RemotePane
+    // MARK: RECONNECT. A kept dirty surface, through TerminalPane
 
     enum ReconnectScenario: String, CaseIterable {
         /// On the alternate screen with modes set when the link drops. While it is down
@@ -797,7 +799,7 @@ struct RemoteSurfaceMeasurementTests {
         case enteredAlternate = "entered-alternate"
     }
 
-    /// A terminal of another Mac through `RemotePanes` as the app builds them (real
+    /// A terminal of another Mac through `TerminalPanes` as the app builds them (real
     /// `RemoteSocketLink`, `TerminalBridge`, helper and viewer surface) against a real
     /// `RemoteServer` on 127.0.0.1. The program leaves the surface dirty, the server
     /// goes away, the terminal changes while the pane is `reconnecting`, the server
@@ -811,7 +813,7 @@ struct RemoteSurfaceMeasurementTests {
         let rig = try await SurfaceRig.make(width: 1100, height: 760, container: true)
         defer { rig.close() }
         let (connections, connection) = server.connections()
-        let panes = RemotePanes(host: rig.host, helperPath: rig.helper, connections: connections)
+        let panes = TerminalPanes(host: rig.host, helperPath: rig.helper, serverPath: "", connections: connections)
         defer { panes.closeAll() }
         for run in 1...Self.runs {
             for scenario in ReconnectScenario.allCases {
@@ -821,7 +823,7 @@ struct RemoteSurfaceMeasurementTests {
         }
     }
 
-    private func reconnect(_ rig: SurfaceRig, server: ServerRig, panes: RemotePanes, connectionId: UUID,
+    private func reconnect(_ rig: SurfaceRig, server: ServerRig, panes: TerminalPanes, connectionId: UUID,
                            run: Int, scenario: ReconnectScenario) async throws {
         let session = "rc-\(run)-\(scenario.rawValue)"
         let prefix = "STEP5 RECONNECT run=\(run) scenario=\(scenario.rawValue)"
@@ -830,7 +832,7 @@ struct RemoteSurfaceMeasurementTests {
         defer { streams.end(session) }
         streams.fill(session, lines: 300)
         streams.write(session, Array("\r\nSTEP5-RC-SHOWN\r\n".utf8))
-        let ref = RemoteSessionRef(connectionId: connectionId, sessionId: session)
+        let ref = PaneSessionRef(source: .connection(connectionId), session: session)
         let pane = panes.open(ref)
         defer { panes.close(ref) }
         func text(_ rows: Int) -> [String] {
@@ -917,7 +919,7 @@ struct RemoteSurfaceMeasurementTests {
     }
 
     /// The surface of `pane` against the session's shadow terminal.
-    private func compare(_ rig: SurfaceRig, pane: RemotePane, session: String, streams: StreamRig, step: String,
+    private func compare(_ rig: SurfaceRig, pane: TerminalPane, session: String, streams: StreamRig, step: String,
                          prefix: String, through: ([UInt8]) async -> String) async throws {
         let answers = await through(Self.r1Queries)
         guard let id = pane.surfaceId,
@@ -966,10 +968,10 @@ struct RemoteSurfaceMeasurementTests {
 
     // MARK: A viewer surface
 
-    /// A viewer surface (`createViewerSurface`) on a real surface: a program's `OSC 52`
+    /// A viewer surface (`createSurface` with the clipboard closed) on a real surface: a program's `OSC 52`
     /// write leaves the pasteboard alone, before and after a configuration reload, its
     /// `OSC 52` read is answered with nothing, and its title, bell and desktop
-    /// notification reach no host callback; a key reaches `onViewerInput` and no `onInput`, and claims
+    /// notification reach no host callback; a key reaches `onUserTyped` and no `onInput`, and claims
     /// through the viewer's grid, and the user's own paste and copy work. The same
     /// program on a surface of this Mac's own (`createSurface`) shows that each would
     /// have been seen. The host is given a private pasteboard, so the user's is never
@@ -1052,7 +1054,7 @@ struct RemoteSurfaceMeasurementTests {
         #expect(!answered.contains("]52;"), "answered \(escaped(answered))")
         #expect(NSApp.modalWindow == nil)
 
-        // Showing it claimed nothing; a key claims, and reaches `onViewerInput` and no `onInput`.
+        // Showing it claimed nothing; a key claims, and reaches `onUserTyped` and no `onInput`.
         #expect(claims.grids.isEmpty)
         guard let view = rig.host.view(id: id) as? GhosttySurfaceView else {
             Issue.record("no view")
@@ -1065,7 +1067,7 @@ struct RemoteSurfaceMeasurementTests {
                                    charactersIgnoringModifiers: "x", isARepeat: false, keyCode: 7)!
         view.keyDown(with: key)
         #expect(!rig.events.all.contains { $0.id == id && $0.kind == "input" })
-        #expect(rig.events.all.filter { $0.id == id && $0.kind == "viewerInput" }.count == 1)
+        #expect(rig.events.all.filter { $0.id == id && $0.kind == "typed" }.count == 1)
         #expect(claims.grids.count == 1)
         #expect(await waitUntil(5) { String(decoding: link.sentSoFar, as: UTF8.self).contains("x") })
 
@@ -1080,8 +1082,9 @@ struct RemoteSurfaceMeasurementTests {
         view.copy(nil)
         #expect(pasteboard.string(forType: .string)?.contains("copied by the user") == true)
 
-        // A close request of the viewer reaches no owner.
-        #expect(await closeRequestAfterHelperExit(rig, surface: viewer) == 0)
+        // A close request of the viewer reaches the host's owner as every surface's does:
+        // `TerminalPanes` decides, and does nothing for a pane of another Mac.
+        #expect(await closeRequestAfterHelperExit(rig, surface: viewer) == 1)
     }
 
     /// Stops the bridge of `surface`, so its helper exits while the surface lives,
@@ -1108,8 +1111,8 @@ struct RemoteSurfaceMeasurementTests {
 
     // MARK: The SwiftUI pane
 
-    /// `RemoteSurfacePane` in a window, over `RemotePanes` built as the app builds them
-    /// (`RemotePane.Dependencies.app`) on this rig's host and a real `RemoteServer` on
+    /// `RemoteSurfacePane` in a window, over `TerminalPanes` built as the app builds them
+    /// (`TerminalPanes.Dependencies.app`) on this rig's host and a real `RemoteServer` on
     /// 127.0.0.1: a show, a hide and a second show of the same session, a user action
     /// that makes the pane own the grid, the server going away and coming back on the
     /// same port, a change of session, the session ending on the server, and the last
@@ -1144,16 +1147,16 @@ struct RemoteSurfaceMeasurementTests {
         let connection = RemoteConnection(id: UUID(), name: "Loopback", host: "127.0.0.1", port: port,
                                           token: token.value)
         connections.add(connection)
-        let panes = RemotePanes(host: rig.host, helperPath: rig.helper, connections: connections)
+        let panes = TerminalPanes(host: rig.host, helperPath: rig.helper, serverPath: "", connections: connections)
         defer { panes.closeAll() }
-        let ref = RemoteSessionRef(connectionId: connection.id, sessionId: "pane")
-        let refB = RemoteSessionRef(connectionId: connection.id, sessionId: "pane-b")
+        let ref = PaneSessionRef(source: .connection(connection.id), session: "pane")
+        let refB = PaneSessionRef(source: .connection(connection.id), session: "pane-b")
         let shown = PaneShown(session: ref)
         let hosting = NSHostingView(rootView: PaneProbe(shown: shown, panes: panes))
         rig.window.contentView = hosting
         var seenIds: [String] = []
 
-        func current() -> RemotePane? { panes.pane(for: shown.session) }
+        func current() -> TerminalPane? { panes.pane(for: shown.session) }
         func surface() -> GhosttySurfaceView? { current()?.surfaceView as? GhosttySurfaceView }
         func container() -> SurfaceContainerView? { surface()?.superview as? SurfaceContainerView }
         func containerSize() -> CGSize? {
@@ -1289,7 +1292,7 @@ struct RemoteSurfaceMeasurementTests {
     enum R8Mix: String, CaseIterable {
         /// Every generation a surface of this Mac's own terminal (`createSurface`).
         case ownAfterOwn = "own-after-own"
-        /// Even generations viewers (`createViewerSurface`) whose program also writes the
+        /// Even generations viewers (`createSurface` with the clipboard closed) whose program also writes the
         /// clipboard (`OSC 52`) every 2 ms, odd ones own surfaces: a viewer's late
         /// clipboard write would reach an own surface, which runs under the app's
         /// configuration with the clipboard open.
@@ -1568,7 +1571,7 @@ private final class SurfaceRig {
     /// A bridge for `link` and a surface running the helper pointed at it, shown in the
     /// window. With `imposeOnResize` the server's grid is imposed on the surface, as the
     /// pane would.
-    /// With `viewer` the surface is made through the host's viewer entry, with `grid`.
+    /// With `viewer` the surface is made as a pane's with the clipboard closed, with `grid`.
     func open(id: String, link: any TerminalStreamLink, imposeOnResize: Bool = false,
               viewer: Bool = false, grid: OwnPaneGrid? = nil) throws -> OpenSurface {
         Self.sequence += 1
@@ -1583,9 +1586,9 @@ private final class SurfaceRig {
             }
         }
         do {
-            let command = PaneBridges.command(helper: helper, socket: path)
+            let command = TerminalPanes.command(helper: helper, socket: path)
             if viewer {
-                try host.createViewerSurface(id: id, command: command, grid: grid)
+                try host.createSurface(id: id, command: command, grid: grid, clipboard: false)
             } else {
                 try host.createSurface(id: id, command: command, directory: directory)
             }
@@ -1607,7 +1610,7 @@ private final class SurfaceRig {
 
     /// Puts the pane's surface in this rig's container once it exists, as
     /// `RemoteSurfacePane` puts it in the window's pane.
-    func attach(_ pane: RemotePane) {
+    func attach(_ pane: TerminalPane) {
         guard let container, let view = pane.surfaceView, view.superview !== container else { return }
         SurfaceContainer.attach(view, to: container)
         window.contentView?.layoutSubtreeIfNeeded()
@@ -1678,7 +1681,7 @@ private final class HostEvents {
         host.onMetricsChanged = { [weak self] id in self?.record("metrics", id) }
         host.onCloseRequested = { [weak self] id in self?.record("close", id) }
         host.onInput = { [weak self] id in self?.record("input", id) }
-        host.onViewerInput = { [weak self] id in self?.record("viewerInput", id) }
+        host.onUserTyped = { [weak self] id in self?.record("typed", id) }
     }
 
     private func record(_ kind: String, _ id: String) {
@@ -2450,15 +2453,15 @@ private func offMain<T: Sendable>(_ body: @escaping @Sendable () throws -> T) as
 @MainActor @Observable
 private final class PaneShown {
     var on = true
-    var session: RemoteSessionRef
+    var session: PaneSessionRef
 
-    init(session: RemoteSessionRef) { self.session = session }
+    init(session: PaneSessionRef) { self.session = session }
 }
 
 /// The pane, as `RightTerminalView` puts it: keyed by its session, and gone when hidden.
 private struct PaneProbe: View {
     let shown: PaneShown
-    let panes: RemotePanes
+    let panes: TerminalPanes
 
     var body: some View {
         if shown.on {

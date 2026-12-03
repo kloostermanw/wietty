@@ -3,8 +3,8 @@ import Foundation
 import WiettyCore
 
 /// Tears every terminal down when the app quits, because nothing else will, and
-/// stops the local socket servers. The control channel's server goes first, then the
-/// panes of terminals on other Macs.
+/// stops the local socket servers. The control channel's server goes first, then every
+/// pane (`TerminalPanes`).
 ///
 /// A PTY the app spawned cannot outlive it usefully, and an object still alive at
 /// exit gets no `deinit`, so without this every pane's bridge socket and the server's
@@ -31,33 +31,33 @@ final class TerminalQuitTeardown {
     /// - Parameter stack: held weakly, so an observer that outlives this cannot
     ///   resurrect the stack and the terminals hanging off it. Nil for a stack with
     ///   no terminal to close (one that failed to build).
-    /// - Parameter remotePanes: the panes of terminals on other Macs, held weakly for
-    ///   the same reason. Closed first, while the surface host is certain to be
-    ///   whole: each close stops its link and bridge (the helper exits as its socket
-    ///   closes) and destroys its viewer surface.
+    /// - Parameter panes: every pane, of this Mac's terminals and of other Macs', held
+    ///   weakly for the same reason. Closed first, while the surface host is certain to
+    ///   be whole: each close stops its link and bridge (the helper exits as its socket
+    ///   closes) and destroys its surface.
     /// - Parameter stopControl: stops the control channel's local server, which
     ///   unlinks its socket. Called first, so no client asks anything of terminals
     ///   that are being closed. It must not hold the stack strongly.
-    init(stack: GhosttyStack?, remotePanes: RemotePanes? = nil,
+    init(stack: GhosttyStack?, panes: TerminalPanes? = nil,
          stopControl: @escaping @MainActor () -> Void = {}) {
         token = NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification, object: nil, queue: nil
-        ) { [weak stack, weak remotePanes] _ in
+        ) { [weak stack, weak panes] _ in
             MainActor.assumeIsolated {
                 Self.run(stopControl: stopControl,
-                         closeRemotePanes: { remotePanes?.closeAll() },
+                         closePanes: { panes?.closeAll() },
                          shutDownStack: { stack?.shutDown() })
             }
         }
     }
 
     /// What quitting does, in this order: the control channel's server is stopped,
-    /// the remote panes are closed, then the stack is shut down, so every viewer
-    /// surface is destroyed while the surface host is certain to be whole. A function
-    /// of its own so the order is tested without posting `willTerminate`.
-    static func run(stopControl: () -> Void = {}, closeRemotePanes: () -> Void, shutDownStack: () -> Void) {
+    /// the panes are closed, then the stack is shut down, so every pane's surface is
+    /// destroyed while the surface host is certain to be whole. A function of its own
+    /// so the order is tested without posting `willTerminate`.
+    static func run(stopControl: () -> Void = {}, closePanes: () -> Void, shutDownStack: () -> Void) {
         stopControl()
-        closeRemotePanes()
+        closePanes()
         shutDownStack()
     }
 

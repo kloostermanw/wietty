@@ -6,13 +6,13 @@ import Testing
 /// terminals down.
 @MainActor
 @Suite struct TerminalQuitTeardownTests {
-    /// The remote panes are closed before the stack is shut down, so their viewer
-    /// surfaces are destroyed while the surface host is whole.
-    @Test func theRemotePanesCloseBeforeTheStackShutsDown() {
+    /// Every pane, of this Mac's terminals and of other Macs', is closed before the
+    /// stack is shut down, so its surface is destroyed while the surface host is whole.
+    @Test func thePanesCloseBeforeTheStackShutsDown() {
         var calls: [String] = []
-        TerminalQuitTeardown.run(closeRemotePanes: { calls.append("remotePanes") },
+        TerminalQuitTeardown.run(closePanes: { calls.append("panes") },
                                  shutDownStack: { calls.append("stack") })
-        #expect(calls == ["remotePanes", "stack"])
+        #expect(calls == ["panes", "stack"])
     }
 
     /// The control channel's server stops first: no client asks anything of
@@ -20,8 +20,8 @@ import Testing
     @Test func theControlServerStopsBeforeAnythingIsClosed() {
         var calls: [String] = []
         TerminalQuitTeardown.run(stopControl: { calls.append("control") },
-                                 closeRemotePanes: { calls.append("remotePanes") },
+                                 closePanes: { calls.append("panes") },
                                  shutDownStack: { calls.append("stack") })
-        #expect(calls == ["control", "remotePanes", "stack"])
+        #expect(calls == ["control", "panes", "stack"])
     }
 }

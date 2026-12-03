@@ -1,14 +1,14 @@
 import Foundation
 import WiettyShared
 
-/// When the pane of a terminal on another Mac makes its next link, and what it shows
-/// meanwhile. Pure: the time is passed in, and the answer is a step for the owner
-/// (`RemotePane`) to carry out.
+/// When a pane makes its next link, and what it shows meanwhile. Pure: the time is
+/// passed in, and the answer is a step for the owner (`TerminalPane`) to carry out.
 ///
 /// A lost link (`.connectionLost`) is made again by itself, at once the first time,
 /// then after 0.25 s, doubling to 5 s, for 2 minutes counted from the loss that left
 /// `connecting` or `live`. An attempt that would start after those 2 minutes is not
-/// made: the pane waits for the button. The first snapshot of a link makes the pane
+/// made: the pane waits for the button. A pane of this Mac's own terminal is given an
+/// automatic phase with no end (`init(automaticPhase:)`), so it never waits. The first snapshot of a link makes the pane
 /// `live`, but only a link that stayed live for 10 seconds (`backoff.resetAfter`)
 /// ends the count and the doubling: a link that delivers its snapshot and drops sooner
 /// (a flapping connection) continues both where they were, so it cannot reconnect at
@@ -65,8 +65,14 @@ struct RemoteReconnectPolicy: Equatable, Sendable {
     private var phaseOpen = false
     /// When the state last became `live`.
     private var liveSince: TimeInterval = 0
+    /// How long this policy makes links again by itself after a loss: the two
+    /// minutes of a pane of another Mac, or for ever (`.infinity`) for a pane of
+    /// this Mac's own terminal, which never waits for a button.
+    private let phase: TimeInterval
 
-    init() {}
+    init(automaticPhase: TimeInterval = RemoteReconnectPolicy.automaticPhase) {
+        phase = automaticPhase
+    }
 
     /// Whether nothing is tried again: `ended` or `refused`.
     var isFinal: Bool {
@@ -153,7 +159,7 @@ struct RemoteReconnectPolicy: Equatable, Sendable {
             return .none
         }
         let delay = Self.backoff.delay(forAttempt: attempts)
-        guard now + delay <= phaseStart + Self.automaticPhase else {
+        guard now + delay <= phaseStart + phase else {
             state = .waiting
             return .none
         }

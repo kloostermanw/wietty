@@ -147,7 +147,7 @@ it is drawn and shows the session the row has then.
 
 Only the remote session on screen holds a connection and a surface. Its view carries
 an explicit `.id`, so switching sessions discards the view rather than reusing it: the
-old view's disappear closes its pane in `RemotePanes` and the new one's appear opens
+old view's disappear closes its pane in `TerminalPanes` and the new one's appear opens
 another. Without that id one pane position would keep the first session's pane while
 claiming to show the second. Coming back attaches again and the server sends the
 history its model keeps and the current screen, of which this Mac keeps what its own

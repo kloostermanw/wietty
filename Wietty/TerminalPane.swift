@@ -5,23 +5,63 @@ import OSLog
 import WiettyCore
 import WiettyShared
 
-/// What a remote pane needs of the surface host. `GhosttySurfaceHost` is the one in
-/// the app; a test hands in its own.
+/// What a pane needs of the surface host. `GhosttySurfaceHost` is the one in the app;
+/// a test hands in its own.
 @MainActor
-protocol ViewerSurfaceHosting: AnyObject {
-    func createViewerSurface(id: String, command: String, grid: OwnPaneGrid?) throws
+protocol PaneSurfaceHosting: AnyObject {
+    /// A surface running `command` (the helper pointed at the pane's bridge), told the
+    /// pane's size and every user action through `grid`. With `clipboard` false a
+    /// program in it can neither read nor write the clipboard.
+    func createSurface(id: String, command: String, grid: OwnPaneGrid?, clipboard: Bool) throws
     func destroySurface(id: String)
     func impose(grid: TerminalSize?, on id: String)
     func view(id: String) -> NSView?
     /// The surface's grid now, as libghostty has it.
     func size(id: String) -> TerminalSize?
     /// Every grid the surface reports from now on, until it is destroyed.
-    func observeViewerGrid(id: String, _ handler: @escaping @MainActor (TerminalSize) -> Void)
+    func observeGrid(id: String, _ handler: @escaping @MainActor (TerminalSize) -> Void)
 }
 
-extension GhosttySurfaceHost: ViewerSurfaceHosting {}
+extension GhosttySurfaceHost: PaneSurfaceHosting {}
 
-/// What a remote pane needs of its bridge. `TerminalBridge` is the one in the app; a
+/// What a pane differs in by its source: everything else of a pane of this Mac's own
+/// terminal and of one of another Mac is the same (spec section 5, D4).
+///
+/// | | Local | Another Mac |
+/// |---|---|---|
+/// | Grid claim | on show | on a user action |
+/// | Clipboard (OSC 52) | allowed | denied |
+/// | Reconnect | silent, without end | with the bar, for two minutes |
+/// | A close request of the surface | closes the row | nothing |
+struct TerminalPanePolicy: Equatable {
+    /// Whether the pane claims the grid as it shows the terminal (`OwnPaneGrid`'s
+    /// `viewer` is the opposite), or only on a user action.
+    var claimsOnShow: Bool
+    /// Whether a program in the surface may use the clipboard.
+    var clipboard: Bool
+    /// Whether a lost link shows the reconnect bar.
+    var showsReconnectBar: Bool
+    /// Whether a lost link is made again for ever, rather than for
+    /// `RemoteReconnectPolicy.automaticPhase` and then on the button.
+    var retriesForever: Bool
+    /// Whether a close request of a live surface (the `close_surface` key binding)
+    /// closes the row.
+    var closeRequestClosesRow: Bool
+
+    static let local = TerminalPanePolicy(claimsOnShow: true, clipboard: true, showsReconnectBar: false,
+                                          retriesForever: true, closeRequestClosesRow: true)
+    static let remote = TerminalPanePolicy(claimsOnShow: false, clipboard: false, showsReconnectBar: true,
+                                           retriesForever: false, closeRequestClosesRow: false)
+
+    static func of(_ source: SectionSource) -> TerminalPanePolicy {
+        switch source {
+        case .local: .local
+        case .connection: .remote
+        }
+    }
+}
+
+/// What a pane needs of its bridge. `TerminalBridge` is the one in the app; a
 /// test hands in its own. See `TerminalBridge` for what each member promises.
 protocol ViewerBridging: AnyObject, Sendable {
     var helperSocketPath: String { get }
@@ -276,26 +316,30 @@ final class InertLink: TerminalStreamLink, @unchecked Sendable {
     func claim(cols: Int, rows: Int) {}
 }
 
-/// The pane of one terminal on another Mac, while it is shown: its viewer surface, the
-/// `TerminalBridge` the surface's helper connects to, the pane's grid, the current link,
-/// and the reconnect policy with its one timer.
+/// The pane of one terminal, of this Mac or of another, while it is shown: its surface,
+/// the `TerminalBridge` the surface's helper connects to, the pane's grid, the current
+/// link, and the reconnect policy with its one timer. What differs by source is
+/// `policy` (`TerminalPanePolicy`), and nothing else.
 ///
-/// **Lifetime.** Made by `RemotePanes.open` when the pane is shown and closed by
-/// `RemotePanes.close` when it is hidden; showing it again makes a new one, with a new
-/// surface and a new attach. Nothing is kept across a hide: a viewer that became the
-/// grid's owner would otherwise claim again when its surface came back on display.
+/// **Lifetime.** Made by `TerminalPanes.open` when the pane is shown and closed by
+/// `TerminalPanes.close` when it is hidden; showing it again makes a new one, with a
+/// new surface and a new attach (D3). Nothing is kept across a hide: a viewer that
+/// became the grid's owner would otherwise claim again when its surface came back on
+/// display.
 ///
 /// **The surface.** Created no sooner than the main turn after `open`, and after any
-/// destroy of a viewer surface (`ViewerSurfaceGate`): R8 of the step 5 measurement
+/// destroy of a pane's surface (`ViewerSurfaceGate`): R8 of the step 5 measurement
 /// found a surface created in the turn of a destroy could receive the destroyed one's
 /// late messages. The host drains libghostty's mailbox on destroy too; this is the
-/// second line. Its id is `rv:<connection>:<session>:<n>`, `n` counting every creation.
+/// second line. Its id is `rv:<connection>:<session>:<n>` for a terminal of another
+/// Mac and `lv:<session>:<n>` for one of this Mac, `n` counting every creation.
 ///
-/// **Links.** Each is made from the connection the store holds at that moment, so an
-/// edited host or token is used by the next attempt; a connection gone from the store
-/// ends the pane in `refused("Connection removed")`. A lost link is replaced on the
-/// same bridge (`reconnect(with:)`), never with a new surface. Which link and when is
-/// `RemoteReconnectPolicy`'s.
+/// **Links.** Each is made when it is needed (`TerminalPanes.Dependencies.makeLink`):
+/// for another Mac from the connection the store holds at that moment, so an edited
+/// host or token is used by the next attempt; a connection gone from the store ends
+/// the pane in `refused("Connection removed")`. A lost link is replaced on the same
+/// bridge (`reconnect(with:)`), never with a new surface. Which link and when is
+/// `RemoteReconnectPolicy`'s, which for a pane of this Mac never stops trying.
 ///
 /// **Ends.** `sessionEnded` keeps the bridge, the helper and the surface, so the last
 /// screen stays; a helper that goes away after that stops the bridge and still keeps
@@ -310,50 +354,34 @@ final class InertLink: TerminalStreamLink, @unchecked Sendable {
 /// generation and against `close()`.
 @MainActor
 @Observable
-final class RemotePane {
+final class TerminalPane {
     typealias Cancel = @MainActor () -> Void
 
-    /// Everything a pane is given; the app's are `RemotePanes.init(host:helperPath:connections:)`'s.
-    struct Dependencies {
-        var host: any ViewerSurfaceHosting
-        /// The bundled `wietty-pty`.
-        var helperPath: String
-        /// The connection the store holds now, nil when it is gone.
-        var connection: @MainActor (UUID) -> RemoteConnection?
-        /// A link to that connection's session; a `RemoteSocketLink` in the app.
-        var makeLink: @MainActor (RemoteConnection, String) -> any TerminalStreamLink
-        /// A bridge listening on a socket of its own, with its first link.
-        var makeBridge: @MainActor (any TerminalStreamLink) throws -> any ViewerBridging
-        /// A monotonic clock in seconds.
-        var now: @MainActor () -> TimeInterval
-        /// Runs the work on the main actor after so many seconds, unless cancelled.
-        var schedule: @MainActor (TimeInterval, @escaping @MainActor () -> Void) -> Cancel
-        /// From any thread to the main actor, asynchronously, in order with `nextTurn`.
-        var toMain: @Sendable (@escaping @Sendable @MainActor () -> Void) -> Void
-        /// On a later main turn, queued behind everything queued so far.
-        var nextTurn: @MainActor (@escaping @MainActor () -> Void) -> Void
-    }
-
-    private static let log = Logger(subsystem: "eu.kloosterman.wietty", category: "remote-pane")
+    private static let log = Logger(subsystem: "eu.kloosterman.wietty", category: "terminal-pane")
 
     /// What is shown when the pane cannot be made at all.
     static let surfaceFailedText = "The terminal could not be shown on this Mac."
     /// What is shown when the helper between the surface and the bridge went away.
     static let helperGoneText = "The terminal's view on this Mac stopped."
 
-    /// Viewer surface ids, process wide, on the main actor.
+    /// Surface ids, process wide, on the main actor.
     private static var lastCreation = 0
 
-    let ref: RemoteSessionRef
+    let ref: PaneSessionRef
+    /// What this pane does differently for its source.
+    let policy: TerminalPanePolicy
 
     /// What the pane shows; see `RemoteReconnectPolicy.State`.
     private(set) var state: RemoteReconnectPolicy.State = .connecting
-    /// The viewer surface while it exists.
+    /// The surface while it exists.
     private(set) var surfaceId: String?
 
-    private let dependencies: Dependencies
+    private let dependencies: TerminalPanes.Dependencies
     private let gate: ViewerSurfaceGate
-    @ObservationIgnored private var policy = RemoteReconnectPolicy()
+    @ObservationIgnored private var reconnect: RemoteReconnectPolicy
+    /// The bridge reported its helper gone: a close request that follows is the
+    /// helper's exit, not the user's binding.
+    @ObservationIgnored private var helperWentAway = false
     @ObservationIgnored private var bridge: (any ViewerBridging)?
     @ObservationIgnored private var grid: OwnPaneGrid?
     /// The generation of the current link; what an older one reports is dropped.
@@ -408,8 +436,12 @@ final class RemotePane {
     /// covers a helper that never connects to the bridge (no link is ever started).
     static let attemptTimeout: TimeInterval = 15
 
-    init(ref: RemoteSessionRef, dependencies: Dependencies, gate: ViewerSurfaceGate) {
+    init(ref: PaneSessionRef, dependencies: TerminalPanes.Dependencies, gate: ViewerSurfaceGate) {
+        let policy = TerminalPanePolicy.of(ref.source)
         self.ref = ref
+        self.policy = policy
+        reconnect = RemoteReconnectPolicy(automaticPhase: policy.retriesForever
+                                          ? .infinity : RemoteReconnectPolicy.automaticPhase)
         self.dependencies = dependencies
         self.gate = gate
     }
@@ -419,7 +451,7 @@ final class RemotePane {
     var surfaceView: NSView? { surfaceId.flatMap { dependencies.host.view(id: $0) } }
 
     /// Makes the surface, its bridge and the first link, on a later main turn. Only
-    /// `RemotePanes` calls it, once.
+    /// `TerminalPanes` calls it, once.
     fileprivate func start() {
         gate.afterDestroys { [weak self] in self?.show() }
     }
@@ -428,7 +460,7 @@ final class RemotePane {
     /// now and a new 2 minutes. Nothing in any other state.
     func reconnectPressed() {
         guard !closed else { return }
-        let step = policy.reconnectPressed(now: dependencies.now())
+        let step = reconnect.reconnectPressed(now: dependencies.now())
         guard step != .none else { return }
         cancelTimer()
         publish()
@@ -437,7 +469,7 @@ final class RemotePane {
 
     /// Stops the timers, the grid and the bridge (which stops the link), and destroys
     /// the surface. Idempotent. Nothing of this pane runs after it; the helper exits as
-    /// its socket closes. Only `RemotePanes` calls it, when the last open of the pane
+    /// its socket closes. Only `TerminalPanes` calls it, when the last open of the pane
     /// is closed, so a pane SwiftUI still shows is never closed under it.
     fileprivate func close() {
         guard !closed else { return }
@@ -445,12 +477,20 @@ final class RemotePane {
         tearDown()
     }
 
+    /// Whether a close request of the surface now closes the row: only for a source
+    /// whose policy says so, while the pane is live and its helper is there. A request
+    /// that comes with the helper's end (libghostty asks to close a surface whose child
+    /// exited) is the helper's, and closes nothing.
+    fileprivate var closeRequestClosesRow: Bool {
+        !closed && policy.closeRequestClosesRow && state == .live && !helperWentAway
+    }
+
     // MARK: Showing
 
     private func show() {
         guard !closed else { return }
-        guard let connection = dependencies.connection(ref.connectionId) else {
-            policy.connectionRemoved()
+        guard let inner = dependencies.makeLink(ref) else {
+            reconnect.connectionRemoved()
             publish()
             return
         }
@@ -460,9 +500,9 @@ final class RemotePane {
         }
         let bridge: any ViewerBridging
         do {
-            bridge = try dependencies.makeBridge(makeLink(connection))
+            bridge = try dependencies.makeBridge(observed(inner))
         } catch {
-            Self.log.error("no bridge for a remote pane: \(String(describing: error), privacy: .public)")
+            Self.log.error("no bridge for a pane: \(String(describing: error), privacy: .public)")
             fail(Self.surfaceFailedText)
             return
         }
@@ -476,9 +516,12 @@ final class RemotePane {
         self.bridge = bridge
 
         Self.lastCreation += 1
-        let id = "rv:\(ref.connectionId.uuidString):\(ref.sessionId):\(Self.lastCreation)"
+        let id = switch ref.source {
+        case .local: "lv:\(ref.session):\(Self.lastCreation)"
+        case .connection(let connection): "rv:\(connection.uuidString):\(ref.session):\(Self.lastCreation)"
+        }
         let host = dependencies.host
-        let grid = OwnPaneGrid(viewer: true, claim: { [weak bridge] size in
+        let grid = OwnPaneGrid(viewer: !policy.claimsOnShow, claim: { [weak bridge] size in
             bridge?.claim(cols: size.cols, rows: size.rows) ?? false
         }, resetClaims: { [weak bridge] in
             bridge?.resetClaims()
@@ -488,28 +531,27 @@ final class RemotePane {
         })
         self.grid = grid
         do {
-            try host.createViewerSurface(id: id,
-                                         command: PaneBridges.command(helper: dependencies.helperPath,
-                                                                      socket: bridge.helperSocketPath),
-                                         grid: grid)
+            try host.createSurface(id: id,
+                                   command: TerminalPanes.command(helper: dependencies.helperPath,
+                                                                  socket: bridge.helperSocketPath),
+                                   grid: grid, clipboard: policy.clipboard)
         } catch {
-            Self.log.error("no viewer surface for a remote pane: \(String(describing: error), privacy: .public)")
+            Self.log.error("no surface for a pane: \(String(describing: error), privacy: .public)")
             fail(Self.surfaceFailedText)
             return
         }
         surfaceId = id
-        host.observeViewerGrid(id: id) { [weak self] reported in self?.surfaceReported(reported) }
+        host.observeGrid(id: id) { [weak self] reported in self?.surfaceReported(reported) }
         armWatchdog()
     }
 
-    /// A new link to `connection`, observed under a new generation.
-    private func makeLink(_ connection: RemoteConnection) -> any TerminalStreamLink {
+    /// `inner`, a new link to the session, observed under a new generation.
+    private func observed(_ inner: any TerminalStreamLink) -> any TerminalStreamLink {
         generation += 1
         linkOut = true
         let tag = generation
         let toMain = dependencies.toMain
-        let link = ObservedLink(dependencies.makeLink(connection, ref.sessionId),
-                                holdsSnapshots: true, answers: answers) { [weak self] event in
+        let link = ObservedLink(inner, holdsSnapshots: true, answers: answers) { [weak self] event in
             toMain { [weak self] in self?.linkReported(event, generation: tag) }
         }
         currentLink = link
@@ -523,7 +565,7 @@ final class RemotePane {
         switch event {
         case .snapshot:
             cancelWatchdog()
-            policy.snapshotDelivered(now: dependencies.now())
+            reconnect.snapshotDelivered(now: dependencies.now())
             publish()
         case let .resize(size, own):
             grid?.resizeReceived(size, own: own)
@@ -538,7 +580,7 @@ final class RemotePane {
                 // The bridge holds claims from the end until this reset.
                 grid?.linkLost()
             }
-            let step = policy.linkEnded(reason, now: dependencies.now())
+            let step = reconnect.linkEnded(reason, now: dependencies.now())
             publish()
             carryOut(step)
         }
@@ -549,10 +591,10 @@ final class RemotePane {
     /// inert link, which stops it, so nothing more of it reaches the helper), and the
     /// policy proceeds as on any lost connection.
     private func attemptTimedOut() {
-        guard !closed, !policy.isFinal, let bridge else { return }
+        guard !closed, !reconnect.isFinal, let bridge else { return }
         watchdog = nil
         watchdogGeneration = nil
-        Self.log.error("a link of a remote pane delivered no snapshot within \(Self.attemptTimeout) s")
+        Self.log.error("a link of a pane delivered no snapshot within \(Self.attemptTimeout) s")
         dropHeldSnapshot()
         currentLink = nil
         // A new generation, so whatever the retired link still reports is dropped.
@@ -565,15 +607,16 @@ final class RemotePane {
         // After the reconnect: an end of the retired link that marked the bridge's
         // claims held before it is cleared here.
         grid?.linkLost()
-        let step = policy.linkEnded(.connectionLost, now: dependencies.now())
+        let step = reconnect.linkEnded(.connectionLost, now: dependencies.now())
         publish()
         carryOut(step)
     }
 
     private func helperGone() {
         guard !closed, bridge != nil else { return }
-        Self.log.error("the helper of a remote pane went away")
-        if policy.isFinal {
+        Self.log.error("the helper of a pane went away")
+        helperWentAway = true
+        if reconnect.isFinal {
             cancelWatchdog()
             bridge?.stop()
             bridge = nil
@@ -601,11 +644,12 @@ final class RemotePane {
         afterStateChange()
     }
 
-    /// A new link on the same bridge, from the connection the store holds now.
+    /// A new link on the same bridge, made now (for another Mac, from the connection
+    /// the store holds now).
     private func attempt() {
-        guard !closed, !policy.isFinal, let bridge else { return }
-        guard let connection = dependencies.connection(ref.connectionId) else {
-            policy.connectionRemoved()
+        guard !closed, !reconnect.isFinal, let bridge else { return }
+        guard let inner = dependencies.makeLink(ref) else {
+            reconnect.connectionRemoved()
             publish()
             afterStateChange()
             return
@@ -613,7 +657,7 @@ final class RemotePane {
         let replacing = linkOut
         // The replaced link's stop drops it too; this also forgets the hold here.
         dropHeldSnapshot()
-        bridge.reconnect(with: makeLink(connection))
+        bridge.reconnect(with: observed(inner))
         if replacing {
             // Replacing a link that has not ended: the grid's count starts over as on
             // a loss, since a claim sent to it may never be answered. After the
@@ -631,7 +675,7 @@ final class RemotePane {
     /// view does not show the kept surface: it draws the stopped screen in its place
     /// (`RemotePaneLayout`), as the own pane does for a terminal that has ended.
     private func afterStateChange() {
-        switch policy.state {
+        switch reconnect.state {
         case .ended:
             cancelTimer()
             cancelWatchdog()
@@ -644,7 +688,7 @@ final class RemotePane {
     }
 
     private func fail(_ message: String) {
-        policy.failed(message)
+        reconnect.failed(message)
         publish()
         tearDown()
     }
@@ -689,7 +733,7 @@ final class RemotePane {
         holdLimit = dependencies.schedule(Self.snapshotHoldLimit) { [weak self] in
             guard let self, !self.closed, let held = self.heldSnapshot, held.token == token else { return }
             Self.log.error("""
-                a remote pane's terminal did not reach \(held.target.cols)x\(held.target.rows) \
+                a pane's terminal did not reach \(held.target.cols)x\(held.target.rows) \
                 within \(Self.snapshotHoldLimit) s; its snapshot is passed on anyway
                 """)
             self.holdLimit = nil
@@ -793,7 +837,7 @@ final class RemotePane {
             self.queryExpiry = nil
             self.expiringQuery = nil
             self.pendingQuery = nil
-            Self.log.info("a remote pane's size query got no answer; it is given up on")
+            Self.log.info("a pane's size query got no answer; it is given up on")
             // Bytes held back for it are passed on by the helper's next read.
             self.answers?.expire(query)
             // A hold that could not ask while it was out asks now.
@@ -837,25 +881,25 @@ final class RemotePane {
     }
 
     private func publish() {
-        if state != policy.state { state = policy.state }
+        if state != reconnect.state { state = reconnect.state }
     }
 }
 
-/// Where every viewer surface is destroyed, and what holds a create back until a main
+/// Where every pane's surface is destroyed, and what holds a create back until a main
 /// turn queued after the last destroy.
 ///
 /// A create is put on the next main turn; if a destroy ran between that and the turn,
 /// it is put on the turn after that destroy instead. So however panes are closed and
 /// opened (one closing and another opening in the same turn, or a refusal's destroy
-/// landing between an open and its turn), a viewer surface is created in a turn queued
-/// after every viewer surface destroy before it.
+/// landing between an open and its turn), a pane's surface is created in a turn queued
+/// after every pane surface destroy before it.
 @MainActor
 final class ViewerSurfaceGate {
-    private let host: any ViewerSurfaceHosting
+    private let host: any PaneSurfaceHosting
     private let nextTurn: @MainActor (@escaping @MainActor () -> Void) -> Void
     private var destroys = 0
 
-    init(host: any ViewerSurfaceHosting,
+    init(host: any PaneSurfaceHosting,
          nextTurn: @escaping @MainActor (@escaping @MainActor () -> Void) -> Void) {
         self.host = host
         self.nextTurn = nextTurn
@@ -876,27 +920,64 @@ final class ViewerSurfaceGate {
     }
 }
 
-/// The panes of terminals on other Macs that are shown, keyed by connection and
-/// session: one today, the one in the main window's pane.
+/// The panes that are shown, of this Mac's terminals and of other Macs', keyed by
+/// section and session: one today, the one in the main window's pane. The owner of
+/// every pane's surface (D3).
 ///
 /// `open` when a pane appears, `close` when it disappears (counted per ref), `closeAll`
 /// at quit, before the surface host is freed.
 @MainActor
-final class RemotePanes {
-    private let dependencies: RemotePane.Dependencies
+final class TerminalPanes {
+    typealias Cancel = TerminalPane.Cancel
+
+    /// Everything a pane is given; the app's are `init(host:helperPath:serverPath:connections:)`'s.
+    struct Dependencies {
+        var host: any PaneSurfaceHosting
+        /// The bundled `wietty-pty`.
+        var helperPath: String
+        /// A link to the session, nil when its section is gone (for another Mac, the
+        /// connection removed from the store). Asked again for every link, so a
+        /// connection edited meanwhile is used by the next attempt. A `LocalSocketLink`
+        /// for this Mac's terminal and a `RemoteSocketLink` for another's in the app.
+        var makeLink: @MainActor (PaneSessionRef) -> (any TerminalStreamLink)?
+        /// A bridge listening on a socket of its own, with its first link.
+        var makeBridge: @MainActor (any TerminalStreamLink) throws -> any ViewerBridging
+        /// A monotonic clock in seconds.
+        var now: @MainActor () -> TimeInterval
+        /// Runs the work on the main actor after so many seconds, unless cancelled.
+        var schedule: @MainActor (TimeInterval, @escaping @MainActor () -> Void) -> Cancel
+        /// From any thread to the main actor, asynchronously, in order with `nextTurn`.
+        var toMain: @Sendable (@escaping @Sendable @MainActor () -> Void) -> Void
+        /// On a later main turn, queued behind everything queued so far.
+        var nextTurn: @MainActor (@escaping @MainActor () -> Void) -> Void
+    }
+
+    /// Bridge socket sequence numbers, process wide, so that two registries (the tests
+    /// build several in the app's own process) and the own surfaces' `PaneBridges`
+    /// never bind the same path. On the main actor.
+    private static var lastSequence = 0
+
+    private let dependencies: Dependencies
     private let gate: ViewerSurfaceGate
-    private var panes: [RemoteSessionRef: (pane: RemotePane, opens: Int)] = [:]
+    private var panes: [PaneSessionRef: (pane: TerminalPane, opens: Int)] = [:]
     /// Set by `closeAll`; every later `open` is inert.
     private var closedAll = false
 
-    init(dependencies: RemotePane.Dependencies) {
+    /// A pane whose policy closes the row (`TerminalPanePolicy.closeRequestClosesRow`)
+    /// had its surface ask to close while live, its helper still there: the
+    /// `close_surface` key binding. Called on the main turn after the request.
+    var onCloseRow: (@MainActor (PaneSessionRef) -> Void)?
+
+    init(dependencies: Dependencies) {
         self.dependencies = dependencies
         gate = ViewerSurfaceGate(host: dependencies.host, nextTurn: dependencies.nextTurn)
     }
 
-    /// The app's (`RemotePane.Dependencies.app`).
-    convenience init(host: GhosttySurfaceHost, helperPath: String, connections: RemoteConnectionsStore) {
-        self.init(dependencies: .app(host: host, helperPath: helperPath, connections: connections))
+    /// The app's (`Dependencies.app`).
+    convenience init(host: GhosttySurfaceHost, helperPath: String, serverPath: String,
+                     connections: RemoteConnectionsStore) {
+        self.init(dependencies: .app(host: host, helperPath: helperPath, serverPath: serverPath,
+                                     connections: connections))
     }
 
     /// How many panes are open. For tests.
@@ -909,9 +990,9 @@ final class RemotePanes {
     /// After `closeAll` (quit) nothing opens: a view that appears that late gets a pane
     /// that is closed already, is not kept, makes nothing and whose close is nothing.
     @discardableResult
-    func open(_ ref: RemoteSessionRef) -> RemotePane {
+    func open(_ ref: PaneSessionRef) -> TerminalPane {
         if closedAll {
-            let inert = RemotePane(ref: ref, dependencies: dependencies, gate: gate)
+            let inert = TerminalPane(ref: ref, dependencies: dependencies, gate: gate)
             inert.close()
             return inert
         }
@@ -919,22 +1000,28 @@ final class RemotePanes {
             panes[ref] = (entry.pane, entry.opens + 1)
             return entry.pane
         }
-        let pane = RemotePane(ref: ref, dependencies: dependencies, gate: gate)
+        let pane = TerminalPane(ref: ref, dependencies: dependencies, gate: gate)
         panes[ref] = (pane, 1)
         pane.start()
         return pane
     }
 
     /// The pane of `ref` while it is open.
-    func pane(for ref: RemoteSessionRef) -> RemotePane? { panes[ref]?.pane }
+    func pane(for ref: PaneSessionRef) -> TerminalPane? { panes[ref]?.pane }
+
+    /// The open pane whose surface is `id`, nil for a surface no pane has (one of the
+    /// core's, or one already destroyed).
+    func pane(ofSurface id: String) -> TerminalPane? {
+        panes.values.first { $0.pane.surfaceId == id }?.pane
+    }
 
     /// How many opens of `ref` are not closed yet. For tests.
-    func opens(of ref: RemoteSessionRef) -> Int { panes[ref]?.opens ?? 0 }
+    func opens(of ref: PaneSessionRef) -> Int { panes[ref]?.opens ?? 0 }
 
     /// One close for one `open`: the pane is closed (and forgotten, so a later `open`
     /// makes a new one) when its last open is closed. Nothing to do for one that is
     /// not open.
-    func close(_ ref: RemoteSessionRef) {
+    func close(_ ref: PaneSessionRef) {
         guard let entry = panes[ref] else { return }
         if entry.opens > 1 {
             panes[ref] = (entry.pane, entry.opens - 1)
@@ -951,22 +1038,72 @@ final class RemotePanes {
         panes = [:]
         for pane in all { pane.close() }
     }
+
+    /// libghostty asked to close surface `id` (`GhosttySurfaceHost.onCloseRequested`,
+    /// for every surface). Decided on the next main turn, so a helper's end already on
+    /// its way to the main actor lands first: then the request is the helper's exit
+    /// and closes nothing. Otherwise `onCloseRow` is called for a pane whose policy
+    /// closes the row and which is live. Nothing for any other surface.
+    func closeRequested(surface id: String) {
+        guard let pane = pane(ofSurface: id) else { return }
+        dependencies.nextTurn { [weak self, weak pane] in
+            guard let self, let pane, self.panes[pane.ref]?.pane === pane,
+                  pane.surfaceId == id, pane.closeRequestClosesRow else { return }
+            self.onCloseRow?(pane.ref)
+        }
+    }
+
+    /// `'<helper>' '<socket>'`: each path in single quotes, an embedded single quote
+    /// written `'\''`.
+    ///
+    /// libghostty hands a surface's `command` to a shell: measured, it runs
+    /// `/usr/bin/login -flp <user> /bin/bash --noprofile --norc -c "exec -l <command>"`.
+    /// So an unquoted path with a space, such as an app installed as
+    /// `/Applications/Wietty 2.app`, would become two words and the helper would be
+    /// told the wrong socket. Single quotes make every byte but the quote itself
+    /// literal in a POSIX shell, so the surface runs exactly one executable with
+    /// exactly one argument (`GhosttyVtCoexistenceTests` checks it on a real surface).
+    nonisolated static func command(helper: String, socket: String) -> String {
+        quoted(helper) + " " + quoted(socket)
+    }
+
+    nonisolated static func quoted(_ word: String) -> String {
+        "'" + word.replacingOccurrences(of: "'", with: #"'\''"#) + "'"
+    }
+
+    /// The next bridge socket sequence number. Also taken by `PaneBridges`, whose
+    /// bridges bind in the same directory under the same pid.
+    static func nextSequence() -> Int {
+        lastSequence += 1
+        return lastSequence
+    }
 }
 
-extension RemotePane.Dependencies {
-    /// The app's: `host`'s viewer surfaces, `wietty-pty` at `helperPath`, each link a
-    /// `RemoteSocketLink` to the connection `connections` holds then, each bridge a
-    /// `TerminalBridge` on a socket of its own, the main queue and the system's uptime.
+extension TerminalPanes.Dependencies {
+    /// The app's: `host`'s surfaces, `wietty-pty` at `helperPath`, each link of this
+    /// Mac's terminal a `LocalSocketLink` to the `LocalStreamServer` at `serverPath`
+    /// and each of another Mac's a `RemoteSocketLink` to the connection `connections`
+    /// holds then, each bridge a `TerminalBridge` on a socket of its own, the main
+    /// queue and the system's uptime.
     @MainActor
-    static func app(host: any ViewerSurfaceHosting, helperPath: String,
+    static func app(host: any PaneSurfaceHosting, helperPath: String, serverPath: String,
                     connections: RemoteConnectionsStore) -> Self {
         Self(
             host: host,
             helperPath: helperPath,
-            connection: { [weak connections] id in connections?.connections.first { $0.id == id } },
-            makeLink: { connection, session in RemoteSocketLink(connection: connection, session: session) },
+            makeLink: { [weak connections] ref in
+                switch ref.source {
+                case .local:
+                    return LocalSocketLink(path: serverPath, session: ref.session)
+                case .connection(let id):
+                    guard let connection = connections?.connections.first(where: { $0.id == id }) else {
+                        return nil
+                    }
+                    return RemoteSocketLink(connection: connection, session: ref.session)
+                }
+            },
             makeBridge: { link in
-                try TerminalBridge(helperSocketPath: LocalSocketPaths.bridge(PaneBridges.nextSequence()),
+                try TerminalBridge(helperSocketPath: LocalSocketPaths.bridge(TerminalPanes.nextSequence()),
                                    link: link)
             },
             now: { ProcessInfo.processInfo.systemUptime },
