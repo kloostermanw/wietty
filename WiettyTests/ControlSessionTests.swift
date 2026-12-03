@@ -22,11 +22,12 @@ private final class Transport {
     /// Everything, in order, the `agents` part included.
     private(set) var everything: [Did] = []
     /// What the tests of the `workspaces` part read: `everything` less the `agents`
-    /// part, which a session writes first (parts go in sorted name order) and which
-    /// has a test of its own.
+    /// and `groups` parts, which a session writes first (parts go in sorted name order)
+    /// and which have tests of their own.
     var did: [Did] {
         everything.filter {
             if case .wrote(.state(ControlPart.agents, _)) = $0 { return false }
+            if case .wrote(.state(ControlPart.groups, _)) = $0 { return false }
             return true
         }
     }
@@ -232,7 +233,7 @@ private func settle() async {
         #expect(transport.did == [.wrote(hello()), .wrote(try state(source))])
     }
 
-    @Test func theAgentsPartComesBeforeTheWorkspacesPart() async throws {
+    @Test func theAgentsAndGroupsPartsComeBeforeTheWorkspacesPart() async throws {
         let (store, _) = try makeStore()
         let source = ControlStateSource(store: store)
         let (session, transport) = makeSession(store, source)
@@ -241,7 +242,10 @@ private func settle() async {
 
         let agents = ControlMessage.state(part: ControlPart.agents,
                                           value: try #require(source.parts()[ControlPart.agents]))
-        #expect(transport.everything == [.wrote(hello()), .wrote(agents), .wrote(try state(source))])
+        let groups = ControlMessage.state(part: ControlPart.groups,
+                                          value: try #require(source.parts()[ControlPart.groups]))
+        #expect(transport.everything == [.wrote(hello()), .wrote(agents), .wrote(groups),
+                                         .wrote(try state(source))])
     }
 
     @Test func anotherVersionIsAnsweredAndThenClosed() async throws {
@@ -330,7 +334,7 @@ private func settle() async {
 
         // Something the encoder read changed, and the bytes did not.
         let told = heard.count
-        store.toggleCollapsed(store.projects[0])
+        store.agents.append(AgentDefinition(name: "Aider", command: "aider"))
         await until("the source telling of a change") { heard.count > told }
         session.writable()
         #expect(transport.did == [.wrote(hello()), .wrote(first), .wrote(second)])

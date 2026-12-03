@@ -58,11 +58,12 @@ import WiettyShared
         let events = Events(of: link)
         let hello = ControlMessage.hello(protocolVersion: ControlProtocol.version)
         let agents = try #require(fixture.agents)
+        let groups = try #require(fixture.groups)
         let state = try #require(fixture.workspaces)
 
         link.start()
         link.send(hello)
-        await controlUntil("the handshake") { events.seen == [.message(hello), .message(agents), .message(state)] }
+        await controlUntil("the handshake") { events.seen == [.message(hello), .message(agents), .message(groups), .message(state)] }
 
         let tooLarge = Data(#"{"x":""#.utf8)
             + Data(repeating: UInt8(ascii: "x"), count: ControlProtocol.maxMessageSize) + Data(#""}"#.utf8)
@@ -70,12 +71,12 @@ import WiettyShared
         link.send(.request(id: 2, method: ControlMethod.gitRefresh, params: ControlJSON.emptyObject))
         let answer = ControlMessage.response(id: 2, outcome: .success(ControlJSON.emptyObject))
         await controlUntil("the answer") { events.seen.last == .message(answer) }
-        #expect(events.seen == [.message(hello), .message(agents), .message(state), .message(answer)])
+        #expect(events.seen == [.message(hello), .message(agents), .message(groups), .message(state), .message(answer)])
 
         link.stop()
         link.stop()
         await controlUntil("the stream finishing") { events.finished }
-        #expect(events.seen == [.message(hello), .message(agents), .message(state), .message(answer), .closed])
+        #expect(events.seen == [.message(hello), .message(agents), .message(groups), .message(state), .message(answer), .closed])
         await controlUntil("the session ending") { fixture.everySessionEnded }
     }
 
@@ -86,7 +87,7 @@ import WiettyShared
         let events = Events(of: link)
         link.start()
         link.send(.hello(protocolVersion: ControlProtocol.version))
-        await controlUntil("the handshake") { events.seen.count == 3 }
+        await controlUntil("the handshake") { events.seen.count == 4 }
 
         fixture.server.stop()
         await controlUntil("the stream finishing") { events.finished }
@@ -117,7 +118,7 @@ import WiettyShared
         let firstEvents = Events(of: first)
         first.start()
         first.send(.hello(protocolVersion: ControlProtocol.version))
-        await controlUntil("the first link's handshake") { firstEvents.seen.count == 3 }
+        await controlUntil("the first link's handshake") { firstEvents.seen.count == 4 }
 
         let refused = LocalControlLink(path: fixture.path)
         let events = Events(of: refused)
@@ -127,7 +128,7 @@ import WiettyShared
         #expect(events.seen == [.closed])
         #expect(fixture.server.sessionsMade == 1)
         // The link that was there is left alone.
-        #expect(firstEvents.seen.count == 3)
+        #expect(firstEvents.seen.count == 4)
         first.stop()
         await controlUntil("the first link's stream finishing") { firstEvents.finished }
     }

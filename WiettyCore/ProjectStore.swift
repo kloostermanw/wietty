@@ -833,6 +833,19 @@ package final class ProjectStore: SettingsPairSource {
         }
     }
 
+    /// Every workspace's id by its folder with each symlink resolved, which is how
+    /// `workspace(atFolder:)` compares. Resolved once per workspace here, so a caller that
+    /// marks many folders (`fs.list`) resolves each folder once and looks it up in this
+    /// map. Two workspaces on one folder: the first in sidebar order is the one named.
+    package func workspacesByResolvedPath() -> [String: UUID] {
+        var map: [String: UUID] = [:]
+        for project in projects {
+            let key = project.url.standardizedFileURL.resolvingSymlinksInPath().path
+            if map[key] == nil { map[key] = project.id }
+        }
+        return map
+    }
+
     /// Removes a workspace and everything the store keeps for it.
     ///
     /// Its terminals go the same way a row removed on its own does: left alone
