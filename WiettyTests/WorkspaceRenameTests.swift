@@ -27,8 +27,8 @@ import WiettyCore
         ProjectStore(defaults: defaults, service: FakeTerminalService())
     }
 
-    private func addProject(_ store: ProjectStore, named name: String) -> Project {
-        store.addProject(url: tempFolder(named: name))
+    private func addProject(_ store: ProjectStore, named name: String) throws -> Project {
+        try store.addProject(url: tempFolder(named: name))
         return store.projects.last!
     }
 
@@ -38,19 +38,19 @@ import WiettyCore
                             configName: String) throws -> Project {
         let folder = tempFolder(named: name)
         try ConfigFile.write(WorkspaceConfig(name: configName, agents: [], terminals: []), in: folder)
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
         return store.projects.last!
     }
 
-    @Test func aWorkspaceIsItsFolderNameUntilItIsRenamed() {
+    @Test func aWorkspaceIsItsFolderNameUntilItIsRenamed() throws {
         let store = store(makeDefaults())
-        let project = addProject(store, named: "api-service")
+        let project = try addProject(store, named: "api-service")
         #expect(project.name == "api-service")
     }
 
-    @Test func renamingChangesTheNameItShows() {
+    @Test func renamingChangesTheNameItShows() throws {
         let store = store(makeDefaults())
-        let project = addProject(store, named: "api-service")
+        let project = try addProject(store, named: "api-service")
 
         store.renameWorkspace(project, to: "Payments API")
 
@@ -58,10 +58,10 @@ import WiettyCore
     }
 
     /// The whole point of storing it: the name is still there on the next launch.
-    @Test func aRenameSurvivesARelaunch() {
+    @Test func aRenameSurvivesARelaunch() throws {
         let defaults = makeDefaults()
         let first = store(defaults)
-        let project = addProject(first, named: "api-service")
+        let project = try addProject(first, named: "api-service")
 
         first.renameWorkspace(project, to: "Payments API")
 
@@ -97,9 +97,9 @@ import WiettyCore
 
     /// Surrounding whitespace is not part of a name. Storing it would leave a
     /// workspace that looks misaligned in the sidebar for a reason nobody can see.
-    @Test func aTypedNameIsTrimmed() {
+    @Test func aTypedNameIsTrimmed() throws {
         let store = store(makeDefaults())
-        let project = addProject(store, named: "api-service")
+        let project = try addProject(store, named: "api-service")
 
         store.renameWorkspace(project, to: "  Payments API  ")
 
@@ -108,10 +108,10 @@ import WiettyCore
 
     /// Renaming one workspace leaves every other alone, which the sidebar depends
     /// on: the rename is keyed by id, not by position or by name.
-    @Test func renamingOneWorkspaceLeavesTheOthers() {
+    @Test func renamingOneWorkspaceLeavesTheOthers() throws {
         let store = store(makeDefaults())
-        let first = addProject(store, named: "api-service")
-        _ = addProject(store, named: "web-app")
+        let first = try addProject(store, named: "api-service")
+        _ = try addProject(store, named: "web-app")
 
         store.renameWorkspace(first, to: "Payments API")
 

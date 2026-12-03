@@ -181,7 +181,7 @@ import WiettyShared
         let folder = TestScratch.root.appendingPathComponent(UUID().uuidString).appendingPathComponent("proj")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let row = try await MainActor.run {
-            store.addProject(url: folder)
+            try store.addProject(url: folder)
             runtime.startControl(store: store, path: path)
             return store.projects[0]
         }

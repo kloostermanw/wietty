@@ -164,13 +164,13 @@ import WiettyShared
     /// A store with one workspace, whose agents and checks are what the test asks
     /// for. The checks are real ones, to drive the non-empty branch of the "Checks"
     /// submenu, a `Menu` nested three deep that nothing else in the app builds.
-    private func store(agents: [AgentDefinition], withCheck: Bool) -> ProjectStore {
+    private func store(agents: [AgentDefinition], withCheck: Bool) throws -> ProjectStore {
         let folder = TestScratch.root.appendingPathComponent(UUID().uuidString)
         try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let store = ProjectStore(defaults: UserDefaults(suiteName: "test.\(UUID().uuidString)")!,
                                  service: FakeTerminalService(),
                                  checkSupervisor: CheckSupervisor(launcher: FakeProcessLauncher()))
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
         store.agents = agents
         if withCheck {
             store.checkSupervisor.apply(
@@ -182,8 +182,8 @@ import WiettyShared
     }
 
     /// A card of the local section: every action, and the store's extras.
-    private func localCard(agents: [AgentDefinition], withCheck: Bool = false) -> WorkspaceCardView {
-        let store = store(agents: agents, withCheck: withCheck)
+    private func localCard(agents: [AgentDefinition], withCheck: Bool = false) throws -> WorkspaceCardView {
+        let store = try store(agents: agents, withCheck: withCheck)
         let extras = LocalWorkspaceExtras(store: store)
         return WorkspaceCardView(workspace: ControlStateEncoder.workspaces(from: store)[0],
                                  collapsed: false, actions: .everything(), extras: extras,
@@ -191,17 +191,17 @@ import WiettyShared
                                  onToggleCollapsed: {})
     }
 
-    @Test func theCardRendersWithAgentsAndWithout() {
+    @Test func theCardRendersWithAgentsAndWithout() throws {
         for agents in [[AgentDefinition.claude], []] {
-            let view = localCard(agents: agents)
+            let view = try localCard(agents: agents)
             #expect(view.agents.map(\.id) == agents.map(\.id))
             #expect(ImageRenderer(content: view.frame(width: 300)).nsImage != nil)
         }
     }
 
-    @Test func theCardRendersWithChecksAndWithout() {
+    @Test func theCardRendersWithChecksAndWithout() throws {
         for withCheck in [true, false] {
-            let view = localCard(agents: [], withCheck: withCheck)
+            let view = try localCard(agents: [], withCheck: withCheck)
             #expect(view.extras?.checks(for: view.workspace.id).map(\.name) == (withCheck ? ["lint"] : []))
             #expect(ImageRenderer(content: view.frame(width: 300)).nsImage != nil)
         }

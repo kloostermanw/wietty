@@ -71,8 +71,8 @@ import WiettyCore
         let research = WorkspaceGroup(name: "Research")
         store.groups = [research, WorkspaceGroup(name: "Shipping")]
         preferences.selectedGroupId = research.id
-        store.addProject(url: alpha)
-        store.addProject(url: beta)
+        try store.addProject(url: alpha)
+        try store.addProject(url: beta)
         store.assignGroup(store.projects[0], to: research.id)
 
         let text = try String(contentsOf: config.url, encoding: .utf8)

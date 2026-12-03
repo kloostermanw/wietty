@@ -41,11 +41,11 @@ final class FakeGitInfoProvider: GitInfoProviding, @unchecked Sendable {
                 issueNumber: 1, prNumber: pr, issueURL: nil, prURL: nil)
     }
 
-    @Test func refreshPopulatesGitInfoByProjectId() async {
+    @Test func refreshPopulatesGitInfoByProjectId() async throws {
         let provider = FakeGitInfoProvider()
         let store = ProjectStore(defaults: makeDefaults(), service: FakeTerminalService(), gitProvider: provider)
         let folder = makeTempFolder(named: "proj")
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
         provider.results[folder.standardizedFileURL.path] = gitInfo(behind: 2, ahead: 3, pr: 9)
 
         await store.refreshAllGitInfo()
@@ -55,11 +55,11 @@ final class FakeGitInfoProvider: GitInfoProviding, @unchecked Sendable {
         #expect(store.gitInfo[id]?.prNumber == 9)
     }
 
-    @Test func refreshWithNilResultClearsEntry() async {
+    @Test func refreshWithNilResultClearsEntry() async throws {
         let provider = FakeGitInfoProvider()
         let store = ProjectStore(defaults: makeDefaults(), service: FakeTerminalService(), gitProvider: provider)
         let folder = makeTempFolder(named: "proj")
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
         let id = store.projects[0].id
         provider.results[folder.standardizedFileURL.path] = gitInfo(behind: 1, ahead: 1, pr: nil)
         await store.refreshAllGitInfo()
@@ -70,11 +70,11 @@ final class FakeGitInfoProvider: GitInfoProviding, @unchecked Sendable {
         #expect(store.gitInfo[id] == nil)
     }
 
-    @Test func removingProjectClearsGitInfo() async {
+    @Test func removingProjectClearsGitInfo() async throws {
         let provider = FakeGitInfoProvider()
         let store = ProjectStore(defaults: makeDefaults(), service: FakeTerminalService(), gitProvider: provider)
         let folder = makeTempFolder(named: "proj")
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
         let project = store.projects[0]
         provider.results[folder.standardizedFileURL.path] = gitInfo(behind: 1, ahead: 1, pr: nil)
         await store.refreshAllGitInfo()
@@ -84,10 +84,10 @@ final class FakeGitInfoProvider: GitInfoProviding, @unchecked Sendable {
         #expect(store.gitInfo[project.id] == nil)
     }
 
-    @Test func processVariablesAlwaysExposeWorkspacePathAndName() {
+    @Test func processVariablesAlwaysExposeWorkspacePathAndName() throws {
         let store = ProjectStore(defaults: makeDefaults(), service: FakeTerminalService(), gitProvider: FakeGitInfoProvider())
         let folder = makeTempFolder(named: "myapp")
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
         let project = store.projects[0]
         let vars = store.processVariables(for: project.id)
         #expect(vars["WIETTY_WORKSPACE_PATH"] == project.url.path)
@@ -97,11 +97,11 @@ final class FakeGitInfoProvider: GitInfoProviding, @unchecked Sendable {
         #expect(vars["WIETTY_PR_NUMBER"] == nil)
     }
 
-    @Test func processVariablesExposeGitValuesWhenKnown() async {
+    @Test func processVariablesExposeGitValuesWhenKnown() async throws {
         let provider = FakeGitInfoProvider()
         let store = ProjectStore(defaults: makeDefaults(), service: FakeTerminalService(), gitProvider: provider)
         let folder = makeTempFolder(named: "proj")
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
         provider.results[folder.standardizedFileURL.path] = gitInfo(behind: 0, ahead: 0, pr: 42)
         await store.refreshAllGitInfo()
 
@@ -112,12 +112,12 @@ final class FakeGitInfoProvider: GitInfoProviding, @unchecked Sendable {
         #expect(vars["WIETTY_PR_NUMBER"] == "42")
     }
 
-    @Test func refreshHandlesMoreProjectsThanConcurrencyLimit() async {
+    @Test func refreshHandlesMoreProjectsThanConcurrencyLimit() async throws {
         let provider = FakeGitInfoProvider()
         let store = ProjectStore(defaults: makeDefaults(), service: FakeTerminalService(), gitProvider: provider)
         for i in 0..<7 {
             let folder = makeTempFolder(named: "p\(i)")
-            store.addProject(url: folder)
+            try store.addProject(url: folder)
             provider.results[folder.standardizedFileURL.path] = gitInfo(behind: i, ahead: 0, pr: nil)
         }
         await store.refreshAllGitInfo()

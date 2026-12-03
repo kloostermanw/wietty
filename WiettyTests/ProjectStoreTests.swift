@@ -19,9 +19,9 @@ private func makeTempFolder(named name: String) -> URL {
 }
 
 @Suite @MainActor struct ProjectStoreTests {
-    @Test func addingFolderAppendsProjectWithFolderName() {
+    @Test func addingFolderAppendsProjectWithFolderName() throws {
         let store = ProjectStore(defaults: makeDefaults(), service: FakeTerminalService())
-        store.addProject(url: makeTempFolder(named: "my-project"))
+        try store.addProject(url: makeTempFolder(named: "my-project"))
         #expect(store.projects.count == 1)
         #expect(store.projects.first?.name == "my-project")
     }
@@ -36,7 +36,7 @@ private func makeTempFolder(named name: String) -> URL {
             shellInit: ["export PATH=$HOME/bin:$PATH", "source ~/bin/env.sh"]
         )
         _ = try ConfigFile.write(onDisk, in: folder)
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
         // The file carries shell lines, so nothing in it runs until it is agreed to.
         store.approvePendingConfig()
         store.reconcileWithFile(try #require(store.projects.first).id)
@@ -62,7 +62,7 @@ private func makeTempFolder(named name: String) -> URL {
             shellInit: ["export PATH=$HOME/bin:$PATH"]
         )
         _ = try ConfigFile.write(onDisk, in: folder)
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
         // The file carries shell lines, so nothing in it runs until it is agreed to.
         store.approvePendingConfig()
         store.reconcileWithFile(try #require(store.projects.first).id)
@@ -89,7 +89,7 @@ private func makeTempFolder(named name: String) -> URL {
             shellInit: ["export PATH=$HOME/bin:$PATH"]
         )
         _ = try ConfigFile.write(onDisk, in: folder)
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
         // The file carries shell lines, so nothing in it runs until it is agreed to.
         store.approvePendingConfig()
         store.reconcileWithFile(try #require(store.projects.first).id)
@@ -102,132 +102,132 @@ private func makeTempFolder(named name: String) -> URL {
         #expect(reread.shellInit == ["export PATH=$HOME/bin:$PATH"])
     }
 
-    @Test func addingSameFolderTwiceIsDeduped() {
+    @Test func addingSameFolderTwiceIsDeduped() throws {
         let store = ProjectStore(defaults: makeDefaults(), service: FakeTerminalService())
         let folder = makeTempFolder(named: "dupe")
-        store.addProject(url: folder)
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
+        _ = try? store.addProject(url: folder)
         #expect(store.projects.count == 1)
     }
 
-    @Test func projectsPersistAcrossStoreInstances() {
+    @Test func projectsPersistAcrossStoreInstances() throws {
         let defaults = makeDefaults()
         let a = makeTempFolder(named: "alpha")
         let b = makeTempFolder(named: "beta")
         let store1 = ProjectStore(defaults: defaults, service: FakeTerminalService())
-        store1.addProject(url: a)
-        store1.addProject(url: b)
+        try store1.addProject(url: a)
+        try store1.addProject(url: b)
         let store2 = ProjectStore(defaults: defaults, service: FakeTerminalService())
         #expect(store2.projects.map(\.name) == ["alpha", "beta"])
     }
 
-    @Test func projectIdsPersistAcrossStoreInstances() {
+    @Test func projectIdsPersistAcrossStoreInstances() throws {
         let defaults = makeDefaults()
         let store1 = ProjectStore(defaults: defaults, service: FakeTerminalService())
-        store1.addProject(url: makeTempFolder(named: "alpha"))
+        try store1.addProject(url: makeTempFolder(named: "alpha"))
         let originalId = store1.projects[0].id
         let store2 = ProjectStore(defaults: defaults, service: FakeTerminalService())
         #expect(store2.projects.first?.id == originalId)
     }
 
-    @Test func removingProjectDropsItFromList() {
+    @Test func removingProjectDropsItFromList() throws {
         let store = ProjectStore(defaults: makeDefaults(), service: FakeTerminalService())
-        store.addProject(url: makeTempFolder(named: "keep"))
-        store.addProject(url: makeTempFolder(named: "drop"))
+        try store.addProject(url: makeTempFolder(named: "keep"))
+        try store.addProject(url: makeTempFolder(named: "drop"))
         let drop = store.projects.first { $0.name == "drop" }!
         store.remove(drop)
         #expect(store.projects.map(\.name) == ["keep"])
     }
 
-    @Test func removalPersists() {
+    @Test func removalPersists() throws {
         let defaults = makeDefaults()
         let store1 = ProjectStore(defaults: defaults, service: FakeTerminalService())
-        store1.addProject(url: makeTempFolder(named: "keep"))
-        store1.addProject(url: makeTempFolder(named: "drop"))
+        try store1.addProject(url: makeTempFolder(named: "keep"))
+        try store1.addProject(url: makeTempFolder(named: "drop"))
         store1.remove(store1.projects.first { $0.name == "drop" }!)
         let store2 = ProjectStore(defaults: defaults, service: FakeTerminalService())
         #expect(store2.projects.map(\.name) == ["keep"])
     }
 
-    @Test func movingReordersAndPersists() {
+    @Test func movingReordersAndPersists() throws {
         let defaults = makeDefaults()
         let store1 = ProjectStore(defaults: defaults, service: FakeTerminalService())
-        store1.addProject(url: makeTempFolder(named: "first"))
-        store1.addProject(url: makeTempFolder(named: "second"))
+        try store1.addProject(url: makeTempFolder(named: "first"))
+        try store1.addProject(url: makeTempFolder(named: "second"))
         store1.move(fromOffsets: IndexSet(integer: 1), toOffset: 0)
         #expect(store1.projects.map(\.name) == ["second", "first"])
         let store2 = ProjectStore(defaults: defaults, service: FakeTerminalService())
         #expect(store2.projects.map(\.name) == ["second", "first"])
     }
 
-    @Test func moveBeforeReordersProjects() {
+    @Test func moveBeforeReordersProjects() throws {
         let store = ProjectStore(defaults: makeDefaults(), service: FakeTerminalService())
-        store.addProject(url: makeTempFolder(named: "a"))
-        store.addProject(url: makeTempFolder(named: "b"))
-        store.addProject(url: makeTempFolder(named: "c"))
+        try store.addProject(url: makeTempFolder(named: "a"))
+        try store.addProject(url: makeTempFolder(named: "b"))
+        try store.addProject(url: makeTempFolder(named: "c"))
         let a = store.projects[0].id
         let c = store.projects[2].id
         store.move(id: a, before: c)
         #expect(store.projects.map(\.name) == ["b", "a", "c"])
     }
 
-    @Test func moveBeforeSelfIsNoOp() {
+    @Test func moveBeforeSelfIsNoOp() throws {
         let store = ProjectStore(defaults: makeDefaults(), service: FakeTerminalService())
-        store.addProject(url: makeTempFolder(named: "a"))
-        store.addProject(url: makeTempFolder(named: "b"))
+        try store.addProject(url: makeTempFolder(named: "a"))
+        try store.addProject(url: makeTempFolder(named: "b"))
         let a = store.projects[0].id
         store.move(id: a, before: a)
         #expect(store.projects.map(\.name) == ["a", "b"])
     }
 
-    @Test func moveBeforeMissingTargetIsNoOp() {
+    @Test func moveBeforeMissingTargetIsNoOp() throws {
         let store = ProjectStore(defaults: makeDefaults(), service: FakeTerminalService())
-        store.addProject(url: makeTempFolder(named: "a"))
-        store.addProject(url: makeTempFolder(named: "b"))
+        try store.addProject(url: makeTempFolder(named: "a"))
+        try store.addProject(url: makeTempFolder(named: "b"))
         let a = store.projects[0].id
         store.move(id: a, before: UUID())
         #expect(store.projects.map(\.name) == ["a", "b"])
     }
 
-    @Test func moveBeforeMissingSourceIsNoOp() {
+    @Test func moveBeforeMissingSourceIsNoOp() throws {
         let store = ProjectStore(defaults: makeDefaults(), service: FakeTerminalService())
-        store.addProject(url: makeTempFolder(named: "a"))
-        store.addProject(url: makeTempFolder(named: "b"))
+        try store.addProject(url: makeTempFolder(named: "a"))
+        try store.addProject(url: makeTempFolder(named: "b"))
         let b = store.projects[1].id
         store.move(id: UUID(), before: b)
         #expect(store.projects.map(\.name) == ["a", "b"])
     }
 
-    @Test func moveToEndMovesProjectToLast() {
+    @Test func moveToEndMovesProjectToLast() throws {
         let store = ProjectStore(defaults: makeDefaults(), service: FakeTerminalService())
-        store.addProject(url: makeTempFolder(named: "a"))
-        store.addProject(url: makeTempFolder(named: "b"))
-        store.addProject(url: makeTempFolder(named: "c"))
+        try store.addProject(url: makeTempFolder(named: "a"))
+        try store.addProject(url: makeTempFolder(named: "b"))
+        try store.addProject(url: makeTempFolder(named: "c"))
         let a = store.projects[0].id
         store.moveToEnd(id: a)
         #expect(store.projects.map(\.name) == ["b", "c", "a"])
     }
 
-    @Test func moveToEndOnLastIsNoOp() {
+    @Test func moveToEndOnLastIsNoOp() throws {
         let store = ProjectStore(defaults: makeDefaults(), service: FakeTerminalService())
-        store.addProject(url: makeTempFolder(named: "a"))
-        store.addProject(url: makeTempFolder(named: "b"))
+        try store.addProject(url: makeTempFolder(named: "a"))
+        try store.addProject(url: makeTempFolder(named: "b"))
         let b = store.projects[1].id
         store.moveToEnd(id: b)
         #expect(store.projects.map(\.name) == ["a", "b"])
     }
 
-    @Test func moveToEndMissingIsNoOp() {
+    @Test func moveToEndMissingIsNoOp() throws {
         let store = ProjectStore(defaults: makeDefaults(), service: FakeTerminalService())
-        store.addProject(url: makeTempFolder(named: "a"))
-        store.addProject(url: makeTempFolder(named: "b"))
+        try store.addProject(url: makeTempFolder(named: "a"))
+        try store.addProject(url: makeTempFolder(named: "b"))
         store.moveToEnd(id: UUID())
         #expect(store.projects.map(\.name) == ["a", "b"])
     }
 
-    @Test func toggleCollapsedFlipsFlag() {
+    @Test func toggleCollapsedFlipsFlag() throws {
         let store = ProjectStore(defaults: makeDefaults(), service: FakeTerminalService())
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         #expect(store.projects[0].collapsed == false)
         store.toggleCollapsed(store.projects[0])
         #expect(store.projects[0].collapsed == true)
@@ -235,26 +235,26 @@ private func makeTempFolder(named name: String) -> URL {
         #expect(store.projects[0].collapsed == false)
     }
 
-    @Test func collapsedStatePersistsAcrossStoreInstances() {
+    @Test func collapsedStatePersistsAcrossStoreInstances() throws {
         let defaults = makeDefaults()
         let store1 = ProjectStore(defaults: defaults, service: FakeTerminalService())
-        store1.addProject(url: makeTempFolder(named: "proj"))
+        try store1.addProject(url: makeTempFolder(named: "proj"))
         store1.toggleCollapsed(store1.projects[0])
         let store2 = ProjectStore(defaults: defaults, service: FakeTerminalService())
         #expect(store2.projects.first?.collapsed == true)
     }
 
-    @Test func newProjectDefaultsToExpandedAfterReload() {
+    @Test func newProjectDefaultsToExpandedAfterReload() throws {
         let defaults = makeDefaults()
         let store1 = ProjectStore(defaults: defaults, service: FakeTerminalService())
-        store1.addProject(url: makeTempFolder(named: "proj"))
+        try store1.addProject(url: makeTempFolder(named: "proj"))
         let store2 = ProjectStore(defaults: defaults, service: FakeTerminalService())
         #expect(store2.projects.first?.collapsed == false)
     }
 
-    @Test func toggleCollapsedUnknownProjectIsNoOp() {
+    @Test func toggleCollapsedUnknownProjectIsNoOp() throws {
         let store = ProjectStore(defaults: makeDefaults(), service: FakeTerminalService())
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         let ghost = Project(url: makeTempFolder(named: "ghost"))
         store.toggleCollapsed(ghost)
         #expect(store.projects[0].collapsed == false)
@@ -286,7 +286,7 @@ private func makeTempFolder(named name: String) -> URL {
             processSupervisor: supervisor
         )
         let dir = try makeWorkspace(["npm": ProcessConfig(command: "npm run dev", autoStart: true)])
-        store.addProject(url: dir)
+        try store.addProject(url: dir)
         // `auto_start` is the case the approval exists for: the supervisor runs this
         // the moment the config is applied, with nothing to click.
         store.approvePendingConfig()
@@ -426,5 +426,165 @@ private func makeTempFolder(named name: String) -> URL {
 
         #expect(store.clearDeadSessions() == 0)
         #expect(store.projects.first?.terminals.last?.sessionId == liveId)
+    }
+}
+
+/// What managing workspaces over the control channel needs of the store: an add that
+/// says why it refused, and changes addressed by id that say whether the id named
+/// anything.
+@Suite @MainActor struct ProjectStoreWorkspaceManagementTests {
+    private func store() -> ProjectStore {
+        ProjectStore(defaults: makeDefaults(), service: FakeTerminalService())
+    }
+
+    // MARK: addProject
+
+    @Test func addingAFolderReturnsTheNewWorkspace() throws {
+        let store = store()
+        let project = try store.addProject(url: makeTempFolder(named: "fresh"))
+        #expect(store.projects.map(\.id) == [project.id])
+        #expect(project.name == "fresh")
+    }
+
+    @Test func addingAMissingFolderThrowsFolderMissing() {
+        let store = store()
+        let missing = makeTempFolder(named: "base").appendingPathComponent("nope")
+        #expect(throws: AddWorkspaceError.folderMissing) { try store.addProject(url: missing) }
+        #expect(store.projects.isEmpty)
+    }
+
+    @Test func addingAFileThrowsNotAFolder() throws {
+        let store = store()
+        let file = makeTempFolder(named: "base").appendingPathComponent("file.txt")
+        try Data("x".utf8).write(to: file)
+        #expect(throws: AddWorkspaceError.notAFolder) { try store.addProject(url: file) }
+        #expect(store.projects.isEmpty)
+    }
+
+    /// A symlink to a folder is a folder, and naming a workspace's folder through one
+    /// is still that workspace.
+    @Test func addingAWorkspaceAgainThroughASymlinkThrowsAlreadyAWorkspace() throws {
+        let store = store()
+        let real = makeTempFolder(named: "real")
+        let link = real.deletingLastPathComponent().appendingPathComponent("link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+        let existing = try store.addProject(url: real)
+        #expect(throws: AddWorkspaceError.alreadyAWorkspace(existing.id)) {
+            try store.addProject(url: link)
+        }
+        #expect(throws: AddWorkspaceError.alreadyAWorkspace(existing.id)) {
+            try store.addProject(url: real)
+        }
+        #expect(store.projects.count == 1)
+    }
+
+    /// One sentence per refusal, said the same by MCP's `create_project` and by the
+    /// control channel's `workspace.create`, and never quoting the path it was given.
+    @Test func eachRefusalHasItsOwnSentence() {
+        #expect(AddWorkspaceError.folderMissing.message == "The folder does not exist.")
+        #expect(AddWorkspaceError.notAFolder.message == "The path is not a folder.")
+        #expect(AddWorkspaceError.alreadyAWorkspace(UUID()).message == "The folder is already a workspace.")
+        #expect(AddWorkspaceError.unbookmarkable.message == "The folder could not be added.")
+    }
+
+    @Test func aSymlinkToAFolderCanBeAdded() throws {
+        let store = store()
+        let real = makeTempFolder(named: "target")
+        let link = real.deletingLastPathComponent().appendingPathComponent("alias")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+        let project = try store.addProject(url: link)
+        #expect(store.projects.map(\.id) == [project.id])
+    }
+
+    // MARK: setCollapsed
+
+    @Test func setCollapsedChangesAndPersists() throws {
+        let defaults = makeDefaults()
+        let first = ProjectStore(defaults: defaults, service: FakeTerminalService())
+        let project = try first.addProject(url: makeTempFolder(named: "a"))
+        #expect(first.setCollapsed(project.id, true))
+        #expect(first.projects[0].collapsed)
+        let second = ProjectStore(defaults: defaults, service: FakeTerminalService())
+        #expect(second.projects[0].collapsed)
+        #expect(first.setCollapsed(project.id, false))
+        #expect(!first.projects[0].collapsed)
+    }
+
+    @Test func setCollapsedOnAnUnknownWorkspaceIsFalse() {
+        #expect(!store().setCollapsed(UUID(), true))
+    }
+
+    // MARK: setGroup
+
+    @Test func setGroupFilesAndUnfiles() throws {
+        let store = store()
+        let project = try store.addProject(url: makeTempFolder(named: "a"))
+        let group = store.createGroup(named: "Work")
+        #expect(store.setGroup(of: project.id, to: group.id))
+        #expect(store.projects[0].groupId == group.id)
+        #expect(store.setGroup(of: project.id, to: nil))
+        #expect(store.projects[0].groupId == nil)
+    }
+
+    @Test func setGroupWithAnUnknownWorkspaceOrGroupIsFalse() throws {
+        let store = store()
+        let project = try store.addProject(url: makeTempFolder(named: "a"))
+        let group = store.createGroup(named: "Work")
+        #expect(!store.setGroup(of: UUID(), to: group.id))
+        #expect(!store.setGroup(of: project.id, to: UUID()))
+        #expect(store.projects[0].groupId == nil)
+    }
+
+    // MARK: renameWorkspace(id:to:)
+
+    @Test func renameWorkspaceByIdSetsAndResetsTheName() throws {
+        let defaults = makeDefaults()
+        let store = ProjectStore(defaults: defaults, service: FakeTerminalService())
+        let project = try store.addProject(url: makeTempFolder(named: "folder"))
+        #expect(store.renameWorkspace(id: project.id, to: "  Shown  "))
+        #expect(store.projects[0].displayName == "Shown")
+        #expect(store.projects[0].name == "Shown")
+        #expect(ProjectStore(defaults: defaults, service: FakeTerminalService()).projects[0].name == "Shown")
+        #expect(store.renameWorkspace(id: project.id, to: nil))
+        #expect(store.projects[0].displayName == nil)
+        #expect(store.projects[0].name == "folder")
+    }
+
+    @Test func renameWorkspaceByAnUnknownIdIsFalse() {
+        #expect(!store().renameWorkspace(id: UUID(), to: "x"))
+    }
+
+    // MARK: moveWorkspace
+
+    private func three() throws -> (ProjectStore, [UUID]) {
+        let store = store()
+        let ids = try ["a", "b", "c"].map { try store.addProject(url: makeTempFolder(named: $0)).id }
+        return (store, ids)
+    }
+
+    @Test func moveWorkspaceBeforeAnother() throws {
+        let (store, ids) = try three()
+        #expect(store.moveWorkspace(id: ids[2], before: ids[0]))
+        #expect(store.projects.map(\.id) == [ids[2], ids[0], ids[1]])
+    }
+
+    @Test func moveWorkspaceToTheEnd() throws {
+        let (store, ids) = try three()
+        #expect(store.moveWorkspace(id: ids[0], before: nil))
+        #expect(store.projects.map(\.id) == [ids[1], ids[2], ids[0]])
+    }
+
+    @Test func moveWorkspaceBeforeItselfChangesNothing() throws {
+        let (store, ids) = try three()
+        #expect(store.moveWorkspace(id: ids[1], before: ids[1]))
+        #expect(store.projects.map(\.id) == ids)
+    }
+
+    @Test func moveWorkspaceWithUnknownIdsIsFalse() throws {
+        let (store, ids) = try three()
+        #expect(!store.moveWorkspace(id: UUID(), before: ids[0]))
+        #expect(!store.moveWorkspace(id: ids[0], before: UUID()))
+        #expect(!store.moveWorkspace(id: UUID(), before: nil))
+        #expect(store.projects.map(\.id) == ids)
     }
 }

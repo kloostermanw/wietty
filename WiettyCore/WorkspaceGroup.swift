@@ -7,7 +7,8 @@ import Foundation
 /// A value type carrying the name and a stable id, like `AgentDefinition`. Identity
 /// is the id rather than the name so a rename keeps every assignment: a workspace
 /// remembers the group's id (`Project.groupId`), and the active-group selection
-/// (`ProjectStore.selectedGroupId`) is that id too. Groups persist as
+/// (`ProjectStore.selectedGroupId`, the `selected-group` line, the store's since the
+/// control channel can change it) is that id too. Groups persist as
 /// `group.<i>.*` lines in `~/.config/wietty/config`, a machine-local list the way
 /// the agents are, and never travel into a workspace's `wietty.json`.
 package struct WorkspaceGroup: Identifiable, Equatable {

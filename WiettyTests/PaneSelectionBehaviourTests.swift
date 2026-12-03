@@ -62,7 +62,7 @@ final class LocalWindow {
         store = ProjectStore(defaults: UserDefaults(suiteName: suite)!,
                              config: WiettyConfigFile.temporary(), service: terminals.service,
                              gitProvider: FakeGitInfoProvider())
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
         path = NSTemporaryDirectory() + "win-\(UUID().uuidString.prefix(8)).sock"
         hub = ControlEventHub(store: store)
         server = LocalControlServer(path: path, source: ControlStateSource(store: store),

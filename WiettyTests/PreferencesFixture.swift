@@ -21,6 +21,6 @@ struct SettingsFixture {
         self.preferences = UIPreferences(
             launch: store.launch,
             writer: store.settingsWriter,
-            knownGroupIds: { [weak store] in Set(store?.groups.map(\.id) ?? []) })
+            store: store)
     }
 }

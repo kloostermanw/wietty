@@ -33,8 +33,8 @@ import WiettyShared
         service.handles = [TerminalHandle(sessionId: "sess-A", windowId: "w1"),
                            TerminalHandle(sessionId: "sess-T", windowId: "w1")]
         let store = makeStore(service: service)
-        store.addProject(url: makeFolder())
-        store.addProject(url: makeFolder())
+        try store.addProject(url: makeFolder())
+        try store.addProject(url: makeFolder())
         await store.openClaude(for: store.projects[0])
         await store.openTerminal(for: store.projects[0])
         try #require(store.projects[0].terminals.map(\.sessionId) == ["sess-A", "sess-T"])
@@ -49,8 +49,8 @@ import WiettyShared
     @Test func processesTestsAndChecksAreTheStoresOwn() throws {
         let store = makeStore()
         let folder = makeFolder()
-        store.addProject(url: folder)
-        store.addProject(url: makeFolder())
+        try store.addProject(url: folder)
+        try store.addProject(url: makeFolder())
         let id = store.projects[0].id
         let config = WorkspaceConfig(
             name: nil, agents: [], terminals: [],
@@ -91,7 +91,7 @@ import WiettyShared
         fresh.results = [FreshnessResult(name: "composer", actionNeeded: true,
                                          message: "run composer install")]
         let store = makeStore(fresh: fresh)
-        store.addProject(url: makeFolder())
+        try store.addProject(url: makeFolder())
         let id = store.projects[0].id
         store.addCheck(name: "composer", config: CheckConfig(command: "check"), for: id)
         await store.refreshAllGitInfo()
@@ -106,8 +106,8 @@ import WiettyShared
     @Test func theConfigFlagsAreTheStoresOwn() throws {
         let store = makeStore()
         let folder = makeFolder()
-        store.addProject(url: folder)
-        store.addProject(url: makeFolder())
+        try store.addProject(url: folder)
+        try store.addProject(url: makeFolder())
         let id = store.projects[0].id
         let other = store.projects[1].id
         let extras = LocalWorkspaceExtras(store: store)
@@ -135,10 +135,10 @@ import WiettyShared
         #expect(extras.isCollapsed(UUID()) == false)
     }
 
-    @Test func collapseIsTheWorkspacesOwn() {
+    @Test func collapseIsTheWorkspacesOwn() throws {
         let store = makeStore()
-        store.addProject(url: makeFolder())
-        store.addProject(url: makeFolder())
+        try store.addProject(url: makeFolder())
+        try store.addProject(url: makeFolder())
         let extras = LocalWorkspaceExtras(store: store)
         #expect(extras.isCollapsed(store.projects[0].id) == store.projects[0].collapsed)
 
@@ -155,7 +155,7 @@ import WiettyShared
                            TerminalHandle(sessionId: "s2", windowId: "w1")]
         let store = makeStore(service: service)
         let folder = makeFolder()
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
         store.enableConfigSync(for: store.projects[0])
         await store.openClaude(for: store.projects[0])
         await store.openClaude(for: store.projects[0])

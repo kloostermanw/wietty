@@ -111,11 +111,11 @@ private func settle() async {
     }
 
     /// A store with one workspace on the fake service.
-    private func makeStore() -> (store: ProjectStore, fake: FakeTerminalService) {
+    private func makeStore() throws -> (store: ProjectStore, fake: FakeTerminalService) {
         let fake = FakeTerminalService()
         let store = ProjectStore(defaults: UserDefaults(suiteName: "test.\(UUID().uuidString)")!,
                                  service: fake, gitProvider: FakeGitInfoProvider())
-        store.addProject(url: makeFolder())
+        try store.addProject(url: makeFolder())
         return (store, fake)
     }
 
@@ -223,7 +223,7 @@ private func settle() async {
     // MARK: - Handshake
 
     @Test func helloIsAnsweredAndEveryPartFollows() async throws {
-        let (store, _) = makeStore()
+        let (store, _) = try makeStore()
         let source = ControlStateSource(store: store)
         let (session, transport) = makeSession(store, source)
 
@@ -233,7 +233,7 @@ private func settle() async {
     }
 
     @Test func theAgentsPartComesBeforeTheWorkspacesPart() async throws {
-        let (store, _) = makeStore()
+        let (store, _) = try makeStore()
         let source = ControlStateSource(store: store)
         let (session, transport) = makeSession(store, source)
 
@@ -245,7 +245,7 @@ private func settle() async {
     }
 
     @Test func anotherVersionIsAnsweredAndThenClosed() async throws {
-        let (store, _) = makeStore()
+        let (store, _) = try makeStore()
         let source = ControlStateSource(store: store)
         let (session, transport) = makeSession(store, source)
         let heard = listen(to: source)
@@ -264,7 +264,7 @@ private func settle() async {
     }
 
     @Test func aFirstMessageThatIsNotHelloClosesWithNoAnswer() async throws {
-        let (store, _) = makeStore()
+        let (store, _) = try makeStore()
         let source = ControlStateSource(store: store)
         let firsts: [ControlMessage] = [
             try openRequest(id: 1, in: store),
@@ -284,8 +284,8 @@ private func settle() async {
     }
 
     @Test(arguments: [7, nil])
-    func aFirstMessageThatCannotBeReadClosesWithNoAnswer(id: Int?) {
-        let (store, _) = makeStore()
+    func aFirstMessageThatCannotBeReadClosesWithNoAnswer(id: Int?) throws {
+        let (store, _) = try makeStore()
         let (session, transport) = makeSession(store, ControlStateSource(store: store))
 
         session.receiveUnparsed(requestId: id)
@@ -294,7 +294,7 @@ private func settle() async {
     }
 
     @Test func aSecondHelloAndAServersMessagesAreIgnored() async throws {
-        let (store, _) = makeStore()
+        let (store, _) = try makeStore()
         let source = ControlStateSource(store: store)
         let (session, transport) = makeSession(store, source)
         await send(session, hello())
@@ -314,7 +314,7 @@ private func settle() async {
     // MARK: - State
 
     @Test func aChangeIsSentAndTheSameBytesAreNot() async throws {
-        let (store, _) = makeStore()
+        let (store, _) = try makeStore()
         let source = ControlStateSource(store: store)
         let (session, transport) = makeSession(store, source)
         let heard = listen(to: source)
@@ -337,7 +337,7 @@ private func settle() async {
     }
 
     @Test func twoSessionsAreEachSentOnlyWhatIsNewToThem() async throws {
-        let (store, _) = makeStore()
+        let (store, _) = try makeStore()
         let source = ControlStateSource(store: store)
         let heard = listen(to: source)
         let (early, earlyTransport) = makeSession(store, source)
@@ -369,7 +369,7 @@ private func settle() async {
     }
 
     @Test func aNewerValueReplacesTheOneThatWaitsAndWritableSendsIt() async throws {
-        let (store, _) = makeStore()
+        let (store, _) = try makeStore()
         let source = ControlStateSource(store: store)
         let (session, transport) = makeSession(store, source)
         let heard = listen(to: source)
@@ -394,7 +394,7 @@ private func settle() async {
     }
 
     @Test func aValueThatWentBackToWhatWasSentIsNotSentAgain() async throws {
-        let (store, _) = makeStore()
+        let (store, _) = try makeStore()
         let source = ControlStateSource(store: store)
         let (session, transport) = makeSession(store, source)
         let heard = listen(to: source)
@@ -413,7 +413,7 @@ private func settle() async {
     }
 
     @Test func aPartTheSourceDoesNotOfferIsNotSentAndTheLastSentStays() async throws {
-        let (store, _) = makeStore()
+        let (store, _) = try makeStore()
         let ref = try await store.openSessionThrowing(for: store.projects[0], kind: .claude)
         store.handle(.title(sessionId: ref.sessionId, name: "short"))
         let part = try #require(ControlStateSource(store: store).parts()[ControlPart.workspaces])
@@ -449,7 +449,7 @@ private func settle() async {
     }
 
     @Test func aSessionWithNoPartToSendStillAnswers() async throws {
-        let (store, _) = makeStore()
+        let (store, _) = try makeStore()
         let source = ControlStateSource(store: store, maxMessageSize: 8)
         let (session, transport) = makeSession(store, source)
 
@@ -464,7 +464,7 @@ private func settle() async {
     // MARK: - Order
 
     @Test func theStateAnActionProducedIsWrittenBeforeItsResponse() async throws {
-        let (store, _) = makeStore()
+        let (store, _) = try makeStore()
         let source = ControlStateSource(store: store)
         let (session, transport) = makeSession(store, source)
         await send(session, hello())
@@ -488,7 +488,7 @@ private func settle() async {
     }
 
     @Test func aResponseWaitsForItsStateWhileStateIsInFlight() async throws {
-        let (store, _) = makeStore()
+        let (store, _) = try makeStore()
         let source = ControlStateSource(store: store)
         let (session, transport) = makeSession(store, source)
         await send(session, hello())
@@ -516,7 +516,7 @@ private func settle() async {
     /// With state in flight, an answer whose action changed nothing has nothing to
     /// wait for.
     @Test func aResponseWithNoStateOfItsOwnIsWrittenWhileStateIsInFlight() async throws {
-        let (store, _) = makeStore()
+        let (store, _) = try makeStore()
         let source = ControlStateSource(store: store)
         let (session, transport) = makeSession(store, source)
         await send(session, hello())
@@ -529,7 +529,7 @@ private func settle() async {
 
     /// A transport with room may say so from inside `write`.
     @Test func aTransportThatSaysWritableInsideWriteIsServed() async throws {
-        let (store, _) = makeStore()
+        let (store, _) = try makeStore()
         let source = ControlStateSource(store: store)
         let (session, transport) = makeSession(store, source)
         let heard = listen(to: source)
@@ -555,7 +555,7 @@ private func settle() async {
     /// more round of state is written behind the one still queued. Order is kept, and
     /// the round after that waits again.
     @Test func anEarlyWritableAdmitsOneMoreRoundOfStateAndKeepsOrder() async throws {
-        let (store, _) = makeStore()
+        let (store, _) = try makeStore()
         let source = ControlStateSource(store: store)
         let (session, transport) = makeSession(store, source)
         let heard = listen(to: source)
@@ -583,7 +583,7 @@ private func settle() async {
     }
 
     @Test func endFromInsideTheWriteOfTheFirstStateStopsThere() async throws {
-        let (store, _) = makeStore()
+        let (store, _) = try makeStore()
         let source = ControlStateSource(store: store)
         let (session, transport) = makeSession(store, source)
         transport.onWrite = { if self.isState(transport.did.last) { session.end() } }
@@ -602,7 +602,7 @@ private func settle() async {
     }
 
     @Test func endFromInsideTheWriteOfAResponseLetsTheCallerGo() async throws {
-        let (store, _) = makeStore()
+        let (store, _) = try makeStore()
         let source = ControlStateSource(store: store)
         let (session, transport) = makeSession(store, source)
         await send(session, hello())
@@ -623,7 +623,7 @@ private func settle() async {
     /// `writable()` writes the state and then the held response. An end from inside
     /// either write is the end: after the first the response is not written.
     @Test func endFromInsideAWriteOfWritableStopsThere() async throws {
-        let (store, _) = makeStore()
+        let (store, _) = try makeStore()
         let source = ControlStateSource(store: store)
 
         let (session, transport) = makeSession(store, source)
@@ -657,7 +657,7 @@ private func settle() async {
     /// A change from elsewhere goes out while a handler runs, and that puts state in
     /// flight under the handler's own answer.
     @Test func aChangeWhileAHandlerRunsIsSentAndTheResponseThenWaits() async throws {
-        let (store, fake) = makeStore()
+        let (store, fake) = try makeStore()
         let gate = Gate()
         fake.openGate = { await gate.passThrough() }
         let source = ControlStateSource(store: store)
@@ -686,7 +686,7 @@ private func settle() async {
     }
 
     @Test func aHeldResponseWithAFullQueueBehindItIsAnsweredFirstAndTheRestInOrder() async throws {
-        let (store, _) = makeStore()
+        let (store, _) = try makeStore()
         let source = ControlStateSource(store: store)
         let (session, transport) = makeSession(store, source)
         await send(session, hello())
@@ -712,7 +712,7 @@ private func settle() async {
     /// The bound is on what is queued. On an idle session nothing is being handled
     /// yet within the turn, so the 65th of a burst closes.
     @Test func aBurstOnAnIdleSessionClosesAtOneMoreThanMayBeQueued() async throws {
-        let (store, _) = makeStore()
+        let (store, _) = try makeStore()
         let (session, transport) = makeSession(store, ControlStateSource(store: store))
         await send(session, hello())
         let afterHandshake = transport.did
@@ -730,7 +730,7 @@ private func settle() async {
     // MARK: - Requests
 
     @Test func requestsAreHandledOneAtATimeInArrivalOrder() async throws {
-        let (store, fake) = makeStore()
+        let (store, fake) = try makeStore()
         let gate = Gate()
         fake.openGate = { await gate.passThrough() }
         let source = ControlStateSource(store: store)
@@ -766,7 +766,7 @@ private func settle() async {
     }
 
     @Test func oneRequestMoreThanMayWaitClosesTheConnection() async throws {
-        let (store, fake) = makeStore()
+        let (store, fake) = try makeStore()
         let gate = Gate()
         fake.openGate = { await gate.passThrough() }
         let source = ControlStateSource(store: store)
@@ -806,7 +806,7 @@ private func settle() async {
     }
 
     @Test func anUnparsedMessageWithAnIdIsAnsweredInvalid() async throws {
-        let (store, _) = makeStore()
+        let (store, _) = try makeStore()
         let (session, transport) = makeSession(store, ControlStateSource(store: store))
         await send(session, hello())
 
@@ -819,7 +819,7 @@ private func settle() async {
     }
 
     @Test func anUnparsedMessageWithNoIdIsIgnored() async throws {
-        let (store, _) = makeStore()
+        let (store, _) = try makeStore()
         let (session, transport) = makeSession(store, ControlStateSource(store: store))
         await send(session, hello())
         let after = transport.did
@@ -836,7 +836,7 @@ private func settle() async {
     // MARK: - The end
 
     @Test func nothingIsWrittenAfterEnd() async throws {
-        let (store, _) = makeStore()
+        let (store, _) = try makeStore()
         let source = ControlStateSource(store: store)
         let (session, transport) = makeSession(store, source)
         let heard = listen(to: source)
@@ -857,7 +857,7 @@ private func settle() async {
     }
 
     @Test func aHandlerStillRunningAtTheEndIsNotAnswered() async throws {
-        let (store, fake) = makeStore()
+        let (store, fake) = try makeStore()
         let gate = Gate()
         fake.openGate = { await gate.passThrough() }
         let source = ControlStateSource(store: store)
@@ -881,7 +881,7 @@ private func settle() async {
     }
 
     @Test func aHeldResponseIsNotWrittenAfterEnd() async throws {
-        let (store, _) = makeStore()
+        let (store, _) = try makeStore()
         let source = ControlStateSource(store: store)
         let (session, transport) = makeSession(store, source)
         await send(session, hello())
@@ -899,7 +899,7 @@ private func settle() async {
     }
 
     @Test func endUnsubscribesFromTheSource() async throws {
-        let (store, _) = makeStore()
+        let (store, _) = try makeStore()
         let source = ControlStateSource(store: store)
         let (session, _) = makeSession(store, source)
         await send(session, hello())
@@ -914,7 +914,7 @@ private func settle() async {
     }
 
     @Test func aSessionThatEndedIsReleased() async throws {
-        let (store, fake) = makeStore()
+        let (store, fake) = try makeStore()
         let gate = Gate()
         fake.openGate = { await gate.passThrough() }
         let source = ControlStateSource(store: store)
@@ -952,7 +952,7 @@ private func settle() async {
     /// A store with one workspace and one row with a session, its source and its hub.
     private func makeEventWorld() async throws
         -> (store: ProjectStore, row: TerminalRef, source: ControlStateSource, hub: ControlEventHub) {
-        let (store, _) = makeStore()
+        let (store, _) = try makeStore()
         let row = try await store.openSessionThrowing(for: store.projects[0], kind: .terminal, show: false)
         return (store, row, ControlStateSource(store: store), ControlEventHub(store: store))
     }

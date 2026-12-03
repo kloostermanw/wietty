@@ -27,7 +27,7 @@ import WiettyCore
     /// before `.workingTree` in a pass, so the entry exists when the count arrives
     /// and the first refresh does not drop it. The fingerprint still reaches the
     /// test supervisor. Issue #81.
-    @Test func workingTreeCheckWritesUncommittedCountIntoGitInfo() async {
+    @Test func workingTreeCheckWritesUncommittedCountIntoGitInfo() async throws {
         let launcher = FakeProcessLauncher()
         let testSup = TestSupervisor(launcher: launcher)
         let store = ProjectStore(
@@ -38,7 +38,7 @@ import WiettyCore
         )
         let folder = TestScratch.root.appendingPathComponent(UUID().uuidString)
         try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
         let pid = store.projects[0].id
         testSup.apply(
             WorkspaceConfig(name: nil, agents: [], terminals: [], tests: ["phpstan": TestConfig(command: "phpstan")]),

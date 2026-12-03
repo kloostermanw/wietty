@@ -585,13 +585,13 @@ import WiettyShared
     /// does not have to be: the store and its supervisors are `@Observable`, so a
     /// change in what the body read draws the card again by itself. Here a test
     /// appears in the workspace, the section is not drawn again, and the card is.
-    @Test func aChangeInTheStoreDrawsTheCardThoughNothingComparedChanged() async {
+    @Test func aChangeInTheStoreDrawsTheCardThoughNothingComparedChanged() async throws {
         let folder = TestScratch.root.appendingPathComponent(UUID().uuidString)
         try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let store = ProjectStore(defaults: UserDefaults(suiteName: "test.skip.\(UUID().uuidString)")!,
                                  service: FakeTerminalService(),
                                  testSupervisor: TestSupervisor(launcher: FakeProcessLauncher()))
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
         let id = store.projects[0].id
         let model = Model(workspace: workspace(id: id))
         let counts = Counts()

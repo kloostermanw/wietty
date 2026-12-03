@@ -27,7 +27,7 @@ import WiettyCore
         let store = ProjectStore(defaults: makeDefaults(), service: FakeTerminalService())
         let folder = makeTempFolder()
         _ = try ConfigFile.write(config, in: folder)
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
         store.approvePendingConfig()
         let id = try #require(store.projects.first).id
         store.reconcileWithFile(id)

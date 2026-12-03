@@ -79,6 +79,13 @@ The app must be running for the endpoint to be reachable.
 Workspaces: `list_projects`, `get_project`, `create_project`, `delete_project`,
 `select_project`.
 
+`create_project` adds an existing folder (`~` is expanded) and returns the new
+workspace. It refuses with one sentence per reason, the same ones the control
+channel's `workspace.create` answers with, and none of them repeats the path:
+"The folder does not exist.", "The path is not a folder." (a symlink to a folder
+is a folder), "The folder is already a workspace." (also when named through a
+symlink), and "The folder could not be added." (no bookmark could be made of it).
+
 Sessions: `list_processes`, `get_process_status`, `spawn_process`,
 `spawn_agent` (claude shorthand), `send_input`, `close_process`,
 `select_process`, `rename_process`, `get_process_output`, `restart_process`.
