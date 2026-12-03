@@ -2,37 +2,45 @@ import Foundation
 import Testing
 @testable import Wietty
 
-/// What `GhosttySurfaceHost` passes on of each callback of a surface, for a viewer of a
-/// terminal on another Mac against a surface of this Mac's own terminal. The decision
-/// is the host's own (`passesOn(_:viewer:)`), so it is checked here without a surface.
+/// What `GhosttySurfaceHost` passes on of each callback of a surface, for a surface made
+/// with the clipboard closed (a pane of a terminal on another Mac) against one with it
+/// open (this Mac's own). The decision is the host's own (`passesOn(_:clipboard:)`), so
+/// it is checked here without a surface.
 @Suite struct ViewerSurfaceCallbackTests {
     typealias Callback = GhosttySurfaceHost.SurfaceCallback
 
-    /// What a viewer drops: everything that would reach `GhosttyService`, the store,
-    /// `GhosttyMonitor` or Notification Center.
-    @Test(arguments: [Callback.title, .closeRequest, .input])
-    func aViewerDropsWhatWouldReachTheApp(_ callback: Callback) {
-        #expect(!GhosttySurfaceHost.passesOn(callback, viewer: true))
-        #expect(GhosttySurfaceHost.passesOn(callback, viewer: false))
+    /// What every surface passes on, whatever its clipboard: what draws and sizes it,
+    /// the user's own actions, and the title. A typed key and a close request are
+    /// reported for every surface, and the pane's owner (`TerminalPanes`) decides
+    /// what each means.
+    @Test(arguments: [Callback.render, .cellSize, .background, .grid, .metrics, .userAction,
+                      .title, .closeRequest, .input])
+    func everySurfaceReportsTypedKeysAndCloseRequests(_ callback: Callback) {
+        #expect(GhosttySurfaceHost.passesOn(callback, clipboard: false))
+        #expect(GhosttySurfaceHost.passesOn(callback, clipboard: true))
     }
 
-    /// What works for a viewer as for any surface.
-    @Test(arguments: [Callback.render, .cellSize, .background, .grid, .metrics, .userAction])
-    func aViewerKeepsWhatDrawsAndSizesTheSurface(_ callback: Callback) {
-        #expect(GhosttySurfaceHost.passesOn(callback, viewer: true))
-        #expect(GhosttySurfaceHost.passesOn(callback, viewer: false))
+    /// The one decision left: a program's `OSC 52` read is put to the user only on a
+    /// surface whose clipboard is open. The user's own paste is asked about on both.
+    @Test func onlyAClosedClipboardRefusesAProgramsRead() {
+        for request: GhosttySurfaceHost.ClipboardRequest? in [.osc52Read, .osc52Write, nil] {
+            #expect(!GhosttySurfaceHost.passesOn(.confirmClipboard(request), clipboard: false))
+        }
+        for request in [GhosttySurfaceHost.ClipboardRequest.paste, .osc52Read, .osc52Write] {
+            #expect(GhosttySurfaceHost.passesOn(.confirmClipboard(request), clipboard: true))
+        }
     }
 
     /// The "Paste into the terminal?" question: asked for the user's own paste on any
-    /// surface, and never for a program's `OSC 52` request on a viewer, which is
-    /// dropped (left uncompleted) with no alert.
+    /// surface, and never for a program's `OSC 52` request on a surface whose clipboard
+    /// is closed, which is dropped (left uncompleted) with no alert.
     @Test func aViewerAsksOnlyAboutTheUsersOwnPaste() {
-        #expect(GhosttySurfaceHost.passesOn(.confirmClipboard(.paste), viewer: true))
-        #expect(!GhosttySurfaceHost.passesOn(.confirmClipboard(.osc52Read), viewer: true))
-        #expect(!GhosttySurfaceHost.passesOn(.confirmClipboard(.osc52Write), viewer: true))
-        #expect(!GhosttySurfaceHost.passesOn(.confirmClipboard(nil), viewer: true))
+        #expect(GhosttySurfaceHost.passesOn(.confirmClipboard(.paste), clipboard: false))
+        #expect(!GhosttySurfaceHost.passesOn(.confirmClipboard(.osc52Read), clipboard: false))
+        #expect(!GhosttySurfaceHost.passesOn(.confirmClipboard(.osc52Write), clipboard: false))
+        #expect(!GhosttySurfaceHost.passesOn(.confirmClipboard(nil), clipboard: false))
         for request in [GhosttySurfaceHost.ClipboardRequest.paste, .osc52Read, .osc52Write] {
-            #expect(GhosttySurfaceHost.passesOn(.confirmClipboard(request), viewer: false))
+            #expect(GhosttySurfaceHost.passesOn(.confirmClipboard(request), clipboard: true))
         }
     }
 
@@ -59,19 +67,19 @@ import Testing
     }
 
     /// Every action the host takes from libghostty, mapped to its callback and passed
-    /// on or not, for a viewer and for this Mac's own terminal: what `apply` decides.
+    /// on, whatever the surface's clipboard: what `apply` decides.
     @Test func everyActionIsMappedAndDecidedAsExpected() {
         typealias Event = GhosttySurfaceHost.SurfaceEvent
-        let table: [(Event, Callback, viewerKeeps: Bool)] = [
-            (.render, .render, true),
-            (.cellSize, .cellSize, true),
-            (.background(r: 1, g: 2, b: 3), .background, true),
-            (.title("t"), .title, false),
+        let table: [(Event, Callback)] = [
+            (.render, .render),
+            (.cellSize, .cellSize),
+            (.background(r: 1, g: 2, b: 3), .background),
+            (.title("t"), .title),
         ]
-        for (event, callback, viewerKeeps) in table {
+        for (event, callback) in table {
             #expect(GhosttySurfaceHost.callback(for: event) == callback)
-            #expect(GhosttySurfaceHost.passesOn(GhosttySurfaceHost.callback(for: event), viewer: true) == viewerKeeps)
-            #expect(GhosttySurfaceHost.passesOn(GhosttySurfaceHost.callback(for: event), viewer: false))
+            #expect(GhosttySurfaceHost.passesOn(GhosttySurfaceHost.callback(for: event), clipboard: false))
+            #expect(GhosttySurfaceHost.passesOn(GhosttySurfaceHost.callback(for: event), clipboard: true))
         }
     }
 

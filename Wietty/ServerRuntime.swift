@@ -70,7 +70,7 @@ final class ServerRuntime {
             // A stack that failed to build has no terminal to close, and still a
             // control socket to unlink.
             let stack = terminals.ghostty.ghosttyService != nil ? terminals.ghostty : nil
-            quitTeardown = TerminalQuitTeardown(stack: stack, remotePanes: terminals.remotePanes,
+            quitTeardown = TerminalQuitTeardown(stack: stack, panes: terminals.panes,
                                                 stopControl: { [weak self] in self?.stopControl() })
         }
         if mcpHost == nil {

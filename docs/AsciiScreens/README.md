@@ -145,7 +145,7 @@ pins the view to the top left and either lets it fill the pane (while the pane h
 the terminal's grid) or gives it the size of the grid another viewer claimed, cut off
 at the pane's edges when larger, in a margin of the terminal's background colour when
 smaller. A surface of a session on another Mac is the exception to "the terminal's
-whole life": its `RemotePane` makes it when the session is shown and destroys it when
+whole life": its `TerminalPane` makes it when the session is shown and destroys it when
 the session is hidden, and the container moves it the same way meanwhile.
 `../terminal.md` covers the rest.
 
@@ -174,7 +174,7 @@ Every view type, and where its layout is documented.
 | `NavBarView` | `NavBarView.swift` | `NavBarView.md`. What it says is `NavBarTitle.swift`, which is not a view |
 | `StatusBarView` | `StatusBarView.swift` | `StatusBarView.md`. What it says comes from `MCPServerStatus.swift`, `RunningProcessCounts.swift` and `AppMemory.swift`, none of which is a view |
 | `SidebarDivider` | `SidebarDivider.swift` | `ContentView.md`, under "Who gets the surplus, and where the divider is". Its arithmetic is `SidebarWidth.swift`, which is not a view |
-| `RemoteSurfacePane` | `RemoteSurfacePane.swift` | `RemoteSurfacePane.md`. What it draws for each state is `RemotePaneLayout`, in the same file; its pane is `RemotePane.swift`, which is not a view. `RemoteRowPane`, in the same file, is the view above it: it shows the session the selected row has now, which is how the pane follows a restarted row. Which row takes the pane when the selected one left is `SelectionAfterRemoval.swift`, which is not a view |
+| `RemoteSurfacePane` | `RemoteSurfacePane.swift` | `RemoteSurfacePane.md`. What it draws for each state is `RemotePaneLayout`, in the same file; its pane is `TerminalPane.swift`, which is not a view. `RemoteRowPane`, in the same file, is the view above it: it shows the session the selected row has now, which is how the pane follows a restarted row. Which row takes the pane when the selected one left is `SelectionAfterRemoval.swift`, which is not a view |
 | `SettingsView`, `AgentRow`, `GroupRow`, `PromptTemplateRow`, `RemoteConnectionRow` | `SettingsView.swift` | `SettingsView.md`. Drawn in the pane, and reached through `PaneRouter.swift` and `SettingsCommand` (in `WiettyApp.swift`), neither of which is a view |
 | `PromptTemplatePickerView` | `PromptTemplatePickerView.swift` | `PromptTemplatePickerView.md`. A sheet over the main window, opened by ⌘P and `PromptTemplatesCommand` (in `WiettyApp.swift`), whose flag is `PromptTemplatePresentation.swift`; neither is a view |
 | `WorkspaceSettingsView` | `WorkspaceSettingsView.swift` | `WorkspaceSettingsView.md`. Drawn in the same pane, reached from a card's "Edit workspace…" |

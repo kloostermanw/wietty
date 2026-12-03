@@ -157,7 +157,7 @@ import WiettyCore
     /// against a placeholder frame and takes the window's on a later layout pass,
     /// and bytes written before that would be reflowed by the resize.
     /// libghostty runs a surface's `command` through a shell, so the command the app
-    /// builds for a pane (`PaneBridges.command`) has to reach a real surface as one
+    /// builds for a pane (`TerminalPanes.command`) has to reach a real surface as one
     /// executable with one argument, paths with a space and a single quote included.
     /// The stand in for the helper records its arguments; nothing else is checked.
     @Test func aSurfaceRunsThePanesCommandAsOneProgramWithOneArgument() async throws {
@@ -181,7 +181,7 @@ import WiettyCore
 
         let host = try GhosttySurfaceHost()
         let id = "command-quoting"
-        try host.createSurface(id: id, command: PaneBridges.command(helper: script.path, socket: socket),
+        try host.createSurface(id: id, command: TerminalPanes.command(helper: script.path, socket: socket),
                                directory: directory)
         defer { host.destroySurface(id: id) }
         let window = NSWindow(contentRect: NSRect(x: 80, y: 80, width: 600, height: 400),

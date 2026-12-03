@@ -60,7 +60,7 @@ import WiettyShared
         // As the quit teardown runs it.
         await MainActor.run {
             TerminalQuitTeardown.run(stopControl: { runtime.stopControl() },
-                                     closeRemotePanes: {}, shutDownStack: {})
+                                     closePanes: {}, shutDownStack: {})
         }
         #expect(client.endsWithNothing())
         #expect(!isSocket(path))

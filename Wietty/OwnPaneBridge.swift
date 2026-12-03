@@ -178,11 +178,6 @@ final class OwnPaneBridge: @unchecked Sendable {
 /// surface and stops it when it destroys one.
 @MainActor
 final class PaneBridges {
-    /// Bridge socket sequence numbers, process wide, so that two of these (the tests
-    /// build several in the app's own process) never bind the same path. On the main
-    /// actor, as every instance is.
-    private static var lastSequence = 0
-
     let helperPath: String
     let serverPath: String
     private let backoff: ReconnectBackoff
@@ -205,7 +200,9 @@ final class PaneBridges {
     ///   size); `TerminalSurfaceHosting.impose(grid:on:)` for this session.
     func open(session: String,
               impose: @escaping @MainActor (TerminalSize?) -> Void = { _ in }) throws -> String {
-        let path = try LocalSocketPaths.bridge(Self.nextSequence())
+        // One sequence with the panes' bridges (`TerminalPanes.nextSequence`), which
+        // bind in the same directory under the same pid.
+        let path = try LocalSocketPaths.bridge(TerminalPanes.nextSequence())
         let bridge = try OwnPaneBridge(session: session, serverPath: serverPath,
                                        helperSocketPath: path, backoff: backoff)
         // Claims made between a link's end and the grid's reset never reach the next
@@ -233,7 +230,7 @@ final class PaneBridges {
         close(session: session)
         bridges[session] = bridge
         grids[session] = grid
-        return Self.command(helper: helperPath, socket: path)
+        return TerminalPanes.command(helper: helperPath, socket: path)
     }
 
     /// Stops the bridge of `session`, which unlinks its socket, and its grid. Nothing
@@ -257,31 +254,6 @@ final class PaneBridges {
     /// The grid of `session`'s pane: what the surface's container, its metrics and
     /// the user's actions are told to.
     func grid(for session: String) -> OwnPaneGrid? { grids[session] }
-
-    /// `'<helper>' '<socket>'`: each path in single quotes, an embedded single quote
-    /// written `'\''`.
-    ///
-    /// libghostty hands a surface's `command` to a shell: measured, it runs
-    /// `/usr/bin/login -flp <user> /bin/bash --noprofile --norc -c "exec -l <command>"`.
-    /// So an unquoted path with a space, such as an app installed as
-    /// `/Applications/Wietty 2.app`, would become two words and the helper would be
-    /// told the wrong socket. Single quotes make every byte but the quote itself
-    /// literal in a POSIX shell, so the surface runs exactly one executable with
-    /// exactly one argument (`GhosttyVtCoexistenceTests` checks it on a real surface).
-    nonisolated static func command(helper: String, socket: String) -> String {
-        quoted(helper) + " " + quoted(socket)
-    }
-
-    nonisolated static func quoted(_ word: String) -> String {
-        "'" + word.replacingOccurrences(of: "'", with: #"'\''"#) + "'"
-    }
-
-    /// The next bridge socket sequence number. Also taken by `RemotePanes`, whose
-    /// bridges bind in the same directory under the same pid.
-    static func nextSequence() -> Int {
-        lastSequence += 1
-        return lastSequence
-    }
 }
 
 /// One surface's `PaneGrid`, carried out: claims go to the bridge, imposed grids to

@@ -294,7 +294,8 @@ Wietty is in the background for a terminal that is already the one the pane show
 coming back and answering it should clear the bell without first clicking its row. Every
 pane reports a typed key: this Mac's own pane through `TerminalSurfaceHosting.onInput`
 (by session, which `ContentView` maps to the local row), and a pane of another Mac's
-terminal through `GhosttySurfaceHost.onViewerInput` (the row the pane shows). Both go to
+terminal through `GhosttySurfaceHost.onUserTyped`, which every surface reports and which
+`ContentView` maps to the row of another Mac the pane shows. Both go to
 `TypedKeyAttention`, which sends `terminal.clear_attention` for the row through the
 section store's `clearAttention(terminal:)`. The server lowers the flag and acknowledges a
 `done` or `error` status. A request is sent when the row has a flag or such a status and

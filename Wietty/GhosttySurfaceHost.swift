@@ -59,12 +59,17 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
     /// on a reload only by another that passed the same check.
     private nonisolated(unsafe) var viewerConfig: ghostty_config_t?
 
-    /// The surfaces that show a terminal of another Mac (`createViewerSurface`), and
-    /// the pane's grid of each that was given one.
-    private var viewers: Set<String> = []
-    private var viewerGrids: [String: OwnPaneGrid] = [:]
-    /// Told every grid a viewer's surface reports (`observeViewerGrid`).
-    private var viewerGridObservers: [String: @MainActor (TerminalSize) -> Void] = [:]
+    /// The surfaces a pane made (`createSurface(id:command:grid:clipboard:)`), for a
+    /// terminal of this Mac or of another, and the pane's grid of each that was given
+    /// one.
+    private var paneSurfaces: Set<String> = []
+    private var paneGrids: [String: OwnPaneGrid] = [:]
+    /// The surfaces made with the clipboard closed: they run under the viewer's
+    /// configuration (`viewerConfig`), and a program's clipboard request in them is
+    /// never put to the user.
+    private var closedClipboard: Set<String> = []
+    /// Told every grid a surface reports (`observeGrid`).
+    private var gridObservers: [String: @MainActor (TerminalSize) -> Void] = [:]
 
     /// The pasteboard the clipboard callbacks and a copy use: the general one, unless
     /// a test hands the host a private one.
@@ -77,12 +82,17 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
 
     var onResized: (@MainActor (String, TerminalSize) -> Void)?
     var onMetricsChanged: (@MainActor (String) -> Void)?
+    /// libghostty asked to close a surface, any surface: its child exited, or the
+    /// `close_surface` key binding fired. For a pane's surface `TerminalPanes` decides
+    /// what it means (`closeRequested(surface:)`); for one of the core's, the core.
     var onCloseRequested: (@MainActor (String) -> Void)?
+    /// Told a key typed in a surface the core made (`createSurface(id:directory:)`),
+    /// by its session. Not for a pane's surface: `onUserTyped` reports those.
     var onInput: (@MainActor (String) -> Void)?
-    /// Told the id of a viewer surface the user typed a key in, from `keyDown`. Not
-    /// `onInput`, which stays for this Mac's own terminals. A viewer's automatic answers
-    /// (size, focus, colour and status replies) never come through `keyDown`.
-    var onViewerInput: (@MainActor (String) -> Void)?
+    /// Told the id of every surface the user typed a key in, from `keyDown`, a pane's
+    /// and the core's. A surface's automatic answers (size, focus, colour and status
+    /// replies) never come through `keyDown`.
+    var onUserTyped: (@MainActor (_ surfaceId: String) -> Void)?
 
     /// The window padding the configuration sets, read from its files because
     /// libghostty does not expose it (`GhosttyPadding`). Resolved again on every
@@ -485,7 +495,7 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
         // reload's other changes (fonts, colours) until a later reload succeeds.
         ghostty_app_update_config(app, rebuilt)
         for (id, surface) in surfaces {
-            if viewers.contains(id) {
+            if closedClipboard.contains(id) {
                 if let current = viewerRebuilt ?? viewerConfig {
                     ghostty_surface_update_config(surface.handle, current)
                 }
@@ -575,7 +585,7 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
 
     /// The surface of terminal `id`, joined to its stream: the bridge is built and
     /// listening first, then the surface runs the helper pointed at it
-    /// (`PaneBridges.command`). A surface that cannot be created takes its bridge
+    /// (`TerminalPanes.command`). A surface that cannot be created takes its bridge
     /// with it.
     func createSurface(id: String, directory: URL) throws {
         guard let bridges, app != nil, surfaces[id] == nil else { throw SurfaceHostError.surfaceFailed }
@@ -584,7 +594,8 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
             self?.impose(grid: grid, on: id)
         }
         do {
-            try createSurface(id: id, command: command, directory: directory)
+            try makeSurface(id: id, command: command, directory: directory,
+                            pane: false, clipboard: true, grid: nil)
         } catch {
             bridges.close(session: id)
             throw error
@@ -597,47 +608,48 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
     /// `destroySurface(id:)` frees it as any other.
     func createSurface(id: String, command: String, directory: URL) throws {
         try makeSurface(id: id, command: command, directory: directory,
-                        viewer: false, grid: nil)
+                        pane: false, clipboard: true, grid: nil)
     }
 
-    /// A surface that shows a terminal of another Mac: it runs `command`, the helper
-    /// pointed at a bridge its owner made, and belongs to no session of this Mac's.
-    /// Not part of `TerminalSurfaceHosting`.
+    /// A pane's surface (`TerminalPanes`), for a terminal of this Mac or of another: it
+    /// runs `command`, the helper pointed at a bridge its owner made, in the home
+    /// directory, and belongs to no session of the core's. Not part of
+    /// `TerminalSurfaceHosting`.
     ///
-    /// The host records that `id` is a viewer, and for it drops what would reach the
-    /// app's terminals, its store or Notification Center: titles, close requests and
-    /// `onInput` (`passesOn`). A program's `OSC 52`
-    /// read and write are refused by libghostty itself (`viewerOverlay`); the user's
-    /// own copy and paste work as in the own pane. Cell size, metrics, background,
-    /// rendering and `impose(grid:on:)` work as for any surface.
+    /// Every callback is passed on as for any surface, typed keys (`onUserTyped`) and
+    /// close requests (`onCloseRequested`) included, and the pane's owner decides
+    /// what they mean. With `clipboard` false a program's `OSC 52` read and write are
+    /// refused by libghostty itself (`viewerOverlay`), and a program's read is never
+    /// put to the user (`passesOn`); the user's own copy and paste work either way.
     ///
-    /// - Parameter grid: the pane's grid (`OwnPaneGrid(viewer: true, ...)`), told the
-    ///   pane's size as the surface comes on and off display and every user action, as
-    ///   `PaneBridges` grids are for the own pane. The host keeps it until
-    ///   `destroySurface(id:)` and never stops it; its owner does.
-    func createViewerSurface(id: String, command: String, grid: OwnPaneGrid?) throws {
+    /// - Parameter grid: the pane's grid, told the pane's size as the surface comes on
+    ///   and off display and every user action, as `PaneBridges` grids are for the
+    ///   core's surfaces. The host keeps it until `destroySurface(id:)` and never stops
+    ///   it; its owner does.
+    func createSurface(id: String, command: String, grid: OwnPaneGrid?, clipboard: Bool) throws {
         try makeSurface(id: id, command: command,
                         directory: FileManager.default.homeDirectoryForCurrentUser,
-                        viewer: true, grid: grid)
+                        pane: true, clipboard: clipboard, grid: grid)
     }
 
     private func makeSurface(id: String, command: String, directory: URL,
-                             viewer: Bool, grid: OwnPaneGrid?) throws {
+                             pane: Bool, clipboard: Bool, grid: OwnPaneGrid?) throws {
         guard let app else { throw SurfaceHostError.surfaceFailed }
         guard surfaces[id] == nil else { throw SurfaceHostError.surfaceFailed }
-        if viewer && viewerConfig == nil { throw SurfaceHostError.surfaceFailed }
-        // A viewer is recorded, with its grid, before anything of the surface exists,
-        // so every report of it (a pane change, a user action, an event) finds it a
-        // viewer, however early it comes. Forgotten again if the surface fails.
-        if viewer {
-            viewers.insert(id)
-            viewerGrids[id] = grid
-        }
+        if !clipboard && viewerConfig == nil { throw SurfaceHostError.surfaceFailed }
+        // A pane's surface is recorded, with its grid and its clipboard, before
+        // anything of the surface exists, so every report of it (a pane change, a user
+        // action, an event) finds it as it is, however early it comes. Forgotten again
+        // if the surface fails.
+        if pane { paneSurfaces.insert(id) }
+        if pane, let grid { paneGrids[id] = grid }
+        if !clipboard { closedClipboard.insert(id) }
         var created = false
         defer {
-            if viewer && !created {
-                viewers.remove(id)
-                viewerGrids[id] = nil
+            if !created {
+                paneSurfaces.remove(id)
+                paneGrids[id] = nil
+                closedClipboard.remove(id)
             }
         }
 
@@ -673,7 +685,7 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
         guard let handle = ghostty_surface_new(app, &config) else {
             throw SurfaceHostError.surfaceFailed
         }
-        if viewer, let viewerConfig {
+        if !clipboard, let viewerConfig {
             // In the creating main turn: libghostty handles a program's clipboard
             // request on a later one (in `ghostty_app_tick`), under this configuration.
             ghostty_surface_update_config(handle, viewerConfig)
@@ -693,9 +705,10 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
         // later main turn and finds no surface. Also for a surface that is already
         // gone, since stopping a bridge twice is nothing.
         bridges?.close(session: id)
-        viewers.remove(id)
-        viewerGrids[id] = nil
-        viewerGridObservers[id] = nil
+        paneSurfaces.remove(id)
+        paneGrids[id] = nil
+        closedClipboard.remove(id)
+        gridObservers[id] = nil
         guard let surface = surfaces.removeValue(forKey: id) else { return }
         titles[id] = nil
         // The view's pointer is cleared before the free, because a view can still
@@ -930,8 +943,7 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
         return true
     }
 
-    /// A callback of a surface, as far as passing it on depends on whether the surface
-    /// is a viewer of another Mac.
+    /// A callback of a surface, for `passesOn`.
     enum SurfaceCallback: Equatable, Sendable {
         case render, cellSize, background, grid, metrics, userAction
         case title, closeRequest, input
@@ -958,22 +970,16 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
         }
     }
 
-    /// Whether the host passes `callback` on, for a surface that is a viewer of another
-    /// Mac or one of this Mac's own terminals. A viewer belongs to no session here, so
-    /// nothing that would reach `GhosttyService`, the store, `GhosttyMonitor` or
-    /// Notification Center is passed on, and a program's clipboard request is never put
-    /// to the user. Everything that draws and sizes the surface, and the user's own
-    /// actions, are passed on for both.
-    nonisolated static func passesOn(_ callback: SurfaceCallback, viewer: Bool) -> Bool {
-        guard viewer else { return true }
-        switch callback {
-        case .render, .cellSize, .background, .grid, .metrics, .userAction:
-            return true
-        case .title, .closeRequest, .input:
-            return false
-        case .confirmClipboard(let request):
-            return request == .paste
-        }
+    /// Whether the host passes `callback` on, for a surface whose clipboard is open or
+    /// closed. One decision: a program's clipboard request on a surface whose clipboard
+    /// is closed is never put to the user, only the user's own paste. Everything else
+    /// is passed on for every surface: what draws and sizes it, the user's own actions,
+    /// typed keys and close requests, whose meaning is for the pane's owner
+    /// (`TerminalPanes`) or the core to decide. Titles and bells are the model's (piece
+    /// A), so nothing a surface reports reaches the store.
+    nonisolated static func passesOn(_ callback: SurfaceCallback, clipboard: Bool) -> Bool {
+        guard !clipboard, case .confirmClipboard(let request) = callback else { return true }
+        return request == .paste
     }
 
     /// The callback an action of libghostty is, for `passesOn`.
@@ -987,7 +993,7 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
     }
 
     private func passesOn(_ callback: SurfaceCallback, for id: String) -> Bool {
-        Self.passesOn(callback, viewer: viewers.contains(id))
+        Self.passesOn(callback, clipboard: !closedClipboard.contains(id))
     }
 
     private func apply(_ event: SurfaceEvent, to id: String) {
@@ -1009,25 +1015,24 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
     /// nothing.
     fileprivate func report(grid: TerminalSize, for id: String) {
         guard surfaces[id] != nil, passesOn(.grid, for: id) else { return }
-        viewerGridObservers[id]?(grid)
+        gridObservers[id]?(grid)
         onResized?(id, grid)
     }
 
-    /// Tells `handler` every grid the viewer surface `id` reports from now on, as
+    /// Tells `handler` every grid the pane's surface `id` reports from now on, as
     /// `onResized` is told: after `ghostty_surface_set_size`, whenever the grid changed.
-    /// For the remote pane, which holds a snapshot until its surface has the grid the
-    /// view was given. Forgotten at `destroySurface`. Not part of
-    /// `TerminalSurfaceHosting`.
-    func observeViewerGrid(id: String, _ handler: @escaping @MainActor (TerminalSize) -> Void) {
-        guard viewers.contains(id) else { return }
-        viewerGridObservers[id] = handler
+    /// For the pane, which holds a snapshot until its surface has the grid the view was
+    /// given. Forgotten at `destroySurface`. Not part of `TerminalSurfaceHosting`.
+    func observeGrid(id: String, _ handler: @escaping @MainActor (TerminalSize) -> Void) {
+        guard paneSurfaces.contains(id) else { return }
+        gridObservers[id] = handler
     }
 
     /// Called by a view whose metrics changed. The grid that fits the pane may have
     /// moved with them (a font size, a padding, another scale).
     fileprivate func reportMetrics(for id: String) {
         guard surfaces[id] != nil, passesOn(.metrics, for: id) else { return }
-        if !viewers.contains(id), let metrics = surfaces[id]?.view.metrics {
+        if !closedClipboard.contains(id), let metrics = surfaces[id]?.view.metrics {
             let cells = Self.cellPixels(of: metrics)
             if cells != cellPixels {
                 cellPixels = cells
@@ -1038,14 +1043,12 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
         paneChanged(for: id)
     }
 
-    /// Called by a view on every key the user typed: `onInput` for this Mac's own
-    /// terminals, `onViewerInput` for a viewer of another Mac's.
+    /// Called by a view on every key the user typed: `onUserTyped` for every surface,
+    /// and `onInput` too for one the core made.
     fileprivate func userTyped(in id: String) {
-        guard passesOn(.input, for: id) else {
-            if viewers.contains(id) { onViewerInput?(id) }
-            return
-        }
-        onInput?(id)
+        guard passesOn(.input, for: id) else { return }
+        onUserTyped?(id)
+        if !paneSurfaces.contains(id) { onInput?(id) }
     }
 
     // MARK: - The pane's grid
@@ -1065,10 +1068,10 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
         grid(for: id)?.userActed()
     }
 
-    /// The pane's grid of surface `id`: the one its viewer entry was given, or the own
-    /// pane's bridge's.
+    /// The pane's grid of surface `id`: the one a pane's surface was given, or the
+    /// core's surface's bridge's.
     private func grid(for id: String) -> OwnPaneGrid? {
-        viewers.contains(id) ? viewerGrids[id] : bridges?.grid(for: id)
+        paneSurfaces.contains(id) ? paneGrids[id] : bridges?.grid(for: id)
     }
 
     // MARK: - Close requests

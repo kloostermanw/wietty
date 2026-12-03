@@ -103,11 +103,11 @@ private final class ManualTimers {
 
     var live: [Timer] { all.filter { !$0.cancelled && !$0.fired } }
     /// Live retry timers (a policy delay, at most 5 s).
-    var retries: [Timer] { live.filter { $0.delay != RemotePane.attemptTimeout } }
+    var retries: [Timer] { live.filter { $0.delay != TerminalPane.attemptTimeout } }
     /// Live attempt timeouts.
-    var watchdogs: [Timer] { live.filter { $0.delay == RemotePane.attemptTimeout } }
+    var watchdogs: [Timer] { live.filter { $0.delay == TerminalPane.attemptTimeout } }
 
-    func schedule(_ delay: TimeInterval, _ work: @escaping @MainActor () -> Void) -> RemotePane.Cancel {
+    func schedule(_ delay: TimeInterval, _ work: @escaping @MainActor () -> Void) -> TerminalPane.Cancel {
         let timer = Timer(delay: delay, due: now + delay, work: work)
         all.append(timer)
         return { timer.cancelled = true }
@@ -121,14 +121,14 @@ private final class ManualTimers {
         timer.work()
     }
 
-    /// Live timers of `RemotePane.snapshotHoldLimit` (1 s). Only the hold tests read
+    /// Live timers of `TerminalPane.snapshotHoldLimit` (1 s). Only the hold tests read
     /// it, and they make no retry of that length. A size query's expiry
-    /// (`RemotePane.sizeQueryExpiry`) has that length too: a test that makes one tells
+    /// (`TerminalPane.sizeQueryExpiry`) has that length too: a test that makes one tells
     /// them apart by when they were made (`made(since:)`).
-    var holdLimits: [Timer] { live.filter { $0.delay == RemotePane.snapshotHoldLimit } }
+    var holdLimits: [Timer] { live.filter { $0.delay == TerminalPane.snapshotHoldLimit } }
 
     /// Every 1 s timer made so far, live or not: one per hold, one per expiry.
-    var secondTimersMade: Int { all.filter { $0.delay == RemotePane.snapshotHoldLimit }.count }
+    var secondTimersMade: Int { all.filter { $0.delay == TerminalPane.snapshotHoldLimit }.count }
 
     /// Live timers of `delay` made after the first `count` timers.
     func made(since count: Int, delay: TimeInterval) -> [Timer] {
@@ -379,9 +379,9 @@ private final class FakeBridge: ViewerBridging, @unchecked Sendable {
     }
 }
 
-/// The host, as far as a remote pane uses it.
+/// The host, as far as a pane uses it.
 @MainActor
-private final class FakeViewerHost: ViewerSurfaceHosting {
+private final class FakeViewerHost: PaneSurfaceHosting {
     enum Call: Equatable {
         /// `queuedAt`: when the turn that created it was put on the main queue.
         case create(String, queuedAt: Int)
@@ -394,6 +394,8 @@ private final class FakeViewerHost: ViewerSurfaceHosting {
     private(set) var calls: [Call] = []
     private(set) var commands: [String: String] = [:]
     private(set) var grids: [String: OwnPaneGrid] = [:]
+    /// The clipboard each surface was made with.
+    private(set) var clipboards: [String: Bool] = [:]
     private(set) var imposed: [(TerminalSize?, String)] = []
     private var views: [String: NSView] = [:]
 
@@ -402,11 +404,12 @@ private final class FakeViewerHost: ViewerSurfaceHosting {
     var created: [String] { calls.compactMap { if case .create(let id, _) = $0 { id } else { nil } } }
     var destroyed: [String] { calls.compactMap { if case .destroy(let id, _) = $0 { id } else { nil } } }
 
-    func createViewerSurface(id: String, command: String, grid: OwnPaneGrid?) throws {
+    func createSurface(id: String, command: String, grid: OwnPaneGrid?, clipboard: Bool) throws {
         if failCreate { throw SurfaceHostError.surfaceFailed }
         calls.append(.create(id, queuedAt: main.runningSince))
         commands[id] = command
         grids[id] = grid
+        clipboards[id] = clipboard
         views[id] = NSView()
     }
     func destroySurface(id: String) {
@@ -427,7 +430,7 @@ private final class FakeViewerHost: ViewerSurfaceHosting {
     }
     func view(id: String) -> NSView? { views[id] }
     func size(id: String) -> TerminalSize? { sizes[id] }
-    func observeViewerGrid(id: String, _ handler: @escaping @MainActor (TerminalSize) -> Void) {
+    func observeGrid(id: String, _ handler: @escaping @MainActor (TerminalSize) -> Void) {
         observers[id] = handler
     }
 
@@ -469,9 +472,11 @@ private final class Rig {
     let timers = ManualTimers()
     let host: FakeViewerHost
     let made = Made()
-    let panes: RemotePanes
+    let panes: TerminalPanes
 
     static let connectionId = UUID()
+    /// What a link of a local pane records as its connection: it has none.
+    static let localStandIn = RemoteConnection(id: UUID(), name: "local", host: "", port: 0, token: "")
 
     var connections: [RemoteConnection] {
         get { made.connections }
@@ -491,12 +496,19 @@ private final class Rig {
         let made = self.made
         let main = self.main
         let timers = self.timers
-        panes = RemotePanes(dependencies: RemotePane.Dependencies(
+        panes = TerminalPanes(dependencies: TerminalPanes.Dependencies(
             host: host,
             helperPath: "/Apps/Wietty 2.app/wietty-pty",
-            connection: { id in made.connections.first { $0.id == id } },
-            makeLink: { connection, session in
-                let link = FakeLink(connection: connection, session: session)
+            makeLink: { ref in
+                let connection: RemoteConnection
+                switch ref.source {
+                case .local:
+                    connection = Rig.localStandIn
+                case .connection(let id):
+                    guard let held = made.connections.first(where: { $0.id == id }) else { return nil }
+                    connection = held
+                }
+                let link = FakeLink(connection: connection, session: ref.session)
                 made.links.append(link)
                 return link
             },
@@ -513,10 +525,12 @@ private final class Rig {
             nextTurn: { work in main.enqueue(work) }))
     }
 
-    var ref: RemoteSessionRef { RemoteSessionRef(connectionId: Self.connectionId, sessionId: "s1") }
+    var ref: PaneSessionRef { PaneSessionRef(source: .connection(Self.connectionId), session: "s1") }
+    /// A session of this Mac's own.
+    var localRef: PaneSessionRef { PaneSessionRef(source: .local, session: "l1") }
 
     /// A pane opened and shown: its surface created on the next turn.
-    func shown(_ ref: RemoteSessionRef? = nil) -> RemotePane {
+    func shown(_ ref: PaneSessionRef? = nil) -> TerminalPane {
         let pane = panes.open(ref ?? self.ref)
         main.drain()
         return pane
@@ -551,7 +565,7 @@ private final class Rig {
 /// The owner of a pane showing a terminal of another Mac: its surface, its bridge,
 /// each link and the reconnect policy, with every thread hop, turn and timer by hand.
 @MainActor
-@Suite struct RemotePaneTests {
+@Suite struct TerminalPaneTests {
     @Test func theSurfaceIsMadeOnTheTurnAfterOpenWithAViewerIdAndTheHelpersCommand() throws {
         let rig = Rig()
         let pane = rig.panes.open(rig.ref)
@@ -565,7 +579,7 @@ private final class Rig {
         #expect(id.hasPrefix("rv:\(Rig.connectionId.uuidString):s1:"))
         #expect(pane.surfaceId == id)
         #expect(pane.surfaceView != nil)
-        #expect(rig.host.commands[id] == PaneBridges.command(helper: "/Apps/Wietty 2.app/wietty-pty",
+        #expect(rig.host.commands[id] == TerminalPanes.command(helper: "/Apps/Wietty 2.app/wietty-pty",
                                                              socket: rig.bridge.helperSocketPath))
         #expect(rig.bridge.holdsClaimsUntilReset)
         #expect(rig.links.count == 1)
@@ -940,7 +954,7 @@ private final class Rig {
         #expect(rig.links.allSatisfy { $0.starts == 0 })
         // The 2 minutes run from the first timeout, and the last attempt's own timeout
         // ends them.
-        #expect(rig.timers.now - start <= RemoteReconnectPolicy.automaticPhase + 2 * RemotePane.attemptTimeout)
+        #expect(rig.timers.now - start <= RemoteReconnectPolicy.automaticPhase + 2 * TerminalPane.attemptTimeout)
         #expect(rig.host.created.count == 1)
     }
 
@@ -1150,7 +1164,7 @@ private final class Rig {
     /// A shown pane whose surface has its own grid and takes an imposed grid only when
     /// the test reports it; the link has sent the `resize` of the grid in force, and the
     /// view was given it.
-    private func paneAtAnotherGrid() throws -> (Rig, RemotePane, String) {
+    private func paneAtAnotherGrid() throws -> (Rig, TerminalPane, String) {
         let rig = Rig()
         rig.host.followsImpose = false
         let pane = rig.shown()
@@ -1249,7 +1263,7 @@ private final class Rig {
         rig.main.drain()
         #expect(!call.hasFinished)
         #expect(queries(rig.bridge) == 1)
-        let retry = try #require(rig.timers.live.first { $0.delay == RemotePane.sizeQueryRetry })
+        let retry = try #require(rig.timers.live.first { $0.delay == TerminalPane.sizeQueryRetry })
         #expect(retry.due == rig.timers.now + 0.01)
         rig.timers.fire(retry)
         #expect(rig.main.run(until: { queries(rig.bridge) == 2 }))
@@ -1375,7 +1389,7 @@ private final class Rig {
         #expect(snapshots(rig.bridge) == 0)
         #expect(limit.cancelled)
         // The query is still out: given up on a second from now unless answered first.
-        let expiry = try #require(rig.timers.made(since: before, delay: RemotePane.sizeQueryExpiry).first)
+        let expiry = try #require(rig.timers.made(since: before, delay: TerminalPane.sizeQueryExpiry).first)
         #expect(pane.state == .reconnecting)
         #expect(isInert(rig.bridge.links[1]))
         // Through the inert link (the retry's link is not there yet in this order) or
@@ -1472,7 +1486,7 @@ private final class Rig {
     }
 
     /// The pane at another grid, made live by a first snapshot the terminal answered for.
-    private func livePaneAtAnotherGrid() throws -> (Rig, RemotePane, String) {
+    private func livePaneAtAnotherGrid() throws -> (Rig, TerminalPane, String) {
         let (rig, pane, id) = try paneAtAnotherGrid()
         rig.host.sizes[id] = Self.inForce
         let first = rig.deliver([.snapshot(Self.snapshotBytes)])
@@ -1565,7 +1579,7 @@ private final class Rig {
         #expect(bridge.dropped.first == .data(SizeAnswerScanner.query))
         #expect(queries(bridge) == 0)
         #expect(limit.cancelled)
-        let expiry = try #require(rig.timers.made(since: before, delay: RemotePane.sizeQueryExpiry).first)
+        let expiry = try #require(rig.timers.made(since: before, delay: TerminalPane.sizeQueryExpiry).first)
         #expect(expiry.due == rig.timers.now + 1)
 
         // The next link's snapshot is held, and cannot ask while the lost query is out.
@@ -1606,7 +1620,7 @@ private final class Rig {
         pane.reconnectPressed()
         #expect(first.wait())
         rig.main.drain()
-        let expiry = try #require(rig.timers.made(since: before, delay: RemotePane.sizeQueryExpiry).first)
+        let expiry = try #require(rig.timers.made(since: before, delay: TerminalPane.sizeQueryExpiry).first)
         #expect(expiry.due == firstEnded + 1)
 
         // Half a second later the next link's snapshot is held and cannot ask; the
@@ -1623,7 +1637,7 @@ private final class Rig {
         rig.main.drain()
         #expect(!expiry.cancelled)
         #expect(!expiry.fired)
-        #expect(rig.timers.made(since: beforeSecond, delay: RemotePane.sizeQueryExpiry).isEmpty)
+        #expect(rig.timers.made(since: beforeSecond, delay: TerminalPane.sizeQueryExpiry).isEmpty)
 
         // It fires at the first hold's end plus one second, and the query is given up:
         // the next hold asks its own.
@@ -1664,7 +1678,7 @@ private final class Rig {
         #expect(streamPayloads(rig.bridge) == [.snapshot(Self.snapshotBytes), .data(Self.dataBytes)])
         #expect(pane.state == .reconnecting)
         #expect(rig.links.count == 2)
-        let expiry = try #require(rig.timers.made(since: before, delay: RemotePane.sizeQueryExpiry).first)
+        let expiry = try #require(rig.timers.made(since: before, delay: TerminalPane.sizeQueryExpiry).first)
         surfaceTypes(rig, [0x1B])
         #expect(serverInput(rig).isEmpty)
         rig.timers.fire(expiry)
@@ -1746,7 +1760,7 @@ private final class Rig {
         pane.reconnectPressed()
         #expect(call.wait())
         rig.main.drain()
-        let expiry = try #require(rig.timers.made(since: before, delay: RemotePane.sizeQueryExpiry).first)
+        let expiry = try #require(rig.timers.made(since: before, delay: TerminalPane.sizeQueryExpiry).first)
 
         resize(rig, to: Self.inForce)
         let second = heldSnapshot(rig)
@@ -1801,7 +1815,7 @@ private final class Rig {
         let rig = Rig()
         let first = rig.shown()
         let firstId = try #require(first.surfaceId)
-        let other = RemoteSessionRef(connectionId: Rig.connectionId, sessionId: "s2")
+        let other = PaneSessionRef(source: .connection(Rig.connectionId), session: "s2")
         // One turn: close the first and open the second.
         rig.main.enqueue { [rig] in
             rig.panes.close(rig.ref)
@@ -1822,7 +1836,7 @@ private final class Rig {
         // On the first link's thread: a refusal, whose hop is queued now.
         rig.link.end(.refused(code: "busy", message: "busy"))
         // Then the second pane opens: its create's turn is queued behind that hop.
-        let other = RemoteSessionRef(connectionId: Rig.connectionId, sessionId: "s2")
+        let other = PaneSessionRef(source: .connection(Rig.connectionId), session: "s2")
         _ = rig.panes.open(other)
         rig.main.drain()
         #expect(rig.host.destroyed == [firstId])
@@ -1833,7 +1847,7 @@ private final class Rig {
     @Test func closeAllClosesEveryPane() {
         let rig = Rig()
         let first = rig.shown()
-        let other = RemoteSessionRef(connectionId: Rig.connectionId, sessionId: "s2")
+        let other = PaneSessionRef(source: .connection(Rig.connectionId), session: "s2")
         let second = rig.shown(other)
         #expect(rig.panes.count == 2)
         rig.panes.closeAll()
@@ -1842,6 +1856,161 @@ private final class Rig {
         #expect(rig.bridges.allSatisfy { $0.stops == 1 })
         #expect(first.surfaceId == nil)
         #expect(second.surfaceId == nil)
+    }
+
+    // MARK: A pane of this Mac's own terminal
+
+    /// What differs between the two sources, and nothing else (spec section 5, D4).
+    @Test func eachSourceHasItsPolicy() {
+        #expect(TerminalPanePolicy.of(.local) == .local)
+        #expect(TerminalPanePolicy.of(.connection(UUID())) == .remote)
+        #expect(TerminalPanePolicy.local == TerminalPanePolicy(claimsOnShow: true, clipboard: true,
+                                                               showsReconnectBar: false, retriesForever: true,
+                                                               closeRequestClosesRow: true))
+        #expect(TerminalPanePolicy.remote == TerminalPanePolicy(claimsOnShow: false, clipboard: false,
+                                                                showsReconnectBar: true, retriesForever: false,
+                                                                closeRequestClosesRow: false))
+    }
+
+    @Test func aLocalShowMakesASurfaceWithTheClipboardAndClaimsTheGridWhenItComesOnDisplay() throws {
+        let rig = Rig()
+        let pane = rig.shown(rig.localRef)
+        let id = try #require(pane.surfaceId)
+        #expect(id.hasPrefix("lv:l1:"))
+        #expect(pane.policy == .local)
+        #expect(rig.host.clipboards[id] == true)
+        #expect(rig.host.commands[id] == TerminalPanes.command(helper: "/Apps/Wietty 2.app/wietty-pty",
+                                                               socket: rig.bridge.helperSocketPath))
+        #expect(rig.link.session == "l1")
+        #expect(rig.link.starts == 1)
+        let grid = try #require(rig.host.grids[id])
+        #expect(rig.bridge.claims.isEmpty)
+        // On display, with no user action: a local pane claims as it shows (D4).
+        grid.paneChanged(ownGrid: TerminalSize(cols: 80, rows: 24))
+        #expect(rig.bridge.claims == [[80, 24]])
+    }
+
+    @Test func aRemoteSurfaceIsMadeWithTheClipboardClosed() throws {
+        let rig = Rig()
+        let pane = rig.shown()
+        let id = try #require(pane.surfaceId)
+        #expect(pane.policy == .remote)
+        #expect(rig.host.clipboards[id] == false)
+    }
+
+    @Test func aLocalLostLinkReconnectsWithNoBarAndStillAfterTheAutomaticPhase() {
+        let rig = Rig()
+        let pane = rig.shown(rig.localRef)
+        rig.snapshot()
+        let start = rig.timers.now
+        var links = rig.links.count
+        var losses = 0
+        while rig.timers.now <= start + RemoteReconnectPolicy.automaticPhase + 30 {
+            rig.lose()
+            losses += 1
+            #expect(pane.state == .reconnecting)
+            #expect(RemotePaneLayout(state: pane.state, showsBar: pane.policy.showsReconnectBar).bar == nil)
+            if let retry = rig.timers.retries.first { rig.timers.fire(retry) }
+            #expect(rig.links.count == links + 1)
+            links = rig.links.count
+        }
+        // Past the two minutes a remote pane would wait for its button; this one has
+        // kept going, on the one bridge and the one surface, at the backoff's cap.
+        #expect(losses > 2)
+        #expect(rig.bridges.count == 1)
+        #expect(rig.host.created.count == 1)
+        #expect(rig.host.destroyed.isEmpty)
+        rig.snapshot()
+        #expect(pane.state == .live)
+    }
+
+    @Test func aLocalEndedSessionKeepsTheSurfaceAndDrawsEnded() throws {
+        let rig = Rig()
+        let pane = rig.shown(rig.localRef)
+        let id = try #require(pane.surfaceId)
+        rig.snapshot()
+        rig.link.end(.sessionEnded)
+        rig.main.drain()
+        #expect(pane.state == .ended)
+        #expect(RemotePaneLayout(state: pane.state, showsBar: pane.policy.showsReconnectBar).content == .stopped)
+        #expect(pane.surfaceId == id)
+        #expect(rig.host.destroyed.isEmpty)
+        #expect(rig.timers.retries.isEmpty)
+    }
+
+    @Test func aLocalCloseRequestWhileLiveClosesTheRowOnceOnTheNextTurn() throws {
+        let rig = Rig()
+        var closed: [PaneSessionRef] = []
+        rig.panes.onCloseRow = { closed.append($0) }
+        let pane = rig.shown(rig.localRef)
+        let id = try #require(pane.surfaceId)
+        rig.snapshot()
+        rig.panes.closeRequested(surface: id)
+        #expect(closed.isEmpty)
+        rig.main.runOne()
+        #expect(closed == [rig.localRef])
+        rig.main.drain()
+        #expect(closed == [rig.localRef])
+    }
+
+    @Test func aLocalCloseRequestAfterTheHelperWentClosesNothing() throws {
+        let rig = Rig()
+        var closed: [PaneSessionRef] = []
+        rig.panes.onCloseRow = { closed.append($0) }
+        let pane = rig.shown(rig.localRef)
+        let id = try #require(pane.surfaceId)
+        rig.snapshot()
+        // The helper's end is on its way to the main actor when the close request comes
+        // (libghostty asks to close a surface whose child exited): it lands first.
+        rig.bridge.helperWentAway()
+        rig.panes.closeRequested(surface: id)
+        rig.main.drain()
+        #expect(closed.isEmpty)
+        // And one that comes after the helper's end landed.
+        rig.panes.closeRequested(surface: id)
+        rig.main.drain()
+        #expect(closed.isEmpty)
+    }
+
+    @Test func aLocalCloseRequestBeforeTheSnapshotClosesNothing() throws {
+        let rig = Rig()
+        var closed: [PaneSessionRef] = []
+        rig.panes.onCloseRow = { closed.append($0) }
+        let pane = rig.shown(rig.localRef)
+        let id = try #require(pane.surfaceId)
+        rig.panes.closeRequested(surface: id)
+        rig.main.drain()
+        #expect(closed.isEmpty)
+    }
+
+    @Test func aCloseRequestOfARemotePaneClosesNothing() throws {
+        let rig = Rig()
+        var closed: [PaneSessionRef] = []
+        rig.panes.onCloseRow = { closed.append($0) }
+        let pane = rig.shown()
+        let id = try #require(pane.surfaceId)
+        rig.snapshot()
+        rig.panes.closeRequested(surface: id)
+        rig.main.drain()
+        #expect(closed.isEmpty)
+        // Nor one of a surface no pane has.
+        rig.panes.closeRequested(surface: "s1")
+        rig.main.drain()
+        #expect(closed.isEmpty)
+    }
+
+    @Test func aPaneIsFoundByItsSurfaceForBothSources() throws {
+        let rig = Rig()
+        let remote = rig.shown()
+        let local = rig.shown(rig.localRef)
+        let remoteId = try #require(remote.surfaceId)
+        let localId = try #require(local.surfaceId)
+        #expect(rig.panes.pane(ofSurface: remoteId) === remote)
+        #expect(rig.panes.pane(ofSurface: localId) === local)
+        #expect(rig.panes.pane(ofSurface: "l1") == nil)
+        rig.panes.close(rig.localRef)
+        #expect(rig.panes.pane(ofSurface: localId) == nil)
+        #expect(rig.panes.pane(ofSurface: remoteId) === remote)
     }
 }
 
@@ -1862,7 +2031,7 @@ private final class Rig {
     }
 
     private struct Hosted: View {
-        let panes: RemotePanes
+        let panes: TerminalPanes
         let terminal: UUID
         let shown: Shown
 
@@ -1879,8 +2048,8 @@ private final class Rig {
     private let neighbour = UUID()
     private let workspaceId = UUID()
 
-    private func session(_ id: String) -> RemoteSessionRef {
-        RemoteSessionRef(connectionId: Rig.connectionId, sessionId: id)
+    private func session(_ id: String) -> PaneSessionRef {
+        PaneSessionRef(source: .connection(Rig.connectionId), session: id)
     }
 
     /// One workspace with the neighbour and, when it has a session to carry, the
@@ -2140,12 +2309,12 @@ private final class Rig {
     }
 }
 
-/// The app's own dependencies (`RemotePane.Dependencies.app`), as far as they go without
+/// The app's own dependencies (`TerminalPanes.Dependencies.app`), as far as they go without
 /// a real surface: the store, the real bridge on a real socket, and the main queue's
 /// hops and timers. The host is the fake one; nothing connects as the helper, so no
 /// link is ever started and nothing reaches the network.
 @MainActor
-@Suite struct RemotePaneAppDependenciesTests {
+@Suite struct TerminalPaneAppDependenciesTests {
     private final class MemorySecrets: SecretStore {
         private var secrets: [String: String] = [:]
         func secret(for key: String) -> String? { secrets[key] }
@@ -2175,9 +2344,9 @@ private final class Rig {
     @Test func aConnectionRemovedFromTheStoreBeforeTheShowIsRefused() async {
         let store = store()
         let host = FakeViewerHost(main: ManualMain())
-        let panes = RemotePanes(dependencies: .app(host: host, helperPath: "/usr/bin/false", connections: store))
+        let panes = TerminalPanes(dependencies: .app(host: host, helperPath: "/usr/bin/false", serverPath: "", connections: store))
         store.remove(id: connection.id)
-        let pane = panes.open(RemoteSessionRef(connectionId: connection.id, sessionId: "s1"))
+        let pane = panes.open(PaneSessionRef(source: .connection(connection.id), session: "s1"))
         #expect(pane.state == .connecting)
         #expect(await until { pane.state != .connecting })
         #expect(pane.state == .refused("Connection removed"))
@@ -2187,8 +2356,8 @@ private final class Rig {
     @Test func aShownPaneListensOnARealSocketAndCloseRemovesIt() async throws {
         let store = store()
         let host = FakeViewerHost(main: ManualMain())
-        let panes = RemotePanes(dependencies: .app(host: host, helperPath: "/usr/bin/false", connections: store))
-        let ref = RemoteSessionRef(connectionId: connection.id, sessionId: "s1")
+        let panes = TerminalPanes(dependencies: .app(host: host, helperPath: "/usr/bin/false", serverPath: "", connections: store))
+        let ref = PaneSessionRef(source: .connection(connection.id), session: "s1")
         let pane = panes.open(ref)
         #expect(await until { pane.surfaceId != nil })
         let id = try #require(pane.surfaceId)
@@ -2205,8 +2374,9 @@ private final class Rig {
     }
 
     @Test func theTimerRunsOnTheMainQueueAndACancelledOneNeverDoes() async {
-        let dependencies = RemotePane.Dependencies.app(host: FakeViewerHost(main: ManualMain()),
+        let dependencies = TerminalPanes.Dependencies.app(host: FakeViewerHost(main: ManualMain()),
                                                        helperPath: "/usr/bin/false",
+                                                       serverPath: "",
                                                        connections: store())
         let box = Box()
         let cancel = dependencies.schedule(0.01) { box.events.append("cancelled") }

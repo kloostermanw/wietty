@@ -13,12 +13,12 @@ the rest of this file.
 The terminal is drawn by a libghostty surface, the same kind the own pane uses. Its
 `wietty-pty` helper connects to a `TerminalBridge` of its own, and the bridge's link
 (`RemoteSocketLink`) is the stream from the other Mac. The view owns none of that:
-`RemotePane` does, one per shown session, and `RemotePanes` (built by `TerminalStack`)
+`TerminalPane` does, one per shown session, and `TerminalPanes` (built by `TerminalStack`)
 keeps them.
 
 ## Opening and closing
 
-Appearing opens the session's pane in `RemotePanes`, disappearing closes it, one close
+Appearing opens the session's pane in `TerminalPanes`, disappearing closes it, one close
 for one open. `RemoteRowPane` keys the view by its session, so a different session
 or connection is a different view: the old one closes its pane and the new one opens
 another. Showing a session again after a hide makes a new pane, a new surface and a
@@ -116,7 +116,7 @@ asserts it.
 | `ended` | none | "Restart", on the stopped screen, when a row still carries the session | the stopped screen (`TerminalStoppedView`), in place of the surface |
 | `refused(message)` | none | none | a `ContentUnavailableView`, "Cannot show this terminal" and the message |
 
-Both of the bar's buttons call `RemotePane.reconnectPressed()`: in `reconnecting` it
+Both of the bar's buttons call `TerminalPane.reconnectPressed()`: in `reconnecting` it
 makes an attempt now, in `waiting` an attempt now and a new two minutes of automatic
 attempts. A refusal covers the other Mac refusing, a Wietty too old or newer, a
 connection removed while the pane is open, and the two failures of this Mac (no surface

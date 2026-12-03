@@ -44,10 +44,10 @@ struct TerminalStack {
     /// place that builds the concrete host is the one place that knows it is both.
     private let surfaces: any TerminalSurfaceViewing
 
-    /// Told the id of a viewer surface (a terminal of another Mac) the user typed a key
-    /// in. A stack with no real host (a test's) has no viewer surface, so nothing is set.
-    func onViewerInput(_ handler: (@MainActor (String) -> Void)?) {
-        (surfaces as? GhosttySurfaceHost)?.onViewerInput = handler
+    /// Told the id of every surface the user typed a key in, a pane's or the core's.
+    /// A stack with no real host (a test's) has no surface to type in, so nothing is set.
+    func onUserTyped(_ handler: (@MainActor (String) -> Void)?) {
+        (surfaces as? GhosttySurfaceHost)?.onUserTyped = handler
     }
 
     /// Counts the surfaces of this Mac's own terminals that came and went, so that
@@ -71,14 +71,15 @@ struct TerminalStack {
         return surfaces.view(id: session)
     }
 
-    /// The panes of terminals on other Macs, nil when there is no real surface host or
-    /// no helper (a stack that failed to build, or one a test built on a fake host), or
-    /// when no connection store was given.
+    /// The panes, of this Mac's terminals and of other Macs', nil when there is no real
+    /// surface host or no helper (a stack that failed to build, or one a test built on
+    /// a fake host), or when no connection store was given. Today only the panes of
+    /// other Macs' terminals are shown through it.
     ///
-    /// Built here because this is the one place that has the concrete host and the
-    /// helper together. `TerminalQuitTeardown` closes them at quit, before the stack's
-    /// own terminals, so no viewer surface outlives the teardown.
-    let remotePanes: RemotePanes?
+    /// Built here because this is the one place that has the concrete host, the helper
+    /// and the local socket together. `TerminalQuitTeardown` closes them at quit, before
+    /// the stack's own terminals, so no pane's surface outlives the teardown.
+    let panes: TerminalPanes?
 
     /// What is wrong with the terminal, if anything. With nothing left to fall back
     /// to, this message is all a user whose libghostty failed to start ever gets,
@@ -100,8 +101,8 @@ struct TerminalStack {
     ///   the app's one process.
     /// - Parameter readDelay: how long a terminal waits for its pane's viewer before
     ///   its pty is read anyway. Shorter in tests, whose fake hosts have no pane.
-    /// - Parameter remoteConnections: the connections a remote pane reads its
-    ///   connection from at every attempt. Nil builds no `remotePanes`.
+    /// - Parameter remoteConnections: the connections a pane of another Mac reads its
+    ///   connection from at every attempt. Nil builds no `panes`.
     init(ghosttyHost: (any TerminalSurfaceHosting & TerminalSurfaceViewing)? = nil,
          helperPath: String? = Self.helperPath(),
          localSocketPath: String? = nil,
@@ -152,9 +153,19 @@ struct TerminalStack {
         ghosttyColors = GhosttyColorSettings(host: built.host)
         surfaces = built.host
         if let host = built.host as? GhosttySurfaceHost, let helper, let remoteConnections {
-            remotePanes = RemotePanes(host: host, helperPath: helper, connections: remoteConnections)
+            let panes = TerminalPanes(host: host, helperPath: helper, serverPath: serverPath,
+                                      connections: remoteConnections)
+            // Every surface's close request reaches the panes too, after the core's
+            // handler, which the stack set above and which does nothing for a pane's
+            // surface. The panes do nothing for the core's (`closeRequested(surface:)`).
+            let core = host.onCloseRequested
+            host.onCloseRequested = { [weak panes] id in
+                core?(id)
+                panes?.closeRequested(surface: id)
+            }
+            self.panes = panes
         } else {
-            remotePanes = nil
+            panes = nil
         }
         // Unconditional, because the sweep answers "is this socket abandoned" itself
         // (its owner's pid is gone) rather than trusting its caller to be the only
