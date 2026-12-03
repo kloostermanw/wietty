@@ -4,70 +4,87 @@ import WiettyCore
 import WiettyShared
 @testable import Wietty
 
-/// A `TerminalSurfaceHosting` with no libghostty behind it.
+/// The surface host with no libghostty behind it: what a pane makes its surfaces on
+/// (`PaneSurfaceHosting`) and what Settings and the stack read the configuration from
+/// (`GhosttyConfiguring`).
 ///
-/// Every test of `GhosttyService`, `GhosttyMonitor`, and `GhosttyStack` runs
-/// against this. That is the point of the protocol: the substrate's logic is
-/// testable in CI, and only rendering needs the app running.
+/// Every test of the panes, of `TerminalStack` and of Settings runs against this.
+/// That is the point of the two protocols: the logic is testable with no window and
+/// no Metal device, and only rendering needs a real host.
 @MainActor
-final class FakeSurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
-    private(set) var created: [String] = []
-    private(set) var destroyed: [String] = []
-    private(set) var directories: [String: URL] = [:]
+final class FakeSurfaceHost: PaneSurfaceHosting, GhosttyConfiguring {
+    enum Call: Equatable {
+        /// `queuedAt`: when the turn that created it was put on the main queue.
+        case create(String, queuedAt: Int)
+        /// `at`: the stamp of the destroy itself.
+        case destroy(String, at: Int)
+    }
 
-    /// Scripted answers. A missing `size` stands for a surface with no grid yet,
-    /// which is a real state: a view that has not been laid out has no columns.
-    var sizes: [String: TerminalSize] = [:]
-    /// Scripted the way `sizes` is. A missing entry stands for a surface whose cell
-    /// size is not known yet, or one this host does not have.
-    var scriptedMetrics: [String: SurfaceMetrics] = [:]
-    /// Every `impose(grid:on:)`, in order, and what each surface has imposed now.
-    private(set) var imposeCalls: [(grid: TerminalSize?, id: String)] = []
-    private(set) var imposedGrids: [String: TerminalSize] = [:]
-    var failNextCreate = false
-    /// Runs inside `createSurface`, before it returns (and before a scripted failure
-    /// throws), as a real host's bridge may attach to the stream while the surface is
-    /// being created.
-    var whileCreating: ((String) -> Void)?
+    /// Where the stamps of `calls` come from: a hand driven main queue's in the pane
+    /// tests, which check the turn a surface was created in against the destroys
+    /// before it (`ViewerSurfaceGate`); 0 for both otherwise.
+    struct Stamps {
+        var queuedAt: () -> Int = { 0 }
+        var stamp: () -> Int = { 0 }
+    }
 
+    private let stamps: Stamps
+    var failCreate = false
+    private(set) var calls: [Call] = []
+    private(set) var commands: [String: String] = [:]
+    private(set) var grids: [String: OwnPaneGrid] = [:]
+    /// The clipboard each surface was made with.
+    private(set) var clipboards: [String: Bool] = [:]
+    private(set) var imposed: [(TerminalSize?, String)] = []
     private var views: [String: NSView] = [:]
 
-    var onResized: (@MainActor (String, TerminalSize) -> Void)?
-    var onMetricsChanged: (@MainActor (String) -> Void)?
-    var onCloseRequested: (@MainActor (String) -> Void)?
-    var onInput: (@MainActor (String) -> Void)?
+    init(stamps: Stamps = Stamps()) { self.stamps = stamps }
 
-    func createSurface(id: String, directory: URL) throws {
-        whileCreating?(id)
-        if failNextCreate {
-            failNextCreate = false
-            throw SurfaceHostError.surfaceFailed
-        }
-        created.append(id)
-        directories[id] = directory
-        views[id] = NSView(frame: NSRect(x: 0, y: 0, width: 640, height: 400))
+    var created: [String] { calls.compactMap { if case .create(let id, _) = $0 { id } else { nil } } }
+    var destroyed: [String] { calls.compactMap { if case .destroy(let id, _) = $0 { id } else { nil } } }
+
+    func createSurface(id: String, command: String, grid: OwnPaneGrid?, clipboard: Bool) throws {
+        if failCreate { throw SurfaceHostError.surfaceFailed }
+        calls.append(.create(id, queuedAt: stamps.queuedAt()))
+        commands[id] = command
+        grids[id] = grid
+        clipboards[id] = clipboard
+        views[id] = NSView()
     }
-
     func destroySurface(id: String) {
-        destroyed.append(id)
+        calls.append(.destroy(id, at: stamps.stamp()))
+        grids[id] = nil
         views[id] = nil
+        observers[id] = nil
     }
+    /// Whether a surface takes every grid imposed at once (most tests), or keeps
+    /// `sizes` until the test reports a grid (`report(grid:for:)`).
+    var followsImpose = true
+    var sizes: [String: TerminalSize] = [:]
+    private var observers: [String: @MainActor (TerminalSize) -> Void] = [:]
 
+    func impose(grid: TerminalSize?, on id: String) {
+        imposed.append((grid, id))
+        if followsImpose, let grid { sizes[id] = grid }
+    }
     func view(id: String) -> NSView? { views[id] }
     func size(id: String) -> TerminalSize? { sizes[id] }
-    func metrics(id: String) -> SurfaceMetrics? { scriptedMetrics[id] }
-    func impose(grid: TerminalSize?, on id: String) {
-        imposeCalls.append((grid, id))
-        imposedGrids[id] = grid
+    func observeGrid(id: String, _ handler: @escaping @MainActor (TerminalSize) -> Void) {
+        observers[id] = handler
     }
+
+    /// The surface `id` took `grid`, as the view's `synchronizeMetrics` reports it.
+    func report(grid: TerminalSize, for id: String) {
+        sizes[id] = grid
+        observers[id]?(grid)
+    }
+
+    // MARK: The configuration
 
     /// What this host claims libghostty resolved, and what it would have resolved
     /// without Wietty's overlay. Settable so a test can put the two out of step,
     /// which is the state the Settings toggle has to describe rather than hide.
     var desktopNotifications: (effective: Bool, userConfig: Bool) = (true, true)
-    /// What this host claims the Ghostty configuration resolved for grapheme
-    /// clustering. Settable to stand for a user who chose `legacy`.
-    var graphemeClustering = true
     /// How many times the setting asked for the config to be re-read. A write that
     /// does not reload leaves every open terminal on the old value, and nothing on
     /// screen would say so.
@@ -92,15 +109,29 @@ final class FakeSurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
         terminalProfile = profile
         onProfileChanged?(profile)
     }
+}
 
-    func emitResize(_ id: String, _ size: TerminalSize) {
-        sizes[id] = size
-        onResized?(id, size)
+/// Builds terminal models as the app does, and refuses the next one when told to: the
+/// one way left for an open to fail after setup, which the store's failure paths are
+/// tested with.
+@MainActor
+final class RefusingModels {
+    struct Refused: LocalizedError {
+        var errorDescription: String? { "The terminal could not be opened." }
     }
-    func emitInput(_ id: String) { onInput?(id) }
-    func emitMetrics(_ id: String, _ metrics: SurfaceMetrics?) {
-        scriptedMetrics[id] = metrics
-        onMetricsChanged?(id)
+
+    var refuseNext = false
+
+    var make: @MainActor (TerminalSize, Int, TerminalProfile, TerminalModelEffects) throws
+        -> any TerminalScreenModel {
+        { [weak self] size, lines, profile, effects in
+            if let self, self.refuseNext {
+                self.refuseNext = false
+                throw Refused()
+            }
+            return try GhosttyVtScreenModel(size: size, scrollbackLines: lines, profile: profile,
+                                            effects: effects)
+        }
     }
 }
 
@@ -154,23 +185,30 @@ private enum TestServerSockets {
 
 extension GhosttyStack {
     /// A stack for a test: its local socket server on a path of its own
-    /// (`testServerSocketPath()`), and terminals read at once (`readDelay` 0), since
-    /// a fake host has no pane to attach. The read without a pane is logged as an
-    /// error each time.
-    static func testing(host: any TerminalSurfaceHosting, readDelay: TimeInterval = 0,
-                        profile: TerminalProfile = .ghosttyDefault) -> GhosttyStack {
-        GhosttyStack(host: host, localSocketPath: testServerSocketPath(), readDelay: readDelay,
-                     profile: profile)
+    /// (`testServerSocketPath()`). Its terminals are read from their open, as every
+    /// stack's are.
+    static func testing(profile: TerminalProfile = .ghosttyDefault,
+                        models: RefusingModels? = nil) -> GhosttyStack {
+        if let models {
+            return GhosttyStack(localSocketPath: testServerSocketPath(), profile: profile,
+                                makeScreenModel: models.make)
+        }
+        return GhosttyStack(localSocketPath: testServerSocketPath(), profile: profile)
     }
 }
 
 extension TerminalStack {
-    /// The same, through the app's composition root, over an injected host and a
-    /// helper path that passes the check.
-    static func testing(host: any TerminalSurfaceHosting & TerminalSurfaceViewing,
-                        helperPath: String? = "/usr/bin/true") -> TerminalStack {
-        TerminalStack(ghosttyHost: host, helperPath: helperPath,
-                      localSocketPath: testServerSocketPath(), readDelay: 0)
+    /// The same, through the app's composition root, over a fake host (a fresh one
+    /// unless the test reads it back) and a helper path that passes the check.
+    static func testing(host: FakeSurfaceHost = FakeSurfaceHost(),
+                        helperPath: String? = "/usr/bin/true",
+                        models: RefusingModels? = nil) -> TerminalStack {
+        if let models {
+            return TerminalStack(ghosttyHost: host, helperPath: helperPath,
+                                 localSocketPath: testServerSocketPath(), makeScreenModel: models.make)
+        }
+        return TerminalStack(ghosttyHost: host, helperPath: helperPath,
+                             localSocketPath: testServerSocketPath())
     }
 }
 

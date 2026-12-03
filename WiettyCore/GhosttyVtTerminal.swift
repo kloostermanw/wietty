@@ -3,8 +3,8 @@ import OSLog
 // Private, so the C module stays out of this target's interface. The app and the
 // test bundle import `WiettyCore` without depending on the package, and nothing
 // outside this file may name a libghostty-vt type: the blast radius of a new
-// release is meant to be one file, the rule `GhosttySurfaceHost` sets for
-// GhosttyKit.
+// release is meant to be one file, the rule the frontend's libghostty host sets
+// for GhosttyKit.
 private import GhosttyVt
 
 /// How a fault in a frame this terminal builds is reported.

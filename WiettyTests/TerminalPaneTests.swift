@@ -379,65 +379,10 @@ private final class FakeBridge: ViewerBridging, @unchecked Sendable {
     }
 }
 
-/// The host, as far as a pane uses it.
-@MainActor
-private final class FakeViewerHost: PaneSurfaceHosting {
-    enum Call: Equatable {
-        /// `queuedAt`: when the turn that created it was put on the main queue.
-        case create(String, queuedAt: Int)
-        /// `at`: the stamp of the destroy itself.
-        case destroy(String, at: Int)
-    }
-
-    let main: ManualMain
-    var failCreate = false
-    private(set) var calls: [Call] = []
-    private(set) var commands: [String: String] = [:]
-    private(set) var grids: [String: OwnPaneGrid] = [:]
-    /// The clipboard each surface was made with.
-    private(set) var clipboards: [String: Bool] = [:]
-    private(set) var imposed: [(TerminalSize?, String)] = []
-    private var views: [String: NSView] = [:]
-
-    init(main: ManualMain) { self.main = main }
-
-    var created: [String] { calls.compactMap { if case .create(let id, _) = $0 { id } else { nil } } }
-    var destroyed: [String] { calls.compactMap { if case .destroy(let id, _) = $0 { id } else { nil } } }
-
-    func createSurface(id: String, command: String, grid: OwnPaneGrid?, clipboard: Bool) throws {
-        if failCreate { throw SurfaceHostError.surfaceFailed }
-        calls.append(.create(id, queuedAt: main.runningSince))
-        commands[id] = command
-        grids[id] = grid
-        clipboards[id] = clipboard
-        views[id] = NSView()
-    }
-    func destroySurface(id: String) {
-        calls.append(.destroy(id, at: main.stamp()))
-        grids[id] = nil
-        views[id] = nil
-        observers[id] = nil
-    }
-    /// Whether a surface takes every grid imposed at once (most tests), or keeps
-    /// `sizes` until the test reports a grid (`report(grid:for:)`).
-    var followsImpose = true
-    var sizes: [String: TerminalSize] = [:]
-    private var observers: [String: @MainActor (TerminalSize) -> Void] = [:]
-
-    func impose(grid: TerminalSize?, on id: String) {
-        imposed.append((grid, id))
-        if followsImpose, let grid { sizes[id] = grid }
-    }
-    func view(id: String) -> NSView? { views[id] }
-    func size(id: String) -> TerminalSize? { sizes[id] }
-    func observeGrid(id: String, _ handler: @escaping @MainActor (TerminalSize) -> Void) {
-        observers[id] = handler
-    }
-
-    /// The surface `id` took `grid`, as the view's `synchronizeMetrics` reports it.
-    func report(grid: TerminalSize, for id: String) {
-        sizes[id] = grid
-        observers[id]?(grid)
+extension FakeSurfaceHost {
+    /// A fake host whose calls take their stamps from the hand driven main queue.
+    fileprivate convenience init(main: ManualMain) {
+        self.init(stamps: Stamps(queuedAt: { main.runningSince }, stamp: { main.stamp() }))
     }
 }
 
@@ -470,7 +415,7 @@ private final class Made {
 private final class Rig {
     let main = ManualMain()
     let timers = ManualTimers()
-    let host: FakeViewerHost
+    let host: FakeSurfaceHost
     let made = Made()
     let panes: TerminalPanes
 
@@ -493,7 +438,7 @@ private final class Rig {
     ///   in place of a `FakeLink` (a real `LocalSocketLink`, for a test against a real
     ///   stack).
     init(localLink: (@MainActor (PaneSessionRef) -> any TerminalStreamLink)? = nil) {
-        host = FakeViewerHost(main: main)
+        host = FakeSurfaceHost(main: main)
         made.connections = [RemoteConnection(id: Self.connectionId, name: "Studio", host: "studio.local",
                                              port: 7777, token: "secret-1")]
         let made = self.made
@@ -1255,6 +1200,49 @@ private final class Rig {
         #expect(pane.state == .live)
         #expect(rig.timers.holdLimits.isEmpty)
         #expect(rig.timers.watchdogs.isEmpty)
+    }
+
+    /// A pane of this Mac's terminal that is not on display (its grid never told a
+    /// size) shows the grid in force the stream names, and holds the snapshot until its
+    /// surface has that grid and the terminal behind it answers it, as a pane of
+    /// another Mac does. A surface exists only while its pane is shown, so this is
+    /// what keeps a surface that is not on display at the pty's grid: the next
+    /// attach, after a lost link, imposes the grid it names and holds its snapshot
+    /// again.
+    @Test func aSnapshotIsHeldUntilTheShownSurfaceHasTheGridInForce() throws {
+        let rig = Rig()
+        rig.host.followsImpose = false
+        let pane = rig.shown(rig.localRef)
+        let id = try #require(pane.surfaceId)
+        rig.host.sizes[id] = Self.ownGrid
+        rig.link.deliver(.resize(cols: Self.inForce.cols, rows: Self.inForce.rows, own: false))
+        rig.main.drain()
+        #expect(rig.host.imposed.last?.0 == Self.inForce)
+        #expect(rig.host.imposed.last?.1 == id)
+
+        let call = heldSnapshot(rig)
+        #expect(payloads(rig.bridge).isEmpty)
+        rig.host.report(grid: Self.inForce, for: id)
+        #expect(rig.main.run(until: { queries(rig.bridge) == 1 }))
+        surfaceTypes(rig, Self.answer(Self.inForce))
+        #expect(rig.main.run(until: { call.hasFinished }))
+        #expect(streamPayloads(rig.bridge) == [.snapshot(Self.snapshotBytes), .data(Self.dataBytes)])
+        #expect(pane.state == .live)
+
+        // The link is lost, and the next attach names another grid: imposed, and its
+        // snapshot held for it.
+        rig.lose()
+        let next = TerminalSize(cols: 90, rows: 25)
+        rig.link.deliver(.resize(cols: next.cols, rows: next.rows, own: false))
+        rig.main.drain()
+        #expect(rig.host.imposed.last?.0 == next)
+        let again = heldSnapshot(rig)
+        #expect(snapshots(rig.bridge) == 1)
+        rig.host.report(grid: next, for: id)
+        #expect(rig.main.run(until: { queries(rig.bridge) == 2 }))
+        surfaceTypes(rig, Self.answer(next))
+        #expect(rig.main.run(until: { again.hasFinished }))
+        #expect(snapshots(rig.bridge) == 2)
     }
 
     @Test func anAnswerNamingAnotherGridAsksAgainAfterTenMilliseconds() throws {
@@ -2053,7 +2041,7 @@ private final class Rig {
     /// which is the model's. The model saw everything, so nothing depends on a surface
     /// having existed while the lines were printed.
     @Test func aLocalPaneShowsTheTerminalsHistoryAtTheGridInForce() async throws {
-        let stack = GhosttyStack.testing(host: FakeSurfaceHost())
+        let stack = GhosttyStack.testing()
         defer { stack.shutDown() }
         let handle = try await stack.service.open(
             folder: URL(fileURLWithPath: "/tmp"), existingWindowId: nil,
@@ -2442,7 +2430,7 @@ private final class Rig {
 
     @Test func aConnectionRemovedFromTheStoreBeforeTheShowIsRefused() async {
         let store = store()
-        let host = FakeViewerHost(main: ManualMain())
+        let host = FakeSurfaceHost(main: ManualMain())
         let panes = TerminalPanes(dependencies: .app(host: host, helperPath: "/usr/bin/false", serverPath: "", connections: store))
         store.remove(id: connection.id)
         let pane = panes.open(PaneSessionRef(source: .connection(connection.id), session: "s1"))
@@ -2454,7 +2442,7 @@ private final class Rig {
 
     @Test func aShownPaneListensOnARealSocketAndCloseRemovesIt() async throws {
         let store = store()
-        let host = FakeViewerHost(main: ManualMain())
+        let host = FakeSurfaceHost(main: ManualMain())
         let panes = TerminalPanes(dependencies: .app(host: host, helperPath: "/usr/bin/false", serverPath: "", connections: store))
         let ref = PaneSessionRef(source: .connection(connection.id), session: "s1")
         let pane = panes.open(ref)
@@ -2473,7 +2461,7 @@ private final class Rig {
     }
 
     @Test func theTimerRunsOnTheMainQueueAndACancelledOneNeverDoes() async {
-        let dependencies = TerminalPanes.Dependencies.app(host: FakeViewerHost(main: ManualMain()),
+        let dependencies = TerminalPanes.Dependencies.app(host: FakeSurfaceHost(main: ManualMain()),
                                                        helperPath: "/usr/bin/false",
                                                        serverPath: "",
                                                        connections: store())
@@ -2485,5 +2473,44 @@ private final class Rig {
         _ = dependencies.schedule(0.05) { box.events.append("later") }
         #expect(await until { !box.events.isEmpty })
         #expect(box.events == ["later"])
+    }
+}
+
+// MARK: The helper's command
+
+/// The command a surface runs is the helper, told its bridge's socket, as exactly
+/// one executable and one argument however the paths are spelled. libghostty runs it
+/// through a shell (`bash -c "exec -l <command>"` under `login`, measured), so that
+/// and a plain `/bin/sh` are both tried.
+@Suite struct PaneBridgeCommandTests {
+    @Test func theCommandNamesOneExecutableAndOneArgument() throws {
+        let directory = TestScratch.root.appendingPathComponent("with space's \(UUID().uuidString.prefix(6))")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let record = directory.appendingPathComponent("argv")
+        let script = directory.appendingPathComponent("wietty pty's helper")
+        try """
+        #!/bin/sh
+        {
+          printf '%s\\n' "$#"
+          for argument in "$@"; do printf '[%s]\\n' "$argument"; done
+        } > "\(record.path)"
+        """.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        let socket = "/tmp/a b'c $HOME `x`.sock"
+        let command = TerminalPanes.command(helper: script.path, socket: socket)
+
+        for (shell, arguments) in [("/bin/sh", ["-c", "exec " + command]),
+                                   ("/bin/bash", ["--noprofile", "--norc", "-c", "exec -l " + command])] {
+            try? FileManager.default.removeItem(at: record)
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: shell)
+            process.arguments = arguments
+            try process.run()
+            process.waitUntilExit()
+            #expect(process.terminationStatus == 0, "\(shell)")
+            let recorded = try String(contentsOf: record, encoding: .utf8)
+            #expect(recorded == "1\n[\(socket)]\n", "\(shell)")
+        }
     }
 }

@@ -98,17 +98,16 @@ private final class ReplyLog: @unchecked Sendable {
     /// because the service does not write a model itself: the hub does, in the
     /// step that accepts a chunk, and the stack is what connects the two. The
     /// service keeps the hub alive through the hooks it was built with.
-    private func service(_ host: FakeSurfaceHost) throws -> GhosttyService {
-        try #require(GhosttyStack.testing(host: host).ghosttyService)
+    private func service() throws -> GhosttyService {
+        try #require(GhosttyStack.testing().ghosttyService)
     }
 
     /// A service whose models are the recording kind.
-    private func service(_ host: FakeSurfaceHost, models: ModelFactoryLog,
+    private func service(models: ModelFactoryLog,
                          onOutput: @escaping @Sendable (String, [UInt8]) -> Void = { _, _ in },
                          onModelEvent: @escaping @Sendable (String, TerminalModelEvent) -> Void = { _, _ in })
         -> GhosttyService {
-        GhosttyService(host: host, readDelay: 0,
-                       onOutput: onOutput,
+        GhosttyService(onOutput: onOutput,
                        onModelEvent: onModelEvent,
                        makeScreenModel: { try models.make($0, $1, $2, $3) },
                        onTerminated: { _ in })
@@ -124,7 +123,7 @@ private final class ReplyLog: @unchecked Sendable {
     /// With nothing wired, a terminal's model is built with the default limit.
     @Test func aModelIsBuiltWithTheDefaultScrollbackWhenNothingSaysOtherwise() async throws {
         let models = ModelFactoryLog()
-        let service = service(FakeSurfaceHost(), models: models)
+        let service = service(models: models)
         defer { service.closeAll() }
         _ = try await open(service, "sleep 30")
         #expect(models.scrollback == [TerminalScrollback.defaultLines])
@@ -135,7 +134,7 @@ private final class ReplyLog: @unchecked Sendable {
     /// already open keeps the model it had: nothing is rebuilt or resized.
     @Test func aTerminalOpenedAfterAChangeGetsAModelWithTheNewLimit() async throws {
         let models = ModelFactoryLog()
-        let service = service(FakeSurfaceHost(), models: models)
+        let service = service(models: models)
         defer { service.closeAll() }
         var limit = 4_000
         service.scrollbackLines = { limit }
@@ -150,7 +149,7 @@ private final class ReplyLog: @unchecked Sendable {
     /// Whatever answers, a model is never built outside the documented range.
     @Test func aLimitOutsideTheRangeIsClampedBeforeAModelIsBuilt() async throws {
         let models = ModelFactoryLog()
-        let service = service(FakeSurfaceHost(), models: models)
+        let service = service(models: models)
         defer { service.closeAll() }
         service.scrollbackLines = { 0 }
         _ = try await open(service, "sleep 30")
@@ -163,7 +162,7 @@ private final class ReplyLog: @unchecked Sendable {
     /// The stack is what points the service at the store, and it follows the
     /// store rather than copying it: a later change is what the next open reads.
     @Test func theStackMakesTheServiceFollowTheStoresSetting() throws {
-        let stack = GhosttyStack.testing(host: FakeSurfaceHost())
+        let stack = GhosttyStack.testing()
         defer { stack.shutDown() }
         let service = try #require(stack.ghosttyService)
         let store = SettingsFixture(config: WiettyConfigFile.temporary()).store
@@ -183,11 +182,10 @@ private final class ReplyLog: @unchecked Sendable {
     /// that the model and the stream are at one offset. A second write here would
     /// put every byte on the screen twice.
     @Test func aTerminalsOutputReachesItsModelThroughTheOutputHookAndOnlyOnce() async throws {
-        let host = FakeSurfaceHost()
         let handed = ByteSink()
         let models = ModelFactoryLog()
         let hub = PaneStreamHub()
-        let service = service(host, models: models, onOutput: { session, bytes in
+        let service = service(models: models, onOutput: { session, bytes in
             handed.append(bytes)
             hub.write(session: session, bytes: bytes)
         })
@@ -208,10 +206,9 @@ private final class ReplyLog: @unchecked Sendable {
     /// And with nobody taking the output, nothing reaches the model. Not a
     /// feature, a boundary: it is what says the service has no second path in.
     @Test func theServiceDoesNotWriteAModelItself() async throws {
-        let host = FakeSurfaceHost()
         let handed = ByteSink()
         let models = ModelFactoryLog()
-        let service = service(host, models: models, onOutput: { _, bytes in handed.append(bytes) })
+        let service = service(models: models, onOutput: { _, bytes in handed.append(bytes) })
         defer { service.closeAll() }
         let session = try await open(service, "echo unread-$((40+2))")
         let model = try #require(service.screenModel(for: session) as? RecordingScreenModel)
@@ -222,8 +219,7 @@ private final class ReplyLog: @unchecked Sendable {
     /// End to end on the real model: what a shell prints is on the screen the core
     /// holds, with no surface involved in reading it back.
     @Test func theModelHoldsWhatTheTerminalPrinted() async throws {
-        let host = FakeSurfaceHost()
-        let service = try service(host)
+        let service = try service()
         defer { service.closeAll() }
         let session = try await open(service, "echo tagged-$((6+7))")
         try await waitUntil {
@@ -233,8 +229,7 @@ private final class ReplyLog: @unchecked Sendable {
     }
 
     @Test func twoTerminalsDoNotShareAModel() async throws {
-        let host = FakeSurfaceHost()
-        let service = try service(host)
+        let service = try service()
         defer { service.closeAll() }
         let first = try await open(service, "echo alpha-$((1+1)); sleep 5")
         let second = try await open(service, "echo beta-$((2+2)); sleep 5")
@@ -254,28 +249,25 @@ private final class ReplyLog: @unchecked Sendable {
     /// The pty is spawned at `initialSize` and so is the model, or the first lines
     /// a shell prints would be wrapped against one grid and parsed against another.
     @Test func aModelStartsAtTheGridTheTerminalIsOpenedWith() async throws {
-        let host = FakeSurfaceHost()
         let models = ModelFactoryLog()
-        let recording = service(host, models: models)
+        let recording = service(models: models)
         defer { recording.closeAll() }
         _ = try await open(recording, "sleep 5")
         #expect(models.sizes == [GhosttyService.initialSize])
 
-        let real = try service(host)
+        let real = try service()
         defer { real.closeAll() }
         let session = try await open(real, "sleep 5")
         #expect(real.screenModel(for: session)?.size == GhosttyService.initialSize)
     }
 
-    /// A surface's own grid report leaves the model where it is (decision P4). The
-    /// resizer the service registered for a claim moves it, that terminal's only.
-    @Test func aSurfaceReportAloneLeavesTheModelAndAClaimsResizerMovesIt() async throws {
-        let host = FakeSurfaceHost()
-        let service = try service(host)
+    /// The resizer the service registered for a claim moves the model, that
+    /// terminal's only; nothing else resizes it (decision P4).
+    @Test func aClaimsResizerMovesItsOwnTerminalsModelOnly() async throws {
+        let service = try service()
         defer { service.closeAll() }
         let session = try await open(service, "sleep 5")
         let other = try await open(service, "sleep 5")
-        host.emitResize(session, TerminalSize(cols: 111, rows: 41))
         #expect(service.screenModel(for: session)?.size == GhosttyService.initialSize)
 
         let resizer = try #require(service.shared.resizer(for: session))
@@ -292,7 +284,7 @@ private final class ReplyLog: @unchecked Sendable {
     /// so a later terminal follows a setting that changed in between.
     @Test func aModelIsBuiltWithTheProfilesGraphemeClustering() async throws {
         let models = ModelFactoryLog()
-        let recording = service(FakeSurfaceHost(), models: models)
+        let recording = service(models: models)
         defer { recording.closeAll() }
         _ = try await open(recording, "sleep 5")
         recording.profile.graphemeClustering = false
@@ -307,7 +299,7 @@ private final class ReplyLog: @unchecked Sendable {
     /// changes what a reset restores, not the mode in force.
     @Test func aLegacyProfileGivesAModelThatDoesNotClusterGraphemes() async throws {
         let bytes = Array("\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}x".utf8)
-        let service = try service(FakeSurfaceHost())
+        let service = try service()
         defer { service.closeAll() }
         let clustered = try #require(service.screenModel(for: try await open(service, "sleep 5")))
         service.profile.graphemeClustering = false
@@ -331,7 +323,7 @@ private final class ReplyLog: @unchecked Sendable {
     @Test func aModelAnswersThroughItsTerminalsWriterAndReportsAgainstItsSession() async throws {
         let models = ModelFactoryLog()
         let events = ModelEventLog()
-        let service = service(FakeSurfaceHost(), models: models,
+        let service = service(models: models,
                               onModelEvent: { events.add($0, $1) })
         defer { service.closeAll() }
         let session = try await open(service, "sleep 30")
@@ -354,7 +346,7 @@ private final class ReplyLog: @unchecked Sendable {
     /// next terminal is built with it.
     @Test func settingTheProfileAppliesItToEveryOpenModel() async throws {
         let models = ModelFactoryLog()
-        let service = service(FakeSurfaceHost(), models: models)
+        let service = service(models: models)
         defer { service.closeAll() }
         _ = try await open(service, "sleep 30")
         let first = try #require(models.last)
@@ -372,9 +364,8 @@ private final class ReplyLog: @unchecked Sendable {
     // MARK: - Lifetime
 
     @Test func closingATerminalReleasesItsModel() async throws {
-        let host = FakeSurfaceHost()
         let models = ModelFactoryLog()
-        let service = service(host, models: models)
+        let service = service(models: models)
         defer { service.closeAll() }
         let session = try await open(service, "sleep 5")
         #expect(models.last != nil)
@@ -386,9 +377,8 @@ private final class ReplyLog: @unchecked Sendable {
     }
 
     @Test func closingEverythingReleasesEveryModel() async throws {
-        let host = FakeSurfaceHost()
         let models = ModelFactoryLog()
-        let service = service(host, models: models)
+        let service = service(models: models)
         let first = try await open(service, "sleep 5")
         let second = try await open(service, "sleep 5")
         #expect(models.sizes.count == 2)
@@ -398,12 +388,11 @@ private final class ReplyLog: @unchecked Sendable {
         try await waitUntil { models.last == nil }
     }
 
-    /// A terminal whose child exited keeps its surface so its last screen can be
-    /// read, and keeps its model for the same reason. Reviving the row is what
+    /// A terminal whose child exited keeps its model so its last screen can be
+    /// read. Reviving the row is what
     /// finishes with both.
     @Test func anExitedTerminalKeepsItsModelUntilItIsDiscarded() async throws {
-        let host = FakeSurfaceHost()
-        let service = try service(host)
+        let service = try service()
         defer { service.closeAll() }
         let session = try await open(service, "echo last-$((20+2))")
         try await waitUntil { service.liveSessions.isEmpty }
@@ -413,30 +402,16 @@ private final class ReplyLog: @unchecked Sendable {
         #expect(service.screenModel(for: session) == nil)
     }
 
-    @Test func aFailedSurfaceLeavesNoModel() async throws {
-        let host = FakeSurfaceHost()
-        host.failNextCreate = true
-        let models = ModelFactoryLog()
-        let service = service(host, models: models)
-        defer { service.closeAll() }
-        await #expect(throws: (any Error).self) { _ = try await open(service, nil) }
-        // One was made, and nothing kept it.
-        #expect(models.sizes.count == 1)
-        try await waitUntil { models.last == nil }
-    }
-
     /// A terminal without a model would be one the core cannot read, so the open
     /// fails instead, and it fails before anything was spawned.
     @Test func aModelThatCannotBeBuiltFailsTheOpen() async {
-        let host = FakeSurfaceHost()
         let models = ModelFactoryLog()
         models.failure = GhosttyVtError.terminalFailed(code: -1)
-        let service = service(host, models: models)
+        let service = service(models: models)
         defer { service.closeAll() }
         await #expect(throws: GhosttyVtError.terminalFailed(code: -1)) {
             _ = try await open(service, nil)
         }
-        #expect(host.created.isEmpty)
         #expect(service.liveSessions.isEmpty)
     }
 

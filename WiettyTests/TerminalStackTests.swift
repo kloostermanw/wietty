@@ -9,7 +9,7 @@ import WiettyShared
 @MainActor
 @Suite struct TerminalStackTests {
     @Test func theStackIsTheInternalTerminal() {
-        let stack = TerminalStack.testing(host: FakeSurfaceHost())
+        let stack = TerminalStack.testing()
         defer { stack.ghostty.shutDown() }
         #expect(stack.streamer is PaneStreamHub)
         #expect(stack.streamer as AnyObject === stack.ghostty.hub as AnyObject)
@@ -18,7 +18,7 @@ import WiettyShared
     /// The three protocol shaped pieces are the ghostty stack's own, not rebuilt
     /// beside it. Two hubs would mean a viewer reading a stream nothing writes to.
     @Test func theStackHandsOnTheGhosttyStacksPieces() {
-        let stack = TerminalStack.testing(host: FakeSurfaceHost())
+        let stack = TerminalStack.testing()
         defer { stack.ghostty.shutDown() }
         #expect(stack.service as AnyObject === stack.ghostty.service as AnyObject)
         #expect(stack.monitor as AnyObject === stack.ghostty.monitor as AnyObject)
@@ -61,20 +61,20 @@ import WiettyShared
     }
 
     /// The stack builds the panes only on the real surface host with a helper: a fake
-    /// one (or the inert host of a stack that failed) has no surfaces to give. The
+    /// one (or the inert configuration of a stack that failed) has no surfaces to give. The
     /// positive case needs a real `GhosttySurfaceHost`, which the normal suite cannot
     /// build (a second host takes libghostty's callbacks over from the test host's), so
     /// only the gated checks build panes the app's way.
     @Test func panesNeedTheRealHost() {
         let connections = RemoteConnectionsStore(defaults: UserDefaults(suiteName: UUID().uuidString)!)
         let stack = TerminalStack(ghosttyHost: FakeSurfaceHost(), helperPath: "/usr/bin/true",
-                                  localSocketPath: testServerSocketPath(), readDelay: 0,
+                                  localSocketPath: testServerSocketPath(),
                                   remoteConnections: connections)
         defer { stack.ghostty.shutDown() }
         #expect(stack.panes == nil)
     }
 
-    /// The helper the surfaces run is the app's to find and check, so a missing one
+    /// The helper the panes' surfaces run is the app's to find and check, so a missing one
     /// is a startup error raised here, with the same text as ever, and every terminal
     /// action throws it. A path to a file that is not executable is missing too.
     @Test func aMissingHelperIsAStartupError() async {
@@ -82,7 +82,7 @@ import WiettyShared
         FileManager.default.createFile(atPath: notExecutable.path, contents: Data())
         defer { try? FileManager.default.removeItem(at: notExecutable) }
         for helper in [nil, notExecutable.path] {
-            let stack = TerminalStack.testing(host: FakeSurfaceHost(), helperPath: helper)
+            let stack = TerminalStack.testing(helperPath: helper)
             #expect(stack.setupError == TerminalError.ghosttyHelperMissing.errorDescription)
             #expect(stack.service is UnavailableTerminalService)
             await #expect(throws: TerminalError.ghosttyHelperMissing) {
@@ -109,7 +109,7 @@ import WiettyShared
         let old = Date(timeIntervalSinceNow: -LocalSocketPaths.staleAge - 60)
         try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: abandoned)
 
-        let stack = TerminalStack.testing(host: FakeSurfaceHost())
+        let stack = TerminalStack.testing()
         defer { stack.ghostty.shutDown() }
 
         #expect(FileManager.default.fileExists(atPath: fresh))
@@ -119,7 +119,7 @@ import WiettyShared
     /// The other half: a working stack reports nothing, so the error above is the
     /// injected failure rather than something this branch always says.
     @Test func aWorkingStackReportsNoSetupError() {
-        let stack = TerminalStack.testing(host: FakeSurfaceHost())
+        let stack = TerminalStack.testing()
         defer { stack.ghostty.shutDown() }
         #expect(stack.setupError == nil)
     }

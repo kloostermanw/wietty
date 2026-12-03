@@ -1,21 +1,19 @@
-import AppKit
 import Foundation
-import Observation
 import WiettyCore
 import WiettyShared
 
 /// The terminal this launch runs on, built once.
 ///
-/// There is one terminal: a PTY Wietty spawns and owns, rendered by a
-/// libghostty surface inside the main window. This type is what builds it, and it
-/// stays a layer of its own rather than being folded into `GhosttyStack`, because
-/// building the surface host is a step that can fail and the failure has to become
-/// something the app can show rather than something a call site has to handle.
+/// There is one terminal: a PTY Wietty spawns and owns, read into a screen model by
+/// the core, and shown by a libghostty surface in the main window while its pane
+/// shows it. This type is what builds it, and it stays a layer of its own rather than
+/// being folded into `GhosttyStack`, because building the surface host is a step that
+/// can fail and the failure has to become something the app can show rather than
+/// something a call site has to handle.
 ///
 /// Everything downstream is handed the three protocol shaped pieces and never asks
-/// what is behind them. `ghostty` is the exception, and it is there for the parts
-/// of the UI only this terminal can serve: the pane needs the surface view, which
-/// is not something a stream of bytes can answer.
+/// what is behind them. `ghostty` is the exception, for the parts only this terminal
+/// serves, and `panes`, which owns every surface.
 @MainActor
 struct TerminalStack {
     let service: any TerminalService
@@ -25,58 +23,29 @@ struct TerminalStack {
 
     /// The Settings window's control over libghostty's `desktop-notifications`.
     ///
-    /// Built here rather than reached for later because the host is private to
-    /// `GhosttyStack`, and this is the one place that has it: the composition root
-    /// is where the setting and the host it drives are introduced to each other.
+    /// Built here because the composition root is where the setting and the host it
+    /// drives are introduced to each other.
     let desktopNotifications: DesktopNotificationSetting
 
     /// The Settings window's control over the terminal's colours, built here for the
-    /// same reason `desktopNotifications` is: the host it writes through and reloads
-    /// is private to `GhosttyStack`, and the composition root is the one place with it.
+    /// same reason `desktopNotifications` is.
     let ghosttyColors: GhosttyColorSettings
 
-    /// The host again, as the half that can hand out an `NSView`.
-    ///
-    /// Held here rather than on `GhosttyStack` because this is the last composition
-    /// root that is certain to stay in the app: a view is the one thing a terminal
-    /// has that only a window can use, and `GhosttyStack` is on its way to a target
-    /// that never imports AppKit. Typed as both halves so no cast is needed; the one
-    /// place that builds the concrete host is the one place that knows it is both.
-    private let surfaces: any TerminalSurfaceViewing
+    /// The ghostty configuration: the real host on a launch, an inert one when
+    /// libghostty would not start, a test's fake.
+    private let configuration: any GhosttyConfiguring
 
-    /// Told the id of every surface the user typed a key in, a pane's or the core's
-    /// (the core's are never shown, so in practice a pane's).
-    /// A stack with no real host (a test's) has no surface to type in, so nothing is set.
+    /// Told the id of every surface the user typed a key in. A stack with no real host
+    /// (a test's) has no surface to type in, so nothing is set.
     func onUserTyped(_ handler: (@MainActor (String) -> Void)?) {
-        (surfaces as? GhosttySurfaceHost)?.onUserTyped = handler
-    }
-
-    /// Counts the surfaces of this Mac's own terminals that came and went, so that
-    /// whoever reads a surface is told when the answer may have changed.
-    let surfaceChanges = SurfaceChanges()
-
-    /// The view of the surface the core made for a session. Nil for a session with no
-    /// surface, which is every session on a stack that failed to build.
-    ///
-    /// The pane no longer shows it: it shows a surface of its own, made by `panes`
-    /// while it is shown. The core's surface stays, hidden, until the core stops making
-    /// surfaces, and this goes with it.
-    ///
-    /// Observed. The host's table of surfaces is a plain dictionary, and a surface
-    /// goes without anything a view observes changing: a restart that closed the
-    /// session and could not open the next leaves the row, the selection and the
-    /// section's busy state as they were. So this reads `surfaceChanges` first, and
-    /// a view that asks for a surface in its body is drawn again when one is made or
-    /// destroyed.
-    func surfaceView(for session: String) -> NSView? {
-        _ = surfaceChanges.count
-        return surfaces.view(id: session)
+        (configuration as? GhosttySurfaceHost)?.onUserTyped = handler
     }
 
     /// The panes, of this Mac's terminals and of other Macs', nil when there is no real
     /// surface host or no helper (a stack that failed to build, or one a test built on
-    /// a fake host). Every terminal the main window's pane shows is shown through it.
-    /// Without a connection store it shows this Mac's terminals only.
+    /// a fake host). Every terminal the main window's pane shows is shown through it,
+    /// and every surface is one of its panes'. Without a connection store it shows this
+    /// Mac's terminals only.
     ///
     /// Built here because this is the one place that has the concrete host, the helper
     /// and the local socket together. `TerminalQuitTeardown` closes them at quit, before
@@ -92,24 +61,26 @@ struct TerminalStack {
     ///   and no Metal device. Nil on the real launch, where the real
     ///   `GhosttySurfaceHost` is created here and its failure becomes `setupError`.
     /// - Parameter helperPath: where the bundled `wietty-pty` is, defaulting to the
-    ///   real lookup. The surfaces run it, so the app checks it here: nil, or a file
-    ///   that is not executable, is a startup error. Injected for the same reason the
-    ///   host is: with a working host and a real bundle nothing here can produce a
+    ///   real lookup. The panes' surfaces run it, so the app checks it here: nil, or a
+    ///   file that is not executable, is a startup error. Injected for the same reason
+    ///   the host is: with a working host and a real bundle nothing here can produce a
     ///   `setupError`, so a test of how this type carries one would have nothing to
     ///   carry.
     /// - Parameter localSocketPath: where the stack's `LocalStreamServer` listens.
     ///   Nil on the real launch: `LocalSocketPaths.server()`, a path that names this
     ///   process. Tests pass a path of their own, since they build several stacks in
     ///   the app's one process.
-    /// - Parameter readDelay: how long a terminal waits for its pane's viewer before
-    ///   its pty is read anyway. Shorter in tests, whose fake hosts have no pane.
     /// - Parameter remoteConnections: the connections a pane of another Mac reads its
     ///   connection from at every attempt. Nil: no pane of another Mac can be made.
-    init(ghosttyHost: (any TerminalSurfaceHosting & TerminalSurfaceViewing)? = nil,
+    /// - Parameter makeScreenModel: builds each terminal's model; the real one unless a
+    ///   test needs an open that fails (`GhosttyStack.init`).
+    init(ghosttyHost: (any GhosttyConfiguring)? = nil,
          helperPath: String? = Self.helperPath(),
          localSocketPath: String? = nil,
-         readDelay: TimeInterval = GhosttyService.unattachedReadDelay,
-         remoteConnections: RemoteConnectionsStore? = nil) {
+         remoteConnections: RemoteConnectionsStore? = nil,
+         makeScreenModel: @escaping @MainActor (TerminalSize, _ scrollbackLines: Int, TerminalProfile,
+                                                TerminalModelEffects) throws -> any TerminalScreenModel
+             = { try GhosttyVtScreenModel(size: $0, scrollbackLines: $1, profile: $2, effects: $3) }) {
         let helper = helperPath.flatMap { FileManager.default.isExecutableFile(atPath: $0) ? $0 : nil }
         var socketFailure: TerminalError?
         let serverPath: String
@@ -125,8 +96,7 @@ struct TerminalStack {
         }
         // A host that could not be built still yields a stack, so the app launches
         // and can explain itself rather than failing at every call site.
-        let bridges = helper.map { PaneBridges(helperPath: $0, serverPath: serverPath) }
-        let built = Self.buildHost(injected: ghosttyHost, bridges: bridges)
+        let built = Self.buildHost(injected: ghosttyHost)
         // The failure REASON is passed in, not patched on afterwards, so the stack
         // installs a service that throws the same error `setupError` shows. Ordered
         // deliberately: a libghostty that will not start is the more fundamental
@@ -134,18 +104,14 @@ struct TerminalStack {
         // too, so reporting the helper first would bury the real cause; the socket
         // comes last, since without a helper no surface would reach it anyway.
         let failure = built.error ?? (helper == nil ? .ghosttyHelperMissing : socketFailure)
-        // The core makes and destroys the surfaces of its terminals through this, so
-        // each one is counted where it happens.
-        //
         // What the model answers with and which notifications it reports come from
         // the ghostty configuration, read by the host now and again after every
         // reload (a colour, the notifications switch), so a change in Settings
         // reaches the core through the reload alone.
-        let stack = GhosttyStack(host: ObservedSurfaceHost(built.host, changes: surfaceChanges),
-                                 localSocketPath: serverPath,
+        let stack = GhosttyStack(localSocketPath: serverPath,
                                  startupFailure: failure,
-                                 readDelay: readDelay,
-                                 profile: built.host.terminalProfile)
+                                 profile: built.host.terminalProfile,
+                                 makeScreenModel: makeScreenModel)
         ghostty = stack
         service = stack.service
         streamer = stack.hub
@@ -153,12 +119,12 @@ struct TerminalStack {
         desktopNotifications = DesktopNotificationSetting(host: built.host)
         built.host.onProfileChanged = { [weak stack] in stack?.profile = $0 }
         ghosttyColors = GhosttyColorSettings(host: built.host)
-        surfaces = built.host
+        configuration = built.host
         if let host = built.host as? GhosttySurfaceHost, let helper {
             let panes = TerminalPanes(host: host, helperPath: helper, serverPath: serverPath,
                                       connections: remoteConnections)
-            // Every surface's close request, with whether its helper was alive. The
-            // panes do nothing for the core's surfaces, nor the core for theirs.
+            // Every surface's close request, with whether its helper was alive. Every
+            // surface is a pane's, so the panes decide what each means.
             host.onSurfaceCloseRequested = { [weak panes] id, processAlive in
                 panes?.closeRequested(surface: id, processAlive: processAlive)
             }
@@ -180,21 +146,19 @@ struct TerminalStack {
 
     /// The surface host, and the reason it could not be created.
     ///
-    /// Returns a host either way, because `GhosttyStack` takes a non-optional one:
-    /// on failure that is `InertSurfaceHost`, which refuses every surface, and the
-    /// error carries the reason. An injected host is used as given, which is how
-    /// tests build this with no framework.
+    /// Returns a configuration either way: on failure `InertGhosttyConfiguration`,
+    /// and the error carries the reason. An injected one is used as given, which is
+    /// how tests build this with no framework.
     ///
     /// The failure is a `TerminalError`, not a `String`, so the stack can install a
     /// service that throws the SAME error the user is shown. A string would only
     /// reach `setupError`, leaving every terminal action to throw whatever the
     /// stack's own guard branch chose.
-    private static func buildHost(injected: (any TerminalSurfaceHosting & TerminalSurfaceViewing)?,
-                                  bridges: PaneBridges?)
-        -> (host: any TerminalSurfaceHosting & TerminalSurfaceViewing, error: TerminalError?) {
+    private static func buildHost(injected: (any GhosttyConfiguring)?)
+        -> (host: any GhosttyConfiguring, error: TerminalError?) {
         if let injected { return (injected, nil) }
         do {
-            return (try GhosttySurfaceHost(bridges: bridges), nil)
+            return (try GhosttySurfaceHost(), nil)
         } catch let error as SurfaceHostError {
             // `.initFailed` carries a message written for a user; anything else
             // falls back to its own description rather than to a placeholder, which
@@ -205,75 +169,9 @@ struct TerminalStack {
             } else {
                 detail = error.localizedDescription
             }
-            return (InertSurfaceHost(), .ghosttyInitFailed(detail))
+            return (InertGhosttyConfiguration(), .ghosttyInitFailed(detail))
         } catch {
-            return (InertSurfaceHost(), .ghosttyInitFailed(error.localizedDescription))
+            return (InertGhosttyConfiguration(), .ghosttyInitFailed(error.localizedDescription))
         }
-    }
-}
-
-/// How many surfaces of this Mac's own terminals were made or destroyed. A number
-/// that only goes up: what it is does not matter, that it changed does.
-@MainActor
-@Observable
-final class SurfaceChanges {
-    private(set) var count = 0
-
-    func changed() { count += 1 }
-}
-
-/// A surface host that says when one of its surfaces was made or destroyed, and is
-/// otherwise the host it wraps: every call and every callback is handed straight on,
-/// in the same turn and the same order.
-///
-/// What the core is given as its host, so that the count is raised by the two calls
-/// themselves, whichever host is behind (the real one, an inert one, a test's). The
-/// app's own uses of the host (its views, its settings, the panes of other Macs) keep
-/// the host itself.
-@MainActor
-final class ObservedSurfaceHost: TerminalSurfaceHosting {
-    private let host: any TerminalSurfaceHosting
-    private let changes: SurfaceChanges
-
-    init(_ host: any TerminalSurfaceHosting, changes: SurfaceChanges) {
-        self.host = host
-        self.changes = changes
-    }
-
-    /// Counted when the surface exists, so not for a create that threw.
-    func createSurface(id: String, directory: URL) throws {
-        try host.createSurface(id: id, directory: directory)
-        changes.changed()
-    }
-
-    /// Counted after the host has let go of the surface, so a view drawn for the
-    /// count finds none.
-    func destroySurface(id: String) {
-        host.destroySurface(id: id)
-        changes.changed()
-    }
-
-    func size(id: String) -> TerminalSize? { host.size(id: id) }
-    func metrics(id: String) -> SurfaceMetrics? { host.metrics(id: id) }
-    func impose(grid: TerminalSize?, on id: String) { host.impose(grid: grid, on: id) }
-    func reloadConfig() { host.reloadConfig() }
-    var desktopNotifications: (effective: Bool, userConfig: Bool) { host.desktopNotifications }
-    var graphemeClustering: Bool { host.graphemeClustering }
-
-    var onResized: (@MainActor (String, TerminalSize) -> Void)? {
-        get { host.onResized }
-        set { host.onResized = newValue }
-    }
-    var onMetricsChanged: (@MainActor (String) -> Void)? {
-        get { host.onMetricsChanged }
-        set { host.onMetricsChanged = newValue }
-    }
-    var onCloseRequested: (@MainActor (String) -> Void)? {
-        get { host.onCloseRequested }
-        set { host.onCloseRequested = newValue }
-    }
-    var onInput: (@MainActor (String) -> Void)? {
-        get { host.onInput }
-        set { host.onInput = newValue }
     }
 }

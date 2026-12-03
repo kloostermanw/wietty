@@ -26,7 +26,7 @@ import WiettyShared
         return RightTerminalView(
             store: SettingsFixture(defaults: defaults, service: FakeTerminalService()).store,
             preferences: SettingsFixture(defaults: defaults, service: FakeTerminalService()).preferences,
-            terminals: TerminalStack.testing(host: FakeSurfaceHost()),
+            terminals: TerminalStack.testing(),
             remoteConnections: connections,
             remoteWorkspaces: WorkspaceStoresController(connections: connections),
             bells: notifier(),

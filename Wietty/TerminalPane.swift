@@ -955,8 +955,8 @@ final class TerminalPanes {
     }
 
     /// Bridge socket sequence numbers, process wide, so that two registries (the tests
-    /// build several in the app's own process) and the own surfaces' `PaneBridges`
-    /// never bind the same path. On the main actor.
+    /// build several in the app's own process) never bind the same path. On the main
+    /// actor.
     private static var lastSequence = 0
 
     private let dependencies: Dependencies
@@ -1026,8 +1026,8 @@ final class TerminalPanes {
         return pane
     }
 
-    /// The open pane whose surface is `id`, nil for a surface no pane has (one of the
-    /// core's, or one already destroyed).
+    /// The open pane whose surface is `id`, nil for a surface no pane has (one already
+    /// destroyed, or a measurement's).
     func pane(ofSurface id: String) -> TerminalPane? {
         panes.values.first { $0.pane.surfaceId == id }?.pane
     }
@@ -1090,8 +1090,8 @@ final class TerminalPanes {
         "'" + word.replacingOccurrences(of: "'", with: #"'\''"#) + "'"
     }
 
-    /// The next bridge socket sequence number. Also taken by `PaneBridges`, whose
-    /// bridges bind in the same directory under the same pid.
+    /// The next bridge socket sequence number. Also taken by tests that build a bridge
+    /// of their own, which binds in the same directory under the same pid.
     static func nextSequence() -> Int {
         lastSequence += 1
         return lastSequence

@@ -287,3 +287,129 @@ package struct PaneGrid {
         return .impose(next)
     }
 }
+
+/// One surface's `PaneGrid`, carried out: claims go to the pane's bridge, imposed grids
+/// to the surface host, the debounce is a main queue timer, and the time is the
+/// system's uptime.
+///
+/// Thin on purpose: every decision is `PaneGrid`'s, tested without any of this.
+/// All of it runs on the main actor. The bridge's callbacks reach it through
+/// asynchronous hops (`TerminalPane`), and `claim` never blocks.
+///
+/// Told by the host: the grid that fits the pane as the pane's size or the surface's
+/// metrics change, nil when the surface leaves the window (`paneChanged`), and every
+/// key, click, paste or drop (`userActed`). Made by `TerminalPane` for its surface.
+@MainActor
+final class OwnPaneGrid {
+    private var model: PaneGrid
+    private let claim: (TerminalSize) -> Bool
+    private let resetClaims: () -> Void
+    private let impose: @MainActor (TerminalSize?) -> Void
+    private let clock: () -> UInt64
+    private var onDisplay = false
+    private var debounce: DispatchWorkItem?
+    private var stopped = false
+
+    /// - Parameter viewer: the grid of a viewer of a terminal on another Mac, which
+    ///   claims nothing until the user acts (`PaneGrid.init(debounce:viewer:)`).
+    ///   False, the default, is the grid of a pane of this Mac's own terminal.
+    /// - Parameter claim: sends a claim; whether the bridge accepted it.
+    /// - Parameter resetClaims: drops the claims the bridge held since the link ended
+    ///   (`TerminalBridge.resetClaims()`), called as the count starts over.
+    /// - Parameter impose: shows a grid in the view, nil for the pane's own size.
+    init(debounce: UInt64 = 50_000_000,
+         viewer: Bool = false,
+         claim: @escaping (TerminalSize) -> Bool,
+         resetClaims: @escaping () -> Void = {},
+         impose: @escaping @MainActor (TerminalSize?) -> Void,
+         clock: @escaping () -> UInt64 = { DispatchTime.now().uptimeNanoseconds }) {
+        model = PaneGrid(debounce: debounce, viewer: viewer)
+        self.claim = claim
+        self.resetClaims = resetClaims
+        self.impose = impose
+        self.clock = clock
+    }
+
+    /// Whether the pane owns the grid. For tests.
+    var isOwner: Bool { model.isOwner }
+    /// Claims accepted on this link and not answered yet. For tests.
+    var awaitingAnswers: Int { model.awaitingAnswers }
+    /// Claims the bridge accepted, ever. For tests.
+    private(set) var claimsAccepted = 0
+
+    /// The grid that fits the pane now, or nil when the surface is not on display.
+    func paneChanged(ownGrid: TerminalSize?) {
+        guard !stopped else { return }
+        if let ownGrid {
+            let now = clock()
+            if onDisplay {
+                apply(model.ownGridChanged(ownGrid, now: now))
+            } else {
+                onDisplay = true
+                apply(model.cameOnDisplay(ownGrid, now: now))
+            }
+        } else if onDisplay {
+            onDisplay = false
+            model.wentOffDisplay()
+        }
+    }
+
+    /// A key, a click, a paste or a drop in the surface.
+    func userActed() {
+        guard !stopped else { return }
+        apply(model.userActed(now: clock()))
+    }
+
+    /// A `resize` from the server, after the hop to the main actor.
+    func resizeReceived(_ grid: TerminalSize, own: Bool) {
+        guard !stopped else { return }
+        apply(model.resizeReceived(grid, own: own, now: clock()))
+    }
+
+    /// The link was lost and is being made again, after the hop to the main actor.
+    /// Claims nothing: whether the pane claims again is decided by the next link's
+    /// first `resize` (`PaneGrid.resizeReceived`).
+    func linkLost() {
+        guard !stopped else { return }
+        // The bridge first: what it held since the end is dropped with the count that
+        // held it, so the next link answers only claims the fresh count holds.
+        resetClaims()
+        apply(model.linkEnded())
+    }
+
+    /// Nothing more is claimed or imposed. Idempotent.
+    func stop() {
+        stopped = true
+        debounce?.cancel()
+        debounce = nil
+    }
+
+    private func apply(_ action: PaneGrid.Action) {
+        guard !stopped else { return }
+        switch action {
+        case .none:
+            break
+        case .claim(let grid):
+            if claim(grid) {
+                claimsAccepted += 1
+                apply(model.claimAccepted())
+            } else {
+                apply(model.claimRefused())
+            }
+        case .scheduleDebounce(let after):
+            debounce?.cancel()
+            let item = DispatchWorkItem { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, !self.stopped else { return }
+                    self.debounce = nil
+                    self.apply(self.model.debounceFired(now: self.clock()))
+                }
+            }
+            debounce = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + .nanoseconds(Int(min(after, UInt64(Int.max)))),
+                                          execute: item)
+        case .impose(let grid):
+            impose(grid)
+        }
+    }
+}

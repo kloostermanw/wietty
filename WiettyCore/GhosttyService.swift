@@ -17,7 +17,6 @@ package final class SharedTerminalState: @unchecked Sendable {
     private var models: [String: any TerminalScreenModel] = [:]
     private var writers: [String: @Sendable ([UInt8]) -> Void] = [:]
     private var resizers: [String: @Sendable (TerminalSize) -> Void] = [:]
-    private var readStarts: [String: @Sendable () -> Void] = [:]
 
     /// `GhosttyService` builds the app's one instance. Reachable from the tests so
     /// `StreamBaselineTests` can wire the hub to a model exactly as `GhosttyStack` does.
@@ -33,9 +32,8 @@ package final class SharedTerminalState: @unchecked Sendable {
     }
 
     /// The screen model of a terminal, or nil for one that was never opened or has
-    /// been torn down. An exited terminal keeps its model until its row is closed,
-    /// as it keeps its surface: the last screen a command left is still worth
-    /// reading.
+    /// been torn down. An exited terminal keeps its model until its row is closed:
+    /// the last screen a command left is still worth reading.
     ///
     /// Here, behind this lock, because the hub looks it up off the main actor,
     /// to feed it and to paint from it. The lock covers only the lookup. The model serialises its
@@ -90,41 +88,25 @@ package final class SharedTerminalState: @unchecked Sendable {
     package func removeResizer(for session: String) {
         lock.lock(); resizers[session] = nil; lock.unlock()
     }
-
-    /// What starts reading a terminal's pty, kept until the first of its two
-    /// triggers takes it: the pane's own viewer attaching (`PaneStreamHub`'s
-    /// `onLocalViewerAttached`, on the hub's delivery queue) or the wait for it
-    /// running out (on a timer's thread). Behind this lock, so the two cannot both
-    /// have it, and so neither waits for the main actor.
-    package func register(readStart: @escaping @Sendable () -> Void, for session: String) {
-        lock.lock(); readStarts[session] = readStart; lock.unlock()
-    }
-
-    /// Removes and returns a terminal's read start: whoever gets it is the one
-    /// caller that may run it. Nil once taken, and for a terminal closed before
-    /// either trigger, which therefore never reads.
-    package func takeReadStart(for session: String) -> (@Sendable () -> Void)? {
-        lock.lock(); defer { lock.unlock() }
-        return readStarts.removeValue(forKey: session)
-    }
 }
 
 /// The libghostty substrate's `TerminalService`.
 ///
 /// A terminal here is three things that live and die together: a `RawPTY` running
-/// the user's shell, a `TerminalRelay` reading it into `PaneStreamHub`, and a
-/// libghostty surface rendering it. This type is what keeps the three in step, and
-/// it is the only place that knows a terminal is not a single object.
+/// the user's shell, a `TerminalRelay` reading it into `PaneStreamHub`, and the
+/// screen model the hub writes every byte into. This type is what keeps them in
+/// step, and it is the only place that knows a terminal is not a single object.
 ///
-/// The surface is a viewer of the stream like any other: the host gives it a bridge
-/// that attaches to the hub through `LocalStreamServer` as the session's local
-/// viewer. So this asks the host only for a surface for a session, and builds no
-/// command.
+/// It makes no surface. A libghostty surface is a viewer of the stream like any
+/// other, made by the frontend's pane while it shows the terminal and dropped when
+/// it hides it (`TerminalPanes`). What a viewer needs when it joins, the history
+/// and the screen, is the model's, so nothing here waits for a viewer either: the
+/// pty is read from the moment the terminal is opened.
 ///
 /// A session id is minted here (`gt:<uuid>`) rather than taken from a substrate,
 /// because there is no substrate to ask: the PTY belongs to the app.
 ///
-/// Main actor isolated, because the surface host is. The byte path is not: it
+/// Main actor isolated, as the store that drives it is. The byte path is not: it
 /// runs on the pty's read thread and touches only `PaneStreamHub`, which is
 /// lock protected. That split is deliberate. Hopping every chunk of terminal
 /// output to the main actor would put a shell's output behind the UI's work.
@@ -132,15 +114,11 @@ package final class SharedTerminalState: @unchecked Sendable {
 package final class GhosttyService: TerminalService {
     private static let log = Logger(subsystem: "eu.kloosterman.wietty", category: "terminal-service")
 
-    /// How long a new terminal waits for the pane's own viewer before its pty is
-    /// read anyway. See `open`.
-    package nonisolated static let unattachedReadDelay: TimeInterval = 5
-
     private struct Terminal {
         let pty: RawPTY
         let relay: TerminalRelay
         /// Whether the child has exited and been reaped. The entry outlives the
-        /// child on purpose: the surface, and so the last screen the command left
+        /// child on purpose: the model, and so the last screen the command left
         /// behind, is kept until the row is closed or reopened.
         ///
         /// Everything that acts on a terminal has to consult this, because an
@@ -148,18 +126,11 @@ package final class GhosttyService: TerminalService {
         /// left to act on. `focus` answers not-found for one, so the row reopens on
         /// a click exactly as it does on the other two substrates, and `send`
         /// throws rather than writing into a closed master. `discard` is what frees
-        /// the surface at the moment of that reopen.
+        /// the model at the moment of that reopen.
         var exited = false
     }
 
-    private let host: any TerminalSurfaceHosting
     private let shell: String
-    /// How long `open` lets a terminal wait for its pane's viewer before reading
-    /// its pty anyway (`unattachedReadDelay` unless a test says otherwise).
-    private let readDelay: TimeInterval
-    /// Where the error for a terminal read without its pane goes. The log, unless a
-    /// test listens.
-    private let reportUnattachedRead: @Sendable (String) -> Void
     private let onOutput: @Sendable (String, [UInt8]) -> Void
     /// A terminal's byte stream is over: no further output will ever be reported
     /// for this session id, whether because the child exited or because the row was
@@ -281,16 +252,8 @@ package final class GhosttyService: TerminalService {
         Set(terminals.lazy.filter { !$0.value.exited }.map(\.key))
     }
 
-    /// - Parameter readDelay: how long a terminal waits for its pane's own viewer
-    ///   before its pty is read anyway; see `open`.
-    /// - Parameter reportUnattachedRead: told, with the message, when that wait runs
-    ///   out. Logs it as an error by default.
-    package init(host: any TerminalSurfaceHosting,
-         shell: String = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh",
-         readDelay: TimeInterval = GhosttyService.unattachedReadDelay,
-         reportUnattachedRead: @escaping @Sendable (String) -> Void = { message in
-             GhosttyLog.stack.error("\(message, privacy: .public)")
-         },
+    package init(shell: String = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh",
+         profile: TerminalProfile = .ghosttyDefault,
          onOutput: @escaping @Sendable (String, [UInt8]) -> Void,
          onStreamEnded: @escaping @Sendable (String) -> Void = { _ in },
          onProgramStatus: @escaping @Sendable (String, ProgramStatusScanner.Event) -> Void = { _, _ in },
@@ -299,51 +262,34 @@ package final class GhosttyService: TerminalService {
                                                 TerminalModelEffects) throws -> any TerminalScreenModel
              = { try GhosttyVtScreenModel(size: $0, scrollbackLines: $1, profile: $2, effects: $3) },
          onTerminated: @escaping @MainActor (String) -> Void) {
-        self.host = host
         self.shell = shell
-        self.readDelay = readDelay
-        self.reportUnattachedRead = reportUnattachedRead
+        self.profile = profile
         self.onOutput = onOutput
         self.onStreamEnded = onStreamEnded
         self.onProgramStatus = onProgramStatus
         self.onModelEvent = onModelEvent
         self.makeScreenModel = makeScreenModel
         self.onTerminated = onTerminated
-        // No handler for `host.onResized`, on purpose (decision P4). A surface's own
-        // grid report is not a claim and resizes nothing: the server is the only
+        // Nothing listens to a surface here, on purpose. A surface's own grid report
+        // is not a claim and resizes nothing (decision P4): the server is the only
         // thing that resizes a terminal, through the resizer `open` registers, which
-        // the hub calls for a viewer's claim. The own pane is one such viewer; its
-        // claims come through its bridge like any other's.
-        // libghostty asking for a surface to be closed means the terminal has
-        // ended, so it is retired exactly as an exit noticed on the pty is. After
-        // the user's `exit` the pty's EOF arrives first and reaps; the stream then
-        // ends the pane's link, its bridge is stopped, the helper exits, and
-        // libghostty's close request for that reaches here and finds the terminal
-        // already exited, so `reap`'s guard makes it nothing. A request that comes
-        // first (a `close_surface` keybinding in the user's own Ghostty
-        // configuration, which has no other way in, or a helper that died) does
-        // the work instead.
-        host.onCloseRequested = { [weak self] session in self?.reap(session) }
+        // the hub calls for a viewer's claim. And a surface asking to be closed is
+        // its pane's business (`TerminalPanes`): the `close_surface` binding closes
+        // the row through the frontend, and a helper that died leaves the terminal
+        // running for the pane to show again.
     }
 
-    /// Opens a terminal: a model, a pty running the shell, a relay to read it, and a
-    /// surface whose bridge attaches to the stream as the session's local viewer.
+    /// Opens a terminal: a model, a pty running the shell, a writer for its input and
+    /// a relay that reads it, from now on.
     ///
-    /// **The pty is read only once the pane's viewer has attached** (decision P2).
-    /// Its first snapshot is then the empty screen, and every byte the child writes
-    /// reaches the pane through the stream, none of it folded into a snapshot taken
-    /// before the pane could read. Reading starts when the hub reports the session's
-    /// first local viewer (`localViewerAttached(session:)`), or after `readDelay` if
-    /// none has, whichever is first, and exactly once: whichever takes the read start
-    /// from `shared` runs it. The second path is reported as an error, since a pane
-    /// that does not attach is a fault, but a terminal that never reads would hang its
-    /// child at the first full buffer. A terminal closed or failed before either takes
-    /// the read start away, and never reads.
+    /// **The pty is read at once.** Every byte the child writes goes to the hub and
+    /// into the model, whether or not anything shows the terminal: a pane that shows
+    /// it later is given what came before in its snapshot, which holds the model's
+    /// history and screen. The read starts last, after the model, the writer, the
+    /// resizer and the census have the terminal, so the first chunk finds all of them.
     ///
-    /// **The session is live before its surface is asked for.** The bridge's link
-    /// attaches from its own thread as soon as the helper connects, which can be
-    /// before `createSurface` returns, and an attach for a session the census does not
-    /// hold is answered `ended`. A failed `createSurface` takes it out again.
+    /// Nothing after the pty can fail, so there is nothing to take back: an open that
+    /// throws has spawned nothing (the model is built first) or failed to spawn.
     ///
     /// Asks nobody to show the terminal. The service names a session, and a client
     /// is told to show a row: `ProjectStore` raises `StoreEvent.showTerminal` once
@@ -404,8 +350,9 @@ package final class GhosttyService: TerminalService {
             onOutput(session, bytes)
         }
 
-        // Registered before the surface is asked for: the pane's viewer can attach
-        // while `createSurface` runs, and its snapshot is taken from this model.
+        // Registered before the read starts, so the first chunk the hub accepts
+        // finds the model to write it into, and a viewer that attaches meanwhile
+        // gets its snapshot from it.
         shared.note(model: model, for: session)
         // Weakly, like the status tap's reply: the registry must not keep a pty
         // alive, and one that has been released has nobody left to read input.
@@ -417,61 +364,17 @@ package final class GhosttyService: TerminalService {
             pty?.resize(to: size)
             model?.resize(to: size)
         }, for: session)
-        // The child's exit is noticed by the read, so a terminal that never reads
-        // is reaped by its close instead.
-        let onExit: @Sendable (Int32) -> Void = { [weak self] _ in
-            Task { @MainActor in self?.reap(session) }
-        }
-        shared.register(readStart: { relay.start(onExit: onExit) }, for: session)
         terminals[session] = Terminal(pty: pty, relay: relay)
-        // Live before the surface exists; see the doc above.
         shared.note(live: liveSessions)
-
-        do {
-            try host.createSurface(id: session, directory: folder)
-        } catch {
-            // Nothing will read this terminal: everything registered above goes,
-            // and a viewer that attached meanwhile is told it ended.
-            terminals[session] = nil
-            _ = shared.takeReadStart(for: session)
-            relay.stop()
-            pty.terminate()
-            shared.note(live: liveSessions)
-            shared.removeModel(for: session)
-            shared.removeWriter(for: session)
-            shared.removeResizer(for: session)
-            onStreamEnded(session)
-            throw error
-        }
-
-        // The pane's viewer had its chance. Not on the main actor: neither the
-        // start nor the report needs it, and the wait must not depend on it.
-        let report = reportUnattachedRead
-        let delay = readDelay
-        DispatchQueue.global().asyncAfter(deadline: .now() + delay) {
-            guard let start = shared.takeReadStart(for: session) else { return }
-            report("""
-                terminal \(session) is read without its pane: no local viewer attached \
-                within \(delay) seconds
-                """)
-            start()
-        }
+        // Last: the child's exit is noticed by this read, and reaps the terminal.
+        relay.start(onExit: { [weak self] _ in
+            Task { @MainActor in self?.reap(session) }
+        })
 
         // `windowId` is echoed back rather than minted. Nothing here is a window,
         // and `ProjectStore.recordWorkspaceId` writes whatever comes back onto
         // `Project.windowId`, so minting a value would invent a name nothing reads.
         return TerminalHandle(sessionId: session, windowId: existingWindowId ?? "")
-    }
-
-    /// The pane's own viewer of `session` has attached: its pty is read from now on,
-    /// unless that has started already or the terminal is gone.
-    ///
-    /// Called by `PaneStreamHub.onLocalViewerAttached`, on the hub's delivery queue,
-    /// with no lock of the hub's held. It calls nothing of the hub's: starting the
-    /// read only installs the pty's read source, whose first chunk reaches the hub
-    /// later on the pty's own thread.
-    package nonisolated func localViewerAttached(session: String) {
-        shared.takeReadStart(for: session)?()
     }
 
     /// Retires a terminal whose child has exited: the relay and the pty go, the
@@ -488,18 +391,15 @@ package final class GhosttyService: TerminalService {
     /// handler that asks `liveSessions` what is running never sees the terminal it
     /// is being told about.
     ///
-    /// The surface is deliberately NOT destroyed, and neither is the model. The
-    /// last screen the command left behind is what an MCP read wants when
-    /// something died, and `readOutput` keeps answering from the model; `close`,
-    /// `discard` and `closeAll` are what tear both down. Guarded by `exited`,
+    /// The model is deliberately NOT released. The last screen the command left
+    /// behind is what an MCP read wants when something died, and what a pane that
+    /// shows the stopped row is given; `readOutput` keeps answering from it. `close`,
+    /// `discard` and `closeAll` are what tear it down. Guarded by `exited`,
     /// because the child can be reaped once and closed later and neither may free
     /// anything twice.
     private func reap(_ session: String) {
         guard let terminal = terminals[session], !terminal.exited else { return }
         terminals[session]?.exited = true
-        // A terminal that ends before its pty was ever read (a close request, a
-        // stop) is not read afterwards either.
-        _ = shared.takeReadStart(for: session)
         terminal.relay.stop()
         terminal.pty.terminate()
         shared.note(live: liveSessions)
@@ -539,8 +439,7 @@ package final class GhosttyService: TerminalService {
         return FocusResult(found: true, jobName: job, jobKnown: job != nil)
     }
 
-    /// Input goes to the pty master, not to the surface. Local keystrokes arrive
-    /// the same way, through the pane's bridge and the hub's writer, so both orders
+    /// Input goes to the pty master. Keystrokes in a pane arrive the same way, through the pane's bridge and the hub's writer, so both orders
     /// are the pty's and there is one path to get wrong instead of two.
     ///
     /// Main actor isolated and yet safe to call with a megabyte of pasted text,
@@ -567,7 +466,7 @@ package final class GhosttyService: TerminalService {
     }
 
     /// Stops the child but keeps the row: `reap` terminates the pty and marks the
-    /// entry exited while leaving its surface and last screen in place, the same
+    /// entry exited while leaving its model and last screen in place, the same
     /// path a command that exits on its own takes, so the row dims and can be
     /// reopened rather than disappearing the way `close` makes it.
     ///
@@ -585,13 +484,13 @@ package final class GhosttyService: TerminalService {
 
     /// Frees what a terminal whose id `focus` has just reported gone is still
     /// holding, so the replacement the caller is about to open does not leave the
-    /// old surface behind.
+    /// old model behind.
     ///
     /// This is the other half of keeping a dead terminal's last screen readable.
-    /// The entry, its surface and its `NSView` survive the child on purpose, and
-    /// nothing but closing the row used to remove them, so once `focus` started
-    /// answering not-found for an exited terminal the reopen would have leaked a
-    /// surface and a view per revival for the life of the process. Called from the
+    /// The entry and its model survive the child on purpose, and nothing but closing
+    /// the row used to remove them, so once `focus` started answering not-found for
+    /// an exited terminal the reopen would have leaked a model (megabytes of
+    /// scrollback) per revival for the life of the process. Called from the
     /// reopen path rather than from `focus`, because `focus` is also the MCP select
     /// and a query must not destroy the screen it was asked about: the moment of
     /// revival is the one moment the screen is genuinely finished with.
@@ -604,21 +503,18 @@ package final class GhosttyService: TerminalService {
         tearDown(sessionId)
     }
 
-    /// Retires a terminal for good: the relay, the pty, the surface (and with it
-    /// the pane's bridge and its socket) and the screen model all go, and its
-    /// viewers are told.
+    /// Retires a terminal for good: the relay, the pty and the screen model all go,
+    /// and its viewers are told (a pane showing it among them, which then shows it
+    /// ended until it is hidden).
     private func tearDown(_ sessionId: String) {
         guard let terminal = terminals.removeValue(forKey: sessionId) else { return }
-        // Closed before its pane attached or the wait ran out: never read.
-        _ = shared.takeReadStart(for: sessionId)
         // Both are idempotent, which is what makes closing a row whose child was
         // already reaped safe: `stop` returns at once and `terminate` signals
         // nothing twice.
         terminal.relay.stop()
         terminal.pty.terminate()
-        host.destroySurface(id: sessionId)
         shared.note(live: liveSessions)
-        // The model goes with the surface. `reap` deliberately keeps both. Gone,
+        // The model goes now. `reap` deliberately keeps it. Gone,
         // not left behind: a full scrollback is megabytes, and an attach to this
         // id is answered `ended` by the census from here on.
         shared.removeModel(for: sessionId)
@@ -692,15 +588,13 @@ package final class GhosttyService: TerminalService {
         }
     }
 
-    /// Tears every terminal down, its surface and the pane's bridge with it. Called on
-    /// app teardown and by tests, so a leaked pty does not outlive the app and no
-    /// bridge leaves its socket file behind.
+    /// Tears every terminal down. Called on app teardown (after every pane has been
+    /// closed, `TerminalQuitTeardown`) and by tests, so a leaked pty does not outlive
+    /// the app.
     package func closeAll() {
         for (session, terminal) in terminals {
-            _ = shared.takeReadStart(for: session)
             terminal.relay.stop()
             terminal.pty.terminate()
-            host.destroySurface(id: session)
             shared.removeModel(for: session)
             shared.removeWriter(for: session)
             shared.removeResizer(for: session)

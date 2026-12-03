@@ -80,7 +80,7 @@ import WiettyCore
         defer { if CoexistenceCheck.legacyGraphemes { try? FileManager.default.removeItem(at: overlay) } }
 
         let host = try GhosttySurfaceHost()
-        if CoexistenceCheck.legacyGraphemes { #expect(host.graphemeClustering == false) }
+        if CoexistenceCheck.legacyGraphemes { #expect(host.terminalProfile.graphemeClustering == false) }
         let id = "coexistence"
         try host.createSurface(id: id, command: "/bin/sh \(scriptURL.path)", directory: directory)
         defer { host.destroySurface(id: id) }
@@ -102,7 +102,7 @@ import WiettyCore
         let size = try await settledSize(of: id, in: host)
         let terminal = try GhosttyVtTerminal(size: size,
                                              scrollbackLines: 10_000,
-                                             graphemeClustering: host.graphemeClustering)
+                                             graphemeClustering: host.terminalProfile.graphemeClustering)
 
         var totalBytes = 0
         var cellsCompared = 0
@@ -146,7 +146,7 @@ import WiettyCore
         print("""
         COEXISTENCE: \(kinds.count) segments, \(totalBytes) bytes, grid \(size.cols)x\(size.rows), \
         \(cellsCompared) cells compared, address sanitizer \(Self.addressSanitizerIsOn ? "ON" : "OFF"), \
-        grapheme clustering \(host.graphemeClustering ? "ON" : "OFF"), \
+        grapheme clustering \(host.terminalProfile.graphemeClustering ? "ON" : "OFF"), \
         libghostty \(GhosttySurfaceHost.libraryVersion())
         """)
     }

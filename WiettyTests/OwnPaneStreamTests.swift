@@ -1,3 +1,4 @@
+import AppKit
 import Darwin
 import Foundation
 import Testing
@@ -42,7 +43,7 @@ private final class Reports: @unchecked Sendable {
 }
 
 /// The bundled `wietty-pty`, started the way libghostty starts a surface's command:
-/// through a shell, from the command string `PaneBridges` built. Its stdout is read
+/// through a shell, from the command string its pane built. Its stdout is read
 /// by a thread of its own into `output`, so it never fills and holds the stream.
 private final class HelperProcess: @unchecked Sendable {
     let process = Process()
@@ -83,69 +84,69 @@ private final class HelperProcess: @unchecked Sendable {
     }
 }
 
-/// A surface host with no libghostty: it builds each surface's bridge exactly as
-/// `GhosttySurfaceHost` does (`PaneBridges`), and runs the real helper in place of
-/// the surface, so everything between the pty and the helper's stdout is real.
+/// A pane's surface host with no libghostty: for each surface a pane makes it runs the
+/// real helper with the command the pane gives it, in place of the surface, so
+/// everything between the pty and the helper's stdout is real, the pane's bridge and
+/// link included. Each surface is filed under its pane's session.
 ///
-/// With `realHelpers` false, a plain socket connected to the bridge stands in for the
-/// helper (`sockets`), for a test that needs many terminals fast.
+/// With `realHelpers` false, a plain socket connected to the pane's bridge stands in
+/// for the helper (`sockets`), for a test that needs many terminals fast.
 @MainActor
-private final class BridgedHost: TerminalSurfaceHosting {
-    let bridges: PaneBridges
+private final class HelperHost: PaneSurfaceHosting {
     let realHelpers: Bool
     private(set) var helpers: [String: HelperProcess] = [:]
     private(set) var sockets: [String: UnixTestSocket] = [:]
+    /// The pane's grid of each session's surface.
+    private(set) var grids: [String: OwnPaneGrid] = [:]
+    /// The helper socket of each session's bridge.
+    private(set) var socketPaths: [String: String] = [:]
+    /// The surfaces destroyed, by id.
     private(set) var destroyed: [String] = []
-    /// Every grid the pane's `OwnPaneGrid` imposed, per session, in order.
+    /// Every grid the pane imposed on each session's surface, in order.
     private(set) var imposed: [String: [TerminalSize?]] = [:]
 
-    init(serverPath: String, realHelpers: Bool = true) throws {
-        bridges = PaneBridges(helperPath: try bundledHelperURL().path, serverPath: serverPath)
-        self.realHelpers = realHelpers
+    init(realHelpers: Bool = true) { self.realHelpers = realHelpers }
+
+    /// The session of a pane's surface `lv:<session>:<n>`.
+    static func session(of id: String) -> String {
+        let body = id.dropFirst("lv:".count)
+        guard let last = body.lastIndex(of: ":") else { return String(body) }
+        return String(body[..<last])
     }
 
-    var onResized: (@MainActor (String, TerminalSize) -> Void)?
-    var onMetricsChanged: (@MainActor (String) -> Void)?
-    var onCloseRequested: (@MainActor (String) -> Void)?
-    var onInput: (@MainActor (String) -> Void)?
-    var desktopNotifications: (effective: Bool, userConfig: Bool) { (true, true) }
-    var graphemeClustering: Bool { true }
-    var terminalProfile: TerminalProfile { .ghosttyDefault }
-    var onProfileChanged: (@MainActor (TerminalProfile) -> Void)?
-    func reloadConfig() {}
-    func size(id: String) -> TerminalSize? { nil }
-    func metrics(id: String) -> SurfaceMetrics? { nil }
-    func impose(grid: TerminalSize?, on id: String) { imposed[id, default: []].append(grid) }
+    /// The socket in `'<helper>' '<socket>'`; the paths of a test hold no quote.
+    static func socket(in command: String) -> String {
+        String(command.split(separator: "'").last ?? "")
+    }
 
-    func createSurface(id: String, directory: URL) throws {
-        let command = try bridges.open(session: id) { [weak self] grid in
-            self?.impose(grid: grid, on: id)
-        }
-        do {
-            if realHelpers {
-                helpers[id] = try HelperProcess(command: command)
-            } else {
-                let path = try #require(helperSocketPath(of: id))
-                sockets[id] = try UnixTestSocket(connectingTo: path)
-            }
-        } catch {
-            bridges.close(session: id)
-            throw error
+    func createSurface(id: String, command: String, grid: OwnPaneGrid?, clipboard: Bool) throws {
+        let session = Self.session(of: id)
+        socketPaths[session] = Self.socket(in: command)
+        grids[session] = grid
+        if realHelpers {
+            helpers[session] = try HelperProcess(command: command)
+        } else {
+            sockets[session] = try UnixTestSocket(connectingTo: Self.socket(in: command))
         }
     }
 
+    /// As freeing a surface does to its child: the helper goes.
     func destroySurface(id: String) {
+        let session = Self.session(of: id)
         destroyed.append(id)
-        bridges.close(session: id)
-        helpers.removeValue(forKey: id)?.terminate()
-        sockets.removeValue(forKey: id)?.close()
+        grids[session] = nil
+        helpers.removeValue(forKey: session)?.terminate()
+        sockets.removeValue(forKey: session)?.close()
     }
 
-    func helperSocketPath(of session: String) -> String? {
-        bridges.bridge(for: session)?.bridge.helperSocketPath
-    }
+    func impose(grid: TerminalSize?, on id: String) { imposed[Self.session(of: id), default: []].append(grid) }
+    func view(id: String) -> NSView? { nil }
+    /// Never known: no surface answers the pane's size query, so a snapshot held for
+    /// a grid the pane imposed passes at the pane's hold limit.
+    func size(id: String) -> TerminalSize? { nil }
+    func observeGrid(id: String, _ handler: @escaping @MainActor (TerminalSize) -> Void) {}
 
-    /// Ends every helper a test left running; the stack's own teardown has stopped
+    /// Ends every helper a test left running; the panes' own teardown has stopped
     /// their bridges by then.
     func terminateAll() {
         for helper in helpers.values { helper.terminate() }
@@ -153,6 +154,14 @@ private final class BridgedHost: TerminalSurfaceHosting {
         for socket in sockets.values { socket.close() }
         sockets = [:]
     }
+}
+
+/// How many links the panes made, per session.
+@MainActor
+private final class LinkCount {
+    private var counts: [String: Int] = [:]
+    func made(for session: String) { counts[session, default: 0] += 1 }
+    func count(_ session: String) -> Int { counts[session] ?? 0 }
 }
 
 /// Waits for `condition` without holding the main actor, so the stack's own main
@@ -192,54 +201,80 @@ private let folder = URL(fileURLWithPath: "/tmp")
 
 // MARK: End to end
 
-/// The own pane's route with real parts and nothing faked between the pty and the
-/// helper: a real pty, relay, hub, `LocalStreamServer`, `LocalSocketLink`,
-/// `TerminalBridge` and the bundled `wietty-pty`, wired by the real `GhosttyStack`
-/// and `PaneBridges`. Only the libghostty surface is missing: the helper's stdout
-/// stands where it would read.
+/// This Mac's pane's route with real parts and nothing faked between the pty and the
+/// helper: a real pty, relay, hub, `LocalStreamServer`, and the pane as the app makes
+/// it (`TerminalPanes` with the app's dependencies: a `LocalSocketLink` and a
+/// `TerminalBridge` per pane), running the bundled `wietty-pty`. Only the libghostty
+/// surface is missing: the helper's stdout stands where it would read.
 @MainActor
 @Suite struct OwnPaneStreamTests {
     @MainActor private struct Rig {
-        let host: BridgedHost
+        let host: HelperHost
         let stack: GhosttyStack
+        let panes: TerminalPanes
+        let links: LinkCount
         let serverPath: String
         var service: GhosttyService { stack.ghosttyService! }
 
-        func open(_ command: String?) async throws -> (session: String, helper: HelperProcess) {
+        static func ref(_ session: String) -> PaneSessionRef { PaneSessionRef(source: .local, session: session) }
+        func pane(_ session: String) -> TerminalPane? { panes.pane(for: Self.ref(session)) }
+
+        /// Opens a terminal and shows it in a pane, whose surface is made on a later
+        /// main turn.
+        private func show(_ command: String?) async throws -> String {
             let session = try await stack.service.open(folder: folder, existingWindowId: nil,
                                                        command: command).sessionId
+            let pane = panes.open(Self.ref(session))
+            #expect(await eventually { pane.surfaceId != nil })
+            return session
+        }
+
+        func open(_ command: String?) async throws -> (session: String, helper: HelperProcess) {
+            let session = try await show(command)
             return (session, try #require(host.helpers[session]))
         }
 
         /// For a rig with `realHelpers` false: the session and the socket standing in
         /// for its helper.
         func openWithSocket(_ command: String?) async throws -> (session: String, socket: UnixTestSocket) {
-            let session = try await stack.service.open(folder: folder, existingWindowId: nil,
-                                                       command: command).sessionId
+            let session = try await show(command)
             return (session, try #require(host.sockets[session]))
         }
 
+        /// As at quit: the panes first, then the stack.
         func tearDown() {
+            panes.closeAll()
             stack.shutDown()
             host.terminateAll()
         }
     }
 
-    /// A long wait for the pane, so a test sees the pane's own attach start the read.
-    private func rig(readDelay: TimeInterval = 30, realHelpers: Bool = true) throws -> Rig {
+    private func rig(realHelpers: Bool = true) throws -> Rig {
         let path = testServerSocketPath()
-        let host = try BridgedHost(serverPath: path, realHelpers: realHelpers)
-        let stack = GhosttyStack(host: host, localSocketPath: path, readDelay: readDelay)
+        let host = HelperHost(realHelpers: realHelpers)
+        let stack = GhosttyStack(localSocketPath: path)
         try #require(stack.setupError == nil)
-        return Rig(host: host, stack: stack, serverPath: path)
+        let links = LinkCount()
+        var dependencies = TerminalPanes.Dependencies.app(host: host, helperPath: try bundledHelperURL().path,
+                                                          serverPath: path, connections: nil)
+        let makeLink = dependencies.makeLink
+        dependencies.makeLink = { ref in
+            links.made(for: ref.session)
+            return makeLink(ref)
+        }
+        return Rig(host: host, stack: stack, panes: TerminalPanes(dependencies: dependencies),
+                   links: links, serverPath: path)
     }
 
-    /// What the child writes reaches the helper's stdout exactly: bytes that are
-    /// not UTF-8 included, and the pty's own `\r\n`.
+    /// What the child writes once the pane is there reaches the helper's stdout
+    /// exactly: bytes that are not UTF-8 included, and the pty's own `\r\n`. (What it
+    /// wrote before reaches the pane in the snapshot, the model's rendering of it.)
     @Test func outputOfTheChildReachesTheHelperByteForByte() async throws {
         let rig = try rig()
         defer { rig.tearDown() }
-        let (_, helper) = try await rig.open(#"printf '\303\050\342\202 out-%s\n' $((2+3)); sleep 30"#)
+        let (_, helper) = try await rig.open(#"read go; printf '\303\050\342\202 out-%s\n' $((2+3)); sleep 30"#)
+        #expect(await eventually { helper.output.bytes.starts(with: TerminalPaint.hardReset) })
+        helper.type(Array("go\n".utf8))
         let expected: [UInt8] = [0xC3, 0x28, 0xE2, 0x82, 0x20] + Array("out-5\r\n".utf8)
         #expect(await eventually { occurrences(of: expected, in: helper.output.bytes) == 1 })
     }
@@ -267,32 +302,9 @@ private let folder = URL(fileURLWithPath: "/tmp")
         #expect(await eventually { helper.output.text.contains("got-int-2") })
     }
 
-    /// The pane's first snapshot of a fresh terminal is the empty screen: the pty is
-    /// read only after the pane attached, so nothing is folded into it. Fed to a
-    /// fresh terminal, it leaves a blank screen with the cursor at home.
-    @Test func theFirstSnapshotOfAFreshTerminalIsEmpty() async throws {
-        let rig = try rig()
-        defer { rig.tearDown() }
-        let (_, helper) = try await rig.open(#"read go; echo late-$((4+4)); sleep 30"#)
-        #expect(await eventually { helper.output.bytes.starts(with: TerminalPaint.hardReset) })
-        // Settled: the snapshot is all there is until the child is told to go.
-        var settled: [UInt8] = []
-        _ = await eventually {
-            let now = helper.output.bytes
-            defer { settled = now }
-            return now == settled && !now.isEmpty
-        }
-        let fresh = try GhosttyVtTerminal(size: GhosttyService.initialSize, scrollbackLines: 100)
-        fresh.write(helper.output.bytes)
-        #expect(fresh.text(maxLines: 100) == "")
-        #expect(fresh.cursor == (x: 0, y: 0))
-        helper.type(Array("go\n".utf8))
-        #expect(await eventually { helper.output.text.contains("late-8") })
-    }
-
     /// The server drops a pane that stalls during a control message; the link then
-    /// ends as a lost connection while the terminal lives, and the bridge is given a
-    /// new link at once. The new attach brings a snapshot, then live output, and fed
+    /// ends as a lost connection while the terminal lives, and the pane gives its
+    /// bridge a new link at once. The new attach brings a snapshot, then live output, and fed
     /// from that snapshot on, a fresh terminal shows exactly what the server's model
     /// holds: nothing the child wrote meanwhile is lost.
     @Test func aReconnectDeliversASnapshotAndThenLiveOutputWithNothingLost() async throws {
@@ -310,7 +322,7 @@ private let folder = URL(fileURLWithPath: "/tmp")
         let dropped = server.inspectConnections { shutdown($0, SHUT_RDWR) }
         #expect(dropped.count == 1)
         #expect(await eventually { helper.output.text.contains("done-2") })
-        #expect(rig.host.bridges.bridge(for: session)?.linkCount == 2)
+        #expect(rig.links.count(session) == 2)
         #expect(occurrences(of: TerminalPaint.hardReset, in: helper.output.bytes) == 2)
 
         let fromSnapshot = try #require(sinceLastReset(helper.output.bytes))
@@ -321,20 +333,23 @@ private let folder = URL(fileURLWithPath: "/tmp")
         #expect(model.text(maxLines: 100).contains("tick-40"))
     }
 
-    /// Closing a terminal stops its bridge and unlinks its socket, and the helper,
-    /// which is the surface's child, goes. Quitting (`shutDown`) stops the server and
-    /// unlinks its socket: a clean quit leaves no socket file of the server's or of
-    /// any bridge's in the temp directory.
+    /// Closing a terminal ends its pane's stream; hiding the pane, as the window does
+    /// when the row leaves, stops its bridge and unlinks its socket, and the helper,
+    /// which is the surface's child, goes. Quitting (the panes, then `shutDown`) stops
+    /// the server and unlinks its socket: a clean quit leaves no socket file of the
+    /// server's or of any bridge's in the temp directory.
     @Test func teardownLeavesNoSocketFileBehind() async throws {
         let rig = try rig()
         defer { rig.tearDown() }
         let (first, firstHelper) = try await rig.open("sleep 30")
         let (second, _) = try await rig.open("sleep 30")
-        let firstPath = try #require(rig.host.helperSocketPath(of: first))
-        let secondPath = try #require(rig.host.helperSocketPath(of: second))
+        let firstPath = try #require(rig.host.socketPaths[first])
+        let secondPath = try #require(rig.host.socketPaths[second])
         #expect(FileManager.default.fileExists(atPath: firstPath))
 
         try await rig.stack.service.close(sessionId: first)
+        #expect(await eventually { rig.pane(first)?.state == .ended })
+        rig.panes.close(Rig.ref(first))
         #expect(FileManager.default.fileExists(atPath: firstPath) == false)
         #expect(await eventually { !firstHelper.process.isRunning })
 
@@ -345,30 +360,59 @@ private let folder = URL(fileURLWithPath: "/tmp")
         }
     }
 
-    /// A terminal whose child exits ends its stream: the pane's link is told
-    /// `ended` and is not made again, the terminal is reported terminated (which is
-    /// what the stopped screen comes from), and the bridge is stopped, so the helper
-    /// exits with the child and its socket file goes, as when the relay owned it. The
-    /// surface is not destroyed: Restart (discard, then open) still finds and frees it.
-    @Test func aChildThatExitsEndsTheStreamAndLetsItsHelperGo() async throws {
+    /// A terminal whose child exits ends its stream: the pane's link is told `ended`
+    /// and is not made again, and the terminal is reported terminated (which is what
+    /// the stopped screen comes from). The pane keeps its surface, helper and bridge
+    /// while it is shown; hidden, its bridge stops, its socket file goes and the
+    /// helper exits. Restart (discard, then open) shows the new terminal in a new pane.
+    @Test func aChildThatExitsEndsThePaneAndItsHelperGoesWhenItIsHidden() async throws {
         let rig = try rig()
         defer { rig.tearDown() }
         var events: [MonitorEvent] = []
         rig.stack.monitor.start { events.append($0) }
-        let (session, helper) = try await rig.open("echo bye-$((6+6)); exit 0")
-        let bridgePath = try #require(rig.host.helperSocketPath(of: session))
+        // It waits for the pane: a child that ended before its pane attached would be
+        // answered `ended` with nothing to show, as a stopped row is.
+        let (session, helper) = try await rig.open("read go; echo bye-$((6+6)); exit 0")
+        let bridgePath = try #require(rig.host.socketPaths[session])
+        let surface = try #require(rig.pane(session)?.surfaceId)
+        #expect(await eventually { helper.output.bytes.starts(with: TerminalPaint.hardReset) })
+        helper.type(Array("go\n".utf8))
         #expect(await eventually { events.contains(.terminated(sessionId: session)) })
-        #expect(helper.output.text.contains("bye-12"))
-        #expect(await eventually { !FileManager.default.fileExists(atPath: bridgePath) })
-        #expect(await eventually { !helper.process.isRunning })
-        #expect(rig.host.bridges.bridge(for: session)?.linkCount == 1)
+        #expect(await eventually { rig.pane(session)?.state == .ended })
+        // In the data ahead of the end, which the pane's bridge writes to the helper
+        // before it hears of the end; read by the helper's own reader thread, so
+        // waited for.
+        #expect(await eventually { helper.output.text.contains("bye-12") })
+        #expect(rig.links.count(session) == 1)
         #expect(rig.host.destroyed.isEmpty)
+        #expect(FileManager.default.fileExists(atPath: bridgePath))
+
+        rig.panes.close(Rig.ref(session))
+        #expect(!FileManager.default.fileExists(atPath: bridgePath))
+        #expect(await eventually { !helper.process.isRunning })
+        #expect(rig.host.destroyed == [surface])
 
         // Restart: the store discards the stopped terminal and opens a new one.
         await rig.stack.service.discard(sessionId: session)
-        #expect(rig.host.destroyed == [session])
+        #expect(rig.service.screenModel(for: session) == nil)
         let (_, again) = try await rig.open("echo again-$((3+3)); sleep 30")
         #expect(await eventually { again.output.text.contains("again-6") })
+    }
+
+    /// The helper going away (libghostty's child, here killed) is the pane's: it is
+    /// refused with `TerminalPane.helperGoneText`, its bridge and surface go, and the
+    /// terminal keeps running. Nothing reaps it, and input still reaches it.
+    @Test func aDeadHelperLeavesTheTerminalRunning() async throws {
+        let rig = try rig()
+        defer { rig.tearDown() }
+        let (session, helper) = try await rig.open(#"echo up-$((1+1)); read go; echo after-$((2+2)); sleep 30"#)
+        #expect(await eventually { helper.output.text.contains("up-2") })
+        helper.terminate()
+        #expect(await eventually { rig.pane(session)?.state == .refused(TerminalPane.helperGoneText) })
+        #expect(rig.service.liveSessions.contains(session))
+        try await rig.service.send(sessionId: session, text: "go\n")
+        let model = try #require(rig.service.screenModel(for: session))
+        #expect(await eventually { model.text(maxLines: 20).contains("after-4") })
     }
 
     /// What a live local terminal costs the app in descriptors, counted: its pty's
@@ -461,7 +505,7 @@ private let folder = URL(fileURLWithPath: "/tmp")
         defer { rig.tearDown() }
         let (session, helper) = try await rig.open(
             "while read go; do echo size-$(stty size | tr ' ' x); done")
-        let grid = try #require(rig.host.bridges.grid(for: session))
+        let grid = try #require(rig.host.grids[session])
         #expect(await eventually { helper.output.bytes.starts(with: TerminalPaint.hardReset) })
         let model = try #require(rig.service.screenModel(for: session))
 
@@ -503,7 +547,7 @@ private let folder = URL(fileURLWithPath: "/tmp")
         let rig = try rig()
         defer { rig.tearDown() }
         let (session, helper) = try await rig.open("sleep 30")
-        let grid = try #require(rig.host.bridges.grid(for: session))
+        let grid = try #require(rig.host.grids[session])
         #expect(await eventually { helper.output.bytes.starts(with: TerminalPaint.hardReset) })
         let model = try #require(rig.service.screenModel(for: session))
         grid.paneChanged(ownGrid: TerminalSize(cols: 100, rows: 30))
@@ -520,7 +564,7 @@ private let folder = URL(fileURLWithPath: "/tmp")
         let acceptedBefore = grid.claimsAccepted
         let server = try #require(rig.stack.localServer)
         #expect(server.inspectConnections { shutdown($0, SHUT_RDWR) }.count == 1)
-        #expect(await eventually { rig.host.bridges.bridge(for: session)?.linkCount == 2 })
+        #expect(await eventually { rig.links.count(session) == 2 })
         #expect(await eventually { occurrences(of: TerminalPaint.hardReset, in: helper.output.bytes) == 2 })
         // The claim made again on the new attach's `resize`, and its answer.
         #expect(await eventually { grid.claimsAccepted == acceptedBefore + 1 && grid.awaitingAnswers == 0 })
@@ -540,63 +584,27 @@ private let folder = URL(fileURLWithPath: "/tmp")
 
 // MARK: When the pty is read
 
-/// Decision P2, and the census before the surface, at the level of the stack, with
-/// the hub's local viewer attached directly.
+/// The core reads a terminal from its open, with no viewer: the model has every byte,
+/// and a viewer that joins later is given it in its snapshot.
 @MainActor
 @Suite struct OwnPaneReadStartTests {
-    /// A child that prints at once produces nothing in the model until the pane's
-    /// viewer attaches; the viewer then receives every byte, so the snapshot and the
-    /// data it is sent, fed to a fresh terminal, show what the model shows.
-    @Test func aTerminalIsReadOnlyOnceItsPaneAttached() async throws {
-        let stack = GhosttyStack.testing(host: FakeSurfaceHost(), readDelay: 30)
+    /// A child that prints at once is read with nothing attached: the model holds
+    /// its output, and the stream carried it (`onOutput`).
+    @Test func aTerminalIsReadFromItsOpen() async throws {
+        let stack = GhosttyStack.testing()
         defer { stack.shutDown() }
         let session = try await stack.service.open(folder: folder, existingWindowId: nil,
                                                    command: "echo p2-$((9+9)); sleep 30").sessionId
         let model = try #require(stack.ghosttyService?.screenModel(for: session))
-        try await Task.sleep(for: .milliseconds(500))
-        #expect(model.text(maxLines: 10) == "")
-
-        let log = MessageLog()
-        let viewer = stack.hub.attachLocal(session: session, resize: .reflow) { log.add($0) }
-        defer { stack.hub.detach(connectionId: viewer) }
         #expect(await eventually { model.text(maxLines: 10).contains("p2-18") })
-        #expect(await eventually { String(decoding: log.fed, as: UTF8.self).contains("p2-18") })
-        guard case .resize = log.messages.first, case .snapshot = log.messages.dropFirst().first else {
-            Issue.record("the attach did not start with a resize and a snapshot: \(log.messages.prefix(2))")
-            return
-        }
-        let fresh = try GhosttyVtTerminal(size: GhosttyService.initialSize, scrollbackLines: 100)
-        fresh.write(log.fed)
-        #expect(fresh.text(maxLines: 10) == model.text(maxLines: 10))
     }
 
-    /// With no pane, the terminal is read once the wait runs out, and that is
-    /// reported as an error (logged, by default).
-    @Test func withNoPaneTheTerminalIsReadAfterTheWait() async throws {
-        let seen = ByteLog()
-        let reports = Reports()
-        let service = GhosttyService(host: FakeSurfaceHost(), readDelay: 0.6,
-                                     reportUnattachedRead: { reports.add($0) },
-                                     onOutput: { _, bytes in seen.append(bytes) },
-                                     onTerminated: { _ in })
-        defer { service.closeAll() }
-        let opened = Date()
-        let session = try await service.open(folder: folder, existingWindowId: nil,
-                                             command: "echo late-$((3+4)); sleep 30").sessionId
-        try await Task.sleep(for: .milliseconds(300))
-        #expect(seen.bytes.isEmpty)
-        #expect(reports.all.isEmpty)
-        #expect(await eventually { seen.text.contains("late-7") })
-        #expect(Date().timeIntervalSince(opened) >= 0.55)
-        #expect(reports.all.count == 1)
-        #expect(reports.all.first?.contains(session) == true)
-    }
-
-    /// A pane that attaches after the wait ran out, and the terminal was read without
-    /// it, gets what the child printed meanwhile in its snapshot: nothing of it is
-    /// lost to the pane, the model holds it.
-    @Test func aPaneThatAttachesAfterTheWaitGetsTheEarlierOutputInItsSnapshot() async throws {
-        let stack = GhosttyStack.testing(host: FakeSurfaceHost(), readDelay: 0.3)
+    /// A pane that attaches after the child printed gets that output in its snapshot,
+    /// which comes right after its `resize`: nothing of it is lost to the pane, the
+    /// model holds it. Fed to a fresh terminal, snapshot and data show what the model
+    /// shows.
+    @Test func aPaneAttachingLaterGetsTheEarlierOutputInItsSnapshot() async throws {
+        let stack = GhosttyStack.testing()
         defer { stack.shutDown() }
         let session = try await stack.service.open(folder: folder, existingWindowId: nil,
                                                    command: "echo early-$((5+6)); sleep 30").sessionId
@@ -607,225 +615,54 @@ private let folder = URL(fileURLWithPath: "/tmp")
         let viewer = stack.hub.attachLocal(session: session, resize: .reflow) { log.add($0) }
         defer { stack.hub.detach(connectionId: viewer) }
         #expect(await eventually { log.messages.count >= 2 })
-        guard case let .snapshot(bytes)? = log.messages.dropFirst().first else {
-            Issue.record("no snapshot second: \(log.messages.prefix(2))")
+        guard case .resize = log.messages.first, case let .snapshot(bytes)? = log.messages.dropFirst().first else {
+            Issue.record("the attach did not start with a resize and a snapshot: \(log.messages.prefix(2))")
             return
         }
         let fresh = try GhosttyVtTerminal(size: GhosttyService.initialSize, scrollbackLines: 100)
         fresh.write(bytes)
         #expect(fresh.text(maxLines: 10).contains("early-11"))
+        let fed = try GhosttyVtTerminal(size: GhosttyService.initialSize, scrollbackLines: 100)
+        fed.write(log.fed)
+        #expect(fed.text(maxLines: 10) == model.text(maxLines: 10))
     }
 
-    /// A terminal closed before its pane attached and before the wait ran out is
-    /// never read, and nothing is reported for it.
-    @Test func aTerminalClosedBeforeEitherIsNeverRead() async throws {
-        let seen = ByteLog()
-        let reports = Reports()
-        let service = GhosttyService(host: FakeSurfaceHost(), readDelay: 0.3,
-                                     reportUnattachedRead: { reports.add($0) },
-                                     onOutput: { _, bytes in seen.append(bytes) },
+    /// A terminal closed right after its open, whatever its read had reached, leaves
+    /// nothing behind: no census entry, model, writer or resizer, an attach is told it
+    /// ended, input is refused, and its child is gone.
+    @Test func aTerminalClosedAtOnceLeavesNothingRunning() async throws {
+        let ended = Reports()
+        let service = GhosttyService(onOutput: { _, _ in },
+                                     onStreamEnded: { ended.add($0) },
                                      onTerminated: { _ in })
         defer { service.closeAll() }
+        // A marker only this child's command line carries, so its process can be
+        // looked for by name.
+        let marker = "\(Int.random(in: 100_000...999_999))"
         let session = try await service.open(folder: folder, existingWindowId: nil,
-                                             command: "echo never-$((1+1)); sleep 30").sessionId
+                                             command: "exec sleep 30.\(marker)").sessionId
         try await service.close(sessionId: session)
-        try await Task.sleep(for: .milliseconds(700))
-        #expect(seen.bytes.isEmpty)
-        #expect(reports.all.isEmpty)
-        // Too late now, as for the pane: nothing starts it.
-        service.localViewerAttached(session: session)
-        try await Task.sleep(for: .milliseconds(200))
-        #expect(seen.bytes.isEmpty)
-    }
-
-    /// The read start is handed out once, whoever asks first.
-    @Test func theReadStartIsTakenOnce() {
-        let shared = SharedTerminalState()
-        let ran = Reports()
-        shared.register(readStart: { ran.add("ran") }, for: "gt:x")
-        shared.takeReadStart(for: "gt:x")?()
-        shared.takeReadStart(for: "gt:x")?()
-        #expect(ran.all == ["ran"])
-    }
-
-    /// The session is in the census before the surface is asked for, because the
-    /// pane's bridge can attach while `createSurface` runs: an attach made then gets
-    /// a snapshot, not `ended`.
-    @Test func aPaneThatAttachesWhileItsSurfaceIsCreatedGetsASnapshot() async throws {
-        let host = FakeSurfaceHost()
-        let stack = GhosttyStack.testing(host: host, readDelay: 30)
-        defer { stack.shutDown() }
-        let log = MessageLog()
-        var viewer: UUID?
-        host.whileCreating = { session in
-            viewer = stack.hub.attachLocal(session: session, resize: .reflow) { log.add($0) }
+        #expect(service.liveSessions.isEmpty)
+        #expect(service.shared.liveSessions.isEmpty)
+        #expect(service.screenModel(for: session) == nil)
+        #expect(service.shared.writer(for: session) == nil)
+        #expect(service.shared.resizer(for: session) == nil)
+        #expect(ended.all == [session])
+        await #expect(throws: (any Error).self) {
+            try await service.send(sessionId: session, text: "x")
         }
-        _ = try await stack.service.open(folder: folder, existingWindowId: nil,
-                                         command: "sleep 30")
-        defer { if let viewer { stack.hub.detach(connectionId: viewer) } }
-        let messages = log.messages
-        #expect(!messages.contains { if case .ended = $0 { true } else { false } })
-        #expect(messages.contains { if case .snapshot = $0 { true } else { false } })
-    }
-}
-
-// MARK: The bridge's owner
-
-/// A link the test ends by hand.
-private final class ScriptedLink: TerminalStreamLink, @unchecked Sendable {
-    private let lock = NSLock()
-    private var started = false
-    var onMessage: (@Sendable (StreamMessage) -> Void)?
-    var onEnded: (@Sendable (TerminalEndReason) -> Void)?
-    var isStarted: Bool { lock.lock(); defer { lock.unlock() }; return started }
-    func start() { lock.lock(); started = true; lock.unlock() }
-    func stop() {}
-    func send(_ bytes: [UInt8]) {}
-    func claim(cols: Int, rows: Int) {}
-    func end(_ reason: TerminalEndReason) { onEnded?(reason) }
-}
-
-private final class ScriptedLinks: @unchecked Sendable {
-    private let lock = NSLock()
-    private var storage: [ScriptedLink] = []
-    var now: TimeInterval = 0
-    var all: [ScriptedLink] { lock.lock(); defer { lock.unlock() }; return storage }
-    var count: Int { all.count }
-    func make() -> any TerminalStreamLink {
-        let link = ScriptedLink()
-        lock.lock(); storage.append(link); lock.unlock()
-        return link
-    }
-    var clock: TimeInterval { lock.lock(); defer { lock.unlock() }; return now }
-    func advance(_ seconds: TimeInterval) { lock.lock(); now += seconds; lock.unlock() }
-}
-
-/// `OwnPaneBridge`: which ends make a new link, and how soon.
-@Suite struct OwnPaneBridgeTests {
-    private func owner(_ links: ScriptedLinks,
-                       backoff: ReconnectBackoff = ReconnectBackoff(initial: 0.3, cap: 0.6, resetAfter: 10))
-        throws -> (OwnPaneBridge, UnixTestSocket) {
-        let owner = try OwnPaneBridge(session: "gt:own", serverPath: "/nonexistent",
-                                      helperSocketPath: shortSocketPath("opb"), backoff: backoff,
-                                      now: { links.clock }, makeLink: { links.make() })
-        let helper = try UnixTestSocket(connectingTo: owner.bridge.helperSocketPath)
-        #expect(waitUntil { links.all.first?.isStarted == true })
-        return (owner, helper)
+        #expect(await eventually { !Self.running("sleep 30.\(marker)") })
     }
 
-    @Test func theWaitGrowsFromNothingToItsCap() {
-        let backoff = ReconnectBackoff.standard
-        #expect((0..<8).map { backoff.delay(forAttempt: $0) } == [0, 0.25, 0.5, 1, 2, 4, 5, 5])
-        #expect(backoff.resetAfter == 10)
-    }
-
-    /// The first lost link is made again at once, each next one after a longer wait,
-    /// and a link that stayed up long enough starts the count over.
-    @Test func aLostLinkIsMadeAgainAtOnceThenAfterAGrowingWait() throws {
-        let links = ScriptedLinks()
-        let (owner, helper) = try owner(links)
-        defer { owner.stop(); helper.close() }
-
-        links.all[0].end(.connectionLost)
-        #expect(links.count == 2)
-        #expect(links.all[1].isStarted)
-
-        var ended = Date()
-        links.all[1].end(.connectionLost)
-        Thread.sleep(forTimeInterval: 0.15)
-        #expect(links.count == 2)
-        #expect(waitUntil { links.count == 3 })
-        #expect(Date().timeIntervalSince(ended) >= 0.28)
-
-        ended = Date()
-        links.all[2].end(.connectionLost)
-        Thread.sleep(forTimeInterval: 0.4)
-        #expect(links.count == 3)
-        #expect(waitUntil { links.count == 4 })
-        #expect(Date().timeIntervalSince(ended) >= 0.58)
-
-        // Up for ten seconds: the next loss is retried at once again.
-        links.advance(10)
-        links.all[3].end(.connectionLost)
-        #expect(links.count == 5)
-        #expect(owner.linkCount == 5)
-    }
-
-    /// The terminal ending is not a reason to connect again, and neither is a
-    /// refusal, which cannot happen between two halves of one app.
-    @Test func anEndedSessionOrARefusalIsNotReconnected() throws {
-        for reason in [TerminalEndReason.sessionEnded, .serverTooOld,
-                       .refused(code: "protocol", message: "newer")] {
-            let links = ScriptedLinks()
-            let (owner, helper) = try owner(links)
-            defer { owner.stop(); helper.close() }
-            links.all[0].end(reason)
-            Thread.sleep(forTimeInterval: 0.2)
-            #expect(links.count == 1)
-        }
-    }
-
-    /// A stop ends every retry, including one that is waiting.
-    @Test func noRetryOutlivesAStop() throws {
-        let links = ScriptedLinks()
-        let (owner, helper) = try owner(links)
-        defer { helper.close() }
-        links.all[0].end(.connectionLost)
-        links.all[1].end(.connectionLost)
-        owner.stop()
-        Thread.sleep(forTimeInterval: 0.5)
-        #expect(links.count == 2)
-        #expect(FileManager.default.fileExists(atPath: owner.bridge.helperSocketPath) == false)
-    }
-
-    /// The helper going away is the surface going away: the bridge stops, and its
-    /// socket file goes with it.
-    @Test func theHelperGoingAwayStopsTheBridge() throws {
-        let links = ScriptedLinks()
-        let (owner, helper) = try owner(links)
-        defer { owner.stop() }
-        let path = owner.bridge.helperSocketPath
-        helper.close()
-        #expect(waitUntil { !FileManager.default.fileExists(atPath: path) })
-        #expect(owner.bridge.listeningDescriptor == -1)
-    }
-}
-
-// MARK: The helper's command
-
-/// The command a surface runs is the helper, told its bridge's socket, as exactly
-/// one executable and one argument however the paths are spelled. libghostty runs it
-/// through a shell (`bash -c "exec -l <command>"` under `login`, measured), so that
-/// and a plain `/bin/sh` are both tried.
-@Suite struct PaneBridgeCommandTests {
-    @Test func theCommandNamesOneExecutableAndOneArgument() throws {
-        let directory = TestScratch.root.appendingPathComponent("with space's \(UUID().uuidString.prefix(6))")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let record = directory.appendingPathComponent("argv")
-        let script = directory.appendingPathComponent("wietty pty's helper")
-        try """
-        #!/bin/sh
-        {
-          printf '%s\\n' "$#"
-          for argument in "$@"; do printf '[%s]\\n' "$argument"; done
-        } > "\(record.path)"
-        """.write(to: script, atomically: true, encoding: .utf8)
-        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
-        let socket = "/tmp/a b'c $HOME `x`.sock"
-        let command = TerminalPanes.command(helper: script.path, socket: socket)
-
-        for (shell, arguments) in [("/bin/sh", ["-c", "exec " + command]),
-                                   ("/bin/bash", ["--noprofile", "--norc", "-c", "exec -l " + command])] {
-            try? FileManager.default.removeItem(at: record)
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: shell)
-            process.arguments = arguments
-            try process.run()
-            process.waitUntilExit()
-            #expect(process.terminationStatus == 0, "\(shell)")
-            let recorded = try String(contentsOf: record, encoding: .utf8)
-            #expect(recorded == "1\n[\(socket)]\n", "\(shell)")
-        }
+    /// Whether a process whose command line contains `pattern` is running.
+    private static func running(_ pattern: String) -> Bool {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+        process.arguments = ["-f", pattern]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return true }
+        process.waitUntilExit()
+        return process.terminationStatus == 0
     }
 }

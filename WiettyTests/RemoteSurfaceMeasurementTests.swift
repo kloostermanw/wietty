@@ -260,7 +260,7 @@ struct RemoteSurfaceMeasurementTests {
         #expect(await waitUntil(10) { link.started })
         let ownGrid = try await rig.settledGrid(id)
         let modelSize = shift.map { TerminalSize(cols: ownGrid.cols + $0.cols, rows: ownGrid.rows + $0.rows) } ?? ownGrid
-        let model = try r1Model(variant, size: modelSize, graphemes: rig.host.graphemeClustering)
+        let model = try r1Model(variant, size: modelSize, graphemes: rig.host.terminalProfile.graphemeClustering)
         let prefix = "STEP5 R1 run=\(run) model=\(variant.rawValue)\(shiftLabel) surface=\(dirty ? "dirty" : "clean")"
 
         if dirty {
@@ -750,7 +750,7 @@ struct RemoteSurfaceMeasurementTests {
         let bridge = surface.bridge
         surface.bridge.onEnded = { reason in
             ended.set(reason)
-            // As `OwnPaneBridge` does on `.sessionEnded`: off the callback.
+            // A bridge stopped on `.sessionEnded`, off the callback.
             if !keepBridge { DispatchQueue.global().async { bridge.stop() } }
         }
         #expect(await waitUntil(10) {
@@ -971,7 +971,7 @@ struct RemoteSurfaceMeasurementTests {
     /// A viewer surface (`createSurface` with the clipboard closed) on a real surface: a program's `OSC 52`
     /// write leaves the pasteboard alone, before and after a configuration reload, its
     /// `OSC 52` read is answered with nothing, and its title, bell and desktop
-    /// notification reach no host callback; a key reaches `onUserTyped` and no `onInput`, and claims
+    /// notification reach no host callback; a key reaches `onUserTyped` once, and claims
     /// through the viewer's grid, and the user's own paste and copy work. The same
     /// program on a surface of this Mac's own (`createSurface`) shows that each would
     /// have been seen. The host is given a private pasteboard, so the user's is never
@@ -1034,7 +1034,7 @@ struct RemoteSurfaceMeasurementTests {
         #expect(await deliver(osc52Write("from the other Mac") + events, to: link, id: id))
         #expect(pasteboard.changeCount == changeCount)
         #expect(pasteboard.string(forType: .string) == "on this Mac")
-        #expect(rig.events.all.filter { $0.id == id && ["close", "input"].contains($0.kind) }.isEmpty)
+        #expect(rig.events.all.filter { $0.id == id && ["close", "typed"].contains($0.kind) }.isEmpty)
 
         #expect(rig.host.viewerClipboardAccess.map { GhosttySurfaceHost.isClosed(read: $0.read, write: $0.write) } == true)
         rig.host.reloadConfig()
@@ -1054,7 +1054,7 @@ struct RemoteSurfaceMeasurementTests {
         #expect(!answered.contains("]52;"), "answered \(escaped(answered))")
         #expect(NSApp.modalWindow == nil)
 
-        // Showing it claimed nothing; a key claims, and reaches `onUserTyped` and no `onInput`.
+        // Showing it claimed nothing; a key claims, and reaches `onUserTyped` once.
         #expect(claims.grids.isEmpty)
         guard let view = rig.host.view(id: id) as? GhosttySurfaceView else {
             Issue.record("no view")
@@ -1066,7 +1066,6 @@ struct RemoteSurfaceMeasurementTests {
                                    windowNumber: rig.window.windowNumber, context: nil, characters: "x",
                                    charactersIgnoringModifiers: "x", isARepeat: false, keyCode: 7)!
         view.keyDown(with: key)
-        #expect(!rig.events.all.contains { $0.id == id && $0.kind == "input" })
         #expect(rig.events.all.filter { $0.id == id && $0.kind == "typed" }.count == 1)
         #expect(claims.grids.count == 1)
         #expect(await waitUntil(5) { String(decoding: link.sentSoFar, as: UTF8.self).contains("x") })
@@ -1679,8 +1678,7 @@ private final class HostEvents {
             if self?.firstGrid[id] == nil { self?.firstGrid[id] = now() }
         }
         host.onMetricsChanged = { [weak self] id in self?.record("metrics", id) }
-        host.onCloseRequested = { [weak self] id in self?.record("close", id) }
-        host.onInput = { [weak self] id in self?.record("input", id) }
+        host.onSurfaceCloseRequested = { [weak self] id, _ in self?.record("close", id) }
         host.onUserTyped = { [weak self] id in self?.record("typed", id) }
     }
 

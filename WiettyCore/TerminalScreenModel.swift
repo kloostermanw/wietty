@@ -202,8 +202,8 @@ package final class GhosttyVtScreenModel: TerminalScreenModel, @unchecked Sendab
     }
 
     /// `.ghosttyDefault` with grapheme clustering as given, answering nothing.
-    /// - Parameter graphemeClustering: what the surface this model mirrors resolved
-    ///   for it, `TerminalSurfaceHosting.graphemeClustering`.
+    /// - Parameter graphemeClustering: what the ghostty configuration resolves for
+    ///   it, `TerminalProfile.graphemeClustering` as the frontend reads it.
     package convenience init(size: TerminalSize, scrollbackLines: Int = TerminalScrollback.defaultLines,
                              graphemeClustering: Bool) throws {
         var profile = TerminalProfile.ghosttyDefault

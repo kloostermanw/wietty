@@ -256,7 +256,7 @@ the terminal is shown, when the pane changes size while it holds the grid, and o
 a click, a paste or a drop while another viewer (a browser, an iPad, another Mac)
 holds it. While the pane holds the grid, the view's width and height follow the
 container, so the terminal fills the pane, live resize included. While another viewer
-holds it, the grid in force is imposed (`TerminalSurfaceHosting.impose(grid:on:)`) and
+holds it, the grid in force is imposed (`PaneSurfaceHosting.impose(grid:on:)`) and
 the view gets exactly the size that grid needs, worked out from the surface's cell
 size, its configured padding and the display's scale (`SurfaceMetrics`), rounded up
 to the next device pixel. That happens even when the grid in force is the one that

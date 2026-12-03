@@ -184,3 +184,27 @@ struct RemoteReconnectPolicy: Equatable, Sendable {
         }))
     }
 }
+
+/// How soon a pane's link is made again after it was lost (`RemoteReconnectPolicy.backoff`).
+///
+/// The first retry is at once, then after `initial`, doubling up to `cap`. The count
+/// starts over once a link has stayed up for `resetAfter`. A pane that is still
+/// stalled is dropped again by the server within its write deadline, so without the
+/// growing wait it would reconnect in a tight loop, each time holding its own
+/// terminal's output until the server drops it again.
+struct ReconnectBackoff: Sendable, Equatable {
+    var initial: TimeInterval = 0.25
+    var cap: TimeInterval = 5
+    var resetAfter: TimeInterval = 10
+
+    static let standard = ReconnectBackoff()
+
+    /// The wait before retry number `attempt`, counted from 0.
+    func delay(forAttempt attempt: Int) -> TimeInterval {
+        guard attempt > 0 else { return 0 }
+        // Doubling from `initial`, without ever computing a power that overflows.
+        var delay = initial
+        for _ in 1..<min(attempt, 32) where delay < cap { delay *= 2 }
+        return min(delay, cap)
+    }
+}
