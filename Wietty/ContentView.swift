@@ -11,8 +11,8 @@ struct ContentView: View {
     /// Which row of this Mac the pane shows, and the session it has. Owned by the
     /// app. See `TerminalSelection`.
     let selection: TerminalSelection
-    /// This Mac's own view of the settings: sidebar width and colours, the active
-    /// group, and the notification sound. See `UIPreferences`.
+    /// This Mac's own view of the settings: sidebar width and colours and the
+    /// notification sound. See `UIPreferences`.
     let preferences: UIPreferences
     let terminals: TerminalStack
     let remoteConnections: RemoteConnectionsStore

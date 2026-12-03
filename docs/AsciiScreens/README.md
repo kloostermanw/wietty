@@ -90,7 +90,7 @@ connection), and one card per workspace.
 ContentView.sidebar
 │
 ├── WorkspaceSectionView  (ContentView.localSection, this Mac's own)
-│   ├── SidebarSectionHeaderView            title and chevron while there is a connection, and the group picker
+│   ├── SidebarSectionHeaderView            title and chevron while there is a connection, the group picker, and the `+` that adds a workspace
 │   │   └── SectionGroupPicker              All and the groups, Manage groups… → ManageGroupsSheet.md
 │   └── WorkspaceCardView  (one per local workspace)   → WorkspaceCardView.md
 │       ├── AheadBehindView                 ↑1 ↓0 per tracked branch
@@ -105,7 +105,7 @@ ContentView.sidebar
 │           └── RowActionButton             the same button type, shared
 │
 └── WorkspaceSectionView  (one per connection)
-    ├── SidebarSectionHeaderView            the group picker, reconnect and remove buttons, a spinner while an action is awaited
+    ├── SidebarSectionHeaderView            the group picker, reconnect, remove and `+` buttons, a spinner while an action is awaited
     └── WorkspaceCardView                   the same card, remote data
 ```
 

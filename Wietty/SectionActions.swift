@@ -51,6 +51,7 @@ struct SectionActions {
 
     // MARK: The workspace's menu, with no method yet
 
+    /// Opens the directory browser, whose Add sends `workspace.create`.
     var addWorkspace: (() -> Void)?
     var editWorkspace: ((Workspace) -> Void)?
     var enableConfigSync: ((Workspace) -> Void)?
