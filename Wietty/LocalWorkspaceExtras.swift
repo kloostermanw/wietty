@@ -51,12 +51,6 @@ struct LocalWorkspaceExtras {
         store.configChangedOnDisk.contains(workspace)
     }
 
-    /// Whether the workspace's card is collapsed, which the serving store keeps for
-    /// its own window.
-    func isCollapsed(_ workspace: UUID) -> Bool {
-        project(workspace)?.collapsed ?? false
-    }
-
     // MARK: By row
 
     /// Whether the row is tracked locally and absent from `wietty.json`.

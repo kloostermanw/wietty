@@ -132,19 +132,6 @@ import WiettyShared
     @Test func aWorkspaceThatIsGoneReadsAsSynced() {
         let extras = LocalWorkspaceExtras(store: makeStore())
         #expect(extras.isSyncEnabled(UUID()))
-        #expect(extras.isCollapsed(UUID()) == false)
-    }
-
-    @Test func collapseIsTheWorkspacesOwn() throws {
-        let store = makeStore()
-        try store.addProject(url: makeFolder())
-        try store.addProject(url: makeFolder())
-        let extras = LocalWorkspaceExtras(store: store)
-        #expect(extras.isCollapsed(store.projects[0].id) == store.projects[0].collapsed)
-
-        store.toggleCollapsed(store.projects[0])
-        #expect(extras.isCollapsed(store.projects[0].id) == store.projects[0].collapsed)
-        #expect(extras.isCollapsed(store.projects[0].id) != extras.isCollapsed(store.projects[1].id))
     }
 
     // MARK: By row

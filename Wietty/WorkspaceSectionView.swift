@@ -21,7 +21,7 @@ struct WorkspaceSectionView: View {
     /// Whose workspaces the section shows, with what only that kind of section has.
     enum Place {
         /// Another Mac's, over a connection: the header carries the connection's
-        /// name with Reconnect and Remove, and a card starts collapsed.
+        /// name with Reconnect and Remove.
         case connection(RemoteConnection, onRemove: () -> Void)
         /// This Mac's own. See `LocalSection`.
         case local(LocalSection)
@@ -35,6 +35,9 @@ struct WorkspaceSectionView: View {
     let actions: SectionActions
     /// Whether one of those actions is under way. See `SectionBusy`.
     let busy: SectionBusy
+    /// The section's management requests, and the message of the last that failed,
+    /// drawn under the header until it is dismissed. See `SectionRequests`.
+    let requests: SectionRequests
     /// The row of this connection the main window's pane is showing, or nil.
     /// Answered by `ContentView`, which is where the pane's selection lives. Nil for
     /// the local section, which reads its row from the whole selection it is handed
@@ -44,51 +47,41 @@ struct WorkspaceSectionView: View {
     /// property so that a test can tell which build of a card a row was drawn by,
     /// which is the only thing that shows whether the card was built again.
     var rowReader: @MainActor (WorkspaceStore, UUID) -> (TerminalRow) -> TerminalRow = WorkspaceSectionView.liveRow
+    /// Where the insertion line sits while a card is dragged over the section. Moves
+    /// on every frame of a drag and writes nothing: the move itself is one request,
+    /// on the drop.
+    @State private var dropTarget: WorkspaceDropTarget = .none
 
     /// A section of another Mac.
     ///
     /// - Parameter connection: the connection the store serves, for the header's
-    ///   title and the keys the collapse is stored under.
+    ///   title and the key the section's collapse is stored under.
     init(store: WorkspaceStore, connection: RemoteConnection, sections: SectionCollapseState,
-         actions: SectionActions, busy: SectionBusy, selectedRow: UUID?,
+         actions: SectionActions, busy: SectionBusy, requests: SectionRequests, selectedRow: UUID?,
          onRemoveConnection: @escaping () -> Void) {
         self.store = store
         place = .connection(connection, onRemove: onRemoveConnection)
         self.sections = sections
         self.actions = actions
         self.busy = busy
+        self.requests = requests
         self.selectedRow = selectedRow
     }
 
     /// This Mac's own section, on the store of its own core.
     init(store: WorkspaceStore, local: LocalSection, sections: SectionCollapseState,
-         actions: SectionActions, busy: SectionBusy) {
+         actions: SectionActions, busy: SectionBusy, requests: SectionRequests) {
         self.store = store
         place = .local(local)
         self.sections = sections
         self.actions = actions
         self.busy = busy
+        self.requests = requests
         selectedRow = nil
     }
 
     /// Where the collapse of the local section is stored.
     static let localKey = "local"
-
-    /// Where one workspace card's collapse is stored.
-    ///
-    /// Both ids, because a workspace id is only unique on the Mac that owns it: two
-    /// connections can serve a workspace carrying the same id (the same folder cloned
-    /// onto a second Mac, or a restored backup), and collapsing one card must not
-    /// collapse the other's.
-    ///
-    /// The string itself is a `UserDefaults` compatibility surface, and
-    /// `RemoteCardCollapseTests.keyHasTheStoredShape` pins it for that reason:
-    /// changing the prefix, the separator or the order of the two ids forgets every
-    /// card anyone has expanded, on the next launch, with nothing in the app to
-    /// notice. Static so a test can ask for a key without building the view.
-    static func cardKey(connectionId: UUID, workspaceId: UUID) -> String {
-        "remote-card-\(connectionId.uuidString)-\(workspaceId.uuidString)"
-    }
 
     var body: some View {
         switch place {
@@ -111,16 +104,11 @@ struct WorkspaceSectionView: View {
                 busy: busy.isBusy
             )
             if !sections.isCollapsed(key) {
+                failureBanner
                 if let status = Self.statusText(store.state, name: connection.name) {
                     statusLine(status)
                 } else {
-                    let workspaces = store.workspaces
-                    ForEach(workspaces) { workspace in
-                        card(workspace, connection: connection)
-                        if workspace.id != workspaces.last?.id {
-                            Divider()
-                        }
-                    }
+                    cards(store.workspaces) { card($0) }
                 }
             }
         case let .local(local):
@@ -139,10 +127,13 @@ struct WorkspaceSectionView: View {
                 )
             }
             if !local.header.collapsed {
+                failureBanner
                 if let status = Self.localStatusText(store.state) {
                     statusLine(status)
                 } else if store.state == .connected {
-                    localCards(local)
+                    cards(LocalSection.shown(store.workspaces, visible: local.visible)) {
+                        localCard($0, local)
+                    }
                 }
                 // Otherwise the store is connecting, and the section is empty until
                 // its first state.
@@ -158,26 +149,106 @@ struct WorkspaceSectionView: View {
             .padding(.bottom, 10)
     }
 
+    /// The message of the section's last failed management request, with the
+    /// server's words, and a button that dismisses it. Nothing while there is none.
+    @ViewBuilder private var failureBanner: some View {
+        if let message = requests.message {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                Text(message)
+                    .font(.caption)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                Button { [requests] in requests.dismiss() } label: {
+                    Image(systemName: "xmark")
+                }
+                .buttonStyle(.plain)
+                .help("Dismiss")
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+        }
+    }
+
+    /// The cards of a section, with a divider between two. Where the store manages
+    /// (`supportsManagement`) each card is also a place to drop a dragged card
+    /// before, and a zone under the last takes one to the end: a drop is one
+    /// `workspace.move` (`SectionActions.moveWorkspace`). A store of a Mac of 2.1.0
+    /// has no move, and its cards are not draggable.
+    @ViewBuilder
+    private func cards<Card: View>(_ workspaces: [Workspace],
+                                   @ViewBuilder card: @escaping (Workspace) -> Card) -> some View {
+        let move = store.supportsManagement ? actions.moveWorkspace : nil
+        let dropTarget = $dropTarget
+        ForEach(workspaces) { workspace in
+            if let move {
+                card(workspace)
+                    .overlay(alignment: .top) {
+                        WorkspaceInsertionIndicator()
+                            .opacity(dropTarget.wrappedValue.indicatesBefore(workspace.id) ? 1 : 0)
+                    }
+                    .draggable(workspace.id.uuidString)
+                    .dropDestination(for: String.self) { items, _ in
+                        dropTarget.wrappedValue = .none
+                        guard let first = items.first, let dragged = UUID(uuidString: first) else { return false }
+                        move(dragged, workspace.id)
+                        return true
+                    } isTargeted: { targeted in
+                        if targeted {
+                            dropTarget.wrappedValue = .before(workspace.id)
+                        } else if dropTarget.wrappedValue.indicatesBefore(workspace.id) {
+                            dropTarget.wrappedValue = .none
+                        }
+                    }
+            } else {
+                card(workspace)
+            }
+            if workspace.id != workspaces.last?.id {
+                Divider()
+            }
+        }
+        if let move {
+            Color.clear
+                .frame(maxWidth: .infinity, minHeight: 40)
+                .contentShape(Rectangle())
+                .overlay(alignment: .top) {
+                    WorkspaceInsertionIndicator()
+                        .opacity(dropTarget.wrappedValue.indicatesEnd ? 1 : 0)
+                }
+                .dropDestination(for: String.self) { items, _ in
+                    dropTarget.wrappedValue = .none
+                    guard let first = items.first, let dragged = UUID(uuidString: first) else { return false }
+                    move(dragged, nil)
+                    return true
+                } isTargeted: { targeted in
+                    let current = dropTarget.wrappedValue
+                    dropTarget.wrappedValue = targeted ? .end : (current.indicatesEnd ? .none : current)
+                }
+        }
+    }
+
     /// No extras: processes, tests, checks, freshness and the config flags are the
     /// serving Mac's own, and the channel does not carry them.
     ///
-    /// Every closure the card is handed captures the store, the collapse state or an
-    /// id, and never a workspace or a row: a card that compares equal is not built
-    /// again, so what it holds has to be right for as long as its ids are.
-    private func card(_ workspace: Workspace, connection: RemoteConnection) -> some View {
-        let cardKey = Self.cardKey(connectionId: connection.id, workspaceId: workspace.id)
+    /// Every closure the card is handed captures the section's actions or an id, and
+    /// never a workspace or a row: a card that compares equal is not built again, so
+    /// what it holds has to be right for as long as its ids are.
+    private func card(_ workspace: Workspace) -> some View {
+        let id = workspace.id
+        let toggle = actions.toggleWorkspaceCollapsed
         return WorkspaceCardView(
             workspace: workspace,
-            collapsed: Self.isCardCollapsed(sections, cardKey),
+            // The serving Mac's, as every viewer sees it (D1).
+            collapsed: workspace.collapsed,
             actions: actions,
-            liveRow: rowReader(store, workspace.id),
+            liveRow: rowReader(store, id),
             selectedRow: selectedRow,
             // The actions act on this store, so a card of another store is another card.
             actingOn: ObjectIdentifier(store),
             agents: store.agents,
-            onToggleCollapsed: { [sections] in
-                sections.setCollapsed(cardKey, !Self.isCardCollapsed(sections, cardKey))
-            }
+            management: .make(store: store, workspace: workspace),
+            onToggleCollapsed: { toggle?(id) }
         )
         .equatable()
         .disabled(busy.isBusy)
@@ -185,66 +256,19 @@ struct WorkspaceSectionView: View {
 
     // MARK: The local section
 
-    /// The cards of this Mac's own workspaces, each one a place to drop a dragged
-    /// card before, and a zone under the last to drop one at the end.
-    @ViewBuilder
-    private func localCards(_ local: LocalSection) -> some View {
-        let workspaces = LocalSection.shown(store.workspaces, visible: local.visible)
-        let dropTarget = local.dropTarget
-        let move = local.onMove
-        ForEach(workspaces) { workspace in
-            localCard(workspace, local)
-                .overlay(alignment: .top) {
-                    WorkspaceInsertionIndicator()
-                        .opacity(dropTarget.wrappedValue.indicatesBefore(workspace.id) ? 1 : 0)
-                }
-                .draggable(workspace.id.uuidString)
-                .dropDestination(for: String.self) { items, _ in
-                    dropTarget.wrappedValue = .none
-                    guard let first = items.first, let dragged = UUID(uuidString: first) else { return false }
-                    move(dragged, workspace.id)
-                    return true
-                } isTargeted: { targeted in
-                    if targeted {
-                        dropTarget.wrappedValue = .before(workspace.id)
-                    } else if dropTarget.wrappedValue.indicatesBefore(workspace.id) {
-                        dropTarget.wrappedValue = .none
-                    }
-                }
-            if workspace.id != workspaces.last?.id {
-                Divider()
-            }
-        }
-        Color.clear
-            .frame(maxWidth: .infinity, minHeight: 40)
-            .contentShape(Rectangle())
-            .overlay(alignment: .top) {
-                WorkspaceInsertionIndicator()
-                    .opacity(dropTarget.wrappedValue.indicatesEnd ? 1 : 0)
-            }
-            .dropDestination(for: String.self) { items, _ in
-                dropTarget.wrappedValue = .none
-                guard let first = items.first, let dragged = UUID(uuidString: first) else { return false }
-                move(dragged, nil)
-                return true
-            } isTargeted: { targeted in
-                let current = dropTarget.wrappedValue
-                dropTarget.wrappedValue = targeted ? .end : (current.indicatesEnd ? .none : current)
-            }
-    }
-
     /// A card of this Mac: the workspace and its rows from the store, as every
     /// section has them, and beside them what the channel does not carry
     /// (`LocalWorkspaceExtras`).
     ///
     /// The closure the card keeps captures the section's own action and an id, and
-    /// no workspace, as in `card(_:connection:)`.
+    /// no workspace, as in `card(_:)`.
     private func localCard(_ workspace: Workspace, _ local: LocalSection) -> some View {
         let id = workspace.id
-        let toggle = local.onToggleCollapsed
+        let toggle = actions.toggleWorkspaceCollapsed
         return WorkspaceCardView(
             workspace: workspace,
-            collapsed: local.extras.isCollapsed(id),
+            // The core's, as every viewer of this Mac sees it (D1).
+            collapsed: workspace.collapsed,
             actions: actions,
             extras: local.extras,
             // What ticks for a row is read in the row's own leaf view, from the store.
@@ -259,7 +283,8 @@ struct WorkspaceSectionView: View {
             syncEnabled: local.extras.isSyncEnabled(id),
             actingOn: ObjectIdentifier(store),
             agents: store.agents,
-            onToggleCollapsed: { toggle(id) }
+            management: .make(store: store, workspace: workspace),
+            onToggleCollapsed: { toggle?(id) }
         )
         // Compared on what does not tick, so a card whose own content is the same is
         // not drawn again when this section is.
@@ -275,17 +300,6 @@ struct WorkspaceSectionView: View {
         { [store] row in
             store.workspaces.first { $0.id == workspace }?.terminals.first { $0.id == row.id } ?? row
         }
-    }
-
-    /// A card nobody has toggled starts collapsed, unlike a section header and
-    /// unlike a local card: a connection can serve a dozen workspaces, and drawing
-    /// them all open pushes the Local section off the top of the sidebar.
-    ///
-    /// The collapse is a preference of the Mac doing the viewing, stored here and
-    /// never sent upstream: the serving Mac has its own idea of which of its cards
-    /// are open, and one viewer must not rearrange another's sidebar.
-    private static func isCardCollapsed(_ sections: SectionCollapseState, _ cardKey: String) -> Bool {
-        sections.isCollapsed(cardKey, default: true)
     }
 
     /// The line under the header for a store that is not connected, or nil for one
@@ -355,14 +369,6 @@ struct LocalSection {
     /// nothing the section observes. Not read: a value that differs is what makes
     /// the section be drawn again.
     let syncEnabledAt: Int
-    /// Where the insertion line sits while a card is dragged over the section.
-    let dropTarget: Binding<WorkspaceDropTarget>
-    /// A tap on a card's header, by workspace id. The collapse of a local card is
-    /// the core's.
-    let onToggleCollapsed: (UUID) -> Void
-    /// A card was dropped: the dragged workspace, and the one it lands before, or
-    /// nil for the end of the list.
-    let onMove: (_ dragged: UUID, _ before: UUID?) -> Void
 
     /// The workspaces a section draws out of a state: all of them in the order they
     /// were served, which is the order of the sidebar, or those of the active group.

@@ -32,6 +32,11 @@ extension SectionActions {
         actions.renameWorkspace = { _ in }
         actions.enableConfigSync = { _ in }
         actions.removeWorkspace = { _ in }
+        actions.resetWorkspaceName = { _ in }
+        actions.setWorkspaceGroup = { _, _ in }
+        actions.askNewGroup = { _ in }
+        actions.moveWorkspace = { _, _ in }
+        actions.toggleWorkspaceCollapsed = { _ in }
         actions.applyConfig = { _ in }
         actions.startProcess = { _, _ in }
         actions.stopProcess = { _, _ in }

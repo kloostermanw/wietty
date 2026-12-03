@@ -462,7 +462,9 @@ state of every section are requests on that section's store. What the channel do
 carry (processes, tests, checks, config) the Local section still reads from, and does
 on, `ProjectStore` in process (`LocalWorkspaceExtras`). The channel carries rename, send,
 the agents and each row's status, and every section of the Mac frontend, the Local one
-included, uses them. The channel is the only way a client reads the workspace list or acts on a terminal: the
+included, uses them. So does a card's management of its workspace (rename, reset name,
+group, remove, move and collapse), on the section's store, where that store manages
+(`supportsManagement`). The channel is the only way a client reads the workspace list or acts on a terminal: the
 snapshot socket and the REST routes it replaced are gone (see "A client from before
 the control channel").
 
@@ -891,9 +893,11 @@ plaintext. Every add, edit, or delete immediately starts or stops the
 matching `WorkspaceStore` (`WorkspaceStoresController.sync()`); there
 is no separate "connect" step.
 
-There is no remote rename and no remote workspace removal. A connection can
-only be added, edited (name, host, port, token), or removed; the workspaces
-and sessions it exposes are managed on the other Mac, not from here.
+A connection can be added, edited (name, host, port, token), or removed. The
+workspaces it exposes are managed through its store: a card of a Mac that manages
+(one that sends a `groups` part) can be renamed, given back its own name, put in a
+group, moved, collapsed and removed, as a card of this Mac can (see "Remote
+actions"). A card of a Mac of 2.1.0 offers none of that.
 
 ### The grouped sidebar
 
@@ -925,19 +929,15 @@ pressed or the connection is edited. Once connected, its workspaces render with
 the same `WorkspaceCardView` used for local projects, fed from the store's
 `workspaces` as they are. A remote card therefore shows what a local one shows
 of git: the uncommitted count, and the two ahead and behind rows under the
-names of the refs they are counted against (`upstream_ref`, `base_ref`). Remote
-sections do not support the drag to reorder or drop zone that the Local section
-has.
+names of the refs they are counted against (`upstream_ref`, `base_ref`). A
+remote section whose Mac manages has the drag to reorder and the drop zone the
+Local section has: a drop is one `workspace.move`.
 
-Each remote card's own collapse persists too, in the same `SectionCollapseState`
-the section headers use, under a key built from both the connection id and the
-workspace id (a workspace id is only unique on the Mac that owns it). A card
-nobody has toggled starts collapsed, unlike a section header and unlike a local
-card, so a connection serving a dozen workspaces does not push the Local section
-off the top of the sidebar the moment it connects. The collapse is a preference
-of the Mac doing the viewing and is never sent upstream: the serving Mac has its
-own idea of which of its cards are open, and one viewer must not rearrange
-another's sidebar. That is also why this needs no wire format change.
+A card's collapse is the serving Mac's, shared by every viewer: the card draws
+the workspace's `collapsed`, and its chevron sends `workspace.set_collapsed` with
+the opposite, drawing nothing ahead of the state that answers. Only a section's
+own collapse is a preference of the Mac doing the viewing, kept in
+`SectionCollapseState`. A card of a Mac of 2.1.0 is always expanded.
 
 Each remote section is a `WorkspaceSectionView` on its connection's
 `WorkspaceStore`. The store and `WorkspaceStoresController` are `@Observable`,
@@ -953,12 +953,16 @@ A remote workspace card supports exactly the actions the control channel has a
 method for: open a new terminal, open a new claude session, open an agent of that
 Mac, tap a row (which activates it first, see below), stop a row, restart a row,
 close a row, rename a row, and type text into a row. A running row therefore has the
-three buttons a local row has: stop, restart and delete. An action with no method
-(remove a terminal, remove a project, enable sync, apply config, process controls)
+three buttons a local row has: stop, restart and delete. Where the serving Mac
+manages, the card also offers Rename workspace…, Reset name (for a workspace with
+`custom_name`), a Group submenu (the groups, None, New group…) and Remove, which
+asks first with the workspace's name and the number of its running terminals; each
+is one of the methods above, and a failure shows under the section's header with
+the server's words, a `not-found` excepted. An action with no method
+(remove a terminal, enable sync, apply config, process controls)
 does not exist in a remote section, and the card offers no item for it. "Remove" is
 not in any row menu, local or remote: a row of the config is deleted on the
-workspace's Edit page, and a row's context menu closes it. There is no way to create,
-rename, or remove a remote workspace from the controlling instance.
+workspace's Edit page, and a row's context menu closes it.
 
 A row of another Mac draws the status glyph the serving Mac computed (`TerminalRow.status`),
 as a local row does. The "Claude" item of a card is offered exactly when that section's

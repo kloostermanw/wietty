@@ -24,6 +24,11 @@ enum WorkspaceMenuItem: Equatable, Identifiable {
     case separator
     case editWorkspace
     case renameWorkspace
+    /// Gives a renamed workspace back its own name. Offered only for one that has a
+    /// name of its own (`WorkspaceCardActions.canResetName`).
+    case resetWorkspaceName
+    /// A submenu over the section's groups, None, and New group….
+    case workspaceGroup
     case enableConfigSync
     case removeWorkspace
 
@@ -41,6 +46,8 @@ enum WorkspaceMenuItem: Equatable, Identifiable {
         case .separator: return ""
         case .editWorkspace: return "Edit workspace…"
         case .renameWorkspace: return "Rename workspace…"
+        case .resetWorkspaceName: return "Reset name"
+        case .workspaceGroup: return "Group"
         case .enableConfigSync: return "Enable config sync"
         case .removeWorkspace: return "Remove"
         }
@@ -63,6 +70,11 @@ enum WorkspaceMenu {
     /// gets the full menu, and one with only the requests of the control channel gets
     /// the things that channel can open.
     ///
+    /// Rename, Reset name, Group and Remove manage the workspace on the section's
+    /// store, and are offered only where that store manages (`card.canManage`): in
+    /// every section of a Mac that sends a `groups` part, this Mac's own and
+    /// another's, and in none of a Mac of 2.1.0 (D7).
+    ///
     /// The two submenus are offered where the section's store has agents, and "Claude"
     /// by name where it has none, local and remote alike. "Add Agent" is a request
     /// every section has. "Add Agent with args" needs the window's dialog
@@ -70,12 +82,14 @@ enum WorkspaceMenu {
     ///
     /// - Parameters:
     ///   - actions: the section's. A workspace of another Mac is not this app's to
-    ///     edit, rename or remove, and its section has no action for any of those.
+    ///     edit or to sync, and its section has no action for either.
     ///   - agents: the section store's `agents`.
     ///   - syncEnabled: whether this workspace already writes a `wietty.json`. Sync
     ///     can only be turned on, so the item is absent once it is.
+    ///   - card: what the section's store says of the workspace's management.
     @MainActor
-    static func items(actions: SectionActions, agents: [Agent], syncEnabled: Bool) -> [WorkspaceMenuItem] {
+    static func items(actions: SectionActions, agents: [Agent], syncEnabled: Bool,
+                      card: WorkspaceCardActions = .unmanaged) -> [WorkspaceMenuItem] {
         // Everything that adds something first, then a separator, then everything
         // that acts on the workspace itself: "Remove" sitting among the four "add"
         // entries is how a click meant for one lands on the other.
@@ -90,13 +104,42 @@ enum WorkspaceMenu {
         if actions.runCheck != nil { items.append(.checks) }
         if actions.addWorkspace != nil { items.append(.addWorkspace) }
 
+        let manages = card.canManage
         var own: [WorkspaceMenuItem] = []
         if actions.editWorkspace != nil { own.append(.editWorkspace) }
-        if actions.renameWorkspace != nil { own.append(.renameWorkspace) }
+        if manages && actions.renameWorkspace != nil { own.append(.renameWorkspace) }
+        if manages && card.canResetName && actions.resetWorkspaceName != nil {
+            own.append(.resetWorkspaceName)
+        }
+        if manages && actions.setWorkspaceGroup != nil { own.append(.workspaceGroup) }
         if actions.enableConfigSync != nil && !syncEnabled { own.append(.enableConfigSync) }
-        if actions.removeWorkspace != nil { own.append(.removeWorkspace) }
+        if manages && actions.removeWorkspace != nil { own.append(.removeWorkspace) }
         // No separator over nothing.
         if !own.isEmpty { items.append(.separator) }
         return items + own
+    }
+}
+
+/// What a card's menu offers, from the section's store. Pure, so it is tested.
+///
+/// Compared by the card (`WorkspaceCardView.Compared`): a group added, renamed or
+/// removed on the serving Mac, or a workspace renamed or moved to another group, is
+/// drawn in the menu the next time it opens.
+struct WorkspaceCardActions: Equatable, Sendable {
+    var canManage: Bool            // store.supportsManagement
+    var canResetName: Bool         // workspace.customName
+    var groups: [GroupItem]
+    var currentGroup: UUID?
+
+    /// A card of a store that does not manage: no item of management.
+    static let unmanaged = WorkspaceCardActions(canManage: false, canResetName: false,
+                                                groups: [], currentGroup: nil)
+
+    @MainActor
+    static func make(store: WorkspaceStore, workspace: Workspace) -> WorkspaceCardActions {
+        WorkspaceCardActions(canManage: store.supportsManagement,
+                             canResetName: workspace.customName,
+                             groups: store.groups?.groups ?? [],
+                             currentGroup: workspace.group)
     }
 }

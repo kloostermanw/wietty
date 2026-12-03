@@ -66,11 +66,12 @@ import WiettyShared
     private let workspaceId = UUID()
     private let rowId = UUID()
 
-    private func workspaces(name: String = "demo", label: String = "Claude 1") -> [Workspace] {
+    private func workspaces(name: String = "demo", label: String = "Claude 1",
+                            collapsed: Bool = false) -> [Workspace] {
         [Workspace(id: workspaceId, name: name, terminals: [
             TerminalRow(id: rowId, session: "sess-A", label: label, kind: RowKind.claude,
                         running: false, exited: false, needsAttention: false),
-        ])]
+        ], collapsed: collapsed)]
     }
 
     // MARK: The row a leaf reads
@@ -113,14 +114,12 @@ import WiettyShared
 
     /// The section as the sidebar hosts it, with a reader that says which build of
     /// the card it was made for.
-    private func hosted(_ served: ServedStore, _ drawn: Drawn) -> NSView {
+    private func hosted(_ served: ServedStore, _ drawn: Drawn,
+                        requests: SectionRequests = SectionRequests()) -> NSView {
         let sections = SectionCollapseState(defaults: UserDefaults(suiteName: "test.\(UUID().uuidString)")!)
-        // A remote card starts collapsed, and a collapsed card draws no rows.
-        sections.setCollapsed(WorkspaceSectionView.cardKey(connectionId: connection.id,
-                                                           workspaceId: workspaceId), false)
         var section = WorkspaceSectionView(
             store: served.store, connection: connection, sections: sections,
-            actions: .requestsOnly(), busy: SectionBusy(), selectedRow: nil,
+            actions: .requestsOnly(), busy: SectionBusy(), requests: requests, selectedRow: nil,
             onRemoveConnection: {})
         section.rowReader = { store, workspace in
             drawn.builds += 1
@@ -201,11 +200,10 @@ import WiettyShared
         let local = LocalSection(
             header: .resolve(hasRemoteConnections: false, storedCollapsed: false),
             extras: LocalWorkspaceExtras(store: core), visible: nil, selection: .none,
-            syncEnabledAt: 0, dropTarget: .constant(.none),
-            onToggleCollapsed: { _ in }, onMove: { _, _ in })
+            syncEnabledAt: 0)
         var section = WorkspaceSectionView(
             store: served.store, local: local, sections: SectionCollapseState(defaults: defaults),
-            actions: .everything(), busy: SectionBusy())
+            actions: .everything(), busy: SectionBusy(), requests: SectionRequests())
         section.rowReader = { store, workspace in
             drawn.builds += 1
             let build = drawn.builds
@@ -292,6 +290,40 @@ import WiettyShared
         #expect(!served.store.workspaces.isEmpty)
         // The line takes room, and less than the card with its row and drop zone did.
         #expect(await eventually(host) { host.fittingSize.height > 0 && host.fittingSize.height < withCard })
+        served.store.stop()
+    }
+
+    /// A card draws the collapse the state carries, in a section of another Mac as in
+    /// this Mac's (D1): a collapsed workspace's card is built and draws no row, and
+    /// the state that expands it draws the row. No preference of this Mac is asked.
+    @Test func aCardDrawsTheCollapseOfTheState() async {
+        let served = ServedStore(connection: connection)
+        await served.connect(workspaces(collapsed: true))
+        let drawn = Drawn()
+        let host = hosted(served, drawn)
+        #expect(await eventually(host) { drawn.builds > 0 })
+        #expect(drawn.last == nil)
+
+        await served.send(workspaces(collapsed: false))
+        #expect(await eventually(host) { drawn.last?.label == "Claude 1" })
+        served.store.stop()
+    }
+
+    /// A failed request of the section shows under its header, with the server's
+    /// words, until it is dismissed.
+    @Test func aFailureShowsInTheSectionUntilDismissed() async {
+        let served = ServedStore(connection: connection)
+        await served.connect(workspaces(collapsed: true))
+        let requests = SectionRequests()
+        let drawn = Drawn()
+        let host = hosted(served, drawn, requests: requests)
+        #expect(await eventually(host) { drawn.builds > 0 })
+        let without = host.fittingSize.height
+
+        await requests.run { throw ControlError(code: "invalid", message: "That name is taken.") }.value
+        #expect(await eventually(host) { host.fittingSize.height > without })
+        requests.dismiss()
+        #expect(await eventually(host) { host.fittingSize.height == without })
         served.store.stop()
     }
 

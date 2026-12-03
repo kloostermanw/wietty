@@ -53,9 +53,30 @@ struct SectionActions {
 
     var addWorkspace: (() -> Void)?
     var editWorkspace: ((Workspace) -> Void)?
-    var renameWorkspace: ((Workspace) -> Void)?
     var enableConfigSync: ((Workspace) -> Void)?
+
+    // MARK: Managing the workspaces, on the section's store
+
+    // Set for every section (`managing`), and offered by a card only where its store
+    // manages (`WorkspaceCardActions.canManage`). Each acts on its store through the
+    // section's `SectionRequests`, never through `ProjectStore`.
+
+    /// Opens the window's dialog that renames the workspace.
+    var renameWorkspace: ((Workspace) -> Void)?
+    /// Gives the workspace back the name it has of its own.
+    var resetWorkspaceName: ((Workspace) -> Void)?
+    /// Puts the workspace in a group, or in none for nil.
+    var setWorkspaceGroup: ((Workspace, UUID?) -> Void)?
+    /// Opens the window's dialog that names a new group for the workspace.
+    var askNewGroup: ((Workspace) -> Void)?
+    /// Opens the window's confirmation of the workspace's removal.
     var removeWorkspace: ((Workspace) -> Void)?
+    /// A card was dropped: the dragged workspace, and the one it lands before, or
+    /// nil for the end of the list. Drawn by the section, not by a card.
+    var moveWorkspace: ((_ dragged: UUID, _ before: UUID?) -> Void)?
+    /// A tap on a card's header, by workspace id: asks for the opposite of the
+    /// collapse the state carries.
+    var toggleWorkspaceCollapsed: ((UUID) -> Void)?
 
     // MARK: The header's marker, with no method yet
 
@@ -80,7 +101,10 @@ struct SectionActions {
     /// from it), so it is what a card compares to know whether to draw again.
     var offered: [Bool] {
         [askRename != nil, askAgentArguments != nil, addWorkspace != nil, editWorkspace != nil,
-         renameWorkspace != nil, enableConfigSync != nil, removeWorkspace != nil,
+         enableConfigSync != nil,
+         renameWorkspace != nil, resetWorkspaceName != nil, setWorkspaceGroup != nil,
+         askNewGroup != nil, removeWorkspace != nil, moveWorkspace != nil,
+         toggleWorkspaceCollapsed != nil,
          applyConfig != nil,
          startProcess != nil, stopProcess != nil, restartProcess != nil, killProcess != nil,
          openProcessLog != nil, runTest != nil, runAllTests != nil, openTestLog != nil,
@@ -93,6 +117,68 @@ struct SectionActions {
 /// which is the sidebar's own button and no card's.
 enum SectionAction: Equatable, CaseIterable, Sendable {
     case openTerminal, openClaude, openAgent, activate, restart, stop, close, rename, sendText, refreshGit
+}
+
+/// Runs one request of a section and keeps the message of the last failure for the
+/// section to show. A `not-found` is dropped: the state already shows the change.
+///
+/// For the requests that manage a section's workspaces (`WorkspaceManagement`). They
+/// are not awaited through `SectionBusy` and raise no alert: a failure is said in
+/// the section it belongs to, under its header, with the server's words, and stays
+/// until it is dismissed or another failure replaces it. A request that succeeds
+/// leaves an earlier message as it is.
+///
+/// An object, as `SectionBusy` is, because a request outlives the view that made it.
+@MainActor
+@Observable
+final class SectionRequests {
+    private(set) var message: String?
+
+    /// Starts `request`. Answers the task it runs in, which only a test awaits: the
+    /// sidebar has nothing to wait for, since a change comes back in the state.
+    @discardableResult
+    func run(_ request: @escaping @MainActor () async throws -> Void) -> Task<Void, Never> {
+        Task { @MainActor in
+            do {
+                try await request()
+            } catch let error as ControlError {
+                // Another client removed what this request named, and the state
+                // already shows it.
+                guard error.code != ControlErrorCode.notFound else { return }
+                message = error.message
+            } catch {
+                message = error.localizedDescription
+            }
+        }
+    }
+
+    func dismiss() {
+        message = nil
+    }
+}
+
+/// The `SectionRequests` of every connection's section, by connection, kept the way
+/// `SectionBusyStates` keeps their busy states: one object per connection for as long
+/// as it is there, so a message survives the section being drawn again.
+@MainActor
+@Observable
+final class SectionRequestsStates {
+    private var states: [UUID: SectionRequests] = [:]
+
+    /// The requests of a connection, or nil for one `keep` has not been told of.
+    func state(for connection: UUID) -> SectionRequests? {
+        states[connection]
+    }
+
+    /// Makes the set of states that of `connections`, as `SectionBusyStates.keep`.
+    func keep(_ connections: [UUID]) {
+        var next: [UUID: SectionRequests] = [:]
+        for id in connections {
+            next[id] = states[id] ?? SectionRequests()
+        }
+        guard Set(next.keys) != Set(states.keys) else { return }
+        states = next
+    }
 }
 
 /// Whether one of a section's awaited actions is under way.

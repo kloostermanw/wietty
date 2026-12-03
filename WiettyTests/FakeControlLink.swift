@@ -94,6 +94,15 @@ final class ServedStore {
         }
     }
 
+    /// Serves a `groups` part, which is what makes the store offer management, and
+    /// returns when the store holds it.
+    func send(groups: GroupList, sourceLocation: SourceLocation = #_sourceLocation) async {
+        link.arrive(.state(part: ControlPart.groups, value: try! ControlJSON.encode(groups)))
+        await controlUntil("the groups arriving", sourceLocation: sourceLocation) { [store] in
+            store.groups == groups
+        }
+    }
+
     /// The requests the store sent on its current link, in order.
     var requests: [SentRequest] {
         link.sent.compactMap { message in
