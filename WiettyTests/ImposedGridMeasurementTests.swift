@@ -395,7 +395,7 @@ import WiettyCore
         let session = try await stack.service.open(folder: directory, existingWindowId: nil,
                                                    command: "/bin/sh \(scriptURL.path)").sessionId
         let pane = panes.open(PaneSessionRef(source: .local, session: session))
-        // As `LocalSurfacePane` holds it: the surface's view in the pane's container as
+        // As `TerminalPaneView` holds it: the surface's view in the pane's container as
         // soon as the pane has made it, on a later main turn.
         let deadline = Date().addingTimeInterval(10)
         while pane.surfaceView == nil, Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }

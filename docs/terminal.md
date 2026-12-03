@@ -74,9 +74,9 @@ helper's command (`TerminalPanes`).
 
 **A pane's surface lives while the pane is shown, and its `NSView` with it.**
 `ghostty_surface_new` takes the view in its config (the macOS platform union is `{ void *nsview; }`),
-so a surface without a view does not exist. The pane of a terminal of this Mac
-(`LocalSurfacePane`) opens a pane in `TerminalPanes` when it appears and closes it when it goes, as
-the pane of another Mac's terminal does: the surface is made on show and destroyed on hide, and
+so a surface without a view does not exist. The main window's pane (`TerminalPaneView`) opens a
+pane in `TerminalPanes` for the selected row's session when it appears and closes it when it goes, for
+a terminal of this Mac as for one of another Mac: the surface is made on show and destroyed on hide, and
 showing the terminal again builds a new one from the model's snapshot, history included. Nothing of
 the terminal is lost meanwhile, because its pty and its model are the core's. While the pane is
 shown, SwiftUI may still rebuild the container around the view, and a live surface survives being
@@ -526,7 +526,7 @@ like the closed row it is:
   and the scrollback above it stay readable.
 
 The pane shows no surface for it. A selected session that has ended gets the stopped screen with a
-Restart button instead (`GhosttyPaneState.stopped`, issue #70); see
+Restart button instead (`TerminalPaneContent.stopped`, issue #70); see
 `docs/AsciiScreens/ContentView.md`. A pane that was showing the terminal when it ended keeps its
 surface under that screen until it is hidden. None of this costs a reader anything: `readOutput`
 answers from the model, which does not care what is displayed.
@@ -1163,7 +1163,7 @@ count of unanswered claims over; whether it claims again is decided by the new l
 surface under the stopped screen until it is hidden. A `.refused` link (the server is at its cap and
 answered `busy`) is final: the pane shows the refusal with a Reconnect button. The helper going away
 is the pane's too: it shows `TerminalPane.helperGoneText`, its surface and bridge go, and
-`LocalSurfacePane` makes the pane again once by itself; the terminal keeps running throughout. The
+`TerminalPaneView` makes the pane again once by itself (`TerminalPanePolicy.reopensRefused`); the terminal keeps running throughout. The
 pane learns of it from the bridge for a helper that had connected. For one that exits before it
 connects (a crash at start, a socket it cannot reach), which the bridge never accepted and so never
 reports, it learns of it from libghostty's close request for the exited child (below), which libghostty
@@ -1243,16 +1243,16 @@ in the app target:
 
 | Piece | File | What it is |
 | --- | --- | --- |
-| `TerminalPanes` | `Wietty/TerminalPane.swift` | The registry, built by `TerminalStack` on the app's surface host, keyed by section and session (`PaneSessionRef`), for a terminal of this Mac as for one of another. Opens a pane when `LocalSurfacePane` or `RemoteSurfacePane` appears and closes it when it disappears, counted per session; `closeAll` at quit, after which nothing opens. Hears every surface's close request (`closeRequested(surface:)`), and hands a local pane's to the local section's close (`onCloseRow`). Built whenever the real host and the helper exist. |
+| `TerminalPanes` | `Wietty/TerminalPane.swift` | The registry, built by `TerminalStack` on the app's surface host, keyed by section and session (`PaneSessionRef`), for a terminal of this Mac as for one of another. Opens a pane when `TerminalPaneView` shows a session and closes it when it disappears, counted per session; `closeAll` at quit, after which nothing opens. Hears every surface's close request (`closeRequested(surface:)`), and hands a local pane's to the local section's close (`onCloseRow`). Built whenever the real host and the helper exist. |
 | `TerminalPane` | `Wietty/TerminalPane.swift` | The owner of one shown session: its surface, its `TerminalBridge`, its grid, the current link, the reconnect policy and its timers. |
 | `TerminalPanePolicy` | `Wietty/TerminalPane.swift` | What a pane does differently by its source (below). |
 | `RemoteSocketLink` | `Wietty/RemoteSocketLink.swift` | The link: the package's `TerminalStreamConnection` (`WS /attach`, `resize` mode `reflow`) behind `TerminalStreamLink`. Used once, then a new one is made. |
 | `ObservedLink` | `Wietty/TerminalPane.swift` | Wraps each link so the owner hears of its snapshot, its `resize` and its end, and holds a snapshot (below). |
 | `SizeAnswerFilter` | `Wietty/SizeAnswerFilter.swift` | Takes the answers to the pane's own size queries out of the input before it reaches the other Mac. |
 | `RemoteReconnectPolicy` | `Wietty/RemoteReconnectPolicy.swift` | When the next link is made and what the pane shows meanwhile. Pure. |
-| `RemoteRowPane`, `RemoteRowContent` | `Wietty/RemoteSurfacePane.swift` | The view of a selected row of another Mac. It reads the row's session from the connection's `WorkspaceStore` each time it is drawn and shows a `RemoteSurfacePane` keyed by that session, so a row that got another session (a restart, by anyone) gets another pane with nothing told to do so. A row with no session gets the stopped screen and no pane. |
+| `TerminalPaneView`, `TerminalPaneContent` | `Wietty/TerminalPaneView.swift` | The view of a selected row, of this Mac or of another. It reads the row's session from its section's `WorkspaceStore` each time it is drawn and shows a pane keyed by that session, so a row that got another session (a restart, by anyone) gets another pane with nothing told to do so. A row with no session gets the stopped screen and no pane. |
 | `RowAddress`, `SectionSource` | `Wietty/PaneSelection.swift` | What a selected terminal is, of this Mac or of another: its section (local, or a connection) and the row's id, never a session. `PaneSessionRef` is only what a pane is keyed by. |
-| `SelectionAfterRemoval`, `SelectedRowTrack`, `RowTap` | `Wietty/SelectionAfterRemoval.swift` | Pure. Which row takes the pane when the selected one left its section, what is remembered of the selected row between states (nothing is decided while the section's store is not connected), and whether a tap shows a row before or after `activate`. Fed by `RemoteRowPane` for a row of another Mac and by `TerminalSelection` for a row of this Mac. |
+| `SelectionAfterRemoval`, `SelectedRowTrack`, `RowTap` | `Wietty/SelectionAfterRemoval.swift` | Pure. Which row takes the pane when the selected one left its section, what is remembered of the selected row between states (nothing is decided while the section's store is not connected), and whether a tap shows a row before or after `activate`. Fed by `TerminalPaneView` for every row, whose decision is acted on for a row of another Mac, and by `TerminalSelection` for a row of this Mac. |
 | `ViewerSurfaceGate` | `Wietty/TerminalPane.swift` | Puts every create of a pane's surface on a main turn queued after every pane surface destroy. |
 
 **It exists only while it is shown.** Showing the session makes the pane, which makes its surface, its
@@ -1353,8 +1353,8 @@ connection's section is busy until the answer (`SectionBusy`), the button is dra
 second press is not started. A restart that fails is shown in the window's alert.
 
 **The selection is a row.** A remote selection is a `RowAddress`: the connection and the row's id.
-`RemoteRowPane` reads the row's session from the connection's store each time it is drawn
-(`RemoteRowContent.resolve`) and keys the `RemoteSurfacePane` under it by that session. A restart
+`TerminalPaneView` reads the row's session from the connection's store each time it is drawn
+(`TerminalPaneContent.session`) and keys the pane under it by that session. A restart
 gives the row a new session id in the next state, so the view of the ended session disappears, which
 closes its pane, and one for the replacement appears, which opens a new pane. Nothing follows the
 row, and it does not matter who restarted it. A row that has no session gets the stopped screen with
@@ -1362,7 +1362,7 @@ Restart and no pane at all. While the connection is not connected the row is loo
 state the store was sent, and when the store itself was replaced (an edited connection) the pane
 stays on the session the row last had.
 
-**A row that left.** `RemoteRowPane` exists exactly as long as its row is the selection, wherever the
+**A row that left.** `TerminalPaneView` exists exactly as long as its row is the selection, wherever the
 sidebar is scrolled to, so it is also where a closed row is noticed. It feeds each state to a
 `SelectedRowTrack`, which keeps the last state that had the row. When a state of a connected store
 no longer has it, `SelectionAfterRemoval.next` picks the nearest row below it in its workspace that
@@ -1592,10 +1592,10 @@ selection follows the store by observation and not from a view, because the pane
 drawn while something covers the terminal. Only a row the local store's state has can be selected.
 
 The pane's view reads the row's session from the store where it is drawn
-(`LocalRowContent.resolve`, with the rule `RemoteRowContent.resolve` has for the session), so it is
+(`TerminalPaneContent.session`, the rule a row of another Mac has), so it is
 on a restarted row's new session in the draw the state causes. A selected row never draws the "No
 terminal selected" placeholder. A selected row with a session that has not exited is the terminal
-(`GhosttyPaneState.resolve`), shown by `LocalSurfacePane`; a row with no session draws nothing while
+(`TerminalPaneContent.resolve`), shown by `TerminalPaneView`; a row with no session draws nothing while
 an action of this window on it is awaited (`SectionBusy.actingOn`). When the pane's link ends (the
 server's `ended`: the session went), the pane draws the stopped screen, held back for 250 ms
 (`HeldBackModel`) and not at all while this window's action on the row is awaited: a restart or a
@@ -1718,7 +1718,7 @@ read them before touching any.
 would not initialise, the bundled helper is absent, or the local socket cannot be made or bound), and
 all are reported through `setupError` rather than thrown, so the app launches and can explain itself instead of failing at every call site.
 `ContentView` surfaces that error on launch rather than waiting for the first click, and
-`LocalTerminalView` shows it in place of a terminal.
+`TerminalPaneView` shows it in place of a terminal.
 
 The reason is passed into the stack rather than patched on afterwards, so one error both reaches
 `setupError` and is thrown by every terminal action through `UnavailableTerminalService`.
@@ -1912,8 +1912,8 @@ a socket that then stays silent forever.
   even once a link is back.
 - **An exited shell leaves a notice on its surface.** libghostty draws "Process exited. Press any key to
   close the terminal." and its close request only arrives with that next key. The pane never shows it:
-  once the session has ended, `LocalTerminalView` draws a stopped screen with Restart instead of a
-  pane (`GhosttyPaneState.stopped`, issue #70). Wietty does not set
+  once the session has ended, `TerminalPaneView` draws a stopped screen with Restart instead of a
+  pane (`TerminalPaneContent.stopped`, issue #70). Wietty does not set
   `ghostty_surface_config_s.wait_after_command`, so this is `ghostty_surface_config_new`'s default
   rather than a choice made here. It costs nothing: the row's own state comes from the pty's read
   noticing the child's exit, through `GhosttyService.reap`, which is the one path that knows whether
@@ -2044,7 +2044,7 @@ no session to keep a place for.
 `TerminalSelection`, owned by `WiettyApp` and wired by `TerminalSelectionWiring`, holds the
 selected row. It no longer turns a request into a row: on `show_terminal` the router selects
 the row by its id (above, "A request from the core"). `HoldTimer` stays for
-the local pane's held back stopped screen only (`LocalTerminalView`, `LocalSurfacePane`). The service is still told which session is displayed, through
+the local pane's held back stopped screen only (`TerminalPaneView`). The service is still told which session is displayed, through
 `displayedSessionChanged(from:to:)`, for every change of the session the pane shows, a
 restart of the selected row included. It only remembers it
 (`GhosttyService.displayedSession`) and acts on it nowhere. Nothing that can be read

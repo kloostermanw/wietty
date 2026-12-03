@@ -124,9 +124,8 @@ struct ContentView: View {
                                       ghosttyColors: terminals.ghosttyColors,
                                       promptTemplates: promptTemplates,
                                       selection: paneSelection,
-                                      localSession: selection.current,
                                       localWorkspaces: localWorkspaces,
-                                      localActingOn: localBusy.actingOn,
+                                      localBusy: localBusy,
                                       onRestartRow: { restartRow($0) },
                                       remoteBusy: remoteBusy,
                                       onRemoteRowGone: { router.rowGone($0, replacement: $1) },
@@ -762,7 +761,7 @@ struct ContentView: View {
     ///
     /// **Restart.** Nothing for the pane to do. The selection names the row, the row
     /// keeps its id, and the pane shows whichever session the row has
-    /// (`RemoteRowPane`), so a restart by anyone is followed by the state that
+    /// (`TerminalPaneView`), so a restart by anyone is followed by the state that
     /// carries the new session.
     ///
     /// **What is not said.** A failure the user brought about themselves raises no

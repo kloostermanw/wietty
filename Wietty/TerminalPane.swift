@@ -33,6 +33,8 @@ extension GhosttySurfaceHost: PaneSurfaceHosting {}
 /// | Clipboard (OSC 52) | allowed | denied |
 /// | Reconnect | silent, without end | with the bar, for two minutes |
 /// | A close request of the surface | closes the row | nothing |
+/// | The stopped screen | held back, and not while this window acts on the row | at once |
+/// | A refused pane | Reconnect, and a helper that went is made again once | the message |
 struct TerminalPanePolicy: Equatable {
     /// Whether the pane claims the grid as it shows the terminal (`OwnPaneGrid`'s
     /// `viewer` is the opposite), or only on a user action.
@@ -47,11 +49,24 @@ struct TerminalPanePolicy: Equatable {
     /// Whether a close request of a live surface (the `close_surface` key binding)
     /// closes the row.
     var closeRequestClosesRow: Bool
+    /// Whether the stopped screen waits: `TerminalPaneView.endedDelay` once the
+    /// pane's link ended, and for as long as this window's own action on the row is
+    /// awaited. The state that settles the pane (a restart's new session, a close)
+    /// crosses the local socket long before either is over, so in transit the screen
+    /// is never seen. A pane of another Mac draws it at once, with its Restart held
+    /// while its section is busy.
+    var holdsBackStoppedScreen: Bool
+    /// Whether a refused pane offers Reconnect, which makes it again from nothing
+    /// (`TerminalPanes.reopen`), and a pane whose helper went away is made again once
+    /// by itself. The session may well run: nothing of a refusal says it ended.
+    var reopensRefused: Bool
 
     static let local = TerminalPanePolicy(claimsOnShow: true, clipboard: true, showsReconnectBar: false,
-                                          retriesForever: true, closeRequestClosesRow: true)
+                                          retriesForever: true, closeRequestClosesRow: true,
+                                          holdsBackStoppedScreen: true, reopensRefused: true)
     static let remote = TerminalPanePolicy(claimsOnShow: false, clipboard: false, showsReconnectBar: true,
-                                           retriesForever: false, closeRequestClosesRow: false)
+                                           retriesForever: false, closeRequestClosesRow: false,
+                                           holdsBackStoppedScreen: false, reopensRefused: false)
 
     static func of(_ source: SectionSource) -> TerminalPanePolicy {
         switch source {
@@ -682,7 +697,7 @@ final class TerminalPane {
     /// What a final state keeps: after `ended` the bridge, helper and surface, until
     /// the pane is hidden, and nothing more is claimed; after `refused` nothing. The
     /// view does not show the kept surface: it draws the stopped screen in its place
-    /// (`RemotePaneLayout`), as the own pane does for a terminal that has ended.
+    /// (`TerminalPaneContent`).
     private func afterStateChange() {
         switch reconnect.state {
         case .ended:
@@ -931,8 +946,8 @@ final class ViewerSurfaceGate {
 
 /// The panes that are shown, of this Mac's terminals and of other Macs', keyed by
 /// section and session: one today, the one in the main window's pane
-/// (`LocalSurfacePane` for a terminal of this Mac, `RemoteSurfacePane` for one of
-/// another). The owner of every pane's surface (D3).
+/// (`TerminalPaneView`, for a terminal of this Mac and for one of another). The owner
+/// of every pane's surface (D3).
 ///
 /// `open` when a pane appears, `close` when it disappears (counted per ref), `closeAll`
 /// at quit, before the surface host is freed.

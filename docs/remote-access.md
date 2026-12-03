@@ -1059,7 +1059,7 @@ Mac closes the session and opens a new one for the same row, so the row keeps
 its id and gets a new session id.
 
 **The Mac selects a row, not a session.** A remote selection is the connection's
-id and the row's id (`RowAddress`). The pane's view (`RemoteRowPane`) reads the
+id and the row's id (`RowAddress`). The pane's view (`TerminalPaneView`) reads the
 row's session from the connection's last state each time it is drawn and shows
 that session, so when a pushed state gives the row another session the pane
 shows the replacement, with nothing else involved. That holds for a restart from

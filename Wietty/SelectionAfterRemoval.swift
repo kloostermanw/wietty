@@ -82,8 +82,8 @@ enum SelectedRow {
 ///
 /// A value with one mutating step, so the rule is asserted without a view. Whoever
 /// holds the selection feeds it every state of the row's section: the view that
-/// shows a row of another Mac (`RemoteRowPane`), and `TerminalSelection` for a row
-/// of this Mac.
+/// shows a row (`TerminalPaneView`), which hands on what it decides for a row of
+/// another Mac, and `TerminalSelection` for a row of this Mac.
 ///
 /// **While the section is not connected nothing is decided.** A store keeps its last
 /// state through a drop, and a store that replaces an edited connection's starts

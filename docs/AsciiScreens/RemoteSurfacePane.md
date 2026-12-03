@@ -2,13 +2,12 @@
 
 A terminal that lives on another Mac, in the main window's pane. `RightTerminalView`
 shows it for a selected remote row whose connection still exists
-(`Wietty/RemoteSurfacePane.swift`).
+(`Wietty/TerminalPaneView.swift`, the one pane for every row).
 
-Two views, one over the other. What is selected is a row (`RowAddress`: the
-connection and the row's id), and `RemoteRowPane` is the view of that row. It reads
+What is selected is a row (`RowAddress`: the connection and the row's id), and
+`TerminalPaneView` is the view of that row, as it is of a row of this Mac. It reads
 the row's session from the connection's `WorkspaceStore` each time it is drawn and
-shows a `RemoteSurfacePane` for that session, which is the view with the surface and
-the rest of this file.
+shows a pane for that session, which has the surface and the rest of this file.
 
 The terminal is drawn by a libghostty surface, the same kind the own pane uses. Its
 `wietty-pty` helper connects to a `TerminalBridge` of its own, and the bridge's link
@@ -19,8 +18,8 @@ keeps them.
 ## Opening and closing
 
 Appearing opens the session's pane in `TerminalPanes`, disappearing closes it, one close
-for one open. `RemoteRowPane` keys the view by its session, so a different session
-or connection is a different view: the old one closes its pane and the new one opens
+for one open. `TerminalPaneView` keys the pane's view by its session, so a different
+session or connection is a different view: the old one closes its pane and the new one opens
 another. Showing a session again after a hide makes a new pane, a new surface and a
 new attach, and the server paints the current screen. Clicking the row that is already
 shown changes nothing, so there is still one pane and one surface. After the session
@@ -28,16 +27,16 @@ ended, clicking its row asks the other Mac for a new session (`activate`), which
 new id, so the ended pane closes and a new one opens. A restart does the same without
 a click, see "A session that ended" below.
 
-| the selected row, in the connection's last state | what `RemoteRowPane` shows |
+| the selected row, in the connection's last state | what `TerminalPaneView` shows |
 | --- | --- |
-| has a session | a `RemoteSurfacePane` for that session |
+| has a session | a pane for that session |
 | has no session | the stopped screen, with Restart, and no pane |
-| is not there, and had a session the last time it was | a `RemoteSurfacePane` for that session |
+| is not there, and had a session the last time it was | a pane for that session |
 | is not there, and nothing is known of it | the stopped screen, with no Restart |
 
 The third line is what the pane shows while the connection's store was replaced by an
 edit and holds nothing yet. A dropped connection is the first line: its store keeps
-the last state. `RemoteRowContent.resolve` is the rule and `RemoteRowContentTests`
+the last state. `TerminalPaneContent.resolve` is the rule and `TerminalPaneViewTests`
 asserts it.
 
 A connection that is gone before the pane is made shows the "Connection removed"
@@ -104,7 +103,7 @@ part of the first row; they are drawn on two lines above only for width.)
 
 ## What each state draws
 
-`RemotePaneLayout` derives it from the pane's state, and `RemoteSurfacePaneTests`
+`TerminalPaneContent.resolve` derives it from the pane's state, and `TerminalPaneViewTests`
 asserts it.
 
 | state | bar, over the surface | button | the pane |
@@ -131,7 +130,7 @@ the one `TerminalStoppedView`: "Terminal stopped" and "The process has exited.",
 that is the window's default (return).
 
 What the screen says and offers comes from the selected row in the connection's last
-state (`RemoteStoppedContent`). `RemoteRowPane` reads the store where it is drawn, so
+state (`TerminalPaneContent.stopped`). `TerminalPaneView` reads the store where it is drawn, so
 a state that arrives while the screen is up redraws it:
 
 | the selected row | wording | Restart |
@@ -176,10 +175,10 @@ and its button live again.
 
 Nothing follows a restarted row, because nothing has to. The selection names the row,
 and the row keeps its id. The state that carries the row's new session draws
-`RemoteRowPane` again, which now asks for a `RemoteSurfacePane` keyed by the new
+`TerminalPaneView` again, which now asks for a pane keyed by the new
 session: the view of the ended session disappears and closes its pane, and the view
-of the replacement appears and opens one. `RemoteRowPaneTests` asserts that on the
-package's real store, and `RemoteRowContentTests` the rule itself.
+of the replacement appears and opens one. `TerminalPaneViewRowTests` asserts that on the
+package's real store, and `TerminalPaneViewTests` the rule itself.
 
 That holds whoever restarted the row: this stopped screen, the sidebar row's restart
 button, another viewer, or the other Mac itself. Between the two sessions the row may
@@ -187,7 +186,7 @@ be in a state with none, and the pane then shows the stopped screen for that mom
 
 ## A row that left
 
-A row that is closed, by anyone, is in no workspace of the next state. `RemoteRowPane`
+A row that is closed, by anyone, is in no workspace of the next state. `TerminalPaneView`
 is the view that notices: it exists exactly as long as its row is the selection,
 whether or not the row's section is scrolled into view, and it hands every state it
 draws to a `SelectedRowTrack`, which remembers the last state that had the row. When a
@@ -200,7 +199,7 @@ where the row stood in that remembered state and from the rows as they are now:
 4. else none.
 
 A row that left is handed on once, however many states follow. What is remembered
-of a row belongs to that row: `RemoteRowPane` keys what it draws by the row's address,
+of a row belongs to that row: `TerminalPaneView` keys what it draws by the row's address,
 so another row selected in the same pane starts with nothing remembered.
 
 A running session means the row's `running` is true and its `session` is not empty,

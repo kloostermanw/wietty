@@ -112,7 +112,7 @@ final class SectionBusy {
     /// The row the action under way is for, or nil: no action runs, or the one that
     /// does is for no row (an open). What the pane reads to know that the row it
     /// shows is being restarted, closed or started by this window
-    /// (`GhosttyPaneState.transit`).
+    /// (`TerminalPaneContent.transit`).
     private(set) var actingOn: UUID?
     /// The user ended the connection under the last action that ran, or the one
     /// that runs, by pressing Reconnect. That action then fails with

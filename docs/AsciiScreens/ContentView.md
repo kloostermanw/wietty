@@ -69,9 +69,9 @@ libghostty surface, a session on another Mac over the LAN remote protocol, or a
 supervised process's log. The other two are pages: the app's own settings, which
 belongs to no workspace and so marks no row, and one workspace's own page, reached
 from that card's "Edit workspace…". `RightTerminalView` is only the seam. A local
-selection (or none at all) goes to `LocalTerminalView`, described next; a remote
-one to `RemoteRowPane`, which shows the session its row has in a `RemoteSurfacePane`,
-a libghostty surface fed from that Mac (see `RemoteSurfacePane.md`); a log
+selection, a remote one, or none at all goes to `TerminalPaneView`, which shows the
+session its row has in a libghostty surface fed from the serving Mac (the local case is
+described next, the remote one in `RemoteSurfacePane.md`); a log
 to `ProcessLogView`, which is text this app already holds; settings to
 `SettingsView` (see `SettingsView.md`); a workspace to `WorkspaceSettingsView`
 (see `WorkspaceSettingsView.md`).
@@ -142,7 +142,7 @@ The gear toggles, so it is also a way out, and the only one when no local termin
 selected: a fresh install has no row to activate.
 
 A remote selection is a row, not a session: the connection's id and the row's id
-(`RowAddress`). `RemoteRowPane` looks the row up in the connection's store each time
+(`RowAddress`). `TerminalPaneView` looks the row up in the connection's store each time
 it is drawn and shows the session the row has then.
 
 Only the remote session on screen holds a connection and a surface. Its view carries
@@ -186,7 +186,7 @@ settings panel belongs to no workspace at all. See `WorkspaceSettingsView.md`.
 
 ## The local terminal in the pane
 
-The pane shows the selected terminal through a pane of its own (`LocalSurfacePane`),
+The pane shows the selected terminal through a pane of its own (`TerminalPaneView`),
 whose surface exists only while it is shown (`TerminalPanes`). Selecting another row
 closes that pane and destroys its surface; showing the row again makes a new surface,
 fed from this Mac's own stream (`LocalSocketLink` to `LocalStreamServer`), whose first
@@ -202,13 +202,13 @@ screen raises nothing: the window picks the row that takes its place, the neares
 running row below it in its workspace, then the nearest above, then the first running
 row of the section, then nothing. `TerminalSelectionWiring` joins all of it when the
 app builds its object graph. The pane's
-states are `GhosttyPaneState`: the terminal's setup error, the selected row's
-terminal, a stopped screen, nothing at all for a moment, or a placeholder when nothing
-is selected. See `LocalTerminalView`.
+states are `TerminalPaneContent`: the terminal's setup error, the selected row's
+terminal, a stopped screen, nothing at all for a moment, a refusal, or a placeholder
+when nothing is selected. See `TerminalPaneView`.
 
 The placeholder ("No terminal selected") is drawn only when nothing is selected. A
 selected row never draws it. What the pane is drawn from is put together by one pure
-function (`LocalRowContent.resolve`): the row's session as the local store's state has
+function (`TerminalPaneContent.resolve`): the row's session as the local store's state has
 it when the pane is drawn, so a restarted row is on its new session in the draw that
 state causes, and for a row no state has, the session it last had. What is drawn when
 that follows from what the window knows, and for a session from what its pane's link
@@ -221,7 +221,7 @@ says:
 | It has no session (never started) and nothing of this window is awaited on it | the stopped screen with Restart, at once. Restart starts it |
 | It has no session, and an action of this window on this row is awaited (its start) | nothing, until the answer. The state that settles it arrives before the answer |
 | Its pane's link ended, the session gone, and an action of this window on the row is awaited (its restart, its close) | nothing, until the answer, however long the action takes. The state that settles it arrives before the answer |
-| Its pane's link ended, the session gone, nothing is awaited on this row, and the row is in the state (a restart or close by another client or by MCP that is on its way, or a restart that closed the session and could not open the next) | the stopped screen with Restart, held back for 250 ms (`LocalTerminalView.endedDelay`). On its way, the state arrives long before that and the screen is never seen. After a failed restart it stays |
+| Its pane's link ended, the session gone, nothing is awaited on this row, and the row is in the state (a restart or close by another client or by MCP that is on its way, or a restart that closed the session and could not open the next) | the stopped screen with Restart, held back for 250 ms (`TerminalPaneView.endedDelay`). On its way, the state arrives long before that and the screen is never seen. After a failed restart it stays |
 | Its pane's link ended and no state has the row (it was just closed, and the selection moves with the next reading) | the same held back stopped screen, with no Restart, since nothing can name the row. The selection moves long before it would be seen |
 | Its pane's helper went away (the session still runs) | nothing for one turn, then the pane is made again by itself: a new surface, bridge and link. Once per showing |
 | Its pane's link was refused by the server, its surface could not be made, or its helper went away a second time | "Cannot show this terminal" with the reason and a Reconnect button, at once, as a refused pane of another Mac. Reconnect makes the pane again. Never "The process has exited", since nothing says the session ended |
