@@ -52,7 +52,7 @@ sidebar's buttons (`SidebarTopBar`) and `NavBarView`. Everything is inside Wiett
 
 ```
 ┌───────────────────────────────────────────────────────────┐
-│ ● ● ●          ⟳  +     │ genotool                      ⚙ │  SidebarTopBar, NavBarView
+│ ● ● ●          ⟳        │ genotool                      ⚙ │  SidebarTopBar, NavBarView
 │                         │─────────────────────────────────│
 │ ▾ Local                 │                                 │
 │ ▾ genotool              │                                 │

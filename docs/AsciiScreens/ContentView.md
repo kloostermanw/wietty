@@ -29,7 +29,7 @@ rather than on the pane. See `StatusBarView.md`.
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
-│ ● ● ●                   ⟳  +     │ Wietty                                 ⚙ │
+│ ● ● ●                   ⟳        │ Wietty                                 ⚙ │
 │                                  ├──────────────────────────────────────────┤
 │ ▾ Wietty                         │ > implement the parser                   │
 │             origin/develop ↑1 ↓0 │ ⏺ Reading files…                         │
@@ -561,9 +561,9 @@ the row.
 The Local header's title is the one thing that comes and goes. It exists to tell
 this Mac's workspaces apart from a connection's, so with no connection configured
 there is no second section, the word and its chevron say nothing, and the header
-is drawn untitled, holding only the group picker, or not at all while the local store
-has no `groups` part yet. Its buttons are not lost with it, since they live in
-`SidebarTopBar`. Losing the chevron
+is drawn untitled, holding only the group picker and the `+` (both where the store
+manages), or not at all while the local store has no `groups` part yet. The refresh
+button is not in the header at all, it lives in `SidebarTopBar`. Losing the chevron
 loses the only way to expand the section, so a collapse stored under `"local"` is
 ignored while the title is hidden rather than obeyed, and honoured again as soon
 as a connection puts the chevron back. `LocalSectionHeader.resolve` decides both
@@ -630,8 +630,9 @@ Legend:
 - `SidebarSectionHeaderView`: one per section, title, chevron, the group picker
   (`groupPicker`, where the store manages), and trailing icon buttons. The Local
   header has only the `+` that adds a workspace (where the store manages), as a
-  remote header has: refresh git status is in `SidebarTopBar`, and with no connection configured the Local header is drawn
-  untitled with the picker alone, or not at all before the first `groups` part.
+  remote header has (where the store manages): refresh git status is in `SidebarTopBar`, and with no connection
+  configured the Local header is drawn untitled with the picker and the `+`, or not at all before the first
+  `groups` part.
   Remote: reconnect (`store.stop(); store.start()`), remove connection
   (`remoteConnections.remove(id:)` then `remoteWorkspaces.sync()`).
   See `SidebarSectionHeaderView`.
