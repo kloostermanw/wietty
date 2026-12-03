@@ -95,8 +95,8 @@ The app is split in two, and the split is enforced by the compiler rather than b
   pane of a terminal on another Mac is frontend too: its link (`RemoteSocketLink`), its owner and
   registry (`TerminalPane`, `TerminalPanes`, with `ObservedLink` and `RemoteReconnectPolicy`;
   `TerminalPanes` owns the panes of this Mac's terminals too, keyed by `PaneSessionRef`, with what
-  differs per source in `TerminalPanePolicy`, although this Mac's pane does not show its terminals
-  through it yet), the
+  differs per source in `TerminalPanePolicy`; this Mac's pane shows its terminals through it too,
+  in `LocalSurfacePane`, each surface existing only while it is shown), the
   filter that keeps its size queries' answers from the other Mac (`SizeAnswerFilter`), and the
   view that shows a selected row's session (`RemoteRowPane`). A selection names a row
   (`RowAddress`), not a session, for a row of this Mac and for a row of another, so a restarted
@@ -109,10 +109,8 @@ The app is split in two, and the split is enforced by the compiler rather than b
   the window selects that row at once, with no hold. One `ControlEventRouter` reads the events
   of every section's store (banners, withdrawals, `show_terminal`), and `TypedKeyAttention`
   sends `terminal.clear_attention` once per bell for a key typed in either pane. A row is put in
-  the pane through `PaneRouter.show(_:local:)`. The core is
-  handed its surface host wrapped in `ObservedSurfaceHost` (in `TerminalStack.swift`), which hands
-  every call on unchanged and counts the surfaces made and destroyed, so the pane is drawn again
-  when a surface goes with nothing else changing. What the pane draws for a selected row is
+  the pane through `PaneRouter.show(_:local:)`. A session that goes reaches the local pane through
+  its link's end, as it reaches a pane of another Mac. What the pane draws for a selected row is
   `GhosttyPaneState.resolve`, never the placeholder. A second press of
   the stopped screen's Restart is refused by the section's busy state (`SectionBusy`).
 
