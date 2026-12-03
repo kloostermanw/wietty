@@ -42,6 +42,7 @@ final class LocalWindow {
     /// synchronously, so an empty list after the action is proof that none was.
     private(set) var showRequests: [String] = []
     private var others: [WorkspaceStore] = []
+    private var madePanes: [TerminalPanes] = []
     private let suite = "test.\(UUID().uuidString)"
     /// The workspace's folder, removed again in `end`.
     private let folder: URL
@@ -93,6 +94,7 @@ final class LocalWindow {
     }
 
     func end() {
+        madePanes.forEach { $0.closeAll() }
         local.stop()
         others.forEach { $0.stop() }
         server.stop()
@@ -103,8 +105,8 @@ final class LocalWindow {
     }
 
     /// What the pane draws for the selected row, put together as `RightTerminalView`
-    /// does it: from the store's state, the selection, the section's busy state and
-    /// the stack's surfaces.
+    /// does it: from the store's state, the selection and the section's busy state.
+    /// For `.terminal` the pane of the session says the rest (`paneModel(session:)`).
     var drawn: GhosttyPaneState {
         let content = LocalRowContent.resolve(
             selected: pane.localRow, workspaces: local.workspaces, last: selection.current,
@@ -112,8 +114,24 @@ final class LocalWindow {
             agentOfSession: { [store] in store.terminal(paneId: $0)?.ref.kind == .claude })
         return content.state(
             setupError: terminals.setupError,
-            hasSurface: content.session.flatMap { terminals.surfaceView(for: $0) } != nil,
             exited: content.session.map { store.isSessionExited(sessionId: $0) } ?? false)
+    }
+
+    /// Panes of this window's terminals as the app has them, with each link a real
+    /// `LocalSocketLink` to the stack's own `LocalStreamServer`, and plain surfaces and
+    /// bridges, since the stack's host draws nothing. Closed in `end`.
+    func panes() -> TerminalPanes {
+        let path = stack.localSocketPath
+        let panes = TerminalPanes.plain { LocalSocketLink(path: path, session: $0.session) }
+        madePanes.append(panes)
+        return panes
+    }
+
+    /// What `LocalSurfacePane` draws from, for `session`, shown.
+    func paneModel(session: String) -> LocalSurfacePaneModel {
+        let model = LocalSurfacePaneModel(panes: panes(), session: session)
+        model.appear()
+        return model
     }
 
     /// The local section's six actions, as `ContentView.localActions` makes them.
@@ -383,6 +401,11 @@ private final class Announced: @unchecked Sendable {
     var count = 0
 }
 
+@MainActor
+private final class SentRows {
+    var rows: [RowAddress] = []
+}
+
 /// Selection by row for the rows of this Mac: the pane follows its row through a
 /// restart by anyone, is moved by no other client, and is still moved by MCP.
 @MainActor
@@ -493,14 +516,15 @@ private final class Announced: @unchecked Sendable {
         #expect(app.onScreen == revived)
     }
 
-    // MARK: A surface that goes, with nothing else changing
+    // MARK: A session that goes, with nothing else changing
 
     /// A restart by MCP, or by another client, that closes the session and cannot
     /// open the next: the row keeps its session, no state is sent, nothing of this
-    /// window was busy and the selection is what it was. The one thing that changed
-    /// is that the session has no surface. Whoever reads the pane's state inside
+    /// window was busy and the selection is what it was. The window still draws the
+    /// row's terminal; what changed is that the session ended, and the pane that
+    /// shows it is told so by its link. Whoever reads what the pane draws inside
     /// observation tracking is told of exactly that, and reads the stopped screen
-    /// with Restart, never the placeholder and never nothing.
+    /// with Restart once it is no longer held back, never the placeholder.
     @Test func aSurfaceThatGoesWithNothingElseChangingIsObservedByThePane() async throws {
         let app = try await LocalWindow()
         defer { app.end() }
@@ -508,29 +532,34 @@ private final class Announced: @unchecked Sendable {
         let shown = try await app.openQuietly()
         app.selection.select(row: shown.id)
         #expect(app.drawn == .terminal)
+        let model = app.paneModel(session: shown.sessionId)
+        await controlUntil("the pane live") { model.pane?.state == .live }
 
         let announced = Announced()
-        let before = withObservationTracking { app.drawn } onChange: { announced.count += 1 }
-        #expect(before == .terminal)
+        let before = withObservationTracking { model.drawn(canRestart: true) } onChange: {
+            announced.count += 1
+        }
+        #expect(before == .surface)
         let state = app.local.workspaces
-        let surfaces = app.terminals.surfaceChanges.count
 
         app.host.failNextCreate = true
         await #expect(throws: (any Error).self) {
             _ = try await app.mcp.call("restart_process",
                                        arguments: ["session_id": .string(shown.sessionId)])
         }
-        // Announced by the teardown itself, in the turn it happened in: nothing is
-        // waited for, and nothing else has changed.
+        await controlUntil("the pane told the session ended") { model.pane?.state == .ended }
         #expect(announced.count == 1)
-        #expect(app.terminals.surfaceChanges.count == surfaces + 1)
-        #expect(app.terminals.surfaceView(for: shown.sessionId) == nil)
         #expect(app.store.session(withRefId: shown.id)?.ref.sessionId == shown.sessionId)
         #expect(app.local.workspaces == state)
         #expect(app.selection.row == shown.id)
         #expect(app.selection.current == shown.sessionId)
         #expect(!app.busy.isBusy)
-        #expect(app.drawn == .ended(canRestart: true))
+        #expect(app.drawn == .terminal)
+        let timer = ManualHoldTimer()
+        model.update(timer: timer.timer)
+        #expect(model.drawn(canRestart: true) == .nothing)
+        timer.fire()
+        #expect(model.drawn(canRestart: true) == .stopped(restart: true))
     }
 
     /// The other way round: a surface that is made is announced too, which is what
@@ -575,6 +604,46 @@ private final class Announced: @unchecked Sendable {
         #expect(app.drawn == .terminal)
         #expect(try app.row(shown.terminal).row.session == restarted)
         #expect(app.busy.actingOn == nil)
+    }
+
+    // MARK: A key typed in the pane
+
+    /// A key typed in the surface of a pane of this Mac's terminal lowers the flag of
+    /// the row that pane shows, found by the pane's session, whatever the selection
+    /// is, and nothing of any other row. One request for the bell, however many keys.
+    @Test func aKeyInALocalPaneClearsItsRowsAttention() async throws {
+        let app = try await LocalWindow()
+        defer { app.end() }
+        let other = try await app.openQuietly()
+        let shown = try await app.openQuietly()
+        // The selection is the other row: the key is the pane's, not the selection's.
+        app.selection.select(row: other.id)
+        let panes = app.panes()
+        let pane = panes.open(PaneSessionRef(source: .local, session: shown.sessionId))
+        await controlUntil("the pane's surface") { pane.surfaceId != nil }
+        let surface = try #require(pane.surfaceId)
+        func flagged(_ ref: TerminalRef) -> Bool {
+            SelectedRow.find(ref.id, in: app.local.workspaces)?.row.needsAttention == true
+        }
+        app.store.handle(.bell(sessionId: shown.sessionId))
+        app.store.handle(.bell(sessionId: other.sessionId))
+        await controlUntil("both flags up") { flagged(shown) && flagged(other) }
+
+        let sent = SentRows()
+        let local = app.local
+        let attention = TypedKeyAttention { address in
+            sent.rows.append(address)
+            try await local.clearAttention(terminal: address.terminal)
+        }
+        let workspaces: (SectionSource) -> [Workspace] = { _ in app.local.workspaces }
+        // A key in a surface no pane has (one of the core's) is not this path's.
+        attention.typed(inSurface: shown.sessionId, panes: panes, selection: app.pane, workspaces: workspaces)
+        for _ in 0..<3 {
+            attention.typed(inSurface: surface, panes: panes, selection: app.pane, workspaces: workspaces)
+        }
+        await controlUntil("the shown row's flag lowered") { !flagged(shown) }
+        #expect(sent.rows == [.local(shown.id)])
+        #expect(flagged(other))
     }
 
     // MARK: Another client does not move this window's pane

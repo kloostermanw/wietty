@@ -170,6 +170,7 @@ struct ContentView: View {
             // app built its object graph. A `show_terminal` raised before the first
             // view appeared waits in the local store's events until they are read.
             wireTypedKeys()
+            wirePaneCloses()
             startEvents()
             terminals.monitor.start { event in store.handle(event) }
             // The local section's store is started as soon as the core's control
@@ -833,19 +834,36 @@ struct ContentView: View {
                 try await store.clearAttention(terminal: address.terminal)
             }
         }
+        // A surface the core made reports its keys here. The core's surfaces are never
+        // shown any more, so none of them takes a key; a key typed in a pane reaches
+        // `onUserTyped` alone, so no bell is answered twice.
         if terminals.ghostty.ghosttyService != nil {
             terminals.ghostty.onInput = { session in
                 guard let found = LocalRows.find(session: session, in: local.workspaces) else { return }
                 attention.typed(in: .local(found.row.id), current: found.row)
             }
         }
-        // Every surface reports its keys here. A key in this Mac's own pane is the core's
-        // (`onInput` above) and finds no row of another Mac selected; one in a pane of
-        // another Mac's terminal is for the row the pane shows.
-        terminals.onUserTyped { _ in
-            guard case let .row(address) = paneSelection, address.connection != nil else { return }
-            let row = SelectedRow.find(address.terminal, in: workspaces(of: address.source))?.row
-            attention.typed(in: address, current: row)
+        // Every surface reports its keys here, and the pane that has it says which row
+        // the key answers: of this Mac by the pane's session, of another Mac the row the
+        // pane shows.
+        let panes = terminals.panes
+        terminals.onUserTyped { surface in
+            attention.typed(inSurface: surface, panes: panes, selection: paneSelection,
+                            workspaces: { workspaces(of: $0) })
+        }
+    }
+
+    /// The `close_surface` key binding pressed in the pane of a terminal of this Mac
+    /// closes its row, through the local section's `close`, as the row's menu does.
+    /// The row is the one the local state has with the pane's session; one no state
+    /// has is not closed. A pane of another Mac's terminal never asks
+    /// (`TerminalPanePolicy.closeRequestClosesRow`).
+    private func wirePaneCloses() {
+        terminals.panes?.onCloseRow = { ref in
+            guard case .local = ref.source,
+                  let found = LocalRows.find(session: ref.session, in: localWorkspaces.workspaces) else { return }
+            let close = localActions().close
+            Task { try? await close(found.row, found.workspace) }
         }
     }
 

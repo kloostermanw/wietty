@@ -186,12 +186,13 @@ settings panel belongs to no workspace at all. See `WorkspaceSettingsView.md`.
 
 ## The local terminal in the pane
 
-The pane shows the selected terminal's surface and nothing else. Only one surface
-is in the window's view hierarchy at a time; every other one stays alive and keeps
-receiving its terminal's stream, which is how Ghostty's own tabs behave and is why
-a terminal keeps running while another is on screen. Selecting a row moves that one view rather
-than building a new one, and a surface is never rebuilt: rebuilding is what would
-lose the scrollback. The pane reads `TerminalSelection.current`: the session the
+The pane shows the selected terminal through a pane of its own (`LocalSurfacePane`),
+whose surface exists only while it is shown (`TerminalPanes`). Selecting another row
+closes that pane and destroys its surface; showing the row again makes a new surface,
+fed from this Mac's own stream (`LocalSocketLink` to `LocalStreamServer`), whose first
+snapshot carries the terminal's history from the model. A terminal keeps running while
+another is on screen, because its pty and its model are the core's, not the surface's.
+The pane reads `TerminalSelection.current`: the session the
 selected row has in the local store's state, read again for every state, so a row
 that was restarted is drawn with its new session. The window's own actions select a
 row (`TerminalSelection.select(row:)`). MCP can ask for a row to be shown: the core
@@ -210,41 +211,45 @@ selected row never draws it. What the pane is drawn from is put together by one 
 function (`LocalRowContent.resolve`): the row's session as the local store's state has
 it when the pane is drawn, so a restarted row is on its new session in the draw that
 state causes, and for a row no state has, the session it last had. What is drawn when
-that session has no surface follows from what the window knows:
+that follows from what the window knows, and for a session from what its pane's link
+says:
 
 | The selected row | The pane draws |
 |---|---|
-| Its session has a surface, and the terminal runs | the terminal |
-| Its session has a surface, and the child exited by itself or was stopped | the stopped screen with Restart, at once |
+| Its session runs, and its pane's link is being made, is live, or is made again | the terminal (nothing for the one turn before the surface exists, and no bar while the link is made again) |
+| Its session's child exited by itself or was stopped | the stopped screen with Restart, at once |
 | It has no session (never started) and nothing of this window is awaited on it | the stopped screen with Restart, at once. Restart starts it |
-| Its session has no surface, and an action of this window on this row is awaited (its restart, its close, its start) | nothing, until the answer. The state that settles it arrives before the answer |
-| Its session has no surface, nothing is awaited on this row, and the row is in the state (a restart or close by another client or by MCP that is on its way, or a restart that closed the session and could not open the next) | the stopped screen with Restart, held back for 250 ms (`LocalTerminalView.endedDelay`). On its way, the state arrives long before that and the screen is never seen. After a failed restart it stays |
-| Its session has no surface and no state has the row (it was just closed, and the selection moves with the next reading) | the same held back stopped screen, with no Restart, since nothing can name the row. The selection moves long before it would be seen |
+| It has no session, and an action of this window on this row is awaited (its start) | nothing, until the answer. The state that settles it arrives before the answer |
+| Its pane's link ended, the session gone, and the row is in the state (a restart or close by this window, by another client or by MCP that is on its way, or a restart that closed the session and could not open the next) | the stopped screen with Restart, held back for 250 ms (`LocalTerminalView.endedDelay`). On its way, the state arrives long before that and the screen is never seen. After a failed restart it stays |
+| Its pane's link ended and no state has the row (it was just closed, and the selection moves with the next reading) | the same held back stopped screen, with no Restart, since nothing can name the row. The selection moves long before it would be seen |
+| Its pane's link was refused by the server | the same held back stopped screen, with no Restart |
+| It has no session and no state has the row | the same held back stopped screen, with no Restart |
 
-So with a row selected, the pane draws nothing in two cases only: while this window's
-own action on that row is awaited, and during the 250 ms a stopped screen is held back.
-An awaited action on another row, an open, or a tapped notification for another row
-takes nothing off the screen (`SectionBusy.actingOn` says which row an action is for).
+So with a row selected, the pane draws nothing in three cases only: while this window's
+own start of that row is awaited, for the one turn before a pane's surface exists, and
+during the 250 ms a stopped screen is held back. An awaited action on another row, an
+open, or a tapped notification for another row takes nothing off the screen
+(`SectionBusy.actingOn` says which row an action is for).
 
-The fifth row is the one the window cannot tell apart: the core closed the session,
-and whether a new state follows is not something the window is told. So both get the
-stopped screen, and the delay is what keeps it off the screen in transit. When the
-content may be drawn is `HeldBackModel`'s, on a timer that is handed in. The pane of
-a row on another Mac has the same gap and shows its stopped screen at once there, when
-the stream says the session ended.
+The fifth row is the one the window cannot tell apart: the session went, and whether a
+new state follows is not something the window is told. So both get the stopped screen,
+and the delay is what keeps it off the screen in transit. The pane hears of it by
+itself, from its link (the server's `ended`), with nothing else changing: a restart by
+MCP or another client that could not open its replacement changes no state, no
+selection and no busy flag of this window. When the content may be drawn is
+`HeldBackModel`'s, on a timer that is handed in. The pane of a row on another Mac has
+the same gap and shows its stopped screen at once there, when the stream says the
+session ended.
 
-A surface that comes or goes draws the pane again by itself. The host's table of
-surfaces is a plain dictionary, and a surface can go with nothing else changing (a
-restart by MCP or another client that could not open its replacement changes no state,
-no selection and no busy flag of this window). So the core is handed its host wrapped
-in `ObservedSurfaceHost`, which hands every call straight on and counts each surface
-made or destroyed in `TerminalStack.surfaceChanges`, and `TerminalStack.surfaceView`
-reads that count, which is what the pane observes.
+A key typed in the pane answers its row's bell: the pane that has the surface names the
+session, and the row of the local state with that session gets the request
+(`TypedKeyAttention`, once per bell). The `close_surface` key binding in the pane closes
+its row through the local section, as the row's menu does.
 
 The surface's view sits in a `SurfaceContainerView`, pinned to its top left corner
 with a width and a height of its own. The server decides a terminal's grid, from the
 claim of whichever viewer used it last: this pane claims the grid that fits it when
-the terminal opens, when the pane changes size while it holds the grid, and on a key,
+the terminal is shown, when the pane changes size while it holds the grid, and on a key,
 a click, a paste or a drop while another viewer (a browser, an iPad, another Mac)
 holds it. While the pane holds the grid, the view's width and height follow the
 container, so the terminal fills the pane, live resize included. While another viewer
@@ -277,10 +282,10 @@ smaller grid imposed                      larger grid imposed
 Imposing or clearing a grid changes two constraints and nothing else: the view is
 not moved, so it keeps the keyboard focus and its scrollback.
 
-A terminal that has ended (stopped from its row, or its shell exited) keeps its
-surface until the row is closed, but the pane no longer shows it: all it adds is
-libghostty's "Process exited. Press any key to close the terminal." line, and that
-key does nothing useful here. The stopped screen replaces it (issue #70). It shows
+A terminal that has ended (stopped from its row, or its shell exited) is not shown
+through a pane: all its surface could add is libghostty's "Process exited. Press any
+key to close the terminal." line, and that key does nothing useful here. The stopped
+screen replaces it (issue #70). It shows
 while `ProjectStore.isSessionExited` is true, which only the `.terminated` event
 sets, so an agent that quit back to its live shell keeps its terminal on screen.
 

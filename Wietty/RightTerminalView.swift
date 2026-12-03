@@ -5,10 +5,10 @@ import WiettyShared
 /// The right half of the main window: whatever is selected, and nothing else.
 ///
 /// Five things can be drawn here and they are not interchangeable. A local
-/// terminal is a libghostty surface the app owns and keeps alive for the row's
-/// whole life (`LocalTerminalView`). A remote one is a libghostty surface fed from
-/// another Mac (`RemoteRowPane`, over `RemoteSurfacePane`) that exists only while it is
-/// on screen. A
+/// terminal is a libghostty surface fed from this Mac's own stream
+/// (`LocalTerminalView`, over `LocalSurfacePane`), and a remote one a libghostty
+/// surface fed from another Mac (`RemoteRowPane`, over `RemoteSurfacePane`); each
+/// exists only while it is on screen (`TerminalPanes`). A
 /// process log is text this app already holds (`ProcessLogView`). Settings is a
 /// form (`SettingsView`), here rather than in a window of its own, and one
 /// workspace's own page (`WorkspaceSettingsView`) is there beside it. This view is
@@ -122,10 +122,9 @@ struct RightTerminalView: View {
                 actingOn: localActingOn,
                 agentOfSession: { store.terminal(paneId: $0)?.ref.kind == .claude })
             LocalTerminalView(setupError: terminals.setupError,
-                              // Observed: `TerminalStack.surfaceView` reads the
-                              // stack's `surfaceChanges`, so a surface that comes
-                              // or goes draws the pane again by itself.
-                              surfaceView: { terminals.surfaceView(for: $0) },
+                              // The owner of the pane's surface, which exists while
+                              // the row's terminal is shown here.
+                              panes: terminals.panes,
                               session: content.session,
                               selected: content.selected,
                               exited: content.session.map { store.isSessionExited(sessionId: $0) } ?? false,

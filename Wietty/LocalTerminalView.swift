@@ -9,13 +9,20 @@ import WiettyShared
 ///
 /// **A selected row never draws the placeholder.** The placeholder says that
 /// nothing is selected, and it is drawn for exactly that. A row that is selected
-/// and has no surface to show is either on its way to one or has ended, and the two
-/// are told apart from what the window knows (see `resolve`).
+/// and has a session is its terminal, whose pane (`LocalSurfacePane`) says the rest
+/// from its link: the surface, or the stopped screen held back once the session
+/// went. A row with no session is either on its way to one or has ended, and the
+/// two are told apart from what the window knows (see `resolve`).
 enum GhosttyPaneState: Equatable {
     /// libghostty or the bundled helper is missing, and no terminal on this
     /// substrate can ever work this launch.
     case unavailable(String)
-    /// A selected row whose session has a surface. The pane shows its view.
+    /// A selected row with a session that has not exited. The pane shows it through
+    /// a pane of its own (`LocalSurfacePane`), whose surface exists while it is shown,
+    /// and which draws the stopped screen, held back for `LocalTerminalView.endedDelay`,
+    /// when its link to the session ended or was refused: a restart or a close by
+    /// another client or by MCP on its way, or a restart that closed the session and
+    /// could not open its replacement.
     case terminal
     /// A selected row whose terminal has ended, whether stopped from its row or
     /// because its shell exited, and a selected row that has no session at all. A
@@ -23,29 +30,22 @@ enum GhosttyPaneState: Equatable {
     /// line, so the pane offers a restart instead (issue #70). Drawn at once: the
     /// state itself says the terminal ended.
     case stopped
-    /// A selected row whose session has no surface any more, with nothing that says
-    /// why. The session was closed in the core, and the window cannot tell two
-    /// things apart: a state that gives the row another session, or takes the row
-    /// away, is on its way (a restart or a close by another client, or by MCP), or
-    /// none is coming (a restart or a revival closed the session and could not open
-    /// its replacement, so the row keeps the id of a session that is gone). The
-    /// first lasts a few turns of the main actor and the second for good, so the
-    /// pane draws the stopped screen, and holds it back for
-    /// `LocalTerminalView.endedDelay`: in transit nothing is seen of it, and at
-    /// rest it is there.
+    /// A selected row that no state has and that has no session to show, with nothing
+    /// awaited: a row that was just closed, whose selection moves with the next
+    /// reading of the state. The pane draws the stopped screen, held back for
+    /// `LocalTerminalView.endedDelay`, so in practice it is never seen.
     ///
-    /// `canRestart` is whether that screen has its Restart: it has for a row the
-    /// local store's state has. A row no state has cannot be named on the channel,
-    /// so its screen has no button, as the screen of a row of another Mac that no
-    /// state carries has none (`RemoteStoppedContent`). That is a row that was
-    /// just closed, whose selection moves with the next reading of the state, so in
-    /// practice it is never seen either.
+    /// `canRestart` is whether that screen has its Restart, and it never has here: a
+    /// row no state has cannot be named on the channel, as the screen of a row of
+    /// another Mac that no state carries has none (`RemoteStoppedContent`). The same
+    /// rule gives the stopped screen of a `terminal` pane its Restart only for a row
+    /// the state has (`LocalSurfacePane.canRestart`).
     case ended(canRestart: Bool)
-    /// The pane draws nothing, for as long as this window's own action on the
-    /// selected row is awaited: its restart, its close, or its start. The surface
-    /// of the old session is gone, and the state that settles what the pane shows
+    /// The pane draws nothing, for as long as this window's own action on a
+    /// selected row with no session is awaited: its start, or a restart or a close
+    /// whose state took the session away. The state that settles what the pane shows
     /// arrives before the action's answer does. No other case draws nothing for a
-    /// selected row, apart from the moment `ended` is held back.
+    /// selected row, apart from the moments a stopped screen is held back.
     case transit
     /// Nothing is selected. The pane shows its placeholder.
     case empty
@@ -55,22 +55,22 @@ enum GhosttyPaneState: Equatable {
     ///   whether there is a session, for a caller that knows nothing else.
     /// - Parameter session: the session the selected row has
     ///   (`LocalRowContent.session`), or nil when it has none.
-    /// - Parameter hasSurface: whether that session has a surface view.
     /// - Parameter exited: `ProjectStore.isSessionExited` for that session.
     /// - Parameter rowKnown: whether the local store's state has the selected row.
     /// - Parameter acting: whether an action of this window on the selected row is
     ///   awaited (`SectionBusy.actingOn`). An action on any other row, or on none,
     ///   says nothing about this one.
     static func resolve(setupError: String?, selected: Bool? = nil, session: String?,
-                        hasSurface: Bool, exited: Bool = false,
-                        rowKnown: Bool = true, acting: Bool = false) -> GhosttyPaneState {
+                        exited: Bool = false, rowKnown: Bool = true,
+                        acting: Bool = false) -> GhosttyPaneState {
         // The setup error wins over everything: a stack that could not be built
         // has no surfaces, so a selection would only ever reach the stopped screen
         // and the user would be offered a restart of a substrate that is broken.
         // The reason has to be the thing on screen.
         if let setupError { return .unavailable(setupError) }
         guard selected ?? (session != nil) else { return .empty }
-        if session != nil, hasSurface { return exited ? .stopped : .terminal }
+        // A session: its pane shows it, and says itself when it went.
+        if session != nil { return exited ? .stopped : .terminal }
         // From here the row has nothing to show. While this window's own action on
         // it is awaited, the state that settles it is on its way, and arrives
         // before the action's answer does.
@@ -78,8 +78,7 @@ enum GhosttyPaneState: Equatable {
         // No state has the row, so nothing can restart it.
         guard rowKnown else { return .ended(canRestart: false) }
         // The row has no session at all: nothing is on its way.
-        guard session != nil else { return .stopped }
-        return .ended(canRestart: true)
+        return .stopped
     }
 }
 
@@ -121,9 +120,9 @@ struct LocalRowContent: Equatable {
     }
 
     /// What the pane draws for this content.
-    func state(setupError: String?, hasSurface: Bool, exited: Bool) -> GhosttyPaneState {
+    func state(setupError: String?, exited: Bool) -> GhosttyPaneState {
         .resolve(setupError: setupError, selected: selected, session: session,
-                 hasSurface: hasSurface, exited: exited, rowKnown: rowKnown, acting: acting)
+                 exited: exited, rowKnown: rowKnown, acting: acting)
     }
 
     /// The session the row has in the local store's state now, so the pane is on a
@@ -184,27 +183,28 @@ final class HeldBackModel {
 
 /// A local terminal in the main window's pane on the libghostty substrate.
 ///
-/// Shows the selected terminal's surface and nothing else. One at a time is the
-/// whole design: every surface stays alive and keeps reading, and this view only
-/// decides which one is in the window's view hierarchy. That is how Ghostty's own
-/// tabs behave, and it is why a terminal keeps running while another is on screen.
+/// Decides what the pane draws for the selected row of this Mac
+/// (`GhosttyPaneState`), and for a row with a session hands the pane to
+/// `LocalSurfacePane`, which opens the session's pane in `TerminalPanes` while it is
+/// shown. The surface exists only then (D3): selecting another row closes the pane
+/// and destroys its surface, and showing the row again makes a new one from the
+/// model's snapshot, history included. The terminal keeps running meanwhile, because
+/// its pty and its model are the core's, not the surface's.
 ///
-/// A terminal that has ended still has a surface, because `GhosttyService` keeps
-/// it until the row is closed, but this does not show it. libghostty appends
-/// "Process exited. Press any key to close the terminal." to that last screen, and
-/// the key it asks for closes nothing useful here, so the pane shows a stopped
-/// screen with Restart instead (issue #70). The surface stays alive behind it, off
-/// screen. A selected row whose session has no surface at all gets that screen too,
-/// a moment later, and never the placeholder (`GhosttyPaneState.ended`).
-/// `readOutput` and the MCP server read the terminal's screen model, which the reap
-/// keeps until the row is closed, so they still get that last screen and the
-/// history before it.
+/// A terminal that has ended is not shown: the pane draws a stopped screen with
+/// Restart instead (issue #70), since all a surface could show is libghostty's
+/// "Process exited" line. A selected row whose session went with nothing awaited
+/// gets that screen too, a moment later, from its pane's link, and never the
+/// placeholder. `readOutput` and the MCP server read the terminal's screen model,
+/// which the reap keeps until the row is closed, so they still get that last screen
+/// and the history before it.
 struct LocalTerminalView: View {
     /// `TerminalStack.setupError`: what is wrong with the terminal, if anything.
     let setupError: String?
-    /// `TerminalStack.surfaceView(for:)`. A closure rather than the stack itself so
-    /// this view needs neither composition root to be built in a test.
-    let surfaceView: (String) -> NSView?
+    /// `TerminalStack.panes`: the owner of every pane's surface. Nil only on a stack
+    /// with no real host or no helper, which has a `setupError` in the app (a test's
+    /// stack on a fake host has neither, and draws nothing for a terminal).
+    let panes: TerminalPanes?
     /// The session the selected row has (`LocalRowContent.session`), or nil: for no
     /// selection, and for a selected row that has no session.
     let session: String?
@@ -212,7 +212,8 @@ struct LocalTerminalView: View {
     var selected: Bool?
     /// `ProjectStore.isSessionExited` for `session`.
     var exited: Bool = false
-    /// Whether the local store's state has the selected row.
+    /// Whether the local store's state has the selected row. Also whether the
+    /// stopped screen of its pane has its Restart.
     var rowKnown: Bool = true
     /// Whether an action of this window on the selected row is awaited.
     var acting: Bool = false
@@ -225,10 +226,11 @@ struct LocalTerminalView: View {
     /// row, and leaves this screen when the row has its new session.
     var onRestart: () -> Void = {}
 
-    /// How long the stopped screen of a session with no surface is held back
-    /// (`GhosttyPaneState.ended`). Long enough for a state to cross the local socket
-    /// and be read, many times over, and short enough that a row that really ended
-    /// offers its Restart without a wait anyone would notice as one.
+    /// How long the stopped screen of a session that went is held back (by
+    /// `LocalSurfacePane`, and for `GhosttyPaneState.ended`). Long enough for a state
+    /// to cross the local socket and be read, many times over, and short enough that
+    /// a row that really ended offers its Restart without a wait anyone would notice
+    /// as one.
     static let endedDelay: Duration = .milliseconds(250)
     /// What ends that wait. The app's sleeps; a test passes one it fires itself.
     var endedTimer: HoldTimer = .sleeping
@@ -238,7 +240,6 @@ struct LocalTerminalView: View {
             switch GhosttyPaneState.resolve(setupError: setupError,
                                             selected: selected,
                                             session: session,
-                                            hasSurface: surface != nil,
                                             exited: exited,
                                             rowKnown: rowKnown,
                                             acting: acting) {
@@ -249,11 +250,19 @@ struct LocalTerminalView: View {
                     Text(error)
                 }
             case .terminal:
-                // Non-nil by construction: `resolve` only answers `.terminal`
-                // when there is a surface. `EmptyView` rather than a second
-                // placeholder, because a placeholder here would be unreachable
-                // code claiming to be a state.
-                if let surface { SurfaceContainer(surface: surface) } else { EmptyView() }
+                // `session` is non-nil by construction: `resolve` only answers
+                // `.terminal` for one.
+                if let panes, let session {
+                    LocalSurfacePane(panes: panes, session: session, isAgent: isAgent,
+                                     canRestart: rowKnown, onRestart: onRestart,
+                                     endedTimer: endedTimer)
+                        // Load bearing, as for a remote pane: the pane opens its
+                        // session in `onAppear` and closes it in `onDisappear`, so a
+                        // row that got another session needs another view.
+                        .id(session)
+                } else {
+                    EmptyView()
+                }
             case .stopped:
                 TerminalStoppedView(isAgent: isAgent, onRestart: onRestart)
             case .ended(let canRestart):
@@ -288,10 +297,6 @@ struct LocalTerminalView: View {
         // the window's own minimum size are derived from them.
         .frame(minWidth: SidebarWidth.paneMinimum, minHeight: SidebarWidth.paneMinimumHeight,
                maxHeight: .infinity)
-    }
-
-    private var surface: NSView? {
-        session.flatMap { surfaceView($0) }
     }
 }
 
@@ -342,11 +347,11 @@ protocol GridSizedSurface: AnyObject {
 /// Puts an existing `NSView` into SwiftUI without owning it.
 ///
 /// The view belongs to `GhosttySurfaceHost`, so this deliberately creates nothing and
-/// tears nothing down: it is a window into a view someone else owns. A local
-/// terminal's surface lives as long as the terminal; a remote pane's lives only while
-/// the pane is shown, and `TerminalPane` destroys it when the pane is hidden.
-/// `dismantleNSView` must not free the surface either way, or switching rows would
-/// kill the terminal the user just left. The Task 1 spike proved a view
+/// tears nothing down: it is a window into a view someone else owns. A pane's surface,
+/// of a terminal of this Mac or of another, lives only while the pane is shown, and
+/// `TerminalPane` destroys it when the pane is hidden. `dismantleNSView` must not free
+/// it: SwiftUI rebuilds containers for its own reasons while the pane is still shown,
+/// and the surface has to survive that. The Task 1 spike proved a view
 /// holding a live surface survives removal and re-addition, including into a
 /// different `NSWindow`, with the shell still running and the scrollback intact.
 struct SurfaceContainer: NSViewRepresentable {
@@ -369,12 +374,9 @@ struct SurfaceContainer: NSViewRepresentable {
 
     /// Removes the surface from the container and frees NOTHING.
     ///
-    /// The whole substrate rests on this: the surface and its view outlive every
-    /// container SwiftUI builds around them. Freeing here would destroy the
-    /// terminal the user just switched away from, which is the one failure this
-    /// design exists to avoid. The surface's owner frees it: `GhosttyService.close`
-    /// for a local terminal, only when the row is closed, and `TerminalPane` for a
-    /// remote pane's, when the pane is hidden.
+    /// The surface and its view outlive every container SwiftUI builds around them
+    /// while the pane is shown. The surface's owner frees it: `TerminalPane`, when
+    /// the pane is hidden.
     static func dismantleNSView(_ container: SurfaceContainerView, coordinator: ()) {
         container.subviews.forEach { $0.removeFromSuperview() }
     }

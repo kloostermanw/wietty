@@ -122,14 +122,14 @@ main window. See `UpdateAlertModifier.md`.
 
 | Renderer | View | Draws |
 | --- | --- | --- |
-| libghostty | `LocalTerminalView` → `SurfaceContainer` | a local terminal, in the main window's pane |
+| libghostty | `LocalTerminalView` → `LocalSurfacePane` → `SurfaceContainer` | a local terminal, in the main window's pane |
 | libghostty | `RemoteRowPane` → `RemoteSurfacePane` → `SurfaceContainer`, inside `RightTerminalView` | the session of a selected row on another Mac, in the same pane |
 | xterm.js | `remote_index.html`, not a SwiftUI view | the browser client this app serves |
 
 `RightTerminalView` is the one place a libghostty surface (this Mac's terminal or
 another Mac's), a plain text log, the settings form and a workspace's own page can appear, because
 the pane holds one thing. It draws none of them itself: a local selection goes to
-`LocalTerminalView`, a remote one to `RemoteRowPane` (which shows a `RemoteSurfacePane` for the row's session), a log to
+`LocalTerminalView` (which shows a `LocalSurfacePane` for the row's session), a remote one to `RemoteRowPane` (which shows a `RemoteSurfacePane` for the row's session), a log to
 `ProcessLogView`, settings to `SettingsView`, a workspace page to
 `WorkspaceSettingsView`, and `PaneSelection` (not a view) says which. `RemoteRowPane`
 keys what it draws by its row's address, and the `RemoteSurfacePane` under it by the
@@ -168,6 +168,7 @@ Every view type, and where its layout is documented.
 | `RowActionButton` | `RowActionButton.swift` | no file of its own. The buttons it draws are described under "Action buttons" in both `TerminalRowView.md` and `ProcessRowView.md`, which are its two callers |
 | `ProcessRowView` | `ProcessRowView.swift` | `ProcessRowView.md` |
 | `LocalTerminalView`, `SurfaceContainer` | `LocalTerminalView.swift` | `ContentView.md` |
+| `LocalSurfacePane` | `LocalSurfacePane.swift` | `ContentView.md`, under "The local terminal in the pane". What it draws is `LocalSurfacePaneModel`, in the same file; its pane is `TerminalPane.swift`, which is not a view |
 | `TerminalStoppedView` | `TerminalStoppedView.swift` | `ContentView.md`, under the local terminal's stopped screen, and `RemoteSurfacePane.md`, under "A session that ended". Both panes draw it |
 | `RightTerminalView` | `RightTerminalView.swift` | `ContentView.md`, under "What the pane shows". Its selection rule is `PaneSelection.swift`, which is not a view |
 | `ProcessLogView` | `ProcessLogView.swift` | `ContentView.md`, under "What the pane shows" |

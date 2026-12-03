@@ -922,8 +922,9 @@ final class ViewerSurfaceGate {
 }
 
 /// The panes that are shown, of this Mac's terminals and of other Macs', keyed by
-/// section and session: one today, the one in the main window's pane. The owner of
-/// every pane's surface (D3).
+/// section and session: one today, the one in the main window's pane
+/// (`LocalSurfacePane` for a terminal of this Mac, `RemoteSurfacePane` for one of
+/// another). The owner of every pane's surface (D3).
 ///
 /// `open` when a pane appears, `close` when it disappears (counted per ref), `closeAll`
 /// at quit, before the surface host is freed.
@@ -976,7 +977,7 @@ final class TerminalPanes {
 
     /// The app's (`Dependencies.app`).
     convenience init(host: GhosttySurfaceHost, helperPath: String, serverPath: String,
-                     connections: RemoteConnectionsStore) {
+                     connections: RemoteConnectionsStore?) {
         self.init(dependencies: .app(host: host, helperPath: helperPath, serverPath: serverPath,
                                      connections: connections))
     }
@@ -1086,11 +1087,11 @@ extension TerminalPanes.Dependencies {
     /// The app's: `host`'s surfaces, `wietty-pty` at `helperPath`, each link of this
     /// Mac's terminal a `LocalSocketLink` to the `LocalStreamServer` at `serverPath`
     /// and each of another Mac's a `RemoteSocketLink` to the connection `connections`
-    /// holds then, each bridge a `TerminalBridge` on a socket of its own, the main
-    /// queue and the system's uptime.
+    /// holds then (none without a store), each bridge a `TerminalBridge` on a socket of
+    /// its own, the main queue and the system's uptime.
     @MainActor
     static func app(host: any PaneSurfaceHosting, helperPath: String, serverPath: String,
-                    connections: RemoteConnectionsStore) -> Self {
+                    connections: RemoteConnectionsStore?) -> Self {
         Self(
             host: host,
             helperPath: helperPath,

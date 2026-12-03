@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import WiettyCore
+import WiettyShared
 @testable import Wietty
 
 /// A `TerminalSurfaceHosting` with no libghostty behind it.
@@ -170,5 +171,116 @@ extension TerminalStack {
                         helperPath: String? = "/usr/bin/true") -> TerminalStack {
         TerminalStack(ghosttyHost: host, helperPath: helperPath,
                       localSocketPath: testServerSocketPath(), readDelay: 0)
+    }
+}
+
+// MARK: Panes with no libghostty and no helper
+
+/// The surface host as a pane uses it, with plain views and no libghostty: what a test
+/// of the app's local pane needs when it is not about the surface itself.
+@MainActor
+final class PlainPaneHost: PaneSurfaceHosting {
+    private(set) var created: [String] = []
+    private(set) var destroyed: [String] = []
+    private var views: [String: NSView] = [:]
+
+    func createSurface(id: String, command: String, grid: OwnPaneGrid?, clipboard: Bool) throws {
+        created.append(id)
+        views[id] = NSView()
+    }
+    func destroySurface(id: String) {
+        destroyed.append(id)
+        views[id] = nil
+    }
+    func impose(grid: TerminalSize?, on id: String) {}
+    func view(id: String) -> NSView? { views[id] }
+    func size(id: String) -> TerminalSize? { nil }
+    func observeGrid(id: String, _ handler: @escaping @MainActor (TerminalSize) -> Void) {}
+}
+
+/// A bridge whose helper is there from the start: it starts each link it is given at
+/// once, as `TerminalBridge` does once its helper has connected, and writes nothing.
+final class StartingBridge: ViewerBridging, @unchecked Sendable {
+    let helperSocketPath = "/tmp/wty-none.sock"
+    private let lock = NSLock()
+    private var link: (any TerminalStreamLink)?
+    private var holds = false
+    private var gone: (@Sendable () -> Void)?
+
+    init(link: any TerminalStreamLink) { start(link) }
+
+    var holdsClaimsUntilReset: Bool {
+        get { lock.withLock { holds } }
+        set { lock.withLock { holds = newValue } }
+    }
+    var onHelperGone: (@Sendable () -> Void)? {
+        get { lock.withLock { gone } }
+        set { lock.withLock { gone = newValue } }
+    }
+    func claim(cols: Int, rows: Int) -> Bool { true }
+    func resetClaims() {}
+    func reconnect(with newLink: any TerminalStreamLink) {
+        let old = lock.withLock { link }
+        start(newLink)
+        old?.stop()
+    }
+    func stop() {
+        let current = lock.withLock { () -> (any TerminalStreamLink)? in
+            defer { link = nil }
+            return link
+        }
+        current?.stop()
+    }
+
+    private func start(_ newLink: any TerminalStreamLink) {
+        lock.withLock { link = newLink }
+        newLink.onMessage = { _ in }
+        newLink.onEnded = { _ in }
+        newLink.start()
+    }
+}
+
+/// A link a test ends by hand, with the reason it chooses.
+final class HandEndedLink: TerminalStreamLink, @unchecked Sendable {
+    private let lock = NSLock()
+    private var messageHandler: (@Sendable (StreamMessage) -> Void)?
+    private var endHandler: (@Sendable (TerminalEndReason) -> Void)?
+
+    var onMessage: (@Sendable (StreamMessage) -> Void)? {
+        get { lock.withLock { messageHandler } }
+        set { lock.withLock { messageHandler = newValue } }
+    }
+    var onEnded: (@Sendable (TerminalEndReason) -> Void)? {
+        get { lock.withLock { endHandler } }
+        set { lock.withLock { endHandler = newValue } }
+    }
+    func start() {}
+    func stop() {}
+    func send(_ bytes: [UInt8]) {}
+    func claim(cols: Int, rows: Int) {}
+
+    func deliver(_ message: StreamMessage) { onMessage?(message) }
+    func end(_ reason: TerminalEndReason) { onEnded?(reason) }
+}
+
+extension TerminalPanes {
+    /// Panes on the main queue and the real clock, with plain surfaces and bridges that
+    /// start their link at once, and every link made by `makeLink`.
+    static func plain(host: PlainPaneHost = PlainPaneHost(),
+                      makeLink: @escaping @MainActor (PaneSessionRef) -> (any TerminalStreamLink)?)
+        -> TerminalPanes {
+        TerminalPanes(dependencies: Dependencies(
+            host: host,
+            helperPath: "/usr/bin/true",
+            makeLink: makeLink,
+            makeBridge: { StartingBridge(link: $0) },
+            now: { ProcessInfo.processInfo.systemUptime },
+            schedule: { delay, work in
+                let item = DispatchWorkItem { MainActor.assumeIsolated { work() } }
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+                return { item.cancel() }
+            },
+            toMain: { work in DispatchQueue.main.async { MainActor.assumeIsolated { work() } } },
+            nextTurn: { work in DispatchQueue.main.async { MainActor.assumeIsolated { work() } } }))
     }
 }

@@ -489,7 +489,10 @@ private final class Rig {
         set { made.failBridge = newValue }
     }
 
-    init() {
+    /// - Parameter localLink: what makes each link of a pane of this Mac's own terminal,
+    ///   in place of a `FakeLink` (a real `LocalSocketLink`, for a test against a real
+    ///   stack).
+    init(localLink: (@MainActor (PaneSessionRef) -> any TerminalStreamLink)? = nil) {
         host = FakeViewerHost(main: main)
         made.connections = [RemoteConnection(id: Self.connectionId, name: "Studio", host: "studio.local",
                                              port: 7777, token: "secret-1")]
@@ -503,6 +506,7 @@ private final class Rig {
                 let connection: RemoteConnection
                 switch ref.source {
                 case .local:
+                    if let localLink { return localLink(ref) }
                     connection = Rig.localStandIn
                 case .connection(let id):
                     guard let held = made.connections.first(where: { $0.id == id }) else { return nil }
@@ -2041,6 +2045,57 @@ private final class Rig {
         rig.panes.closeRequested(surface: "s1", processAlive: true)
         rig.main.drain()
         #expect(closed.isEmpty)
+    }
+
+    /// A terminal of this Mac that printed a hundred lines before anyone showed it: the
+    /// first pane that shows it gets them all in its first snapshot, through a real
+    /// `LocalSocketLink` to the stack's own `LocalStreamServer`, after the grid in force,
+    /// which is the model's. The model saw everything, so nothing depends on a surface
+    /// having existed while the lines were printed.
+    @Test func aLocalPaneShowsTheTerminalsHistoryAtTheGridInForce() async throws {
+        let stack = GhosttyStack.testing(host: FakeSurfaceHost())
+        defer { stack.shutDown() }
+        let handle = try await stack.service.open(
+            folder: URL(fileURLWithPath: "/tmp"), existingWindowId: nil,
+            command: "i=1; while [ $i -le 100 ]; do echo history-line-$i; i=$((i+1)); done; sleep 30")
+        let model = try #require(stack.ghosttyService?.screenModel(for: handle.sessionId))
+        await controlUntil("the hundred lines in the model") {
+            model.text(maxLines: 500).contains("history-line-100")
+        }
+        let path = stack.localSocketPath
+        let rig = Rig(localLink: { LocalSocketLink(path: path, session: $0.session) })
+        let ref = PaneSessionRef(source: .local, session: handle.sessionId)
+        let pane = rig.panes.open(ref)
+        defer { rig.panes.closeAll() }
+        func snapshotWritten() -> Bool {
+            rig.bridges.last?.messages.contains { if case .snapshot = $0 { true } else { false } } == true
+        }
+        // The snapshot is held until the surface has the grid in force; the fake surface
+        // never answers the size query, so the hold's limit passes it on.
+        #expect(rig.main.run(until: {
+            rig.timers.holdLimits.forEach { rig.timers.fire($0) }
+            return snapshotWritten()
+        }))
+        #expect(pane.surfaceId?.hasPrefix("lv:\(handle.sessionId):") == true)
+        let messages = try #require(rig.bridges.last?.messages)
+        let resize = try #require(messages.first { if case .resize = $0 { true } else { false } })
+        guard case let .resize(cols, rows, _) = resize,
+              case let .snapshot(bytes)? = messages.first(where: { if case .snapshot = $0 { true } else { false } })
+        else {
+            Issue.record("expected a resize and a snapshot")
+            return
+        }
+        let inForce = TerminalSize(cols: cols, rows: rows)
+        #expect(inForce == model.size)
+        let resizeIndex = try #require(messages.firstIndex(of: resize))
+        let snapshotIndex = try #require(messages.firstIndex { if case .snapshot = $0 { true } else { false } })
+        #expect(resizeIndex < snapshotIndex)
+        let viewer = try GhosttyVtTerminal(size: inForce, scrollbackLines: 1000)
+        viewer.write(bytes)
+        let lines = Set(viewer.text(maxLines: 1000).components(separatedBy: "\n"))
+        for line in 1...100 {
+            #expect(lines.contains("history-line-\(line)"), "line \(line)")
+        }
     }
 
     @Test func aPaneIsFoundByItsSurfaceForBothSources() throws {
