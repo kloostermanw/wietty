@@ -26,13 +26,16 @@ Which side of the remote protocol lives where decides which repo a bug belongs i
   only reads the pty; input reaches the pty through the writer the service registers),
   `PaneStreamHub` (with `ViewerAnswerFilter`, which drops every viewer's answer to a query because
   the model gives it), the server's own screen model (`TerminalScreenModel`, `GhosttyVtTerminal`),
+  which answers a program's queries and reports its titles, bells and desktop notifications, from a
+  `TerminalProfile` the frontend reads from the ghostty configuration and hands in,
   `GhosttySurfaceHost` with the pane's bridge, and the bundled `wietty-pty` helper. All of those
   are in the `WiettyCore` target except `GhosttySurfaceHost` and the bridge, which stay in the app
   because the surface is the one thing that touches an `NSView`. A rendering or streaming fault
   reaches every client of the stream (the browser, the iPad, another Mac's remote pane, and this
   app's own pane), so reproduce it here before suspecting a client. This app's own pane is a client
-  of the stream like the others: its libghostty surface is fed from the stream, through
-  `LocalStreamServer`, the pane's `LocalSocketLink` and its `TerminalBridge`. So a fault seen in the
+  of the stream like the others: its libghostty surface exists only while the pane shows the
+  terminal, made and destroyed by its `TerminalPane` in `TerminalPanes`, and is fed from the
+  stream, through `LocalStreamServer`, the pane's `LocalSocketLink` and its `TerminalBridge`. So a fault seen in the
   pane and in every other client is the stream's or the model's, and one seen only in the pane is
   the surface's or the bridge's. A terminal of another Mac is shown here by the same kind of
   surface and bridge, fed by `RemoteSocketLink` over `WS /attach`; it is a client like the iPad,
@@ -94,28 +97,30 @@ The app is split in two, and the split is enforced by the compiler rather than b
   its link to `LocalStreamServer` (`LocalSocketLink`, behind `TerminalStreamLink`), and what decides
   when the pane claims the grid (`PaneGrid`, carried out by `OwnPaneGrid`). The core holds no
   surface host and makes no surface: a terminal's libghostty surface exists only while a pane shows
-  it, and the core reads every terminal from its open. The
-  pane of a terminal on another Mac is frontend too: its link (`RemoteSocketLink`), its owner and
-  registry (`TerminalPane`, `TerminalPanes`, with `ObservedLink` and `RemoteReconnectPolicy`;
-  `TerminalPanes` owns the panes of this Mac's terminals too, keyed by `PaneSessionRef`, with what
-  differs per source in `TerminalPanePolicy`; this Mac's pane shows its terminals through it too,
-  in `LocalSurfacePane`, each surface existing only while it is shown), the
-  filter that keeps its size queries' answers from the other Mac (`SizeAnswerFilter`), and the
-  view that shows a selected row's session (`RemoteRowPane`). A selection names a row
-  (`RowAddress`), not a session, for a row of this Mac and for a row of another, so a restarted
-  row needs nothing to follow it. For a row of another Mac the view reads the row's session each
-  time it is drawn, notices a selected row that left, and `SelectionAfterRemoval` says which row
-  takes the pane (`PaneRouter.rowGone`). For a row of this Mac `TerminalSelection` holds the row,
-  derives the session the pane shows from the local store's state, and replaces a row that left
-  by the same rule. The core chooses nothing after a close, and asks for a row to be shown only
+  it, and the core reads every terminal from its open. Every pane is frontend too, of a terminal
+  of this Mac or of another: its owner and registry (`TerminalPane`, `TerminalPanes`, keyed by
+  `PaneSessionRef`, with `ObservedLink` and `RemoteReconnectPolicy`, and what differs per source
+  in `TerminalPanePolicy`), each surface existing only while it is shown, the link of a terminal
+  on another Mac (`RemoteSocketLink`), the filter that keeps its size queries' answers from the
+  other Mac (`SizeAnswerFilter`), and the one view that shows a selected row's session, of either
+  Mac (`TerminalPaneView`, drawing `TerminalPaneContent`, with `PaneSessionModel` for the
+  session's pane). A selection names a row (`RowAddress`), not a session, for a row of this Mac
+  and for a row of another, so a restarted row needs nothing to follow it. The view reads the
+  row's session from its section's state each time it is drawn, for a row of either Mac, and
+  notices a selected row that left; for a row of another Mac `SelectionAfterRemoval` says which
+  row takes the pane (`PaneRouter.rowGone`). For a row of this Mac `TerminalSelection` holds the
+  row, derives the same session for `displayedSessionChanged`, and replaces a row that left by
+  the same rule. The core chooses nothing after a close, and asks for a row to be shown only
   for MCP, by the `show_terminal` event it sends the local store once the row is in the state;
   the window selects that row at once, with no hold. One `ControlEventRouter` reads the events
   of every section's store (banners, withdrawals, `show_terminal`), and `TypedKeyAttention`
   sends `terminal.clear_attention` once per bell for a key typed in either pane. A row is put in
   the pane through `PaneRouter.show(_:local:)`. A session that goes reaches the local pane through
   its link's end, as it reaches a pane of another Mac. What the pane draws for a selected row is
-  `GhosttyPaneState.resolve`, never the placeholder. A second press of
-  the stopped screen's Restart is refused by the section's busy state (`SectionBusy`).
+  `TerminalPaneContent.resolve`, never the placeholder; what differs by source (the reconnect bar,
+  the held back stopped screen, Reconnect on a refusal) is `TerminalPanePolicy`'s. A second press
+  of the stopped screen's Restart is refused by the section's busy state (`SectionBusy`), and the
+  button is drawn disabled while it is busy, for a row of either Mac.
 
 Members the app or the tests need are `package`, never `public`. The three targets share a
 `SWIFT_PACKAGE_NAME`, so `package` reaches all of them and nothing outside sees a line of it. A
@@ -256,7 +261,7 @@ through the package's WebSocket client (R2); the cost of a show and a hide throu
 100 of each (R3); large snapshots through the helper (R4); the ends that stop the helper (R7); fast
 hides and shows, with and without the host's drain on destroy (R8); a reconnect on a kept dirty surface
 through `TerminalPanes`, the server dropped and back, compared with the server's terminal (RECONNECT); a
-viewer surface's clipboard and dropped events; `RemoteSurfacePane` in a window (PANE); a terminal of
+viewer surface's clipboard and dropped events; `TerminalPaneView` in a window (PANE); a terminal of
 this Mac on a real stack shown through `TerminalPanes`, its surface compared with the model, also
 after a hide and a show (LOCAL); and the time from `open` to the pane's first `live` and to the
 snapshot written to the helper for a terminal of this Mac with 10,000 lines of history, 20 shows,
