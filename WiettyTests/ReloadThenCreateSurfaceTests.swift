@@ -30,8 +30,10 @@ import WiettyCore
 ///
 /// After every reload of the four ways on the one host, the profile the host told
 /// its listener (`onProfileChanged`, which the stack points at the core) is checked
-/// to be the `terminalProfile` the host answers then; a `RELOAD profile` line says
-/// how many matched.
+/// against the `terminalProfile` of a new host made then from the same files (the
+/// cell size aside, which only a surface reports); a `RELOAD profile` line says how
+/// many matched and how many distinct profiles were told, which the overlays'
+/// backgrounds make more than one.
 ///
 /// The overlay is the sandbox's `ghostty.cfg`, never the user's own.
 ///
@@ -91,18 +93,31 @@ import WiettyCore
         // repeat: one host, reload then create, no surface alive at the reload.
         let host = try GhosttySurfaceHost()
         // What the host tells its listener after every reload, against what it answers.
+        // The reference is a new host's, made after the reload from the same files, so a
+        // reload that told a profile it kept from before (or computed from a stale
+        // configuration) differs from it. The cell size is left out of the comparison:
+        // it is the last own surface's report, which a new host has not had.
         let told = ToldProfiles()
         host.onProfileChanged = { told.last = $0 }
         var reloads = 0, profilesMatching = 0
-        func reload() {
+        var distinct: [TerminalProfile] = []
+        func withoutCell(_ profile: TerminalProfile) -> TerminalProfile {
+            var profile = profile
+            profile.cellPixels = nil
+            return profile
+        }
+        func reload() throws {
             told.last = nil
             host.reloadConfig()
             reloads += 1
-            if let last = told.last, last == host.terminalProfile { profilesMatching += 1 }
+            let reference = withoutCell(try GhosttySurfaceHost().terminalProfile)
+            guard let last = told.last.map(withoutCell) else { return }
+            if !distinct.contains(last) { distinct.append(last) }
+            if last == reference { profilesMatching += 1 }
         }
         created = 0
         for index in 0..<Self.iterations {
-            reload()
+            try reload()
             if try await attempt(host, id: "repeat-\(index)", in: window, directory: directory) { created += 1 }
         }
         print("RELOAD repeat: \(created) of \(Self.iterations) surfaces created")
@@ -112,7 +127,7 @@ import WiettyCore
         created = 0
         for index in 0..<Self.iterations {
             try Self.overlays[index % Self.overlays.count].write(to: overlay, atomically: true, encoding: .utf8)
-            reload()
+            try reload()
             if try await attempt(host, id: "changed-\(index)", in: window, directory: directory) { created += 1 }
         }
         print("RELOAD changed: \(created) of \(Self.iterations) surfaces created")
@@ -120,7 +135,7 @@ import WiettyCore
 
         // alive: one surface lives through every reload.
         try? FileManager.default.removeItem(at: overlay)
-        reload()
+        try reload()
         try host.createSurface(id: "keeper", command: "/bin/sleep 600", directory: directory)
         defer { host.destroySurface(id: "keeper") }
         let keeper = try #require(host.view(id: "keeper"))
@@ -129,7 +144,7 @@ import WiettyCore
         created = 0
         for index in 0..<Self.iterations {
             try Self.overlays[index % Self.overlays.count].write(to: overlay, atomically: true, encoding: .utf8)
-            reload()
+            try reload()
             if try await attempt(host, id: "alive-\(index)", in: window, directory: directory) { created += 1 }
         }
         try await Task.sleep(for: .milliseconds(200))
@@ -143,7 +158,7 @@ import WiettyCore
         var closed = 0
         for index in 0..<Self.iterations {
             try Self.overlays[index % Self.overlays.count].write(to: overlay, atomically: true, encoding: .utf8)
-            reload()
+            try reload()
             let clipboard = index % 2 == 0
             if !clipboard { closed += 1 }
             if try await attempt(host, id: "pane-\(index)", in: window, directory: directory, clipboard: clipboard) {
@@ -153,8 +168,14 @@ import WiettyCore
         print("RELOAD pane: \(created) of \(Self.iterations) surfaces created, \(closed) with the clipboard closed")
         failures += Self.iterations - created
 
-        print("RELOAD profile: \(profilesMatching) of \(reloads) reloads told the profile the host answers")
+        print("""
+            RELOAD profile: \(profilesMatching) of \(reloads) reloads told the profile a new host reads from \
+            the same files, \(distinct.count) distinct profiles told
+            """)
         #expect(profilesMatching == reloads)
+        // The overlays change the background, so a reload that told one profile
+        // throughout could not pass for one that follows the files.
+        #expect(distinct.count > 1)
 
         print("RELOAD-RESULT: \(failures) failures in \(5 * Self.iterations) creations")
         #expect(failures == 0)

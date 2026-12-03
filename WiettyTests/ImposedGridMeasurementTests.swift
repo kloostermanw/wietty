@@ -416,8 +416,14 @@ import WiettyCore
         other.start()
         defer { other.stop() }
 
+        // The first claim must differ from the grid the pane claimed for itself, or it
+        // changes nothing and its line measures no imposed grid. So the grids are
+        // rotated until the first is not the pane's own.
+        var order = Self.grids
+        let own = host.size(id: id)
+        while order.first == own { order.append(order.removeFirst()) }
         var question = 0
-        for grid in Self.grids {
+        for grid in order {
             other.claim(cols: grid.cols, rows: grid.rows)
             let until = Date().addingTimeInterval(10)
             while host.size(id: id) != grid, Date() < until {

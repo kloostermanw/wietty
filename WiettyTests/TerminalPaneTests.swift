@@ -1975,8 +1975,10 @@ private final class Rig {
 
     /// libghostty asks to close a surface whose child exited with `process_alive`
     /// false: on this substrate the child is the helper, so that is the helper ending,
-    /// never the user's binding, even while the pane is still live.
-    @Test func aLocalCloseRequestOfAnExitedHelperClosesNothing() throws {
+    /// never the user's binding, even while the pane is still live. It closes no row,
+    /// and the pane takes it as its helper gone: the refusal, the bridge stopped and
+    /// the surface destroyed, as when the bridge reports it.
+    @Test func aLocalCloseRequestOfAnExitedHelperIsTheHelperGone() throws {
         let rig = Rig()
         var closed: [PaneSessionRef] = []
         rig.panes.onCloseRow = { closed.append($0) }
@@ -1985,8 +1987,47 @@ private final class Rig {
         rig.snapshot()
         rig.panes.closeRequested(surface: id, processAlive: false)
         rig.main.drain()
-        #expect(pane.state == .live)
+        #expect(pane.state == .refused(TerminalPane.helperGoneText))
         #expect(closed.isEmpty)
+        #expect(rig.bridge.stops == 1)
+        #expect(rig.host.destroyed == [id])
+        // The bridge's own report of the same end, landing after, changes nothing.
+        rig.bridge.helperWentAway()
+        rig.main.drain()
+        #expect(rig.bridge.stops == 1)
+        #expect(rig.host.destroyed == [id])
+    }
+
+    /// A helper that exits before it ever connects to the bridge is never reported by
+    /// the bridge (it reports only a helper it accepted). libghostty's close request
+    /// for the exited child is then the only sign, and it fails the pane at once rather
+    /// than leaving it retrying links no helper will carry.
+    @Test func aCloseRequestOfAHelperThatNeverConnectedFailsThePane() throws {
+        let rig = Rig()
+        let pane = rig.shown(rig.localRef)
+        let id = try #require(pane.surfaceId)
+        #expect(pane.state == .connecting)
+        rig.panes.closeRequested(surface: id, processAlive: false)
+        rig.main.drain()
+        #expect(pane.state == .refused(TerminalPane.helperGoneText))
+        #expect(rig.host.destroyed == [id])
+    }
+
+    /// Of a pane whose session ended, the request keeps the last screen, as the
+    /// bridge's report of the helper's end does there.
+    @Test func aCloseRequestOfAnExitedHelperOfAnEndedPaneKeepsItsSurface() throws {
+        let rig = Rig()
+        let pane = rig.shown(rig.localRef)
+        let id = try #require(pane.surfaceId)
+        rig.snapshot()
+        rig.link.end(.sessionEnded)
+        rig.main.drain()
+        rig.panes.closeRequested(surface: id, processAlive: false)
+        rig.main.drain()
+        #expect(pane.state == .ended)
+        #expect(rig.bridge.stops == 1)
+        #expect(rig.host.destroyed.isEmpty)
+        #expect(pane.surfaceId == id)
     }
 
     @Test func aLocalCloseRequestAfterTheHelperWentClosesNothing() throws {

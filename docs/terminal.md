@@ -462,8 +462,8 @@ metric written to it is silently invisible. Write to `view.layer`, never to a ca
 The font, theme, and cursor they already chose for Ghostty are the right defaults for a Ghostty terminal
 inside another app. It also means their keybindings are live, which is why
 `onSurfaceCloseRequested` carries libghostty's `process_alive`: a `close_surface` binding (the helper
-alive) closes the row of a pane of this Mac's terminal, and a helper that exited closes nothing
-(`TerminalPanes.closeRequested`).
+alive) closes the row of a pane of this Mac's terminal, and a helper that exited closes no row and
+is the pane's helper gone (`TerminalPanes.closeRequested`).
 `ghostty_init` is called with argc 0 on purpose, and `ghostty_cli_try_action` must never be called;
 either would make this process behave like the `ghostty` CLI rather than like Wietty.
 
@@ -1163,7 +1163,10 @@ count of unanswered claims over; whether it claims again is decided by the new l
 surface under the stopped screen until it is hidden. A `.refused` link (the server is at its cap and
 answered `busy`) is final: the pane shows the refusal with a Reconnect button. The helper going away
 is the pane's too: it shows `TerminalPane.helperGoneText`, its surface and bridge go, and
-`LocalSurfacePane` makes the pane again once by itself; the terminal keeps running throughout.
+`LocalSurfacePane` makes the pane again once by itself; the terminal keeps running throughout. The
+pane learns of it from the bridge for a helper that had connected, and from libghostty's close request
+for the exited child (below) for one that exits before it connects (a crash at start, a socket it
+cannot reach), which the bridge never accepted and so never reports.
 
 **After a lost link, the pane's history is the model's.** A fresh link is attached like any viewer:
 `LocalStreamServer` calls `PaneStreamHub.attachLocal`, which answers with a `resize` and a
@@ -1267,7 +1270,9 @@ is `TerminalPanePolicy`, and nothing else:
 | A close request of a live surface | closes the row (`onCloseRow`) | nothing |
 
 A surface whose helper went away asks to close too. libghostty says so (`process_alive` false, the
-helper being the surface's child), and such a request closes nothing. One with the helper alive is the
+helper being the surface's child), and such a request closes no row: it is the pane's helper gone
+(`TerminalPane.childExited`), for a pane of either Mac, and whichever of it and the bridge's own report
+lands second does nothing. One with the helper alive is the
 `close_surface` binding: it is decided on the main turn after it arrives, so the end of a helper
 already on its way lands first and leaves the pane not live, and it closes the row once however often
 the binding is pressed. Host side the request reaches `onSurfaceCloseRequested` with that flag, the
@@ -1792,6 +1797,14 @@ a socket that then stays silent forever.
 - **One profile is shared by every model.** A font size change on one surface, or a surface on a
   display of another scale, moves the cell size in the size reports (`CSI 14 t`, `CSI 16 t`, mode
   2048) of all terminals.
+- **Until a pane of this Mac has been shown, the size reports give zero cell pixels.** The cell size
+  is known only from a surface's own metrics (`GhosttySurfaceHost.cellPixels`, set when a pane's
+  surface with the clipboard open reports them), and a surface exists only while a pane shows a
+  terminal. libghostty gives no cell size without a surface: it comes from the font grid the surface
+  builds for its display's scale. So a program started before any local terminal was shown (restored
+  at launch with a remote row or Settings selected, or by MCP's `spawn_agent`) that asks `CSI 16 t`
+  is answered `CSI 6 ; 0 ; 0 t`, and `CSI 14 t` with a 0 by 0 text area, until the user shows any
+  terminal of this Mac. `CSI 18 t`, which needs no pixels, is answered right throughout.
 - **What a viewer types that has an answer's bytes is dropped** (see "Viewers are silent"). A paste
   without bracketed paste whose bytes are exactly an answer, and a key encoded as one (rxvt's
   `CSI 2 $` for Shift+Insert followed by a typed `y`, which none of this app's viewers send), never
@@ -1878,9 +1891,10 @@ a socket that then stays silent forever.
 - **A live link that goes silent shows no bar** until a send fails or TCP gives up: the other Mac asleep,
   or its Wi-Fi gone without a close, looks like a quiet terminal. Nothing watches a live link; the 15
   second timeout covers only an attempt that has not delivered its snapshot.
-- **A helper that never connects reads as "Connection lost. Reconnecting…"**, although the fault is on
-  this Mac: the pane sees no snapshot within 15 seconds and counts the link as lost, as for any other
-  attempt.
+- **A helper that stays alive but never connects reads as "Connection lost. Reconnecting…"**, although
+  the fault is on this Mac: the pane sees no snapshot within 15 seconds and counts the link as lost, as
+  for any other attempt. A helper that exits before it connects is not this case: libghostty's close
+  request for the exited child fails the pane at once with `TerminalPane.helperGoneText`.
 - **A snapshot that takes longer than 15 seconds to arrive times out every attempt**, a long history
   over a slow link for example, so such a pane never goes live.
 - **A grid the surface cannot take holds every snapshot for the full second.** Beyond the view's texture

@@ -138,15 +138,15 @@ position, would reuse one view and keep the first session's pane.
 
 `SurfaceContainer` is deliberately thin. libghostty creates a surface together
 with an `NSView` and cannot exist without one, so the view belongs to
-`GhosttySurfaceHost` for the terminal's whole life and this container only moves
-it in and out of the window. It creates nothing and frees nothing, which is what
-lets a terminal keep running while another is on screen. Its `SurfaceContainerView`
-pins the view to the top left and either lets it fill the pane (while the pane holds
-the terminal's grid) or gives it the size of the grid another viewer claimed, cut off
-at the pane's edges when larger, in a margin of the terminal's background colour when
-smaller. A surface of a session on another Mac is the exception to "the terminal's
-whole life": its `TerminalPane` makes it when the session is shown and destroys it when
-the session is hidden, and the container moves it the same way meanwhile.
+`GhosttySurfaceHost` for as long as a pane shows the terminal: its `TerminalPane` makes
+the surface when the terminal is shown and destroys it when it is hidden, for a
+terminal of this Mac and for one of another alike. This container only moves the
+view in and out of the window, and creates and frees nothing. A terminal keeps
+running while no pane shows it because the core owns its pty and its screen model,
+not because a surface is kept. Its `SurfaceContainerView` pins the view to the top
+left and either lets it fill the pane (while the pane holds the terminal's grid) or
+gives it the size of the grid another viewer claimed, cut off at the pane's edges
+when larger, in a margin of the terminal's background colour when smaller.
 `../terminal.md` covers the rest.
 
 ## Inventory

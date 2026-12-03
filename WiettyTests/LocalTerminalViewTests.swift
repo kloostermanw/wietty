@@ -663,6 +663,38 @@ import WiettyShared
         model.disappear()
     }
 
+    /// A helper that exits before it connects (a crash at start, a socket it cannot
+    /// reach) is seen only as libghostty's close request for the exited child. It is
+    /// made again once, by itself, as a helper that went after connecting is; if it
+    /// exits again, the refusal stays with its Reconnect.
+    @Test func aHelperThatExitsBeforeConnectingIsMadeAgainOnceThenRefused() async throws {
+        let rig = await Rig()
+        let model = rig.model!
+        let timer = ManualHoldTimer()
+        let first = try #require(model.pane?.surfaceId)
+        rig.panes.closeRequested(surface: first, processAlive: false)
+        await controlUntil("the pane failed") {
+            if case .refused = model.pane?.state { true } else { false }
+        }
+        model.update(timer: timer.timer)
+        #expect(model.drawn(canRestart: true) == .nothing)
+        await controlUntil("the pane made again") { rig.host.created.count == 2 && model.pane?.surfaceId != nil }
+        model.update(timer: timer.timer)
+        #expect(model.drawn(canRestart: true) == .surface)
+
+        let second = try #require(model.pane?.surfaceId)
+        rig.panes.closeRequested(surface: second, processAlive: false)
+        await controlUntil("the pane failed again") {
+            if case .refused = model.pane?.state { true } else { false }
+        }
+        model.update(timer: timer.timer)
+        #expect(model.drawn(canRestart: true) == .refused(TerminalPane.helperGoneText))
+        await Task { @MainActor in }.value
+        await Task { @MainActor in }.value
+        #expect(rig.host.created.count == 2)
+        model.disappear()
+    }
+
     /// The view itself: appearing opens the session's pane, an ended link starts the
     /// held back wait through the view's own `onChange` (nothing calls `update` by
     /// hand here), and going closes the pane.
