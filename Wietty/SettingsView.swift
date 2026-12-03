@@ -41,8 +41,6 @@ struct SettingsView: View {
     @State private var newAgentName = ""
     @State private var newAgentCommand = ""
     @State private var newAgentArguments = ""
-    // And for the group being added on the General tab.
-    @State private var newGroupName = ""
     // And for the template being added on the Prompt templates tab.
     @State private var newTemplateName = ""
     @State private var newTemplateSummary = ""
@@ -104,7 +102,6 @@ struct SettingsView: View {
         case .general:
             form {
                 scrollbackSection
-                groupsSection
                 periodicChecksSection
                 colorsSection
                 terminalColorsSection
@@ -177,28 +174,6 @@ struct SettingsView: View {
                  + "one opens a terminal in that workspace and types the command, "
                  + "followed by its arguments. \"Add Agent with args\" asks for other "
                  + "arguments first, starting from the ones here.")
-                .font(.caption).foregroundStyle(.secondary)
-        }
-    }
-
-    @ViewBuilder private var groupsSection: some View {
-        ListSettingsSection(title: "Groups", isEmpty: store.groups.isEmpty) {
-            ReorderableForEach(items: store.groups,
-                               onMove: { store.moveGroup(fromOffsets: $0, toOffset: $1) }) { group in
-                GroupRow(group: group,
-                         onUpdate: { store.updateGroup($0) },
-                         onDelete: { store.removeGroup(id: group.id) })
-            }
-        } addForm: { collapse in
-            HStack {
-                TextField("Name", text: $newGroupName)
-                Button("Add Group") { if addGroup() { collapse() } }
-                    .disabled(!newGroup.isValid)
-            }
-        } footer: {
-            Text("A group is one entry in the app menu's Group submenu. Pick it there to "
-                 + "show only the workspaces filed under it. Assign a workspace to a group "
-                 + "from \"Edit workspace…\" in its menu.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -441,18 +416,6 @@ struct SettingsView: View {
         newAgentName = ""
         newAgentCommand = ""
         newAgentArguments = ""
-        return true
-    }
-
-    /// The group the name field currently describes, built rather than stored so "is
-    /// this addable" and "what gets added" cannot disagree.
-    private var newGroup: WorkspaceGroup { WorkspaceGroup(name: newGroupName) }
-
-    @discardableResult
-    private func addGroup() -> Bool {
-        guard newGroup.isValid else { return false }
-        store.addGroup(newGroup)
-        newGroupName = ""
         return true
     }
 
@@ -807,69 +770,6 @@ private struct ColorSettingRow: View {
                         supportsOpacity: false)
                 .labelsHidden()
         }
-    }
-}
-
-/// One row in the "Groups" section: the group's name with edit and delete buttons,
-/// or (while editing) an inline field to rename it. The single-field sibling of
-/// `AgentRow`.
-struct GroupRow: View {
-    let group: WorkspaceGroup
-    let onUpdate: (WorkspaceGroup) -> Void
-    let onDelete: () -> Void
-
-    @State private var isEditing: Bool
-    @State private var name: String
-
-    init(group: WorkspaceGroup, isEditing: Bool = false,
-         onUpdate: @escaping (WorkspaceGroup) -> Void, onDelete: @escaping () -> Void) {
-        self.group = group
-        self.onUpdate = onUpdate
-        self.onDelete = onDelete
-        _isEditing = State(initialValue: isEditing)
-        _name = State(initialValue: group.name)
-    }
-
-    var body: some View {
-        if isEditing {
-            HStack {
-                TextField("Name", text: $name)
-                Button("Cancel") { cancelEditing() }
-                Button("Save") { save() }.disabled(!edited.isValid)
-            }
-            .settingsFormBox()
-        } else {
-            HStack {
-                Text(group.displayName)
-                Spacer()
-                Button(action: { isEditing = true }) {
-                    Image(systemName: "pencil")
-                }
-                .buttonStyle(.borderless)
-                .help("Edit group")
-                Button(role: .destructive, action: onDelete) {
-                    Image(systemName: "trash")
-                }
-                .buttonStyle(.borderless)
-                .help("Remove group")
-            }
-        }
-    }
-
-    /// The group the field describes, keeping the id: a rename replaces the entry it
-    /// started from rather than adding a second one, and keeps every workspace filed
-    /// under it.
-    private var edited: WorkspaceGroup { WorkspaceGroup(id: group.id, name: name) }
-
-    private func cancelEditing() {
-        name = group.name
-        isEditing = false
-    }
-
-    private func save() {
-        guard edited.isValid else { return }
-        onUpdate(edited)
-        isEditing = false
     }
 }
 

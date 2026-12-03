@@ -57,6 +57,14 @@ struct WorkspaceManagement {
         }
     }
 
+    /// Selects the group the section shows, or All for nil. The selection is the
+    /// server's, shared by every viewer of that Mac (D3), so the section is filtered
+    /// once the state that answers this comes in.
+    @discardableResult
+    func selectGroup(_ group: UUID?) -> Task<Void, Never> {
+        run { [store] in try await store.selectGroup(group) }
+    }
+
     /// Removes the workspace, its terminals included. Called once the user has
     /// confirmed it (`removal(of:in:)`).
     @discardableResult

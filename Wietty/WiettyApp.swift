@@ -8,8 +8,7 @@ struct WiettyApp: App {
     @State private var terminals: TerminalStack
     @State private var store: ProjectStore
     /// The settings that are this Mac's view of the data rather than part of it.
-    /// Owned here, beside the store, because the Group submenu in `commands` reads
-    /// the active group and cannot reach a view's `@State`.
+    /// Owned here, beside the store whose settings writer it shares.
     @State private var preferences: UIPreferences
     /// The MCP and LAN servers, and the teardown that closes every terminal when
     /// the app quits. Owned here rather than by `ContentView`, because what runs
@@ -26,6 +25,12 @@ struct WiettyApp: App {
     /// section is drawn from. Made here and started by the window once
     /// `ServerRuntime` has the socket listening.
     @State private var localWorkspaces: WorkspaceStore
+    /// The local section's management requests and the message of the last that
+    /// failed. Owned here rather than by `ContentView` because the Group submenu in
+    /// `commands` selects on the local store too, and cannot reach a view's `@State`:
+    /// a selection it sends that fails is said in the local section, as one made in
+    /// the section's header is.
+    @State private var localRequests = SectionRequests()
     /// Built here rather than in `ContentView` because of what tapping a
     /// notification does when the app is not running: the system delivers that tap as
     /// soon as a notification delegate exists, which is during launch, and a delegate
@@ -86,8 +91,7 @@ struct WiettyApp: App {
                                         router: paneRouter, local: local)
         _preferences = State(wrappedValue: UIPreferences(
             launch: projects.launch,
-            writer: projects.settingsWriter,
-            store: projects))
+            writer: projects.settingsWriter))
         _remoteConnections = State(wrappedValue: connections)
         _remoteWorkspaces = State(wrappedValue: WorkspaceStoresController(connections: connections))
     }
@@ -97,7 +101,7 @@ struct WiettyApp: App {
             ContentView(store: store, runtime: runtime, selection: selection,
                         preferences: preferences, terminals: terminals,
                         remoteConnections: remoteConnections, remoteWorkspaces: remoteWorkspaces,
-                        localWorkspaces: localWorkspaces, bells: bells, router: router, promptTemplates: promptTemplates,
+                        localWorkspaces: localWorkspaces, localRequests: localRequests, bells: bells, router: router, promptTemplates: promptTemplates,
                         promptTemplatePresentation: promptTemplatePresentation)
                 .preferredColorScheme(.dark)
                 .updateAlerts(updates)
@@ -123,7 +127,7 @@ struct WiettyApp: App {
             // like Group, so SwiftUI stacks the three same-anchor groups in this
             // order: the item lands between them, where the issue's menu shows it.
             PromptTemplatesCommand(presentation: promptTemplatePresentation)
-            GroupCommand(store: store, preferences: preferences)
+            GroupCommand(store: localWorkspaces, requests: localRequests)
         }
         // No `Settings` scene. There is one window, and settings is one of the things
         // its pane can show, so a second window would be the only part of the app that
@@ -190,29 +194,30 @@ struct PromptTemplatesCommand: Commands {
     }
 }
 
-/// The app menu's Group submenu, which picks the active group and so filters the
-/// sidebar to the workspaces filed under it. "All" clears the filter.
+/// The app menu's Group submenu: this Mac's groups, from the local section's store,
+/// with the selected one checked. Choosing one sends `group.select` on that store, so
+/// it is the same selection the local section's header picker shows and every client
+/// of this Mac shares (D3). "All" selects none.
 ///
 /// A `Commands` type of its own, like `SettingsCommand`, so it can hold the app-owned
-/// store: a submenu declared in `.commands` cannot reach a view's `@State`, so the
-/// state it shares with the sidebar is owned above the window. Its body re-reads the
-/// observable store, so a group added in Settings appears here without a relaunch.
+/// store: a submenu declared in `.commands` cannot reach a view's `@State`. Its body
+/// re-reads the observable store, so a group made in any section's sheet, or by
+/// another client, appears here without a relaunch.
 struct GroupCommand: Commands {
-    let store: ProjectStore
-    let preferences: UIPreferences
+    let store: WorkspaceStore
+    /// The local section's, where a failed selection is said.
+    let requests: SectionRequests
 
     var body: some Commands {
         // After the Settings item, where the issue's menu shows it. The submenu is
-        // present even with no groups yet: it then offers only "All", which points at
-        // where groups are made.
+        // present even with no groups yet: it then offers only "All".
         CommandGroup(after: .appSettings) {
             Menu("Group") {
-                ForEach(WorkspaceGroupMenu.items(groups: store.groups,
-                                                 selected: preferences.selectedGroupId)) { item in
+                ForEach(Self.items(of: store)) { item in
                     Button {
-                        preferences.selectedGroupId = item.id
+                        Self.select(item.id, on: store, requests: requests)
                     } label: {
-                        // The checkmark marks the active group. Driven by the tested
+                        // The checkmark marks the selected group. Driven by the tested
                         // `isSelected` rather than a second comparison here.
                         if item.isSelected {
                             Label(item.title, systemImage: "checkmark")
@@ -223,5 +228,20 @@ struct GroupCommand: Commands {
                 }
             }
         }
+    }
+
+    /// "All", then the store's groups in the server's order. Only "All" while the
+    /// store has no `groups` part (before the first one arrives).
+    @MainActor
+    static func items(of store: WorkspaceStore) -> [WorkspaceGroupMenuItem] {
+        WorkspaceGroupMenu.items(groups: store.groups?.groups ?? [], selected: store.groups?.selected)
+    }
+
+    /// Selects `group` on the store, or All for nil: one request, nothing drawn
+    /// ahead of the state that answers it.
+    @MainActor
+    @discardableResult
+    static func select(_ group: UUID?, on store: WorkspaceStore, requests: SectionRequests) -> Task<Void, Never> {
+        WorkspaceManagement(store: store, requests: requests).selectGroup(group)
     }
 }

@@ -12,10 +12,6 @@ other page goes.
 ┌─ pane ───────────────────────────────────────────┐
 │ wietty settings                              ⚙   │  NavBarView
 │ ────────────────────────────────────────────────  │
-│  Group                                            │
-│    [ Work            ▾ ]                          │
-│    Pick the group this workspace belongs to.      │
-│                                                    │
 │  Shell init                                       │
 │    ┌────────────────────────────────────────┐    │
 │    │ export PATH=$HOME/bin:$PATH             │    │
@@ -64,41 +60,33 @@ prefix and fixed-naming fields below the rows:
 │    └────────────────────────────────────────┘    │
 ```
 
-The same component is used by the app Settings lists (Groups, Agents, Prompt
-templates, Remote connections; see SettingsView.md), so the two behave alike. Shell
+The same component is used by the app Settings lists (Agents, Prompt templates,
+Remote connections; see SettingsView.md), so the two behave alike. Shell
 init is not a list, so it keeps its always-visible editor with Save and Revert.
 
-When sync is off (no `wietty.json`), everything below Group is replaced by one
-"Config file" section: a caption and an "Enable config sync" button
+When sync is off (no `wietty.json`), the page is one "Config file" section: a caption and an "Enable config sync" button
 (`WorkspaceSettingsView.enableSyncTitle`) that calls `store.enableConfigSync`, which
 writes the file from the workspace's current rows and then reveals the editors.
 
 ```
 ┌─ pane ───────────────────────────────────────────┐
-│  Group                                            │
-│    [ None            ▾ ]                          │
 │  Config file                                      │
 │    This workspace has no wietty.json yet...       │
 │    [ Enable config sync ]                         │
 └──────────────────────────────────────────────────┘
 ```
 
-### Group (machine-local)
+### No group here
 
-The picker (`WorkspaceSettingsView.groupBinding`) lists "None" and then one entry per
-`store.groups`, and choosing one calls `store.assignGroup`, which saves the
-assignment to `~/.config/wietty/config` as `workspace.N.group-id` (see
-settings-storage.md). "None" leaves the workspace in no group, so it shows only under
-"All" in the app menu's Group submenu; picking a real group is what the submenu
-filters the sidebar down to (see ContentView.md). The group list is made and renamed
-in Settings › General (see SettingsView.md); when it is empty the picker offers only
-"None" and a caption points there. Which group a workspace is in is local to this
-machine, like its in-app name, so it is set here rather than written into the
-workspace's `wietty.json`.
+The page has no group picker. A workspace's group is set from its card's Group
+submenu (the groups, None, New group…), which is a request on the section's store,
+`workspace.set_group`, in every section (see WorkspaceCardView.md). The groups
+themselves are made, renamed, deleted and ordered in a section's Manage groups…
+sheet (see ManageGroupsSheet.md).
 
 ### The `wietty.json` sections
 
-Everything under Group edits the workspace's committed `wietty.json`: its
+Every section of the page edits the workspace's committed `wietty.json`: its
 workspace-wide `shell_init`, its agent and terminal rows, its supervised
 processes and run-to-completion tests, and its freshness checks. Each section follows the same editable-list
 idiom the app's Settings tabs use (see SettingsView.md): a row per item with a pencil
@@ -135,10 +123,9 @@ started with; the field is disabled with a hint on an open row, matching
 colliding rename is refused and the row stays in edit mode with a red note rather
 than silently dropping the change.
 
-The section titles are statics on the view (`WorkspaceSettingsView.groupSectionTitle`,
-`.shellInitSectionTitle`, `.agentsSectionTitle`, `.terminalsSectionTitle`,
-`.processesSectionTitle`, `.testsSectionTitle`, `.checksSectionTitle`, `.enableSyncTitle`,
-plus `.noGroupTitle` and `.systemImage`) for the same reason `SettingsTab` is a pure type: what a screen
+The section titles are statics on the view (`WorkspaceSettingsView.shellInitSectionTitle`,
+`.agentsSectionTitle`, `.terminalsSectionTitle`, `.processesSectionTitle`,
+`.testsSectionTitle`, `.checksSectionTitle`, `.enableSyncTitle`, plus `.systemImage`) for the same reason `SettingsTab` is a pure type: what a screen
 says is a fact about the app, and a fact about the app belongs in CI
 (`WorkspacePaneTests`, `WorkspaceConfigEditorViewTests`).
 

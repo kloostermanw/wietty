@@ -9,7 +9,8 @@ import WiettyCore
 /// reads them. They are how wide the sidebar is, what colour it is, and which sound a
 /// banner plays, and a terminal runs the same either way. Which group the sidebar is
 /// filtering to was a fourth until the control channel could change it; it is the
-/// store's now, and `selectedGroupId` here only forwards to it.
+/// server's now (`ProjectStore.selectedGroupId`), and a window reads and selects it
+/// through its section's store, as a client of another Mac does.
 ///
 /// In the app target rather than the core, because two of the three are what would
 /// otherwise drag SwiftUI and AppKit across the boundary: `SidebarColors` holds
@@ -22,9 +23,6 @@ import WiettyCore
 @Observable
 final class UIPreferences: SettingsPairSource {
     private let writer: SettingsWriter
-    /// The store the selected group lives in. Weak, because the store's writer holds
-    /// this as one of its sources.
-    private weak var store: ProjectStore?
 
     /// The sound every notification a terminal posts plays. Persisted, and applied
     /// to the next notification rather than needing a restart.
@@ -66,22 +64,9 @@ final class UIPreferences: SettingsPairSource {
         }
     }
 
-    /// The group whose workspaces the sidebar is showing, or nil for "All".
-    ///
-    /// The store's `selectedGroupId`, read and written through, so the app menu and
-    /// the sidebar filter keep working while they still reach for this object. The
-    /// store resolves it against the groups that exist and writes `selected-group`;
-    /// nothing here does.
-    var selectedGroupId: UUID? {
-        get { store?.selectedGroupId }
-        set { store?.selectedGroupId = newValue }
-    }
-
     init(launch: SettingsLaunch,
-         writer: SettingsWriter,
-         store: ProjectStore) {
+         writer: SettingsWriter) {
         self.writer = writer
-        self.store = store
         let cfg = launch.values
         self.bellSound = BellSound(stored: cfg[SettingsKeys.bellSound] ?? "")
         self.sidebarWidth = Self.width(cfg[SettingsKeys.sidebarWidth])
@@ -100,7 +85,7 @@ final class UIPreferences: SettingsPairSource {
 
     var ownedKeys: Set<String> { UIPreferencesKeys.all }
 
-    /// This source's lines. The selected group's is the store's now.
+    /// This source's lines. The selected group's is the store's.
     var settingsPairs: [(key: String, value: String)] {
         var pairs: [(key: String, value: String)] = [
             (SettingsKeys.bellSound, bellSound.stored),

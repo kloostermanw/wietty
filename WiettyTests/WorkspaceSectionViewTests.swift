@@ -119,8 +119,8 @@ import WiettyShared
         let sections = SectionCollapseState(defaults: UserDefaults(suiteName: "test.\(UUID().uuidString)")!)
         var section = WorkspaceSectionView(
             store: served.store, connection: connection, sections: sections,
-            actions: .requestsOnly(), busy: SectionBusy(), requests: requests, selectedRow: nil,
-            onRemoveConnection: {})
+            actions: .requestsOnly(), busy: SectionBusy(), requests: requests, groupActions: .none,
+            selectedRow: nil, onRemoveConnection: {})
         section.rowReader = { store, workspace in
             drawn.builds += 1
             let build = drawn.builds
@@ -199,11 +199,11 @@ import WiettyShared
                                 gitProvider: FakeGitInfoProvider())
         let local = LocalSection(
             header: .resolve(hasRemoteConnections: false, storedCollapsed: false),
-            extras: LocalWorkspaceExtras(store: core), visible: nil, selection: .none,
-            syncEnabledAt: 0)
+            extras: LocalWorkspaceExtras(store: core), selection: .none, syncEnabledAt: 0)
         var section = WorkspaceSectionView(
             store: served.store, local: local, sections: SectionCollapseState(defaults: defaults),
-            actions: .everything(), busy: SectionBusy(), requests: SectionRequests())
+            actions: .everything(), busy: SectionBusy(), requests: SectionRequests(),
+            groupActions: .none)
         section.rowReader = { store, workspace in
             drawn.builds += 1
             let build = drawn.builds

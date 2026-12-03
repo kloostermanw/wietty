@@ -346,10 +346,11 @@ package final class ProjectStore: SettingsPairSource {
         agents.removeAll { $0.id == id }
     }
 
-    /// The groups a workspace can be filed under, in the order they are shown. A
-    /// machine-local preference like the agents: persisted, and edited in Settings ›
-    /// General. Empty on a fresh install and never seeded, so the sidebar shows every
-    /// workspace until the user makes a group.
+    /// The groups a workspace can be filed under, in the order they are shown.
+    /// Persisted like the agents, and edited over the control channel (`group.*`),
+    /// from a section's Manage groups… sheet on any client. Empty on a fresh install
+    /// and never seeded, so the sidebar shows every workspace until the user makes a
+    /// group.
     package var groups: [WorkspaceGroup] {
         didSet {
             guard groups != oldValue else { return }
@@ -357,19 +358,24 @@ package final class ProjectStore: SettingsPairSource {
         }
     }
 
-    /// Appends a group to the end of the list.
+    /// Appends a group to the end of the list. No production caller since the
+    /// groups moved onto the control channel (`createGroup(named:)` is the
+    /// dispatcher's); kept for the tests that build a store's groups with it.
     package func addGroup(_ group: WorkspaceGroup) {
         groups.append(group)
     }
 
-    /// Reorders the group list (the Settings › General list is draggable).
+    /// Reorders the group list by offsets. No production caller since Settings lost
+    /// its groups list (`moveGroup(id:before:)` is the dispatcher's); kept for the
+    /// tests that use it.
     package func moveGroup(fromOffsets: IndexSet, toOffset: Int) {
         groups.move(fromOffsets: fromOffsets, toOffset: toOffset)
     }
 
-    /// Replaces the group with the same id, and does nothing when there is none: the
-    /// Settings row is on screen while the list can change under it, and an edit of a
-    /// deleted group must not put it back.
+    /// Replaces the group with the same id, and does nothing when there is none, so
+    /// an edit of a deleted group does not put it back. No production caller since
+    /// Settings lost its groups list (`renameGroup(id:to:)` is the dispatcher's);
+    /// kept for the tests that use it.
     package func updateGroup(_ group: WorkspaceGroup) {
         guard let index = groups.firstIndex(where: { $0.id == group.id }) else { return }
         groups[index] = group
@@ -456,7 +462,9 @@ package final class ProjectStore: SettingsPairSource {
         save()
     }
 
-    /// Files a workspace under a group, or unfiles it when `groupId` is nil.
+    /// Files a workspace under a group, or unfiles it when `groupId` is nil. No
+    /// production caller since the Edit workspace page lost its group picker
+    /// (`setGroup(of:to:)` is the dispatcher's); kept for the tests that use it.
     package func assignGroup(_ project: Project, to groupId: UUID?) {
         guard let index = projects.firstIndex(where: { $0.id == project.id }) else { return }
         guard projects[index].groupId != groupId else { return }

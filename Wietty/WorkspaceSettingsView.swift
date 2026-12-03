@@ -4,20 +4,16 @@ import WiettyCore
 /// One workspace's own page, reached from "Edit workspace…" in its card's menu and
 /// drawn in the pane beside the sidebar, the way the app's settings are.
 ///
-/// It holds two kinds of setting. The workspace's **group** is machine-local (like
-/// its in-app name) and saved to `~/.config/wietty/config`, so it is here regardless
-/// of anything on disk. The rest of the page edits the workspace's `wietty.json`:
-/// its shell-init prelude, agents, terminals, processes and tests. Those need a
-/// `wietty.json` to write to, which only exists once config sync is on, so when sync
-/// is off the page offers to turn it on rather than showing empty editors.
+/// The page edits the workspace's `wietty.json`: its shell-init prelude, agents,
+/// terminals, processes and tests. Those need a `wietty.json` to write to, which only
+/// exists once config sync is on, so when sync is off the page offers to turn it on
+/// rather than showing empty editors. The workspace's group is not here: the card's
+/// Group submenu sets it, over the control channel, in every section.
 ///
 /// Every edit routes through a `store` mutator that rebuilds the file from the
 /// workspace's live state and agrees to the lines it now runs: typing a command
 /// here is the consent the config-approval prompt would otherwise ask for.
 struct WorkspaceSettingsView: View {
-    static let groupSectionTitle = "Group"
-    /// Shown for "no group": the workspace is in none, and so appears only under "All".
-    static let noGroupTitle = "None"
     static let systemImage = "slider.horizontal.3"
     static let shellInitSectionTitle = "Shell init"
     static let agentsSectionTitle = "Agents"
@@ -29,8 +25,8 @@ struct WorkspaceSettingsView: View {
     /// item so the two read as the one action.
     static let enableSyncTitle = "Enable config sync"
 
-    /// The store the page reads from and writes back to. The page reflects a group
-    /// added in Settings, or a row opened elsewhere, without being rebuilt.
+    /// The store the page reads from and writes back to. The page reflects a row
+    /// opened elsewhere without being rebuilt.
     let store: ProjectStore
 
     /// The workspace this page is about, or nil when it has been removed while the
@@ -48,7 +44,6 @@ struct WorkspaceSettingsView: View {
         if let project {
             Form {
                 let _ = revision
-                Section(Self.groupSectionTitle) { groupPicker(for: project) }
                 if store.isSyncEnabled(project) {
                     configSections(for: project)
                 } else {
@@ -61,35 +56,6 @@ struct WorkspaceSettingsView: View {
         } else {
             ContentUnavailableView("Workspace removed", systemImage: "folder.badge.minus")
         }
-    }
-
-    // MARK: Group (machine-local)
-
-    @ViewBuilder private func groupPicker(for project: Project) -> some View {
-        Picker(Self.groupSectionTitle, selection: groupBinding(for: project)) {
-            Text(Self.noGroupTitle).tag(UUID?.none)
-            ForEach(store.groups) { group in
-                Text(group.displayName).tag(UUID?.some(group.id))
-            }
-        }
-        .labelsHidden()
-        if store.groups.isEmpty {
-            caption("No groups yet. Add one in Settings › General, then it appears "
-                    + "here to assign this workspace to.")
-        } else {
-            caption("Pick the group this workspace belongs to. Choose it in the app "
-                    + "menu's Group submenu to show only its workspaces.")
-        }
-    }
-
-    /// Reads the assignment from the live stored copy, not the passed-in `project`,
-    /// which may predate an assignment made moments ago; writes it back through the
-    /// store so it persists.
-    private func groupBinding(for project: Project) -> Binding<UUID?> {
-        Binding(
-            get: { store.projects.first { $0.id == project.id }?.groupId },
-            set: { store.assignGroup(project, to: $0) }
-        )
     }
 
     // MARK: Sync off

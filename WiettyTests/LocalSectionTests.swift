@@ -473,12 +473,8 @@ import WiettyShared
     }
 }
 
-/// What the local section draws out of its store's state.
+/// The line the local section draws for a store that is not connected.
 @Suite struct LocalSectionShownTests {
-    private func workspace(_ name: String) -> Workspace {
-        Workspace(id: UUID(), name: name, terminals: [])
-    }
-
     /// No status line while connecting: the section is empty until its first state.
     @Test func aConnectingLocalStoreHasNoLine() {
         #expect(WorkspaceSectionView.localStatusText(.connecting) == nil)
@@ -494,31 +490,5 @@ import WiettyShared
         let incompatible = WorkspaceSectionView.localStatusText(.incompatible(server: 2, client: 1))
         #expect(incompatible == "Incompatible: Wietty's core speaks version 2 of the control channel, "
                 + "and this window version 1. Quit Wietty and open it again.")
-    }
-
-    /// With no group active the section draws the state as it was served, in its
-    /// order, which is the order a drag gave the workspaces.
-    @Test func withNoGroupEveryWorkspaceIsDrawnInTheServedOrder() {
-        let served = [workspace("c"), workspace("a"), workspace("b")]
-        #expect(LocalSection.shown(served, visible: nil) == served)
-    }
-
-    @Test func aGroupHidesTheOthersAndKeepsTheOrder() {
-        let served = [workspace("c"), workspace("a"), workspace("b")]
-        let visible: Set<UUID> = [served[2].id, served[0].id]
-        #expect(LocalSection.shown(served, visible: visible).map(\.name) == ["c", "b"])
-        #expect(LocalSection.shown(served, visible: []).isEmpty)
-    }
-
-    /// The ids a group shows are the ones `WorkspaceGroupMenu.visible` shows, and
-    /// "All" is no filter at all.
-    @Test @MainActor func theGroupFilterIsHandedOverAsIds() {
-        let group = UUID()
-        var filed = Project(url: URL(fileURLWithPath: "/tmp/filed"))
-        filed.groupId = group
-        let loose = Project(url: URL(fileURLWithPath: "/tmp/loose"))
-        #expect(WorkspaceGroupMenu.visibleIds([filed, loose], selected: nil) == nil)
-        #expect(WorkspaceGroupMenu.visibleIds([filed, loose], selected: group) == [filed.id])
-        #expect(WorkspaceGroupMenu.visibleIds([filed, loose], selected: UUID()) == [])
     }
 }

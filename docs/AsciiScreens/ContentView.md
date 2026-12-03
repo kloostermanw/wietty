@@ -97,12 +97,14 @@ asserted in CI, and one of them was wrong for exactly that reason (see below).
 `PaneRouterTests` covers them now.
 
 The Group submenu (`GroupCommand`) is the other `commands` type owned above the
-window for the same reason, but it reaches for `UIPreferences` rather than the router: the
-active group it sets (`preferences.selectedGroupId`) is read by the sidebar filter below, so
-the menu and the sidebar have to share one app-owned object. Its shape is a pure type
-(`WorkspaceGroupMenu.items`) asserted in CI, and that the wiring landed one "Group"
-submenu in the menu bar is checked by `SettingsPaneTests` against the running app's
-real menu.
+window for the same reason, but it reaches for the local section's store rather than
+the router: it lists this Mac's groups from `localWorkspaces` (`GroupCommand.items`) and
+sends `group.select` on it, so it picks the same selection the Local header's picker
+shows. A selection it sends that fails is said in the Local section, through
+`localRequests`, which the app owns and hands to `ContentView` for that reason. Its
+shape is a pure type (`WorkspaceGroupMenu.items`) asserted in CI, and that the wiring
+landed one "Group" submenu in the menu bar is checked by `SettingsPaneTests` against
+the running app's real menu.
 
 The "Prompt templates" item (`PromptTemplatesCommand`) is a third `commands` type
 owned above the window, for the same reason: it flips the app-owned
@@ -455,8 +457,8 @@ Every section is rendered by `WorkspaceSectionView`, which reads its store's
 `WorkspaceStore` the app makes on `LocalControlLink`, the control channel of this
 Mac's own core over its Unix socket (`WorkspaceStore.local`). `ContentView` starts
 it once `ServerRuntime` has that socket listening. What the channel does not carry
-(processes, tests, checks, the config flags and the group filter) reaches the
-section beside the store, as a `LocalSection`. A card's collapse and the order of the
+(processes, tests, checks and the config flags) reaches the section beside the store,
+as a `LocalSection`. A card's collapse and the order of the
 cards are the channel's, in every section: the card draws `Workspace.collapsed`, and
 a drop is one `workspace.move`. The store and the controller are
 `@Observable`, so the section is drawn again for every state the store is sent,
@@ -508,28 +510,54 @@ connection's cards are disabled and its header shows a small spinner after the
 title (see "Overlays and alerts"). An action the other Mac refuses, or that gets
 no answer, is shown in the window's alert. There is no caption under a section.
 
-The Local section's cards are filtered by the active group. A group is this Mac's own
-filing and the channel does not carry it, so the section is handed the ids to draw
-(`LocalSection.visible`, from `WorkspaceGroupMenu.visibleIds(_:selected:)`) and draws
-the workspaces of its store that are among them, in the order they were served
-(`LocalSection.shown`): with no group
-active (`preferences.selectedGroupId == nil`, "All") every workspace shows; with one active
-only the workspaces filed under it do, and an unassigned workspace shows only under
-"All". The active group is picked in the app menu's Group submenu (`GroupCommand`),
-which is why the selection lives on `UIPreferences` rather than in this view: a submenu
-declared in the scene's `commands` cannot reach a view's `@State`, the same reason
-`PaneRouter` is app-owned. The shown list is computed once so the `Divider` between
-cards tests against the last card actually drawn rather than the last in the full list.
-The filter only hides rows: it removes nothing, so a hidden workspace's terminal keeps
+Every section's cards are filtered by its own selected group, this Mac's and
+another's alike. The groups and the selection are the server's (`groups` part of the
+state, D3), so a section reads them from its store: the section draws the workspaces
+of its store whose `group` is the store's `groups.selected`, in the order they were
+served (`WorkspaceSectionView.shown(_:groups:)`, through
+`WorkspaceGroupMenu.visibleIds(_:selected:)`). Under "All" (`selected` nil) every
+workspace shows; with a group selected only the workspaces filed under it do, an
+unfiled workspace shows only under "All", and a group with no workspaces leaves the
+section empty under its header. A section of a Mac of 2.1.0 has no `groups` part, so
+it has no picker and no filter. The selection is shared by every viewer of that Mac:
+choosing a group on one Mac's section filters that section on every client, the iPad
+included. The shown list is computed once so the `Divider` between cards tests
+against the last card actually drawn rather than the last in the full list. The
+filter only hides rows: it removes nothing, so a hidden workspace's terminal keeps
 running and, since the pane's selection is tracked apart from the sidebar list (see
 "What the pane shows"), filtering away the card whose terminal is on screen leaves the
-terminal up. Only the Local section is filtered; a Remote section's cards come from a
-connection and are left alone.
+terminal up.
+
+The group picker (`SectionGroupPicker`) sits in each header after the title, in every
+section whose store manages (`WorkspaceSectionView.groupItems(of:)` is nil otherwise).
+It is a menu labelled with the selected group, or "All":
+
+```
+  ▾ Office Mac   Work ⌄                         ( ⟳ )  ( - )
+                ┌──────────────────┐
+                │   All            │   group.select with no group
+                │ ✓ Work           │   group.select with the group
+                │   Private        │
+                │ ──────────────── │
+                │ Manage groups…   │   opens ManageGroupsSheet → ManageGroupsSheet.md
+                └──────────────────┘
+```
+
+Choosing an entry is one `group.select` on the section's store
+(`WorkspaceManagement.selectGroup`, through `SectionGroupActions`, which `ContentView`
+builds per section); the label and the filter follow once the state answers. A failure
+is the section's message under the header. Manage groups… opens the groups sheet for
+that section (`ManageGroupsPresentation`, a `.sheet` on the window). The `+` that adds
+a workspace to the section belongs to the header too, as a button beside the
+connection's (task 9 of the plan). The Local header holds the picker also with no
+connection configured: it is then drawn untitled, with no chevron, the picker alone in
+the row.
 
 The Local header's title is the one thing that comes and goes. It exists to tell
 this Mac's workspaces apart from a connection's, so with no connection configured
 there is no second section, the word and its chevron say nothing, and the header
-is not drawn at all. Its buttons are not lost with it, since they live in
+is drawn untitled, holding only the group picker, or not at all while the local store
+has no `groups` part yet. Its buttons are not lost with it, since they live in
 `SidebarTopBar`. Losing the chevron
 loses the only way to expand the section, so a collapse stored under `"local"` is
 ignored while the title is hidden rather than obeyed, and honoured again as soon
@@ -541,7 +569,7 @@ none, so it shows the other one.
 
 ```
 ┌───────────────────────────────────────────────────────────────────┐
-│ ▾ Local                                                             │  SidebarSectionHeaderView
+│ ▾ Local  All ⌄                                                     │  SidebarSectionHeaderView
 ├───────────────────────────────────────────────────────────────────┤
 │ ▾ laravel-test                                                      │  WorkspaceCardView
 │                                           origin/develop     ↑1 ↓0 │
@@ -555,7 +583,7 @@ none, so it shows the other one.
 │                                                                     │
 │                       (drop zone: drag a card here to move to end)  │
 ├───────────────────────────────────────────────────────────────────┤
-│ ▾ Office Mac  ◌                                      ( ⟳ )  ( - )  │  SidebarSectionHeaderView (remote)
+│ ▾ Office Mac  Work ⌄  ◌                              ( ⟳ )  ( - )  │  SidebarSectionHeaderView (remote)
 ├───────────────────────────────────────────────────────────────────┤
 │ ⚠ A group needs a name.                                        ✕   │  SectionRequests.message
 │ ▾ web-app                                                           │  WorkspaceCardView (remote)
@@ -574,7 +602,9 @@ none, so it shows the other one.
 └───────────────────────────────────────────────────────────────────┘
 ```
 
-The `◌` after "Office Mac" is the spinner of an awaited action, there only while
+`All ⌄` and `Work ⌄` are the group pickers, drawn once a section's store holds a
+`groups` part. Home Mac has not been reached and Old Mac has no control channel, so
+neither header has one, as a Mac of 2.1.0 would have none. The `◌` after the picker is the spinner of an awaited action, there only while
 one is. The remote card shows what a local one shows of git: the uncommitted count
 (`2`) and the ahead and behind rows under the names of the refs they are counted
 against.
@@ -592,10 +622,11 @@ Legend:
   which brings this window forward and then takes the same path a row click does. The 🔔 on a row is
   unrelated plumbing (the row's `needs_attention` from its section's state) and shows with or without notification
   permission. See `../notifications.md`.
-- `SidebarSectionHeaderView`: one per section, title, chevron, and trailing
-  icon buttons. The Local header has none: refresh git status and add a project
-  folder are in `SidebarTopBar`, and with no connection configured the Local
-  header is not drawn.
+- `SidebarSectionHeaderView`: one per section, title, chevron, the group picker
+  (`groupPicker`, where the store manages), and trailing icon buttons. The Local
+  header has no buttons: refresh git status and add a project folder are in
+  `SidebarTopBar`, and with no connection configured the Local header is drawn
+  untitled with the picker alone, or not at all before the first `groups` part.
   Remote: reconnect (`store.stop(); store.start()`), remove connection
   (`remoteConnections.remove(id:)` then `remoteWorkspaces.sync()`).
   See `SidebarSectionHeaderView`.

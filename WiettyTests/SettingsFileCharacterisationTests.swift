@@ -70,7 +70,7 @@ import WiettyCore
                         AgentDefinition(name: "Codex", command: "codex", defaultArguments: "")]
         let research = WorkspaceGroup(name: "Research")
         store.groups = [research, WorkspaceGroup(name: "Shipping")]
-        preferences.selectedGroupId = research.id
+        store.selectedGroupId = research.id
         try store.addProject(url: alpha)
         try store.addProject(url: beta)
         store.assignGroup(store.projects[0], to: research.id)

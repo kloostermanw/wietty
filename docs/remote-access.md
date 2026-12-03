@@ -904,11 +904,23 @@ actions"). A card of a Mac of 2.1.0 offers none of that.
 The sidebar is grouped into collapsible sections: one "Local" section, and
 one section per remote connection, each titled with the connection's name.
 Every section starts with a `SidebarSectionHeaderView` (a title, a collapse
-chevron, and trailing icon buttons); collapsing a section persists across
-launches. The Local header has no buttons, and is drawn only while there is a
-connection to tell it apart from: refreshing git status and adding a project
-folder are in the bar above the sidebar. Each remote section's buttons reconnect the control channel
+chevron, the group picker, and trailing icon buttons); collapsing a section
+persists across launches. The Local header has no buttons, and is titled only while
+there is a connection to tell it apart from (untitled, it holds the group picker
+alone): refreshing git status and adding a project folder are in the bar above the
+sidebar. Each remote section's buttons reconnect the control channel
 (`store.stop(); store.start()`) and remove that connection from Settings.
+
+The group picker is in the header of every section whose Mac manages (a `groups`
+part arrived): a menu labelled with the selected group, listing All and that Mac's
+groups, with Manage groups… under them. Choosing one sends `group.select` to that
+Mac, and the section shows only the workspaces of the group its state selects, so
+the selection is that Mac's and every client of it sees the same filter (D3 of the
+workspaces and groups design). Manage groups… opens a sheet that makes, renames,
+deletes and drags that Mac's groups, each change one of the `group.*` methods
+(`docs/AsciiScreens/ManageGroupsSheet.md`). A section of a Mac of 2.1.0 has no
+picker and no filter. The app menu's Group submenu does the same for this Mac's
+section.
 
 While a remote connection is not `.connected`, its section shows a short status
 line instead of workspace cards (`WorkspaceSectionView.statusText`):

@@ -1,10 +1,10 @@
 import SwiftUI
 
 struct SidebarSectionHeaderView: View {
-    /// Nil leaves the buttons alone in the row, with no chevron and nothing to click
-    /// to collapse the section. The Local section never asks for that: its buttons
-    /// are in `SidebarTopBar`, so untitled it draws no header at all
-    /// (`LocalSectionHeader`).
+    /// Nil leaves the group picker and the buttons alone in the row, with no chevron
+    /// and nothing to click to collapse the section. The Local section asks for that
+    /// only to hold its group picker: its buttons are in `SidebarTopBar`, so untitled
+    /// and without a picker it draws no header at all (`LocalSectionHeader`).
     let title: String?
     let collapsed: Bool
     let onToggle: () -> Void
@@ -12,6 +12,9 @@ struct SidebarSectionHeaderView: View {
     /// An action of the section is awaited: a small spinner after the title, where it
     /// is seen whichever of the section's cards is on screen.
     var busy = false
+    /// The section's group picker, after the title, where the section's store
+    /// manages. Nil for a Mac of 2.1.0, which has no groups to pick.
+    var groupPicker: SectionGroupPicker? = nil
 
     /// One icon button in a header or in the bar above the pane.
     ///
@@ -38,6 +41,9 @@ struct SidebarSectionHeaderView: View {
                     }
                 }
                 .buttonStyle(.plain)
+            }
+            if let groupPicker {
+                groupPicker
             }
             if busy {
                 ProgressView().controlSize(.small)

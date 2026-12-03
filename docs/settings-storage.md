@@ -26,7 +26,7 @@ Scalars (one key each):
 | `remote-port`            | the LAN remote terminal port |
 | `mcp-port`               | the loopback MCP server port |
 | `scrollback-lines`       | lines of history the server keeps per terminal, 1000 to 100000 (default 10000) |
-| `selected-group`         | the active group's id, or absent for "All" |
+| `selected-group`         | the selected group's id, or absent for "All"; the server's, set by `group.select` |
 | `color-background`       | the sidebar background, a `#RRGGBB` colour |
 | `color-foreground`       | the sidebar foreground |
 | `color-active-workspace-background`     | the active workspace card background |
@@ -81,10 +81,12 @@ Lists are flattened into indexed keys:
 - **Agents** the workspace menu can start: `agent.0.name`, `agent.0.command`,
   `agent.0.args`, then `agent.1.*`, and so on.
 - **Groups** a workspace can be filed under: `group.0.id`, `group.0.name`, then
-  `group.1.*`, and so on. A group is one entry in the app menu's Group submenu, added
-  and renamed in Settings › General. Which group is active is the `selected-group`
+  `group.1.*`, and so on. A group is one entry in a section header's group picker and
+  in the app menu's Group submenu, made, renamed, deleted and ordered in the section's
+  Manage groups… sheet over the control channel (`group.create`, `group.rename`,
+  `group.delete`, `group.move`). Which group is selected is the `selected-group`
   scalar above, written by `ProjectStore`, and it reads as "All" unless a group here
-  still answers to it. Removing the active group clears it.
+  still answers to it. Removing the selected group clears it.
 - **Workspaces** (the open workspace list): `workspace.0.path` (a plain folder path,
   not a security-scoped bookmark), plus `workspace.0.id`, `workspace.0.name` (the
   in-app rename, present only when set), `workspace.0.group-id` (the group it is filed
@@ -141,8 +143,9 @@ rather than part of it: the sidebar width and colours, and the notification soun
 rule that sorted them is whether the server's own behaviour depends on the setting with
 no frontend attached, which is checkable today by asking whether anything inside
 `ProjectStore` reads it to decide something. The active group (`selected-group`) was
-`UIPreferences`' until the control channel could change it: a client of the channel
-selects a group in the store, and the store writes the line. The key and its meaning
+`UIPreferences`' until the control channel could change it: every client of the
+channel, this Mac's own window included, selects a group in the store with
+`group.select`, and the store writes the line. `UIPreferences` has no selected group. The key and its meaning
 did not change, so a file written before loads the same selection.
 
 One writer rather than two, because the file must not move.

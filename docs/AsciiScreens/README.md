@@ -27,7 +27,9 @@ WiettyApp  (@main App)
         │                                      open the picker sheet on the window
         │                                      → PromptTemplatePickerView.md
         └── GroupCommand                       CommandGroup(after: .appSettings)
-                                               the "Group" submenu → ContentView.md
+                                               the "Group" submenu, this Mac's
+                                               groups from the local store
+                                               → ContentView.md
 ```
 
 One scene, and it is the app. Everything the user looks at (a local terminal, a
@@ -88,7 +90,8 @@ connection), and one card per workspace.
 ContentView.sidebar
 │
 ├── WorkspaceSectionView  (ContentView.localSection, this Mac's own)
-│   ├── SidebarSectionHeaderView            title and chevron, only while there is a connection
+│   ├── SidebarSectionHeaderView            title and chevron while there is a connection, and the group picker
+│   │   └── SectionGroupPicker              All and the groups, Manage groups… → ManageGroupsSheet.md
 │   └── WorkspaceCardView  (one per local workspace)   → WorkspaceCardView.md
 │       ├── AheadBehindView                 ↑1 ↓0 per tracked branch
 │       ├── UncommittedCountView            red count of uncommitted paths
@@ -102,7 +105,7 @@ ContentView.sidebar
 │           └── RowActionButton             the same button type, shared
 │
 └── WorkspaceSectionView  (one per connection)
-    ├── SidebarSectionHeaderView            reconnect and remove buttons, a spinner while an action is awaited
+    ├── SidebarSectionHeaderView            the group picker, reconnect and remove buttons, a spinner while an action is awaited
     └── WorkspaceCardView                   the same card, remote data
 ```
 
@@ -156,7 +159,8 @@ Every view type, and where its layout is documented.
 | --- | --- | --- |
 | `ContentView` | `ContentView.swift` | `ContentView.md` |
 | `SidebarSectionHeaderView` | `SidebarSectionHeaderView.swift` | `ContentView.md` |
-| `WorkspaceSectionView` | `WorkspaceSectionView.swift` | `ContentView.md` |
+| `WorkspaceSectionView`, `SectionGroupPicker` | `WorkspaceSectionView.swift` | `ContentView.md`. The picker's entries and the filter are `WorkspaceGroupMenu.swift`, which is not a view |
+| `ManageGroupsSheet` | `ManageGroupsSheet.swift` | `ManageGroupsSheet.md`. A sheet over the main window, opened by Manage groups… in a section header; its state is `ManageGroupsModel`, in the same file |
 | `WorkspaceCardView` | `WorkspaceCardView.swift` | `WorkspaceCardView.md` |
 | `AheadBehindView` | `AheadBehindView.swift` | `WorkspaceCardView.md` |
 | `UncommittedCountView` | `UncommittedCountView.swift` | `WorkspaceCardView.md` |
@@ -174,7 +178,7 @@ Every view type, and where its layout is documented.
 | `NavBarView` | `NavBarView.swift` | `NavBarView.md`. What it says is `NavBarTitle.swift`, which is not a view |
 | `StatusBarView` | `StatusBarView.swift` | `StatusBarView.md`. What it says comes from `MCPServerStatus.swift`, `RunningProcessCounts.swift` and `AppMemory.swift`, none of which is a view |
 | `SidebarDivider` | `SidebarDivider.swift` | `ContentView.md`, under "Who gets the surplus, and where the divider is". Its arithmetic is `SidebarWidth.swift`, which is not a view |
-| `SettingsView`, `AgentRow`, `GroupRow`, `PromptTemplateRow`, `RemoteConnectionRow` | `SettingsView.swift` | `SettingsView.md`. Drawn in the pane, and reached through `PaneRouter.swift` and `SettingsCommand` (in `WiettyApp.swift`), neither of which is a view |
+| `SettingsView`, `AgentRow`, `PromptTemplateRow`, `RemoteConnectionRow` | `SettingsView.swift` | `SettingsView.md`. Drawn in the pane, and reached through `PaneRouter.swift` and `SettingsCommand` (in `WiettyApp.swift`), neither of which is a view |
 | `PromptTemplatePickerView` | `PromptTemplatePickerView.swift` | `PromptTemplatePickerView.md`. A sheet over the main window, opened by ⌘P and `PromptTemplatesCommand` (in `WiettyApp.swift`), whose flag is `PromptTemplatePresentation.swift`; neither is a view |
 | `WorkspaceSettingsView` | `WorkspaceSettingsView.swift` | `WorkspaceSettingsView.md`. Drawn in the same pane, reached from a card's "Edit workspace…" |
 | `ConfigApprovalView` | `ConfigApprovalView.swift` | `ConfigApprovalView.md`. A sheet over the main window, shown when a workspace's `wietty.json` asks to run a line nobody has agreed to. What counts as one is `ConfigTrust.swift`, which is not a view |

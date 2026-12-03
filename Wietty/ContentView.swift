@@ -24,6 +24,10 @@ struct ContentView: View {
     /// has a method for are made on it. Owned by the app, and started here once the
     /// core's server listens.
     let localWorkspaces: WorkspaceStore
+    /// The local section's management requests, and the message of the last that
+    /// failed, which the section shows. Owned by the app because the app menu's
+    /// Group submenu selects on the local store too (`GroupCommand`).
+    let localRequests: SectionRequests
     let bells: BellNotifier
     /// What is covering the local terminal in the pane, and the rules that uncover
     /// it. See `PaneRouter`, which is where both live and why it is the app that owns
@@ -93,8 +97,8 @@ struct ContentView: View {
     /// last that failed, which the section shows. Held here for the reason
     /// `remoteBusy` is.
     @State private var remoteRequests = SectionRequestsStates()
-    /// The same for the local section.
-    @State private var localRequests = SectionRequests()
+    /// The groups sheet that is up, for the section whose header opened it.
+    @State private var manageGroups: ManageGroupsPresentation?
     /// The alert that is up, for a dismissal that names none. See `dismissAlert`.
     @State private var presentedAlert = PresentedAlert()
     /// One of the awaited requests threw, and this is what the alert says of it.
@@ -275,6 +279,12 @@ struct ContentView: View {
         } message: {
             Text("The workspace is put in the new group.")
         }
+        // Manage groups…, from a section header: that section's groups, each change a
+        // request on its store.
+        .sheet(item: $manageGroups) { presentation in
+            ManageGroupsSheet(model: presentation.model, macName: presentation.macName,
+                              onDone: { manageGroups = nil })
+        }
         .alert("Arguments for \(agentArgumentsTarget?.agent.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")",
                isPresented: agentArgumentsIsPresented) {
             TextField("Arguments", text: $agentArgumentsText)
@@ -397,6 +407,19 @@ struct ContentView: View {
             return WorkspaceManagement(store: remoteStore, requests: requests,
                                        storeIsCurrent: { remoteWorkspaces.stores[id] === remoteStore })
         }
+    }
+
+    /// What a section header's group picker does: select on the section's store, and
+    /// open the groups sheet for it.
+    private func groupActions(for source: SectionSource, macName: String) -> SectionGroupActions {
+        SectionGroupActions(
+            select: { group in management(for: source)?.selectGroup(group) },
+            manage: {
+                guard let management = management(for: source) else { return }
+                let model = ManageGroupsModel(store: management.store, requests: management.requests)
+                model.storeIsCurrent = management.storeIsCurrent
+                manageGroups = ManageGroupsPresentation(model: model, macName: macName)
+            })
     }
 
     /// Sets the management of a section's workspaces on its actions, with the
@@ -544,6 +567,8 @@ struct ContentView: View {
                             actions: remoteActions(on: remoteStore, connection: connection.id, busy: busy),
                             busy: busy,
                             requests: requests,
+                            groupActions: groupActions(for: .connection(connection.id),
+                                                       macName: connection.name),
                             selectedRow: paneSelection.row(in: .connection(connection.id)),
                             onRemoveConnection: {
                                 remoteConnections.remove(id: connection.id)
@@ -607,22 +632,22 @@ struct ContentView: View {
     /// core, as a section of another Mac is one on that Mac's store. What the
     /// channel does not carry reaches it beside the store (`LocalSection`).
     ///
-    /// The group filter hides rows without removing anything, so a hidden
-    /// workspace's terminal keeps running and the pane is left undisturbed.
+    /// The group filter is the store's selected group, as in every section
+    /// (`WorkspaceSectionView.shown`). It hides rows without removing anything, so a
+    /// hidden workspace's terminal keeps running and the pane is left undisturbed.
     private var localSection: some View {
         WorkspaceSectionView(
             store: localWorkspaces,
             local: LocalSection(
                 header: localHeader,
                 extras: LocalWorkspaceExtras(store: store),
-                visible: WorkspaceGroupMenu.visibleIds(store.projects,
-                                                       selected: preferences.selectedGroupId),
                 selection: paneSelection,
                 syncEnabledAt: syncEnabledAt),
             sections: sections,
             actions: localActions(),
             busy: localBusy,
-            requests: localRequests)
+            requests: localRequests,
+            groupActions: groupActions(for: .local, macName: "This Mac"))
     }
 
     /// The top bar's refresh button: `git.refresh` on the local store, so through
@@ -989,4 +1014,12 @@ struct ContentView: View {
 private enum TypedKeyError: Error {
     /// The connection the row belongs to is gone.
     case noConnection
+}
+
+/// The groups sheet that is up: the model of the section that opened it, and that
+/// section's name for the sheet's title.
+struct ManageGroupsPresentation: Identifiable {
+    let model: ManageGroupsModel
+    let macName: String
+    var id: ObjectIdentifier { ObjectIdentifier(model) }
 }

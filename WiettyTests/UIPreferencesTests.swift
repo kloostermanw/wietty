@@ -3,29 +3,14 @@ import Testing
 import WiettyCore
 @testable import Wietty
 
-/// The active group moved into the store. Until the menu and the sidebar read it
-/// there, `UIPreferences.selectedGroupId` forwards to the store, both ways, and
-/// writes nothing of its own.
+/// The selected group is the store's (D3): `UIPreferences` has none, and neither
+/// owns nor writes `selected-group`. A window selects a group through its section's
+/// store, over the control channel (`group.select`).
 @Suite @MainActor struct UIPreferencesTests {
-    @Test func theSelectionForwardsToTheStoreBothWays() {
-        let fixture = SettingsFixture(config: WiettyConfigFile.temporary())
-        let work = fixture.store.createGroup(named: "Work")
-        let home = fixture.store.createGroup(named: "Home")
-
-        fixture.preferences.selectedGroupId = work.id
-        #expect(fixture.store.selectedGroupId == work.id)
-
-        fixture.store.selectedGroupId = home.id
-        #expect(fixture.preferences.selectedGroupId == home.id)
-
-        fixture.preferences.selectedGroupId = nil
-        #expect(fixture.store.selectedGroupId == nil)
-    }
-
     @Test func thePreferencesNeitherOwnNorWriteTheSelection() {
         let fixture = SettingsFixture(config: WiettyConfigFile.temporary())
         let work = fixture.store.createGroup(named: "Work")
-        fixture.preferences.selectedGroupId = work.id
+        fixture.store.selectedGroupId = work.id
 
         #expect(!fixture.preferences.ownedKeys.contains(SettingsKeys.selectedGroup))
         #expect(!fixture.preferences.settingsPairs.map(\.key).contains(SettingsKeys.selectedGroup))

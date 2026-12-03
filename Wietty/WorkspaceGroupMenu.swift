@@ -1,47 +1,40 @@
 import Foundation
-import WiettyCore
+import WiettyShared
 
-/// One entry in the app menu's Group submenu: "All", then one per group. Values
-/// rather than closures, so the menu's shape can be asserted without opening it.
-/// `WiettyApp`'s Group command maps each onto the selection it stands for.
+/// One entry of a group picker: "All", then one per group. Values rather than
+/// closures, so the picker's shape can be asserted without opening it. The app
+/// menu's Group submenu (`GroupCommand`) and a section header's picker
+/// (`SectionGroupPicker`) both map each onto the selection it stands for.
 struct WorkspaceGroupMenuItem: Identifiable, Equatable {
     /// The group this entry selects, or nil for "All".
     let id: UUID?
     let title: String
-    /// Whether this is the group the sidebar is currently filtered to, drawn with a
-    /// checkmark.
+    /// Whether this is the group the section is filtered to, drawn with a checkmark.
     let isSelected: Bool
 }
 
-/// The Group submenu's contents and the sidebar filter that the active group drives.
+/// A group picker's contents and the filter the selected group drives, both from a
+/// store's `groups` part: the server's groups and its selection, shared by every
+/// viewer of that Mac (D3).
 enum WorkspaceGroupMenu {
     /// What the "show everything" entry is called.
     static let allTitle = "All"
 
-    /// "All" first, then the groups in list order. Exactly one entry is selected: a
-    /// group when its id is active, "All" when nothing is.
-    static func items(groups: [WorkspaceGroup], selected: UUID?) -> [WorkspaceGroupMenuItem] {
+    /// "All" first, then the groups in the server's order. Exactly one entry is
+    /// selected: a group when its id is selected, "All" when nothing is.
+    static func items(groups: [GroupItem], selected: UUID?) -> [WorkspaceGroupMenuItem] {
         var items = [WorkspaceGroupMenuItem(id: nil, title: allTitle, isSelected: selected == nil)]
         for group in groups {
-            items.append(WorkspaceGroupMenuItem(
-                id: group.id, title: group.displayName, isSelected: selected == group.id))
+            items.append(WorkspaceGroupMenuItem(id: group.id, title: group.name, isSelected: selected == group.id))
         }
         return items
     }
 
-    /// The workspaces a given selection shows: every one under "All" (nil), otherwise
-    /// only the ones filed under that group. An unassigned workspace matches no group,
-    /// so it appears only under "All".
-    static func visible(_ projects: [Project], selected: UUID?) -> [Project] {
-        guard let selected else { return projects }
-        return projects.filter { $0.groupId == selected }
-    }
-
-    /// The ids of the workspaces the sidebar shows, or nil when no group is active
-    /// and it shows them all. What the local section is handed, since it draws its
-    /// workspaces from a `WorkspaceStore` and a workspace there has no group.
-    static func visibleIds(_ projects: [Project], selected: UUID?) -> Set<UUID>? {
-        guard selected != nil else { return nil }
-        return Set(visible(projects, selected: selected).map(\.id))
+    /// The ids of the workspaces a selection shows: every one under "All" (nil),
+    /// otherwise only the ones filed under that group. An unfiled workspace matches
+    /// no group, so it appears only under "All".
+    static func visibleIds(_ workspaces: [Workspace], selected: UUID?) -> Set<UUID> {
+        guard let selected else { return Set(workspaces.map(\.id)) }
+        return Set(workspaces.filter { $0.group == selected }.map(\.id))
     }
 }
