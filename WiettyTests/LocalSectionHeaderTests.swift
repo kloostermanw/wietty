@@ -53,19 +53,19 @@ import SwiftUI
     /// hosting measurement `SurfaceContainerTests` uses for the pane's height.
     @MainActor
     @Test func theSidebarTopBarIsAsTallAsTheNavBar() {
-        let buttons = ContentView.localSectionButtons(refresh: {}, add: {})
+        let buttons = ContentView.localSectionButtons(refresh: {})
         let bar = SidebarTopBar(buttons: buttons)
         let height = NSHostingController(rootView: bar)
             .sizeThatFits(in: NSSize(width: 320, height: 760)).height
         #expect(height == NavBarView.height)
     }
 
-    /// The Local header offers refreshing git status and adding a folder, and
-    /// nothing else. There are no windows to arrange: every terminal is inside this
-    /// app's own window.
+    /// The sidebar's top bar offers refreshing git status and nothing else: adding a
+    /// folder is the `+` of each section's header (`WorkspaceSectionView.addButtons`). There are no windows
+    /// to arrange: every terminal is inside this app's own window.
     @MainActor
-    @Test func theLocalHeaderOffersRefreshAndAdd() {
-        let buttons = ContentView.localSectionButtons(refresh: {}, add: {})
-        #expect(buttons.map(\.system) == ["arrow.clockwise", "plus"])
+    @Test func theTopBarOffersRefreshOnly() {
+        let buttons = ContentView.localSectionButtons(refresh: {})
+        #expect(buttons.map(\.system) == ["arrow.clockwise"])
     }
 }
