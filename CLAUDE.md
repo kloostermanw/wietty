@@ -55,8 +55,15 @@ Which side of the remote protocol lives where decides which repo a bug belongs i
   `WebSocketControlLink` for another Mac). Every section is on it. The local section's store is
   made by this app on its own link for the Unix socket, `LocalControlLink` (`WorkspaceStore.local`,
   in the frontend), with no probe, and what the channel does not carry yet (processes, tests,
-  checks, freshness, the config flags, collapse, `isLocalOnly`) reaches that section through
+  checks, freshness, the config flags, `isLocalOnly`) reaches that section through
   `LocalWorkspaceExtras`. A row's status and each section's agents come from the channel's state.
+  A section's workspaces and groups are managed over its own store, the local one included, and
+  only where `supportsManagement` (a Mac of 2.1.0 sends no `groups` part): a card's Rename,
+  Group, Remove, drag and collapse (`WorkspaceCardActions`), the header's group picker and
+  Manage groups… (`ManageGroupsSheet`), and its `+`, which browses the serving Mac's folders
+  (`DirectoryBrowserView` on the package's `DirectoryBrowserModel`). Each section runs these
+  requests through its `SectionRequests`, whose message is the section's banner. The selected
+  group and a card's collapse are the serving Mac's state, so every viewer sees the same.
   A local selection is a row, as a remote one is (`TerminalSelection`, below).
 
 - **The control channel's messages, in `wietty-shared` for both sides.** `ControlMessage`,
