@@ -217,6 +217,15 @@ struct WorkspaceCardView: View, Equatable {
     /// Whether the freshness detail popover is open, anchored on the `!` marker.
     @State private var showingFreshness = false
 
+    /// Whether the card can be collapsed: only where its store manages, since the
+    /// collapse is the serving Mac's (D1). A card of a Mac of 2.1.0 is drawn expanded,
+    /// with no chevron and a header that does not take a tap, rather than a chevron
+    /// that does nothing.
+    var isCollapsible: Bool { management.canManage }
+
+    /// Whether the body is drawn collapsed: what the state says, where the card can be.
+    var drawsCollapsed: Bool { collapsed && isCollapsible }
+
     /// The card is active when it owns the terminal the pane is showing, which is what
     /// the active-workspace colours highlight. Derived from the same selection the
     /// rows use, so the card and its rows cannot disagree about which is on screen.
@@ -261,11 +270,11 @@ struct WorkspaceCardView: View, Equatable {
             // it (2pt, not the 6pt between the other lines) to read as part of it.
             VStack(alignment: .leading, spacing: 2) {
                 header
-                if !collapsed {
+                if !drawsCollapsed {
                     aheadBehind
                 }
             }
-            if !collapsed {
+            if !drawsCollapsed {
                 if let git {
                     IssuePRLineView(
                         branch: git.branch,
@@ -302,7 +311,7 @@ struct WorkspaceCardView: View, Equatable {
         .foregroundStyle(activeForeground)
         .background(activeBackground)
         .contentShape(Rectangle())
-        .animation(.default, value: collapsed)
+        .animation(.default, value: drawsCollapsed)
     }
 
     /// The active-workspace background, drawn only when this card owns the selected
@@ -374,9 +383,12 @@ struct WorkspaceCardView: View, Equatable {
 
     private var header: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+            // No chevron on a card that cannot collapse: the slot stays, so the
+            // name keeps its place.
+            Image(systemName: drawsCollapsed ? "chevron.right" : "chevron.down")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                .opacity(isCollapsible ? 1 : 0)
                 .frame(width: 12, alignment: .center)
             Text(workspace.name)
                 .font(.title3)
@@ -404,7 +416,7 @@ struct WorkspaceCardView: View, Equatable {
             Spacer(minLength: 8)
         }
         .contentShape(Rectangle())
-        .onTapGesture { onToggleCollapsed() }
+        .onTapGesture { if isCollapsible { onToggleCollapsed() } }
         .contextMenu {
             // Built from `WorkspaceMenu` rather than written out here, so which
             // items a card offers is asserted in CI rather than only by right

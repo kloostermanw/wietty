@@ -322,3 +322,88 @@ import WiettyShared
         #expect(WorkspaceRemoval.asking(UUID(), in: .local, workspaces: []) == nil)
     }
 }
+
+/// Which drops a section takes, and where it offers a drag at all.
+@MainActor
+@Suite struct WorkspaceSectionDropTests {
+    private let own = Workspace(id: UUID(), name: "own", terminals: [])
+
+    /// A card of this section's store is moved; a card dragged from another section
+    /// names a workspace this store does not have, and the drop is refused, so
+    /// nothing is sent.
+    @Test func onlyACardOfTheSectionsOwnStoreIsTaken() {
+        #expect(WorkspaceSectionView.droppedWorkspace([own.id.uuidString], in: [own]) == own.id)
+        #expect(WorkspaceSectionView.droppedWorkspace([UUID().uuidString], in: [own]) == nil)
+        #expect(WorkspaceSectionView.droppedWorkspace(["not an id"], in: [own]) == nil)
+        #expect(WorkspaceSectionView.droppedWorkspace([], in: [own]) == nil)
+    }
+
+    /// Drag and the end zone are offered only where the store manages and the
+    /// section has the move.
+    @Test func dragIsOfferedOnlyWhereTheStoreManages() async {
+        let served = ServedStore()
+        await served.connect([own])
+        #expect(WorkspaceSectionView.reorder(on: served.store, actions: .everything()) == nil)
+        await served.send(groups: GroupList(groups: []))
+        #expect(WorkspaceSectionView.reorder(on: served.store, actions: .everything()) != nil)
+        #expect(WorkspaceSectionView.reorder(on: served.store, actions: .requestsOnly()) == nil)
+        served.store.stop()
+    }
+}
+
+/// A card of a Mac of 2.1.0 cannot be collapsed: no chevron, no tap, drawn expanded.
+@MainActor
+@Suite struct WorkspaceCardCollapsibleTests {
+    private let workspace = Workspace(id: UUID(), name: "demo", terminals: [])
+
+    @Test func aCardOfAStoreThatDoesNotManageIsNotCollapsible() {
+        let card = WorkspaceCardView(workspace: workspace, collapsed: true, actions: .requestsOnly(),
+                                     management: .unmanaged, onToggleCollapsed: {})
+        #expect(!card.isCollapsible)
+        #expect(!card.drawsCollapsed)
+    }
+
+    @Test func aCardOfAStoreThatManagesDrawsTheStatesCollapse() {
+        let managed = WorkspaceCardActions(canManage: true, canResetName: false, groups: [], currentGroup: nil)
+        for collapsed in [true, false] {
+            let card = WorkspaceCardView(workspace: workspace, collapsed: collapsed, actions: .requestsOnly(),
+                                         management: managed, onToggleCollapsed: {})
+            #expect(card.isCollapsible)
+            #expect(card.drawsCollapsed == collapsed)
+        }
+    }
+}
+
+/// A failure of a request made on a store the section no longer draws (an edited
+/// connection) is not shown in the section.
+@MainActor
+@Suite struct WorkspaceManagementStaleStoreTests {
+    private final class Current {
+        var value = true
+    }
+
+    @Test func aReplacedStoresFailureIsNotShown() async {
+        let workspace = Workspace(id: UUID(), name: "demo", terminals: [])
+        let served = ServedStore()
+        await served.connect([workspace])
+        await served.send(groups: GroupList(groups: []))
+        let current = Current()
+        let management = WorkspaceManagement(store: served.store, requests: SectionRequests(),
+                                             storeIsCurrent: { current.value })
+        let stale = management.rename(workspace.id, to: "x")
+        let first = await served.request(1)
+        current.value = false
+        served.fail(first, ControlError(code: "failed", message: "Connection lost."))
+        await stale.value
+        #expect(management.requests.message == nil)
+
+        // The control: the same failure while the store is current is shown.
+        current.value = true
+        let live = management.rename(workspace.id, to: "y")
+        let second = await served.request(2)
+        served.fail(second, ControlError(code: "failed", message: "Connection lost."))
+        await live.value
+        #expect(management.requests.message == "Connection lost.")
+        served.store.stop()
+    }
+}

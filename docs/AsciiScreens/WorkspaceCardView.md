@@ -354,7 +354,8 @@ workspace's current rows.
 
 Whether a card is collapsed is the serving Mac's, the same for every viewer: a tap
 on the header sends `workspace.set_collapsed`, and the card flips when the state
-carries it. A card of a Mac of 2.1.0 is always expanded, and the tap does nothing.
+carries it. A card of a Mac of 2.1.0 cannot be collapsed (`isCollapsible`): it is drawn expanded, its chevron slot is
+left empty so the name keeps its place, and the header takes no tap.
 
 When collapsed, the chevron flips and everything below and beside the header is
 hidden: the terminal tree, the Processes group, the Issue/PR pills, the checks
