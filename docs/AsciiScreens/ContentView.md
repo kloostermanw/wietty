@@ -207,7 +207,7 @@ row of the section, then nothing. `TerminalSelectionWiring` joins all of it when
 app builds its object graph. The pane's
 states are `TerminalPaneContent`: the terminal's setup error, the selected row's
 terminal, a stopped screen, nothing at all for a moment, a refusal, or a placeholder
-when nothing is selected. See `TerminalPaneView`.
+when nothing is selected. See `TerminalPaneView.md`.
 
 The placeholder ("No terminal selected") is drawn only when nothing is selected. A
 selected row never draws it. What the pane is drawn from is put together by one pure
@@ -239,8 +239,8 @@ is held back. An awaited action on another row, an
 open, or a tapped notification for another row takes nothing off the screen
 (`SectionBusy.actingOn` says which row an action is for).
 
-The fifth row is the one the window cannot tell apart: the session went, and whether a
-new state follows is not something the window is told. So both get the stopped screen,
+The row of a link that ended with nothing awaited is the one the window cannot tell apart:
+the session went, and whether a new state follows is not something the window is told. So both get the stopped screen,
 and the delay is what keeps it off the screen in transit. The pane hears of it by
 itself, from its link (the server's `ended`), with nothing else changing: a restart by
 MCP or another client that could not open its replacement changes no state, no
