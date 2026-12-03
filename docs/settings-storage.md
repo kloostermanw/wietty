@@ -83,8 +83,8 @@ Lists are flattened into indexed keys:
 - **Groups** a workspace can be filed under: `group.0.id`, `group.0.name`, then
   `group.1.*`, and so on. A group is one entry in the app menu's Group submenu, added
   and renamed in Settings › General. Which group is active is the `selected-group`
-  scalar above, and it is dropped to "All" on load unless a group here still answers to
-  it.
+  scalar above, written by `ProjectStore`, and it reads as "All" unless a group here
+  still answers to it. Removing the active group clears it.
 - **Workspaces** (the open workspace list): `workspace.0.path` (a plain folder path,
   not a security-scoped bookmark), plus `workspace.0.id`, `workspace.0.name` (the
   in-app rename, present only when set), `workspace.0.group-id` (the group it is filed
@@ -135,11 +135,15 @@ External edits you make by hand take effect on the next launch; Wietty does not 
 the file the way it watches `ghostty.cfg` and a workspace `wietty.json`.
 
 There are two sources. `ProjectStore` owns the workspaces and everything the server
-side needs (the ports, the check intervals, the scrollback limit), and `UIPreferences` owns the four that are this Mac's view of the data
-rather than part of it: the sidebar width and colours, the active group, and the
-notification sound. The rule that sorted them is whether the server's own behaviour
-depends on the setting with no frontend attached, which is checkable today by asking
-whether anything inside `ProjectStore` reads it to decide something.
+side needs (the ports, the check intervals, the scrollback limit, the groups and the
+active group), and `UIPreferences` owns the three that are this Mac's view of the data
+rather than part of it: the sidebar width and colours, and the notification sound. The
+rule that sorted them is whether the server's own behaviour depends on the setting with
+no frontend attached, which is checkable today by asking whether anything inside
+`ProjectStore` reads it to decide something. The active group (`selected-group`) was
+`UIPreferences`' until the control channel could change it: a client of the channel
+selects a group in the store, and the store writes the line. The key and its meaning
+did not change, so a file written before loads the same selection.
 
 One writer rather than two, because the file must not move.
 `WiettyConfigFile.write` drops every managed line and appends what it is handed, so

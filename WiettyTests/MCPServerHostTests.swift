@@ -9,14 +9,14 @@ import WiettyCore
 /// no Hummingbird application is started, but the server and transport come from
 /// the production factories so the wiring under test is the real one.
 @Suite @MainActor struct MCPServerHostTests {
-    private func makeRouter(projectNames: [String] = []) -> MCPToolRouter {
+    private func makeRouter(projectNames: [String] = []) throws -> MCPToolRouter {
         let store = ProjectStore(defaults: UserDefaults(suiteName: "test.\(UUID().uuidString)")!,
                                  service: FakeTerminalService())
         for name in projectNames {
             let base = TestScratch.root.appendingPathComponent(UUID().uuidString)
             let url = base.appendingPathComponent(name)
             try! FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-            store.addProject(url: url)
+            try store.addProject(url: url)
         }
         return MCPToolRouter(store: store)
     }

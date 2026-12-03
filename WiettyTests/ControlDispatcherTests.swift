@@ -73,18 +73,18 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     }
 
     private func makeStore(service: TerminalService,
-                           gitProvider: GitInfoProviding = FakeGitInfoProvider()) -> ProjectStore {
+                           gitProvider: GitInfoProviding = FakeGitInfoProvider()) throws -> ProjectStore {
         let store = ProjectStore(defaults: UserDefaults(suiteName: "test.\(UUID().uuidString)")!,
                                  service: service, gitProvider: gitProvider)
-        store.addProject(url: makeFolder())
+        try store.addProject(url: makeFolder())
         store.lastError = sentinel
         return store
     }
 
     /// A store with one workspace on the fake service, and its dispatcher.
-    private func make() -> (dispatcher: ControlDispatcher, store: ProjectStore, fake: FakeTerminalService) {
+    private func make() throws -> (dispatcher: ControlDispatcher, store: ProjectStore, fake: FakeTerminalService) {
         let fake = FakeTerminalService()
-        let store = makeStore(service: fake)
+        let store = try makeStore(service: fake)
         return (ControlDispatcher(store: store), store, fake)
     }
 
@@ -133,7 +133,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     // MARK: - terminal.open
 
     @Test func openAnswersTheNewRowAndItsSession() async throws {
-        let (dispatcher, store, fake) = make()
+        let (dispatcher, store, fake) = try make()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
         let result = await dispatcher.handle(
             method: ControlMethod.terminalOpen,
@@ -148,7 +148,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     }
 
     @Test func openOfAClaudeRowTypesItsLine() async throws {
-        let (dispatcher, store, fake) = make()
+        let (dispatcher, store, fake) = try make()
         let result = await dispatcher.handle(
             method: ControlMethod.terminalOpen,
             params: try params(TerminalOpenParams(workspace: store.projects[0].id, kind: "claude")))
@@ -160,7 +160,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     }
 
     @Test func openOfAnUnknownKindIsInvalid() async throws {
-        let (dispatcher, store, fake) = make()
+        let (dispatcher, store, fake) = try make()
         let result = await dispatcher.handle(
             method: ControlMethod.terminalOpen,
             params: try params(TerminalOpenParams(workspace: store.projects[0].id, kind: "banana")))
@@ -172,7 +172,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     }
 
     @Test func openInAnUnknownWorkspaceIsNotFound() async throws {
-        let (dispatcher, store, fake) = make()
+        let (dispatcher, store, fake) = try make()
         let result = await dispatcher.handle(
             method: ControlMethod.terminalOpen,
             params: try params(TerminalOpenParams(workspace: UUID(), kind: "terminal")))
@@ -183,7 +183,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     }
 
     @Test func aRefusedOpenIsFailedWithTheStoresWords() async throws {
-        let (dispatcher, store, fake) = make()
+        let (dispatcher, store, fake) = try make()
         fake.openErrorToThrow = .failed("no pty left")
         let result = await dispatcher.handle(
             method: ControlMethod.terminalOpen,
@@ -197,7 +197,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     /// The workspace is removed while its shell is opening: by the time the store
     /// looks again it is not there, which is the store's own `unknownProject`.
     @Test func openInAWorkspaceRemovedMeanwhileIsNotFound() async throws {
-        let (dispatcher, store, fake) = make()
+        let (dispatcher, store, fake) = try make()
         let project = store.projects[0]
         fake.openGate = { store.remove(project) }
         let result = await dispatcher.handle(
@@ -215,7 +215,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         ControlMethod.terminalStop, ControlMethod.terminalClose,
     ])
     func paramsThatDoNotDecodeAreInvalid(method: String) async throws {
-        let (dispatcher, store, fake) = make()
+        let (dispatcher, store, fake) = try make()
         let row = try await openRow(in: store)
         let workspace = store.projects[0].id.uuidString
         let malformed = [
@@ -243,7 +243,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
 
     /// A session id is not a row id, even when it is all a client has.
     @Test func aSessionIdWhereARowIdBelongsIsInvalid() async throws {
-        let (dispatcher, store, _) = make()
+        let (dispatcher, store, _) = try make()
         let row = try await openRow(in: store)
         let result = await dispatcher.handle(method: ControlMethod.terminalStop,
                                              params: json(#"{"terminal":"\#(row.sessionId)"}"#))
@@ -256,7 +256,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         ControlMethod.terminalStop, ControlMethod.terminalClose,
     ])
     func anUnknownRowIsNotFound(method: String) async throws {
-        let (dispatcher, store, fake) = make()
+        let (dispatcher, store, fake) = try make()
         let row = try await openRow(in: store)
         let result = await dispatcher.handle(method: method, params: try params(TerminalParams(terminal: UUID())))
 
@@ -270,7 +270,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
 
     @Test(arguments: ["", "Terminal.Rename", "Terminal.Open", "git.refresh ", "workspaces"])
     func anUnknownMethodIsRefused(method: String) async throws {
-        let (dispatcher, store, fake) = make()
+        let (dispatcher, store, fake) = try make()
         let result = await dispatcher.handle(method: method, params: ControlJSON.emptyObject)
 
         #expect(error(of: result)?.code == "unknown-method")
@@ -295,7 +295,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     }
 
     @Test func openOfAnAgentTypesItsDefaultLineAndShowsNothing() async throws {
-        let (dispatcher, store, fake) = make()
+        let (dispatcher, store, fake) = try make()
         let agent = addAgent(store)
         let shown = Shown()
         shown.listen(to: store)
@@ -313,7 +313,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     }
 
     @Test func openOfAnAgentWithArgumentsTypesThem() async throws {
-        let (dispatcher, store, fake) = make()
+        let (dispatcher, store, fake) = try make()
         let agent = addAgent(store)
         _ = try value(TerminalOpenResult.self,
                       of: await openAgent(dispatcher, store, agent: agent.id, arguments: "--slow -x"))
@@ -321,7 +321,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     }
 
     @Test func openOfAnAgentWithEmptyArgumentsTypesTheBareCommand() async throws {
-        let (dispatcher, store, fake) = make()
+        let (dispatcher, store, fake) = try make()
         let agent = addAgent(store)
         _ = try value(TerminalOpenResult.self,
                       of: await openAgent(dispatcher, store, agent: agent.id, arguments: ""))
@@ -329,7 +329,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     }
 
     @Test func openOfAnUnknownAgentIsNotFound() async throws {
-        let (dispatcher, store, fake) = make()
+        let (dispatcher, store, fake) = try make()
         let result = await openAgent(dispatcher, store, agent: UUID())
         #expect(error(of: result) == ControlError(code: "not-found", message: "No agent has that id."))
         #expect(fake.openCalls.isEmpty)
@@ -338,7 +338,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     }
 
     @Test func openOfAnAgentWithAKindOtherThanClaudeIsInvalid() async throws {
-        let (dispatcher, store, fake) = make()
+        let (dispatcher, store, fake) = try make()
         let agent = addAgent(store)
         let result = await openAgent(dispatcher, store, agent: agent.id, kind: "terminal")
         #expect(error(of: result)?.code == "invalid")
@@ -347,7 +347,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     }
 
     @Test func aRefusedAgentOpenIsFailed() async throws {
-        let (dispatcher, store, fake) = make()
+        let (dispatcher, store, fake) = try make()
         let agent = addAgent(store)
         fake.openErrorToThrow = .failed("no pty left")
         let result = await openAgent(dispatcher, store, agent: agent.id)
@@ -358,7 +358,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     // MARK: - terminal.rename
 
     @Test func renameTrimsAndChangesTheRow() async throws {
-        let (dispatcher, store, _) = make()
+        let (dispatcher, store, _) = try make()
         let row = try await openRow(in: store)
         let result = await dispatcher.handle(
             method: ControlMethod.terminalRename,
@@ -372,7 +372,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
 
     @Test(arguments: ["", "   ", "\n\t "])
     func renameToAnEmptyNameIsInvalid(name: String) async throws {
-        let (dispatcher, store, _) = make()
+        let (dispatcher, store, _) = try make()
         let row = try await openRow(in: store)
         let result = await dispatcher.handle(
             method: ControlMethod.terminalRename,
@@ -384,7 +384,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     }
 
     @Test func renameOfAnAgentRowIsInvalid() async throws {
-        let (dispatcher, store, _) = make()
+        let (dispatcher, store, _) = try make()
         let row = try await openRow(in: store, kind: .claude)
         let result = await dispatcher.handle(
             method: ControlMethod.terminalRename,
@@ -396,7 +396,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     }
 
     @Test func renameOfAnUnknownRowIsNotFound() async throws {
-        let (dispatcher, store, _) = make()
+        let (dispatcher, store, _) = try make()
         let result = await dispatcher.handle(
             method: ControlMethod.terminalRename,
             params: try params(TerminalRenameParams(terminal: UUID(), name: "x")))
@@ -407,7 +407,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     // MARK: - terminal.send
 
     @Test func sendWritesTheTextUnchanged() async throws {
-        let (dispatcher, store, fake) = make()
+        let (dispatcher, store, fake) = try make()
         let row = try await openRow(in: store)
         let result = await dispatcher.handle(
             method: ControlMethod.terminalSend,
@@ -420,7 +420,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     }
 
     @Test func sendOfEmptyTextIsInvalid() async throws {
-        let (dispatcher, store, fake) = make()
+        let (dispatcher, store, fake) = try make()
         let row = try await openRow(in: store)
         let result = await dispatcher.handle(
             method: ControlMethod.terminalSend,
@@ -432,7 +432,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     }
 
     @Test func sendToARowWithNoSessionIsFailed() async throws {
-        let (dispatcher, store, fake) = make()
+        let (dispatcher, store, fake) = try make()
         let row = try idleRow(in: store)
         let result = await dispatcher.handle(
             method: ControlMethod.terminalSend,
@@ -444,7 +444,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     }
 
     @Test func sendToARowWhoseProgramEndedIsFailed() async throws {
-        let (dispatcher, store, fake) = make()
+        let (dispatcher, store, fake) = try make()
         let row = try await openRow(in: store)
         store.handle(.terminated(sessionId: row.sessionId))
         let result = await dispatcher.handle(
@@ -457,7 +457,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     }
 
     @Test func sendToAnUnknownRowIsNotFound() async throws {
-        let (dispatcher, store, fake) = make()
+        let (dispatcher, store, fake) = try make()
         let result = await dispatcher.handle(
             method: ControlMethod.terminalSend,
             params: try params(TerminalSendParams(terminal: UUID(), text: "x")))
@@ -467,7 +467,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     }
 
     @Test func aRefusedSendIsFailedWithTheStoresWords() async throws {
-        let (dispatcher, store, fake) = make()
+        let (dispatcher, store, fake) = try make()
         let row = try await openRow(in: store)
         fake.errorToThrow = .failed("pty gone")
         let result = await dispatcher.handle(
@@ -480,7 +480,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     // MARK: - terminal.clear_attention
 
     @Test func clearAttentionLowersTheFlagAndAcknowledgesADoneStatus() async throws {
-        let (dispatcher, store, _) = make()
+        let (dispatcher, store, _) = try make()
         let row = try await openRow(in: store)
         store.handle(.programStatus(sessionId: row.sessionId,
                                     .report(.set(id: nil, ProgramStatusRecord(state: .done)))))
@@ -497,7 +497,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     }
 
     @Test func clearAttentionOnAQuietRowAnswersSuccess() async throws {
-        let (dispatcher, store, _) = make()
+        let (dispatcher, store, _) = try make()
         let row = try await openRow(in: store)
         let result = await dispatcher.handle(method: ControlMethod.terminalClearAttention,
                                              params: try params(TerminalParams(terminal: row.id)))
@@ -506,7 +506,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     }
 
     @Test func clearAttentionOfAnUnknownRowIsNotFound() async throws {
-        let (dispatcher, store, _) = make()
+        let (dispatcher, store, _) = try make()
         let result = await dispatcher.handle(method: ControlMethod.terminalClearAttention,
                                              params: try params(TerminalParams(terminal: UUID())))
         #expect(error(of: result)?.code == "not-found")
@@ -516,7 +516,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     // MARK: - terminal.activate
 
     @Test func activateOfALiveRowAnswersItsSession() async throws {
-        let (dispatcher, store, fake) = make()
+        let (dispatcher, store, fake) = try make()
         let row = try await openRow(in: store)
         let result = await dispatcher.handle(method: ControlMethod.terminalActivate,
                                              params: try params(TerminalParams(terminal: row.id)))
@@ -528,7 +528,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     }
 
     @Test func activateStartsARowWithNoSession() async throws {
-        let (dispatcher, store, fake) = make()
+        let (dispatcher, store, fake) = try make()
         let row = try idleRow(in: store)
         fake.handles = [TerminalHandle(sessionId: "sess-started", windowId: "win-1")]
         let result = await dispatcher.handle(method: ControlMethod.terminalActivate,
@@ -544,7 +544,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     }
 
     @Test func activateReopensARowWhoseSessionIsGone() async throws {
-        let (dispatcher, store, fake) = make()
+        let (dispatcher, store, fake) = try make()
         let row = try await openRow(in: store)
         fake.focusResult = FocusResult(found: false, jobName: nil, jobKnown: false)
         let result = await dispatcher.handle(method: ControlMethod.terminalActivate,
@@ -557,7 +557,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     }
 
     @Test func aRefusedActivateIsFailedWithTheStoresWords() async throws {
-        let (dispatcher, store, fake) = make()
+        let (dispatcher, store, fake) = try make()
         let row = try idleRow(in: store)
         fake.openErrorToThrow = .failed("the shell would not start")
         let result = await dispatcher.handle(method: ControlMethod.terminalActivate,
@@ -572,7 +572,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     /// back, and the row is left as it was found, with the session that is gone
     /// already given up.
     @Test func anActivateWhoseReopenFailsIsFailedAndKeepsTheRow() async throws {
-        let (dispatcher, store, fake) = make()
+        let (dispatcher, store, fake) = try make()
         let row = try await openRow(in: store)
         fake.focusResult = FocusResult(found: false, jobName: nil, jobKnown: false)
         fake.openErrorToThrow = .failed("no terminal")
@@ -588,7 +588,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     /// A service that refuses before any reopen is tried: the question about the
     /// live session fails, and its words go back the same way.
     @Test func anActivateWhoseProbeFailsIsFailedWithTheStoresWords() async throws {
-        let (dispatcher, store, fake) = make()
+        let (dispatcher, store, fake) = try make()
         let row = try await openRow(in: store)
         fake.errorToThrow = .failed("terminal is not answering")
         let result = await dispatcher.handle(method: ControlMethod.terminalActivate,
@@ -602,7 +602,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     /// The store reports success and the row still has nothing to attach to, which is
     /// what a service that hands back an empty session id makes of it.
     @Test func anActivateThatLeavesNoSessionIsFailed() async throws {
-        let (dispatcher, store, fake) = make()
+        let (dispatcher, store, fake) = try make()
         let row = try idleRow(in: store)
         fake.handles = [TerminalHandle(sessionId: "", windowId: "win-1")]
         let result = await dispatcher.handle(method: ControlMethod.terminalActivate,
@@ -614,7 +614,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
 
     /// The row is removed while its shell is opening.
     @Test func activateOfARowRemovedMeanwhileIsNotFound() async throws {
-        let (dispatcher, store, fake) = make()
+        let (dispatcher, store, fake) = try make()
         let row = try idleRow(in: store)
         fake.handles = [TerminalHandle(sessionId: "sess-orphan", windowId: "win-1")]
         fake.openGate = { store.removeTerminal(row, in: store.projects[0]) }
@@ -630,7 +630,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     /// Two clients start one idle row at once. Both are answered the row's one
     /// session, and the shell the slower one opened is closed.
     @Test func twoActivatesOfOneIdleRowAnswerTheSameSession() async throws {
-        let (dispatcher, store, fake) = make()
+        let (dispatcher, store, fake) = try make()
         let shown = Shown()
         shown.listen(to: store)
         let row = try params(TerminalParams(terminal: try idleRow(in: store).id))
@@ -654,7 +654,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     // MARK: - terminal.restart
 
     @Test func restartClosesTheSessionAndAnswersTheNewOne() async throws {
-        let (dispatcher, store, fake) = make()
+        let (dispatcher, store, fake) = try make()
         let row = try await openRow(in: store)
         let result = await dispatcher.handle(method: ControlMethod.terminalRestart,
                                              params: try params(TerminalParams(terminal: row.id)))
@@ -669,7 +669,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     }
 
     @Test func restartStartsARowWithNoSession() async throws {
-        let (dispatcher, store, fake) = make()
+        let (dispatcher, store, fake) = try make()
         let row = try idleRow(in: store)
         fake.handles = [TerminalHandle(sessionId: "sess-started", windowId: "win-1")]
         let result = await dispatcher.handle(method: ControlMethod.terminalRestart,
@@ -684,7 +684,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     }
 
     @Test func aRestartThatCannotCloseIsFailedAndKeepsTheSession() async throws {
-        let (dispatcher, store, fake) = make()
+        let (dispatcher, store, fake) = try make()
         let row = try await openRow(in: store)
         fake.closeErrorToThrow = .failed("it would not die")
         let result = await dispatcher.handle(method: ControlMethod.terminalRestart,
@@ -697,7 +697,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     }
 
     @Test func aRestartThatCannotOpenIsFailed() async throws {
-        let (dispatcher, store, fake) = make()
+        let (dispatcher, store, fake) = try make()
         let row = try await openRow(in: store)
         fake.openErrorToThrow = .failed("no pty left")
         let result = await dispatcher.handle(method: ControlMethod.terminalRestart,
@@ -710,7 +710,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     /// The row is removed while its replacement is opening: the store's own
     /// `unknownSession`.
     @Test func restartOfARowRemovedMeanwhileIsNotFound() async throws {
-        let (dispatcher, store, fake) = make()
+        let (dispatcher, store, fake) = try make()
         let row = try await openRow(in: store)
         fake.openGate = { store.removeTerminal(row, in: store.projects[0]) }
         let result = await dispatcher.handle(method: ControlMethod.terminalRestart,
@@ -723,7 +723,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     // MARK: - terminal.stop
 
     @Test func stopEndsTheSessionAndKeepsTheRow() async throws {
-        let (dispatcher, store, fake) = make()
+        let (dispatcher, store, fake) = try make()
         let row = try await openRow(in: store)
         let result = await dispatcher.handle(method: ControlMethod.terminalStop,
                                              params: try params(TerminalParams(terminal: row.id)))
@@ -735,7 +735,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     }
 
     @Test func stopTwiceAnswersSuccessTwice() async throws {
-        let (dispatcher, store, _) = make()
+        let (dispatcher, store, _) = try make()
         let row = try await openRow(in: store)
         let stop = try params(TerminalParams(terminal: row.id))
         let first = await dispatcher.handle(method: ControlMethod.terminalStop, params: stop)
@@ -753,7 +753,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     /// A stop is the user dealing with the row, from whichever client (issue #80),
     /// so the row's bell goes with it.
     @Test func stopClearsTheRowsBell() async throws {
-        let (dispatcher, store, _) = make()
+        let (dispatcher, store, _) = try make()
         let row = try await openRow(in: store)
         store.handle(.bell(sessionId: row.sessionId))
         #expect(store.attention.contains(row.id))
@@ -765,7 +765,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     }
 
     @Test func stopOfARowWithNoSessionAnswersSuccess() async throws {
-        let (dispatcher, store, fake) = make()
+        let (dispatcher, store, fake) = try make()
         let row = try idleRow(in: store)
         let result = await dispatcher.handle(method: ControlMethod.terminalStop,
                                              params: try params(TerminalParams(terminal: row.id)))
@@ -779,7 +779,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     // MARK: - terminal.close
 
     @Test func closeEndsTheSessionAndRemovesTheRow() async throws {
-        let (dispatcher, store, fake) = make()
+        let (dispatcher, store, fake) = try make()
         let row = try await openRow(in: store)
         let other = try await openRow(in: store)
         let result = await dispatcher.handle(method: ControlMethod.terminalClose,
@@ -791,7 +791,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     }
 
     @Test func closeRemovesARowWithNoSession() async throws {
-        let (dispatcher, store, fake) = make()
+        let (dispatcher, store, fake) = try make()
         let row = try idleRow(in: store)
         let result = await dispatcher.handle(method: ControlMethod.terminalClose,
                                              params: try params(TerminalParams(terminal: row.id)))
@@ -803,7 +803,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     }
 
     @Test func aRefusedCloseIsFailedAndKeepsTheRow() async throws {
-        let (dispatcher, store, fake) = make()
+        let (dispatcher, store, fake) = try make()
         let row = try await openRow(in: store)
         fake.closeErrorToThrow = .failed("it would not die")
         let result = await dispatcher.handle(method: ControlMethod.terminalClose,
@@ -815,7 +815,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     }
 
     @Test func closeTwiceIsNotFoundTheSecondTime() async throws {
-        let (dispatcher, store, _) = make()
+        let (dispatcher, store, _) = try make()
         let row = try await openRow(in: store)
         let close = try params(TerminalParams(terminal: row.id))
         let first = await dispatcher.handle(method: ControlMethod.terminalClose, params: close)
@@ -834,7 +834,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     @Test func gitRefreshAnswersWhileTheRefreshIsStillHeld() async throws {
         let gate = GitGate()
         defer { gate.release() }
-        let store = makeStore(service: FakeTerminalService(), gitProvider: GatedGitProvider(gate: gate))
+        let store = try makeStore(service: FakeTerminalService(), gitProvider: GatedGitProvider(gate: gate))
         let dispatcher = ControlDispatcher(store: store)
 
         let answer = await dispatcher.handle(method: ControlMethod.gitRefresh, params: ControlJSON.emptyObject)
@@ -857,7 +857,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     func requestsDuringARunningRefreshGiveExactlyOneFurtherPass(requests: Int) async throws {
         let gate = GitGate()
         defer { gate.release() }
-        let store = makeStore(service: FakeTerminalService(), gitProvider: GatedGitProvider(gate: gate))
+        let store = try makeStore(service: FakeTerminalService(), gitProvider: GatedGitProvider(gate: gate))
         let dispatcher = ControlDispatcher(store: store)
 
         #expect(isEmptyObject(await dispatcher.handle(method: ControlMethod.gitRefresh,
@@ -882,7 +882,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     @Test func aRefreshNobodyAskedForAgainIsNotFollowedByAnother() async throws {
         let gate = GitGate()
         defer { gate.release() }
-        let store = makeStore(service: FakeTerminalService(), gitProvider: GatedGitProvider(gate: gate))
+        let store = try makeStore(service: FakeTerminalService(), gitProvider: GatedGitProvider(gate: gate))
         let dispatcher = ControlDispatcher(store: store)
 
         #expect(isEmptyObject(await dispatcher.handle(method: ControlMethod.gitRefresh,
@@ -903,7 +903,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
 
     /// It has no params, so what comes with it is not read.
     @Test func gitRefreshReadsNoParams() async throws {
-        let (dispatcher, _, _) = make()
+        let (dispatcher, _, _) = try make()
         for text in ["{}", "", "null", #"{"terminal":"x"}"#] {
             #expect(isEmptyObject(await dispatcher.handle(method: ControlMethod.gitRefresh, params: json(text))))
         }
@@ -913,7 +913,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
 
     /// What the store asks of the service, and what it raises itself.
     @Test func openActivateAndRestartAskNobodyToShow() async throws {
-        let (dispatcher, store, fake) = make()
+        let (dispatcher, store, fake) = try make()
         let shown = Shown()
         shown.listen(to: store)
         let workspace = store.projects[0].id
@@ -955,7 +955,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     /// through the service's open any more, which is asked to show nothing, but by
     /// `StoreEvent.showTerminal`, raised once the row has the session it names.
     @Test func theStoresOwnPathsAndMCPStillAskToShow() async throws {
-        let (_, store, fake) = make()
+        let (_, store, fake) = try make()
         let shown = Shown()
         shown.listen(to: store)
         // For each request, whether a row had its session when it was raised.
@@ -1009,7 +1009,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     @Test func noRequestToShowIsRaisedThroughTheDispatcher() async throws {
         let stack = GhosttyStack.testing()
         defer { stack.shutDown() }
-        let store = makeStore(service: stack.service)
+        let store = try makeStore(service: stack.service)
         let dispatcher = ControlDispatcher(store: store)
         let shown = Shown()
         shown.listen(to: store)
@@ -1068,7 +1068,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
             service: GhosttyService, shown: Shown, a: TerminalRef, b: TerminalRef?) {
         let stack = GhosttyStack.testing(models: models)
         let service = try #require(stack.ghosttyService)
-        let store = makeStore(service: stack.service)
+        let store = try makeStore(service: stack.service)
         let a = try await openRow(in: store)
         let b = second ? try await openRow(in: store) : nil
         let shown = Shown()

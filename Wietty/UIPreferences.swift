@@ -4,11 +4,12 @@ import WiettyCore
 
 /// The settings that are this Mac's view of the data rather than part of it.
 ///
-/// Four of them, decided by one rule: the server's own behaviour does not depend on
+/// Three of them, decided by one rule: the server's own behaviour does not depend on
 /// any of these with no frontend attached (issue #84). Nothing inside `ProjectStore`
-/// reads them. They are how wide the sidebar is, what colour it is, which group it
-/// is filtering to, and which sound a banner plays, and a terminal runs the same
-/// either way.
+/// reads them. They are how wide the sidebar is, what colour it is, and which sound a
+/// banner plays, and a terminal runs the same either way. Which group the sidebar is
+/// filtering to was a fourth until the control channel could change it; it is the
+/// store's now, and `selectedGroupId` here only forwards to it.
 ///
 /// In the app target rather than the core, because two of the four are what would
 /// otherwise drag SwiftUI and AppKit across the boundary: `SidebarColors` holds
@@ -21,10 +22,9 @@ import WiettyCore
 @Observable
 final class UIPreferences: SettingsPairSource {
     private let writer: SettingsWriter
-    /// The ids of the groups that currently exist, for resolving the selection. A
-    /// closure rather than a stored list because the groups belong to the store and
-    /// change under this.
-    private let knownGroupIds: @MainActor () -> Set<UUID>
+    /// The store the selected group lives in. Weak, because the store's writer holds
+    /// this as one of its sources.
+    private weak var store: ProjectStore?
 
     /// The sound every notification a terminal posts plays. Persisted, and applied
     /// to the next notification rather than needing a restart.
@@ -66,39 +66,26 @@ final class UIPreferences: SettingsPairSource {
         }
     }
 
-    /// What the file holds, which is not always what `selectedGroupId` answers.
-    private var storedSelectedGroupId: UUID?
-
     /// The group whose workspaces the sidebar is showing, or nil for "All".
     ///
-    /// Resolved against the groups that exist, every read. The store used to clear
-    /// this itself when the active group was removed, which it cannot do from the
-    /// other side of the module boundary, and resolving on read is the same answer
-    /// from one rule instead of two: it already had to drop an id no group answers to
-    /// when loading a hand-edited file or one an older build left behind.
+    /// The store's `selectedGroupId`, read and written through, so the app menu and
+    /// the sidebar filter keep working while they still reach for this object. The
+    /// store resolves it against the groups that exist and writes `selected-group`;
+    /// nothing here does.
     var selectedGroupId: UUID? {
-        get {
-            guard let stored = storedSelectedGroupId,
-                  knownGroupIds().contains(stored) else { return nil }
-            return stored
-        }
-        set {
-            guard newValue != storedSelectedGroupId else { return }
-            storedSelectedGroupId = newValue
-            writer.write()
-        }
+        get { store?.selectedGroupId }
+        set { store?.selectedGroupId = newValue }
     }
 
     init(launch: SettingsLaunch,
          writer: SettingsWriter,
-         knownGroupIds: @escaping @MainActor () -> Set<UUID>) {
+         store: ProjectStore) {
         self.writer = writer
-        self.knownGroupIds = knownGroupIds
+        self.store = store
         let cfg = launch.values
         self.bellSound = BellSound(stored: cfg[SettingsKeys.bellSound] ?? "")
         self.sidebarWidth = Self.width(cfg[SettingsKeys.sidebarWidth])
         self.sidebarColors = SidebarColors(from: cfg)
-        self.storedSelectedGroupId = cfg[SettingsKeys.selectedGroup].flatMap { UUID(uuidString: $0) }
         writer.add(self)
         // The store seeded the file before this existed, so that seed carries none of
         // these lines. One write puts them in, which matters because the migration has
@@ -113,18 +100,13 @@ final class UIPreferences: SettingsPairSource {
 
     var ownedKeys: Set<String> { UIPreferencesKeys.all }
 
-    /// This source's lines. The resolved selection rather than the stored one, so a
-    /// removed group's id leaves the file on the next write exactly as it did when the
-    /// store cleared it by hand.
+    /// This source's lines. The selected group's is the store's now.
     var settingsPairs: [(key: String, value: String)] {
         var pairs: [(key: String, value: String)] = [
             (SettingsKeys.bellSound, bellSound.stored),
             (SettingsKeys.sidebarWidth, String(sidebarWidth)),
         ]
         pairs.append(contentsOf: sidebarColors.pairs)
-        if let selectedGroupId {
-            pairs.append((SettingsKeys.selectedGroup, selectedGroupId.uuidString))
-        }
         return pairs
     }
 }

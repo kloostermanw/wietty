@@ -24,10 +24,14 @@ packages:
   # the client of the old control socket and its models, and makes
   # `RemoteConnectionsStore` `@Observable`.
   # 2.1.0 adds the `event` message, a row's program `status` and the `agents` part,
-  # which `ControlStateEncoder` sends. It is the released version, no longer a beta.
+  # which `ControlStateEncoder` sends.
+  # 2.2.0-beta.1 adds managing workspaces and groups over the control channel: the
+  # four new `Workspace` fields, the `groups` part, the twelve `workspace.*`,
+  # `group.*` and `fs.list` methods and `DirectoryListing`. A beta until the iPad
+  # has used it; the release replaces this pin.
   WiettyShared:
     url: https://github.com/kloostermanw/wietty-shared
-    exactVersion: "2.1.0"
+    exactVersion: "2.2.0-beta.1"
   # The libghostty embedding API is explicitly unstable: pin exactly, never a range.
   #
   # Unconditional on the app target on purpose, even though it is the largest

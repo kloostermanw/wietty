@@ -139,7 +139,7 @@ import WiettyCore
 
         let store = ProjectStore(defaults: UserDefaults(suiteName: "test.\(UUID().uuidString)")!,
                                  service: FakeTerminalService())
-        store.addProject(url: workspace)
+        try store.addProject(url: workspace)
         store.approvePendingConfig()
 
         // Without these the test would also pass if the file stopped being
@@ -160,7 +160,7 @@ import WiettyCore
             service: FakeTerminalService(),
             processSupervisor: ProcessSupervisor(launcher: FakeProcessLauncher())
         )
-        permissive.addProject(url: workspace)
+        try permissive.addProject(url: workspace)
         permissive.approvePendingConfig()
         let permissiveProject = try #require(permissive.projects.first)
         let permissiveProcess = try #require(

@@ -187,7 +187,7 @@ final class ControlServerFixture {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         store = ProjectStore(defaults: UserDefaults(suiteName: suite)!,
                              service: fake, gitProvider: gitProvider)
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
         for index in 0..<rows {
             store.addTerminalRow(slot: String(repeating: "r", count: 2000) + "\(index)", for: store.projects[0].id)
         }

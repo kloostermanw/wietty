@@ -20,7 +20,7 @@ import WiettyShared
         fake.handles = [TerminalHandle(sessionId: "s1", windowId: "w1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
         let folder = tempFolder()
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
         await store.openClaude(for: store.projects[0])
 
         #expect(store.isSyncEnabled(store.projects[0]) == false)
@@ -39,7 +39,7 @@ import WiettyShared
         ]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
         let folder = tempFolder()
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
         store.enableConfigSync(for: store.projects[0])
 
         await store.openTerminal(for: store.projects[0])
@@ -56,7 +56,7 @@ import WiettyShared
         fake.handles = [TerminalHandle(sessionId: "s1", windowId: "w1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
         let folder = tempFolder()
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
 
         await store.openTerminal(for: store.projects[0])
         #expect(ConfigFile.exists(in: folder) == false)
@@ -73,7 +73,7 @@ import WiettyShared
             ),
             in: folder
         )
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
         #expect(store.projects[0].terminals.map(\.slot) == ["claude1", "Terminal 1"])
         #expect(store.projects[0].terminals[0].kind == .claude)
         #expect(store.projects[0].terminals[0].sessionId == "")
@@ -87,7 +87,7 @@ import WiettyShared
         ]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
         let folder = tempFolder()
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
         store.enableConfigSync(for: store.projects[0])
         await store.openClaude(for: store.projects[0]) // slot "Claude 1", session s1
         await store.openClaude(for: store.projects[0]) // slot "Claude 2", session s2
@@ -114,7 +114,7 @@ import WiettyShared
             WorkspaceConfig(name: nil, agents: [], terminals: ["Terminal 1"]),
             in: folder
         )
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
 
         await store.activate(store.projects[0].terminals[0], in: store.projects[0])
         #expect(store.projects[0].terminals[0].sessionId == "opened-1")
@@ -131,7 +131,7 @@ import WiettyShared
             WorkspaceConfig(name: nil, agents: [], terminals: ["Terminal 1"]),
             in: folder
         )
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
 
         await store.activate(store.projects[0].terminals[0], in: store.projects[0])
         #expect(fake.focusCalls.isEmpty)
@@ -157,7 +157,7 @@ import WiettyShared
             WorkspaceConfig(name: nil, agents: [], terminals: ["Terminal 1"]),
             in: folder
         )
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
 
         await store.activate(store.projects[0].terminals[0], in: store.projects[0])
         #expect(store.projects[0].terminals[0].sessionId == "opened-1")
@@ -180,7 +180,7 @@ import WiettyShared
             WorkspaceConfig(name: nil, agents: [.init(slot: "Claude 1", type: "claude")], terminals: []),
             in: folder
         )
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
 
         await store.activate(store.projects[0].terminals[0], in: store.projects[0])
         #expect(fake.openCalls.map(\.command) == [nil])
@@ -199,7 +199,7 @@ import WiettyShared
             WorkspaceConfig(name: nil, agents: [], terminals: ["Terminal 1"]),
             in: folder
         )
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
 
         #expect(store.projects[0].terminals[0].sessionId.isEmpty)
         #expect(store.currentPaneId(of: store.projects[0].terminals[0]) == nil)
@@ -216,7 +216,7 @@ import WiettyShared
             WorkspaceConfig(name: nil, agents: [], terminals: ["Terminal 1"]),
             in: folder
         )
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
 
         await store.closeTerminal(store.projects[0].terminals[0], in: store.projects[0])
         #expect(fake.closeCalls.isEmpty)
@@ -229,7 +229,7 @@ import WiettyShared
         fake.handles = [TerminalHandle(sessionId: "s1", windowId: "w1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
         let folder = tempFolder()
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
         store.enableConfigSync(for: store.projects[0])
         let id = store.projects[0].id
 
@@ -253,7 +253,7 @@ import WiettyShared
             WorkspaceConfig(name: "old", agents: [], terminals: []),
             in: folder
         )
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
         let id = store.projects[0].id
         #expect(store.projects[0].name == "old")
 
@@ -275,7 +275,7 @@ import WiettyShared
         fake.handles = [TerminalHandle(sessionId: "s1", windowId: "w1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
         let folder = tempFolder()
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
         store.enableConfigSync(for: store.projects[0])
         let id = store.projects[0].id
 
@@ -287,7 +287,7 @@ import WiettyShared
     @Test func fileDeleteDisablesSync() async throws {
         let store = ProjectStore(defaults: makeDefaults(), service: FakeTerminalService())
         let folder = tempFolder()
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
         store.enableConfigSync(for: store.projects[0])
         let id = store.projects[0].id
 
@@ -304,7 +304,7 @@ import WiettyShared
             WorkspaceConfig(name: "laravel-test", agents: [], terminals: []),
             in: folder
         )
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
         #expect(store.projects[0].name == "laravel-test")
     }
 
@@ -315,7 +315,7 @@ import WiettyShared
             WorkspaceConfig(name: nil, agents: [], terminals: []),
             in: folder
         )
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
         #expect(store.projects[0].name == folder.lastPathComponent)
     }
 
@@ -328,7 +328,7 @@ import WiettyShared
             WorkspaceConfig(name: "keep-me", agents: [], terminals: ["Terminal 1"]),
             in: folder
         )
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
 
         await store.openTerminal(for: store.projects[0])
 
@@ -345,7 +345,7 @@ import WiettyShared
             WorkspaceConfig(name: "round-trip", agents: [], terminals: []),
             in: folder
         )
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
 
         await store.openTerminal(for: store.projects[0])
         let config = try ConfigFile.read(in: folder)
@@ -356,7 +356,7 @@ import WiettyShared
     @Test func recreatedFileAfterDeleteRaisesSignalAgain() async throws {
         let store = ProjectStore(defaults: makeDefaults(), service: FakeTerminalService())
         let folder = tempFolder()
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
         store.enableConfigSync(for: store.projects[0])
         let id = store.projects[0].id
 
@@ -377,7 +377,7 @@ import WiettyShared
         fake.handles = [TerminalHandle(sessionId: "s1", windowId: "w1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
         let folder = tempFolder()
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
         store.enableConfigSync(for: store.projects[0])
         let id = store.projects[0].id
 
@@ -400,7 +400,7 @@ import WiettyShared
     @Test func aBadConfigFileNamesItsWorkspaceAndTheMissingKey() throws {
         let store = ProjectStore(defaults: makeDefaults(), service: FakeTerminalService())
         let folder = tempFolder()
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
 
         try Data("""
         { "name": "x", "agents": [], "iterm": ["Terminal 1"] }
@@ -425,7 +425,7 @@ import WiettyShared
             WorkspaceConfig(name: nil, agents: [], terminals: ["Terminal 1"], processes: processes),
             in: folder
         )
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
         // The definitions carry commands, so the file waits to be agreed to.
         store.approvePendingConfig()
         #expect(store.projects[0].configProcesses == processes)
@@ -450,7 +450,7 @@ import WiettyShared
             WorkspaceConfig(name: nil, agents: [], terminals: ["Terminal 1"], tests: tests),
             in: folder
         )
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
         // The definitions carry commands, so the file waits to be agreed to.
         store.approvePendingConfig()
         #expect(store.projects[0].configTests == tests)
@@ -470,7 +470,7 @@ import WiettyShared
         fake.handles = [TerminalHandle(sessionId: "s1", windowId: "w1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
         let folder = tempFolder()
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
         await store.openClaude(for: store.projects[0])
 
         let ref = store.projects[0].terminals[0]
@@ -480,11 +480,11 @@ import WiettyShared
         #expect(store.projects[0].terminals[0].slot == "Claude 1")
     }
 
-    @Test func workspaceCardAcceptsSyncParameters() async {
+    @Test func workspaceCardAcceptsSyncParameters() async throws {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "s1", windowId: "w1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: tempFolder())
+        try store.addProject(url: tempFolder())
         let project = store.projects[0]
         let extras = LocalWorkspaceExtras(store: store)
         let card = WorkspaceCardView(

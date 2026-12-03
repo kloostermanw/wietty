@@ -29,7 +29,7 @@ private final class Received {
     private func makeStore() async throws -> (store: ProjectStore, row: TerminalRef) {
         let store = ProjectStore(defaults: UserDefaults(suiteName: "test.\(UUID().uuidString)")!,
                                  service: FakeTerminalService(), gitProvider: FakeGitInfoProvider())
-        store.addProject(url: makeFolder())
+        try store.addProject(url: makeFolder())
         let row = try await store.openSessionThrowing(for: store.projects[0], kind: .terminal, show: false)
         return (store, row)
     }

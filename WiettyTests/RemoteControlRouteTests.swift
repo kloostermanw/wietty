@@ -293,7 +293,7 @@ final class RemoteControlFixture {
         let folder = TestScratch.root.appendingPathComponent(UUID().uuidString).appendingPathComponent("proj")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let store = ProjectStore(defaults: defaults, service: fake, gitProvider: git)
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
         for index in 0..<rows {
             store.addTerminalRow(slot: String(repeating: "r", count: rowBytes) + "\(index)", for: store.projects[0].id)
         }

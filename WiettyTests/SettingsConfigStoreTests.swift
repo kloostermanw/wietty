@@ -135,7 +135,7 @@ import WiettyCore
         let storeFx = SettingsFixture(defaults: makeDefaults(), config: config, service: FakeTerminalService())
         let store = storeFx.store
         let folder = makeFolder()
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
 
         let values = (try config.read())
         #expect(values["workspace.0.path"] == folder.standardizedFileURL.path)
@@ -147,18 +147,18 @@ import WiettyCore
         let config = WiettyConfigFile.temporary()
         let storeFx = SettingsFixture(defaults: makeDefaults(), config: config, service: FakeTerminalService())
         let store = storeFx.store
-        store.addProject(url: makeFolder())
+        try store.addProject(url: makeFolder())
         let text = try String(contentsOf: config.url, encoding: .utf8)
         #expect(!text.contains("bookmark"))
     }
 
-    @Test func workspacesRoundTripAcrossInstances() {
+    @Test func workspacesRoundTripAcrossInstances() throws {
         let defaults = makeDefaults()
         let config = WiettyConfigFile.temporary()
         let folder = makeFolder()
         let store1Fx = SettingsFixture(defaults: defaults, config: config, service: FakeTerminalService())
         let store1 = store1Fx.store
-        store1.addProject(url: folder)
+        try store1.addProject(url: folder)
         let store2Fx = SettingsFixture(defaults: defaults, config: config, service: FakeTerminalService())
         let store2 = store2Fx.store
         #expect(store2.projects.count == 1)
@@ -290,7 +290,7 @@ import WiettyCore
         let store1Fx = SettingsFixture(defaults: defaults, config: config, service: FakeTerminalService())
         let store1 = store1Fx.store
         store1.remotePort = 9100
-        store1.addProject(url: makeFolder())
+        try store1.addProject(url: makeFolder())
 
         try FileManager.default.removeItem(at: config.url)
 

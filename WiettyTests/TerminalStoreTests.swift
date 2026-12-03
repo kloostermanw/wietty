@@ -142,14 +142,14 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
         #expect(decoded.kind == .claude)
     }
 
-    @Test func openTerminalAppendsNumberedRefsAndTracksWindow() async {
+    @Test func openTerminalAppendsNumberedRefsAndTracksWindow() async throws {
         let fake = FakeTerminalService()
         fake.handles = [
             TerminalHandle(sessionId: "sess-A", windowId: "win-1"),
             TerminalHandle(sessionId: "sess-B", windowId: "win-1"),
         ]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
 
         await store.openTerminal(for: store.projects[0])
         #expect(store.projects[0].terminals.map(\.label) == ["Terminal 1"])
@@ -163,11 +163,11 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
         #expect(fake.openCalls[1].existingWindowId == "win-1")
     }
 
-    @Test func openClaudeAppendsClaudeRefAndRunsClaude() async {
+    @Test func openClaudeAppendsClaudeRefAndRunsClaude() async throws {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
 
         await store.openClaude(for: store.projects[0])
         #expect(store.projects[0].terminals.map(\.label) == ["Claude 1"])
@@ -181,18 +181,18 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
         #expect(fake.sendCalls.map(\.text) == ["claude\n"])
     }
 
-    @Test func openTerminalPassesNilCommand() async {
+    @Test func openTerminalPassesNilCommand() async throws {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
 
         await store.openTerminal(for: store.projects[0])
         #expect(store.projects[0].terminals[0].kind == .terminal)
         #expect(fake.openCalls[0].command == nil)
     }
 
-    @Test func terminalAndClaudeUseIndependentNumbering() async {
+    @Test func terminalAndClaudeUseIndependentNumbering() async throws {
         let fake = FakeTerminalService()
         fake.handles = [
             TerminalHandle(sessionId: "s1", windowId: "win-1"),
@@ -201,7 +201,7 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
             TerminalHandle(sessionId: "s4", windowId: "win-1"),
         ]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
 
         await store.openTerminal(for: store.projects[0])
         await store.openClaude(for: store.projects[0])
@@ -211,12 +211,12 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
             == ["Terminal 1", "Claude 1", "Terminal 2", "Claude 2"])
     }
 
-    @Test func terminalsPersistAcrossStoreInstances() async {
+    @Test func terminalsPersistAcrossStoreInstances() async throws {
         let defaults = makeDefaults()
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
         let store1 = ProjectStore(defaults: defaults, service: fake)
-        store1.addProject(url: makeTempFolder(named: "proj"))
+        try store1.addProject(url: makeTempFolder(named: "proj"))
         await store1.openTerminal(for: store1.projects[0])
 
         let store2 = ProjectStore(defaults: defaults, service: FakeTerminalService())
@@ -227,22 +227,22 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
         #expect(store2.projects[0].terminalSeq == 1)
     }
 
-    @Test func failedOpenSetsLastErrorAndLeavesModelUnchanged() async {
+    @Test func failedOpenSetsLastErrorAndLeavesModelUnchanged() async throws {
         let fake = FakeTerminalService()
         fake.errorToThrow = .failed("boom")
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
 
         await store.openTerminal(for: store.projects[0])
         #expect(store.projects[0].terminals.isEmpty)
         #expect(store.lastError == TerminalError.failed("boom").errorDescription)
     }
 
-    @Test func activateLiveSessionOnlyFocuses() async {
+    @Test func activateLiveSessionOnlyFocuses() async throws {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openTerminal(for: store.projects[0])
 
         fake.focusResult = FocusResult(found: true, jobName: nil)
@@ -251,14 +251,14 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
         #expect(fake.openCalls.count == 1) // no reopen
     }
 
-    @Test func activateDeadSessionReopensAndRebinds() async {
+    @Test func activateDeadSessionReopensAndRebinds() async throws {
         let fake = FakeTerminalService()
         fake.handles = [
             TerminalHandle(sessionId: "sess-A", windowId: "win-1"),
             TerminalHandle(sessionId: "sess-B", windowId: "win-2"),
         ]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openTerminal(for: store.projects[0])
 
         fake.focusResult = FocusResult(found: false, jobName: nil)
@@ -270,11 +270,11 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
         #expect(store.projects[0].terminals[0].label == "Terminal 1") // label unchanged
     }
 
-    @Test func activateClaudeInShellRestartsClaude() async {
+    @Test func activateClaudeInShellRestartsClaude() async throws {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openClaude(for: store.projects[0])
 
         // Opening the row already typed `claude` once, so the revival is counted
@@ -287,11 +287,11 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
         #expect(fake.openCalls.count == 1) // no reopen; session was alive
     }
 
-    @Test func activateClaudeWhileRunningDoesNotRestart() async {
+    @Test func activateClaudeWhileRunningDoesNotRestart() async throws {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openClaude(for: store.projects[0])
 
         let sendsAfterOpening = fake.sendCalls.count
@@ -300,12 +300,12 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
         #expect(fake.sendCalls.count == sendsAfterOpening)
     }
 
-    @Test func activateClaudeWithNilJobRestarts() async {
+    @Test func activateClaudeWithNilJobRestarts() async throws {
         // Bare shell reports jobName == nil (no shell integration); treat as exited.
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openClaude(for: store.projects[0])
 
         let sendsAfterOpening = fake.sendCalls.count
@@ -315,14 +315,14 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
         #expect(fake.sendCalls.last! == ("sess-A", "claude\n"))
     }
 
-    @Test func activateDeadClaudeReopensRunningClaude() async {
+    @Test func activateDeadClaudeReopensRunningClaude() async throws {
         let fake = FakeTerminalService()
         fake.handles = [
             TerminalHandle(sessionId: "sess-A", windowId: "win-1"),
             TerminalHandle(sessionId: "sess-B", windowId: "win-1"),
         ]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openClaude(for: store.projects[0])
 
         let sendsAfterOpening = fake.sendCalls.count
@@ -348,7 +348,7 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
             TerminalHandle(sessionId: "sess-B", windowId: "win-1"),
         ]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openClaude(for: store.projects[0])
         let sendsAfterOpening = fake.sendCalls.count
 
@@ -362,14 +362,14 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
     /// A row can go away while its replacement is opening, when its workspace is
     /// removed. Nothing will ever point at the shell that just opened, so it is closed
     /// rather than left running with no way to reach it.
-    @Test func aRestartWhoseRowVanishesClosesTheShellItOpened() async {
+    @Test func aRestartWhoseRowVanishesClosesTheShellItOpened() async throws {
         let fake = FakeTerminalService()
         fake.handles = [
             TerminalHandle(sessionId: "sess-A", windowId: "win-1"),
             TerminalHandle(sessionId: "sess-B", windowId: "win-1"),
         ]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openTerminal(for: store.projects[0])
 
         // Pulls the row out from under the restart, after the replacement has been
@@ -385,11 +385,11 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
     /// on to open the replacement and repointing the row at it left the previous
     /// agent running, holding its pty and still able to write to the folder, with
     /// nothing referencing it and the restart reporting success.
-    @Test func aRestartThatCannotCloseTheOldSessionFails() async {
+    @Test func aRestartThatCannotCloseTheOldSessionFails() async throws {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openTerminal(for: store.projects[0])
         let opensAfterOpening = fake.openCalls.count
 
@@ -408,11 +408,11 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
     /// the MCP server and the control channel's dispatcher turn that error into a
     /// response for the caller that asked; a click has no caller to answer, so the window's own entry
     /// point is the one that reports.
-    @Test func aFailedRestartFromTheSidebarSetsLastError() async {
+    @Test func aFailedRestartFromTheSidebarSetsLastError() async throws {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openTerminal(for: store.projects[0])
 
         fake.errorToThrow = .failed("boom")
@@ -435,14 +435,14 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
         #expect(store.lastError == StoreError.unknownSession.errorDescription)
     }
 
-    @Test func activateDeadTerminalReopensPlainShell() async {
+    @Test func activateDeadTerminalReopensPlainShell() async throws {
         let fake = FakeTerminalService()
         fake.handles = [
             TerminalHandle(sessionId: "sess-A", windowId: "win-1"),
             TerminalHandle(sessionId: "sess-B", windowId: "win-1"),
         ]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openTerminal(for: store.projects[0])
 
         fake.focusResult = FocusResult(found: false, jobName: nil)
@@ -451,12 +451,12 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
         #expect(fake.openCalls[1].command == nil)
     }
 
-    @Test func renameChangesLabelAndPersists() async {
+    @Test func renameChangesLabelAndPersists() async throws {
         let defaults = makeDefaults()
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
         let store1 = ProjectStore(defaults: defaults, service: fake)
-        store1.addProject(url: makeTempFolder(named: "proj"))
+        try store1.addProject(url: makeTempFolder(named: "proj"))
         await store1.openTerminal(for: store1.projects[0])
 
         store1.rename(store1.projects[0].terminals[0], in: store1.projects[0], to: "server")
@@ -466,11 +466,11 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
         #expect(store2.projects[0].terminals[0].label == "server")
     }
 
-    @Test func removeTerminalForgetsWithoutClosing() async {
+    @Test func removeTerminalForgetsWithoutClosing() async throws {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openTerminal(for: store.projects[0])
 
         store.removeTerminal(store.projects[0].terminals[0], in: store.projects[0])
@@ -478,11 +478,11 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
         #expect(fake.closeCalls.isEmpty)
     }
 
-    @Test func closeTerminalClosesSessionThenForgets() async {
+    @Test func closeTerminalClosesSessionThenForgets() async throws {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openTerminal(for: store.projects[0])
 
         await store.closeTerminal(store.projects[0].terminals[0], in: store.projects[0])
@@ -490,11 +490,11 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
         #expect(store.projects[0].terminals.isEmpty)
     }
 
-    @Test func closeTerminalFailureKeepsRef() async {
+    @Test func closeTerminalFailureKeepsRef() async throws {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openTerminal(for: store.projects[0])
 
         fake.errorToThrow = .failed("boom")
@@ -503,11 +503,11 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
         #expect(store.lastError == "boom")
     }
 
-    @Test func renameToNonEmptyLabelUpdatesRef() async {
+    @Test func renameToNonEmptyLabelUpdatesRef() async throws {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openTerminal(for: store.projects[0])
         store.rename(store.projects[0].terminals[0], in: store.projects[0], to: "api")
         #expect(store.projects[0].terminals[0].label == "api")
@@ -538,11 +538,11 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
         #expect(store.projects[0].collapsed == false)
     }
 
-    @Test func titleEventShowsAsTheDisplayNameNotTheStoredLabel() async {
+    @Test func titleEventShowsAsTheDisplayNameNotTheStoredLabel() async throws {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openClaude(for: store.projects[0])
 
         store.handle(.title(sessionId: "sess-A", name: "refactor parser"))
@@ -571,41 +571,41 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
                 agents: [.init(slot: "Claude 1", type: "claude", fixedNaming: true)],
                 terminals: []),
             in: folder)
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
         await store.activate(store.projects[0].terminals[0], in: store.projects[0])
 
         store.handle(.title(sessionId: "opened-1", name: "running tests"))
         #expect(store.projects[0].terminals[0].label == "Claude 1")
     }
 
-    @Test func titleEventIgnoredForTerminalKind() async {
+    @Test func titleEventIgnoredForTerminalKind() async throws {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openTerminal(for: store.projects[0])
 
         store.handle(.title(sessionId: "sess-A", name: "should not apply"))
         #expect(store.projects[0].terminals[0].label == "Terminal 1")
     }
 
-    @Test func titleEventForUnknownSessionIgnored() async {
+    @Test func titleEventForUnknownSessionIgnored() async throws {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openClaude(for: store.projects[0])
 
         store.handle(.title(sessionId: "nope", name: "x"))
         #expect(store.projects[0].terminals[0].label == "Claude 1")
     }
 
-    @Test func bellEventAddsAttentionAndActivateClears() async {
+    @Test func bellEventAddsAttentionAndActivateClears() async throws {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
         fake.focusResult = FocusResult(found: true, jobName: "node")
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openClaude(for: store.projects[0])
         let ref = store.projects[0].terminals[0]
 
@@ -616,11 +616,11 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
         #expect(!store.attention.contains(ref.id))
     }
 
-    @Test func jobEventDrivesRunState() async {
+    @Test func jobEventDrivesRunState() async throws {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openClaude(for: store.projects[0])
         let ref = store.projects[0].terminals[0]
 
@@ -633,11 +633,11 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
         #expect(store.runState(for: ref) == .exited)
     }
 
-    @Test func plainTerminalRunStateIsExitedOnlyOnceItsTerminalEnds() async {
+    @Test func plainTerminalRunStateIsExitedOnlyOnceItsTerminalEnds() async throws {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openTerminal(for: store.projects[0])
         let ref = store.projects[0].terminals[0]
 
@@ -651,11 +651,11 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
         #expect(store.runState(for: ref) == .exited)
     }
 
-    @Test func isSessionRunningNeedsConfirmedJobForClaudeRow() async {
+    @Test func isSessionRunningNeedsConfirmedJobForClaudeRow() async throws {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openClaude(for: store.projects[0])
         let ref = store.projects[0].terminals[0]
 
@@ -670,11 +670,11 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
         #expect(store.isSessionRunning(ref) == false)
     }
 
-    @Test func isSessionRunningTreatsLiveShellAsRunningForPlainTerminal() async {
+    @Test func isSessionRunningTreatsLiveShellAsRunningForPlainTerminal() async throws {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openTerminal(for: store.projects[0])
         let ref = store.projects[0].terminals[0]
 
@@ -691,7 +691,7 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         let ref = try await store.openSessionThrowing(for: store.projects[0], kind: .claude,
                                                       agent: (name: "Codex", line: "/opt/bin/codex --foo"))
 
@@ -706,7 +706,7 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         let ref = try await store.openSessionThrowing(for: store.projects[0], kind: .claude,
                                                       agent: (name: "Wrapped", line: "bash -c run-agent"))
 
@@ -714,11 +714,11 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
         #expect(store.isSessionRunning(ref) == true)
     }
 
-    @Test func openingAPlainTerminalRecordsANonEmptyJob() async {
+    @Test func openingAPlainTerminalRecordsANonEmptyJob() async throws {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openTerminal(for: store.projects[0])
         let ref = store.projects[0].terminals[0]
 
@@ -727,14 +727,14 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
         #expect(store.isSessionExited(sessionId: "sess-A") == false)
     }
 
-    @Test func reopeningADeadAgentRowReadsAsRunningAtOnce() async {
+    @Test func reopeningADeadAgentRowReadsAsRunningAtOnce() async throws {
         let fake = FakeTerminalService()
         fake.handles = [
             TerminalHandle(sessionId: "sess-A", windowId: "win-1"),
             TerminalHandle(sessionId: "sess-B", windowId: "win-1"),
         ]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openClaude(for: store.projects[0])
         store.handle(.terminated(sessionId: "sess-A"))
         #expect(store.isSessionRunning(store.projects[0].terminals[0]) == false)
@@ -745,11 +745,11 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
         #expect(store.isSessionExited(sessionId: "sess-B") == false)
     }
 
-    @Test func retypingAnAgentIntoItsLiveShellReadsAsRunningAtOnce() async {
+    @Test func retypingAnAgentIntoItsLiveShellReadsAsRunningAtOnce() async throws {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openClaude(for: store.projects[0])
         store.handle(.job(sessionId: "sess-A", jobName: "zsh")) // the agent quit to its shell
         #expect(store.isSessionRunning(store.projects[0].terminals[0]) == false)
@@ -766,7 +766,7 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
             TerminalHandle(sessionId: "sess-B", windowId: "win-1"),
         ]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openClaude(for: store.projects[0])
         store.handle(.terminated(sessionId: "sess-A"))
 
@@ -775,11 +775,11 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
         #expect(store.isSessionExited(sessionId: "sess-B") == false)
     }
 
-    @Test func theJobPollStillCorrectsTheOptimisticJob() async {
+    @Test func theJobPollStillCorrectsTheOptimisticJob() async throws {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openClaude(for: store.projects[0])
         let ref = store.projects[0].terminals[0]
         #expect(store.isSessionRunning(ref) == true)
@@ -789,11 +789,11 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
         #expect(store.isSessionRunning(ref) == false)
     }
 
-    @Test func stopTerminalStopsSessionButKeepsRow() async {
+    @Test func stopTerminalStopsSessionButKeepsRow() async throws {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openTerminal(for: store.projects[0])
 
         await store.stopTerminal(store.projects[0].terminals[0], in: store.projects[0])
@@ -807,11 +807,11 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
     /// Stopping a row is the user dealing with it, the same as visiting or closing it,
     /// so its bell goes too, and the banner it posted is withdrawn through the same
     /// callback. Issue #80.
-    @Test func stopTerminalClearsAttention() async {
+    @Test func stopTerminalClearsAttention() async throws {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openClaude(for: store.projects[0])
         let ref = store.projects[0].terminals[0]
         var cleared: [Set<UUID>] = []
@@ -825,11 +825,11 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
         #expect(cleared == [[ref.id]])
     }
 
-    @Test func titleEventWithUnchangedNameSkipsUpdateButLaterChangeApplies() async {
+    @Test func titleEventWithUnchangedNameSkipsUpdateButLaterChangeApplies() async throws {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openClaude(for: store.projects[0])
 
         // A title equal to the base label writes no override, so the row still shows
@@ -841,11 +841,11 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
         #expect(store.displayName(for: store.projects[0].terminals[0]) == "refactor parser")
     }
 
-    @Test func removeTerminalPurgesAttentionAndJobNames() async {
+    @Test func removeTerminalPurgesAttentionAndJobNames() async throws {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openClaude(for: store.projects[0])
 
         store.handle(.bell(sessionId: "sess-A"))
@@ -862,7 +862,7 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
         #expect(store.liveLabels[ref.id] == nil)       // liveLabels override purged too
     }
 
-    @Test func titleEqualToTheWorkspaceNameIsIgnoredOnARowOpenedThroughTheStore() async {
+    @Test func titleEqualToTheWorkspaceNameIsIgnoredOnARowOpenedThroughTheStore() async throws {
         // The guard was written for a setting that is gone: it labelled a
         // terminal with its workspace's name, and that label came straight back
         // as a `.title` event. The guard outlived it (see `ProjectStore.handle`),
@@ -870,21 +870,21 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "acme-api"))
+        try store.addProject(url: makeTempFolder(named: "acme-api"))
         await store.openClaude(for: store.projects[0])
 
         store.handle(.title(sessionId: "sess-A", name: "acme-api"))
         #expect(store.projects[0].terminals[0].label == "Claude 1")
     }
 
-    @Test func aTitleOtherThanTheWorkspaceNameAppliesToARowOpenedThroughTheStore() async {
+    @Test func aTitleOtherThanTheWorkspaceNameAppliesToARowOpenedThroughTheStore() async throws {
         // A title that differs from the workspace's name (Claude's own OSC title)
         // shows on the row, as the display-only override rather than a rewrite of
         // `label`. Issue #60.
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "acme-api"))
+        try store.addProject(url: makeTempFolder(named: "acme-api"))
         await store.openClaude(for: store.projects[0])
 
         store.handle(.title(sessionId: "sess-A", name: "refactor parser"))
@@ -899,14 +899,14 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
     /// the one moment that
     /// screen is finished with. Without the call the row traded a dead terminal for a
     /// leaked surface on every revival, for the life of the process.
-    @Test func reopeningARowDiscardsWhatTheServiceStillHeld() async {
+    @Test func reopeningARowDiscardsWhatTheServiceStillHeld() async throws {
         let fake = FakeTerminalService()
         fake.handles = [
             TerminalHandle(sessionId: "sess-A", windowId: "win-1"),
             TerminalHandle(sessionId: "sess-B", windowId: "win-1"),
         ]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openTerminal(for: store.projects[0])
 
         fake.focusResult = FocusResult(found: false, jobName: nil)
@@ -921,7 +921,7 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-orphan", windowId: "win-1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         #expect(store.addTerminalRow(slot: "spare", for: store.projects[0].id))
         let row = store.projects[0].terminals[0]
         fake.openGate = { store.removeTerminal(row, in: store.projects[0]) }
@@ -938,7 +938,7 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
     @Test func twoActivationsOfOneIdleRowLeaveOneSession() async throws {
         let fake = FakeTerminalService()
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         #expect(store.addTerminalRow(slot: "spare", for: store.projects[0].id))
         let row = store.projects[0].terminals[0]
         var shown: [String] = []
@@ -967,7 +967,7 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
     @Test func reopeningARowKeepsTheShellJustOpened() async throws {
         let fake = FakeTerminalService()
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openTerminal(for: store.projects[0])
         fake.focusResult = FocusResult(found: false, jobName: nil)
 
@@ -996,7 +996,7 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "gt:a", windowId: "")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
 
         await store.openClaude(for: store.projects[0])
 
@@ -1010,7 +1010,7 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "gt:a", windowId: "")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
 
         await store.openTerminal(for: store.projects[0])
 
@@ -1028,7 +1028,7 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "gt:a", windowId: "")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openTerminal(for: store.projects[0])
 
         store.removeTerminal(store.projects[0].terminals[0], in: store.projects[0])
@@ -1045,7 +1045,7 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
             TerminalHandle(sessionId: "gt:b", windowId: ""),
         ]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openTerminal(for: store.projects[0])
         await store.openTerminal(for: store.projects[0])
 
@@ -1066,11 +1066,11 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
         #expect(Bool(false), "condition never became true")
     }
 
-    @Test func terminatedEventMarksExitedAndKeepsRef() async {
+    @Test func terminatedEventMarksExitedAndKeepsRef() async throws {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openClaude(for: store.projects[0])
         let ref = store.projects[0].terminals[0]
 
@@ -1081,11 +1081,11 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
 
     /// The pane's stopped screen (issue #70) asks this. Only the terminal ending
     /// counts: the session's own child is gone and there is nothing left to type into.
-    @Test func aTerminatedSessionIsExited() async {
+    @Test func aTerminatedSessionIsExited() async throws {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openClaude(for: store.projects[0])
 
         store.handle(.terminated(sessionId: "sess-A"))
@@ -1095,11 +1095,11 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
     /// An agent that quit back to its shell has not stopped the terminal. The shell is
     /// still live and typing into it works, so covering it with a stopped screen
     /// would hide a working terminal. This is why `isSessionRunning` cannot be used.
-    @Test func anAgentBackAtItsShellIsNotExited() async {
+    @Test func anAgentBackAtItsShellIsNotExited() async throws {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openClaude(for: store.projects[0])
 
         store.handle(.job(sessionId: "sess-A", jobName: "zsh"))
@@ -1109,11 +1109,11 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
 
     /// No job reported yet is unknown, not exited, so a freshly opened terminal is
     /// never drawn as stopped before its first poll.
-    @Test func aSessionWithNoJobYetIsNotExited() async {
+    @Test func aSessionWithNoJobYetIsNotExited() async throws {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openTerminal(for: store.projects[0])
 
         #expect(!store.isSessionExited(sessionId: "sess-A"))
@@ -1121,12 +1121,12 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
     }
 
     /// Restarting from the stopped screen has to take the screen away again.
-    @Test func aRestartedSessionIsNoLongerExited() async {
+    @Test func aRestartedSessionIsNoLongerExited() async throws {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1"),
                         TerminalHandle(sessionId: "sess-B", windowId: "win-1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openTerminal(for: store.projects[0])
         store.handle(.terminated(sessionId: "sess-A"))
         #expect(store.isSessionExited(sessionId: "sess-A"))
@@ -1140,12 +1140,12 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
     /// The exited mark is keyed by the row, which keeps its id across a reopen, so a
     /// reopen that does not clear it leaves the stopped screen over the live shell
     /// it just opened until the next job poll, and Restart on that screen kills it.
-    @Test func aReopenedSessionIsNoLongerExited() async {
+    @Test func aReopenedSessionIsNoLongerExited() async throws {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1"),
                         TerminalHandle(sessionId: "sess-B", windowId: "win-1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openTerminal(for: store.projects[0])
         store.handle(.terminated(sessionId: "sess-A"))
         #expect(store.isSessionExited(sessionId: "sess-A"))

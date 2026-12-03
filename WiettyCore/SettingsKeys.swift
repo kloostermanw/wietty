@@ -95,13 +95,14 @@ package enum SettingsKeys {
 }
 
 /// The scalar keys `UIPreferences` owns: the settings that are this Mac's view of
-/// the data rather than part of it (issue #84).
+/// the data rather than part of it (issue #84). `selected-group` was one of them
+/// until the control channel could change it; the store owns it now.
 ///
 /// Here rather than on `UIPreferences`, which is in the app, because the store needs
 /// to name the complement of this set and cannot see across the boundary.
 package enum UIPreferencesKeys {
     package static let all: Set<String> = [
-        SettingsKeys.bellSound, SettingsKeys.sidebarWidth, SettingsKeys.selectedGroup,
+        SettingsKeys.bellSound, SettingsKeys.sidebarWidth,
         SettingsKeys.colorBackground, SettingsKeys.colorForeground,
         SettingsKeys.colorActiveWorkspaceBackground, SettingsKeys.colorActiveWorkspaceForeground,
         SettingsKeys.colorActiveTerminalRowBackground, SettingsKeys.colorActiveTerminalRowForeground,

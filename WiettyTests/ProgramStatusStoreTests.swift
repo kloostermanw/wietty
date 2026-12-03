@@ -31,7 +31,7 @@ import WiettyCore
     }
 
     private func fixture(source: NotificationSource = .desktopNotifications,
-                         defaults: UserDefaults? = nil) async -> Fixture {
+                         defaults: UserDefaults? = nil) async throws -> Fixture {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1"),
                         TerminalHandle(sessionId: "sess-B", windowId: "win-1")]
@@ -40,7 +40,7 @@ import WiettyCore
         let folder = TestScratch.root
             .appendingPathComponent(UUID().uuidString).appendingPathComponent("proj")
         try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
         await store.openClaude(for: store.projects[0])
         store.notificationSource = source
         let posted = Posted()
@@ -56,29 +56,29 @@ import WiettyCore
 
     // MARK: - What the row shows
 
-    @Test func aReportShowsOnItsRow() async {
-        let f = await fixture()
+    @Test func aReportShowsOnItsRow() async throws {
+        let f = try await fixture()
         f.store.handle(report(.working, msg: "Reading files"))
         #expect(f.store.programStatusSummary(for: f.ref) == ProgramStatusRecord(state: .working, msg: "Reading files"))
     }
 
-    @Test func aReportForAnUntrackedSessionChangesNothing() async {
-        let f = await fixture()
+    @Test func aReportForAnUntrackedSessionChangesNothing() async throws {
+        let f = try await fixture()
         f.store.handle(report(.blocked, session: "elsewhere"))
         #expect(f.store.programStatusSummary(for: f.ref) == nil)
         #expect(f.store.programStatus.isEmpty)
     }
 
-    @Test func aShellPromptEndsWorkingAndBlockedButNotDone() async {
-        let f = await fixture()
+    @Test func aShellPromptEndsWorkingAndBlockedButNotDone() async throws {
+        let f = try await fixture()
         f.store.handle(report(.working))
         f.store.handle(report(.done, id: "task"))
         f.store.handle(.programStatus(sessionId: "sess-A", .promptStart))
         #expect(f.store.programStatusSummary(for: f.ref)?.state == .done)
     }
 
-    @Test func aFullResetRemovesEveryRecord() async {
-        let f = await fixture()
+    @Test func aFullResetRemovesEveryRecord() async throws {
+        let f = try await fixture()
         f.store.handle(report(.error))
         f.store.handle(.programStatus(sessionId: "sess-A", .fullReset))
         #expect(f.store.programStatusSummary(for: f.ref) == nil)
@@ -89,8 +89,8 @@ import WiettyCore
     /// program. The shell coming back to the foreground is the program exiting,
     /// which section 5 says ends its live records; without this a program that died
     /// without clearing them would say "working" forever.
-    @Test func theShellReturningToTheForegroundEndsTheProgramsLiveRecords() async {
-        let f = await fixture()
+    @Test func theShellReturningToTheForegroundEndsTheProgramsLiveRecords() async throws {
+        let f = try await fixture()
         f.store.handle(report(.working))
         f.store.handle(report(.error, id: "lint"))
         f.store.handle(.job(sessionId: "sess-A", jobName: "2.1.295"))
@@ -100,45 +100,45 @@ import WiettyCore
         #expect(f.store.programStatusSummary(for: f.ref)?.state == .error)
     }
 
-    @Test func theTerminalExitingKeepsOnlyDoneAndError() async {
-        let f = await fixture()
+    @Test func theTerminalExitingKeepsOnlyDoneAndError() async throws {
+        let f = try await fixture()
         f.store.handle(report(.idle))
         f.store.handle(report(.done, id: "build"))
         f.store.handle(.terminated(sessionId: "sess-A"))
         #expect(f.store.programStatusSummary(for: f.ref)?.state == .done)
     }
 
-    @Test func visitingTheRowAcknowledgesDoneAndError() async {
-        let f = await fixture()
+    @Test func visitingTheRowAcknowledgesDoneAndError() async throws {
+        let f = try await fixture()
         f.store.handle(report(.done))
         f.store.handle(report(.idle, id: "x"))
         await f.store.activate(f.ref, in: f.store.projects[0])
         #expect(f.store.programStatusSummary(for: f.ref)?.state == .idle)
     }
 
-    @Test func visitingTheRowLeavesAProgramThatIsStillWaiting() async {
-        let f = await fixture()
+    @Test func visitingTheRowLeavesAProgramThatIsStillWaiting() async throws {
+        let f = try await fixture()
         f.store.handle(report(.blocked))
         await f.store.activate(f.ref, in: f.store.projects[0])
         #expect(f.store.programStatusSummary(for: f.ref)?.state == .blocked)
     }
 
-    @Test func clearingAttentionAcknowledgesDoneAndError() async {
-        let f = await fixture()
+    @Test func clearingAttentionAcknowledgesDoneAndError() async throws {
+        let f = try await fixture()
         f.store.handle(report(.error))
         f.store.clearAttention(f.ref)
         #expect(f.store.programStatusSummary(for: f.ref) == nil)
     }
 
     @Test func focusingTheSessionAcknowledgesDoneAndError() async throws {
-        let f = await fixture()
+        let f = try await fixture()
         f.store.handle(report(.done))
         try await f.store.focus(sessionId: "sess-A")
         #expect(f.store.programStatusSummary(for: f.ref) == nil)
     }
 
-    @Test func removingTheRowForgetsItsStatus() async {
-        let f = await fixture()
+    @Test func removingTheRowForgetsItsStatus() async throws {
+        let f = try await fixture()
         let ref = f.ref
         f.store.handle(report(.blocked))
         f.store.removeTerminal(ref, in: f.store.projects[0])
@@ -148,7 +148,7 @@ import WiettyCore
     /// A restart is a new process in the same row, so nothing the old one said
     /// about itself still holds.
     @Test func restartingTheRowStartsWithNoStatus() async throws {
-        let f = await fixture()
+        let f = try await fixture()
         f.store.handle(report(.error))
         _ = try await f.store.restart(sessionId: "sess-A")
         #expect(f.store.programStatusSummary(for: f.ref) == nil)
@@ -156,24 +156,24 @@ import WiettyCore
 
     // MARK: - Banners
 
-    @Test func withDesktopNotificationsAsTheSourceAStatusPostsNothing() async {
-        let f = await fixture(source: .desktopNotifications)
+    @Test func withDesktopNotificationsAsTheSourceAStatusPostsNothing() async throws {
+        let f = try await fixture(source: .desktopNotifications)
         f.store.handle(report(.blocked, msg: "Approve?"))
         f.store.handle(report(.done))
         #expect(f.posted.statuses.isEmpty)
         #expect(!f.store.attention.contains(f.ref.id))
     }
 
-    @Test func withProgramStatusAsTheSourceEnteringBlockedPostsAndRaisesAttention() async {
-        let f = await fixture(source: .programStatus)
+    @Test func withProgramStatusAsTheSourceEnteringBlockedPostsAndRaisesAttention() async throws {
+        let f = try await fixture(source: .programStatus)
         f.store.handle(report(.working))
         f.store.handle(report(.blocked, msg: "Approve?"))
         #expect(f.posted.statuses == [ProgramStatusRecord(state: .blocked, msg: "Approve?")])
         #expect(f.store.attention.contains(f.ref.id))
     }
 
-    @Test func doneAndErrorPostButWorkingAndIdleDoNot() async {
-        let f = await fixture(source: .programStatus)
+    @Test func doneAndErrorPostButWorkingAndIdleDoNot() async throws {
+        let f = try await fixture(source: .programStatus)
         f.store.handle(report(.working))
         f.store.handle(report(.idle))
         #expect(f.posted.statuses.isEmpty)
@@ -183,8 +183,8 @@ import WiettyCore
         #expect(f.posted.statuses.map(\.state) == [.done, .error])
     }
 
-    @Test func stayingInAStateIsNotANewBanner() async {
-        let f = await fixture(source: .programStatus)
+    @Test func stayingInAStateIsNotANewBanner() async throws {
+        let f = try await fixture(source: .programStatus)
         f.store.handle(report(.blocked, msg: "first"))
         f.clock.advance(by: .seconds(10))
         f.store.handle(report(.blocked, msg: "second"))
@@ -193,8 +193,8 @@ import WiettyCore
 
     /// A program can change state as fast as it likes, and section 8 asks for the
     /// effects a person notices to be rate limited.
-    @Test func aSecondBannerInsideTheRateLimitIsHeldBack() async {
-        let f = await fixture(source: .programStatus)
+    @Test func aSecondBannerInsideTheRateLimitIsHeldBack() async throws {
+        let f = try await fixture(source: .programStatus)
         f.store.handle(report(.blocked))
         f.store.handle(report(.working))
         f.clock.advance(by: .seconds(1))
@@ -206,32 +206,32 @@ import WiettyCore
         #expect(f.posted.statuses.map(\.state) == [.blocked, .error])
     }
 
-    @Test func aBannerFollowsTheSummaryNotTheRecordThatChanged() async {
+    @Test func aBannerFollowsTheSummaryNotTheRecordThatChanged() async throws {
         // A child finishing while another child is blocked changes nothing the row
         // shows, so it is not news.
-        let f = await fixture(source: .programStatus)
+        let f = try await fixture(source: .programStatus)
         f.store.handle(report(.blocked, id: "a"))
         f.clock.advance(by: .seconds(10))
         f.store.handle(report(.done, id: "b"))
         #expect(f.posted.statuses.map(\.state) == [.blocked])
     }
 
-    @Test func desktopNotificationsFromATerminalThatReportsStatusAreDropped() async {
-        let f = await fixture(source: .programStatus)
+    @Test func desktopNotificationsFromATerminalThatReportsStatusAreDropped() async throws {
+        let f = try await fixture(source: .programStatus)
         f.store.handle(report(.working))
         f.store.handle(.notification(sessionId: "sess-A", title: "Claude Code", body: "Waiting for input"))
         #expect(f.posted.notifications.isEmpty)
         #expect(!f.store.attention.contains(f.ref.id))
     }
 
-    @Test func aTerminalThatNeverReportedStatusKeepsItsDesktopNotifications() async {
-        let f = await fixture(source: .programStatus)
+    @Test func aTerminalThatNeverReportedStatusKeepsItsDesktopNotifications() async throws {
+        let f = try await fixture(source: .programStatus)
         f.store.handle(.notification(sessionId: "sess-A", title: "", body: "Backup finished"))
         #expect(f.posted.notifications == ["Backup finished"])
     }
 
-    @Test func withDesktopNotificationsAsTheSourceTheyAreNeverDropped() async {
-        let f = await fixture(source: .desktopNotifications)
+    @Test func withDesktopNotificationsAsTheSourceTheyAreNeverDropped() async throws {
+        let f = try await fixture(source: .desktopNotifications)
         f.store.handle(report(.working))
         f.store.handle(.notification(sessionId: "sess-A", title: "", body: "Waiting for input"))
         #expect(f.posted.notifications == ["Waiting for input"])

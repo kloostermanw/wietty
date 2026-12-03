@@ -32,6 +32,31 @@ package enum StoreError: LocalizedError, Equatable {
     }
 }
 
+/// Why `ProjectStore.addProject(url:)` refused a folder, checked in this order.
+///
+/// `message` is the one sentence for each, said the same by MCP's `create_project`
+/// and by the control channel's `workspace.create`. None quotes the path it was
+/// given, so an answer never echoes what a client sent.
+package enum AddWorkspaceError: Error, Equatable {
+    /// Nothing is at the path (a symlink that leads nowhere included).
+    case folderMissing
+    /// Something is there, and it is not a folder (a symlink to a folder is one).
+    case notAFolder
+    /// The workspace already at that folder, found through a symlink too.
+    case alreadyAWorkspace(UUID)
+    /// The folder exists but no bookmark can be made of it.
+    case unbookmarkable
+
+    package var message: String {
+        switch self {
+        case .folderMissing: return "The folder does not exist."
+        case .notAFolder: return "The path is not a folder."
+        case .alreadyAWorkspace: return "The folder is already a workspace."
+        case .unbookmarkable: return "The folder could not be added."
+        }
+    }
+}
+
 @MainActor
 @Observable
 package final class ProjectStore: SettingsPairSource {
@@ -350,17 +375,83 @@ package final class ProjectStore: SettingsPairSource {
         groups[index] = group
     }
 
+    /// Makes a group and appends it to the list. The name is taken as given: a
+    /// caller that must refuse a blank one (the control channel's `group.create`)
+    /// does so before calling.
+    @discardableResult
+    package func createGroup(named name: String) -> WorkspaceGroup {
+        let group = WorkspaceGroup(name: name)
+        groups.append(group)
+        return group
+    }
+
+    /// Renames the group with this id. False when there is none.
+    package func renameGroup(id: UUID, to name: String) -> Bool {
+        guard let index = groups.firstIndex(where: { $0.id == id }) else { return false }
+        groups[index].name = name
+        return true
+    }
+
+    /// Moves a group in front of another, or to the end when `before` is nil. False
+    /// when either id names no group. A group moved in front of itself stays where
+    /// it is, and that is not a failure: it is where it was asked to be.
+    package func moveGroup(id: UUID, before: UUID?) -> Bool {
+        guard let from = groups.firstIndex(where: { $0.id == id }) else { return false }
+        var reordered = groups
+        if let before {
+            guard groups.contains(where: { $0.id == before }) else { return false }
+            guard before != id else { return true }
+            let group = reordered.remove(at: from)
+            guard let to = reordered.firstIndex(where: { $0.id == before }) else { return false }
+            reordered.insert(group, at: to)
+        } else {
+            reordered.append(reordered.remove(at: from))
+        }
+        // One assignment, so one write and one observed change.
+        groups = reordered
+        return true
+    }
+
+    /// What `selected-group` holds, which is not always what `selectedGroupId`
+    /// answers. A stored property so that `@Observable` tracks it: the control
+    /// channel's state reads the selection inside observation tracking, and a change
+    /// of the filter alone has to be sent.
+    private var storedSelectedGroupId: UUID?
+
+    /// The group whose workspaces the sidebar shows, or nil for "All".
+    ///
+    /// Resolved against the groups that exist on every read, so an id no group
+    /// answers to (a hand edited file, a group removed by an older build) reads as
+    /// "All" rather than hiding every workspace. Written to the file as the resolved
+    /// value, so such an id leaves the file on the next write.
+    ///
+    /// The store's since the control channel can change it: before, it was
+    /// `UIPreferences`', which a client of the channel cannot reach. The key and its
+    /// meaning are unchanged, so a file the old code wrote loads the same selection.
+    package var selectedGroupId: UUID? {
+        get {
+            guard let stored = storedSelectedGroupId,
+                  groups.contains(where: { $0.id == stored }) else { return nil }
+            return stored
+        }
+        set {
+            guard newValue != storedSelectedGroupId else { return }
+            storedSelectedGroupId = newValue
+            persistSettings()
+        }
+    }
+
     /// Removes a group and unfiles every workspace that was in it, so no workspace
     /// keeps an id no group answers to. Clears the active selection too when it was
-    /// this group, rather than filtering every workspace away against one that is gone.
+    /// this group, rather than filtering every workspace away against one that is
+    /// gone, and clears the stored id rather than only resolving it away, so a group
+    /// that came back with that id would not bring the filter back with it.
     package func removeGroup(id: UUID) {
+        if storedSelectedGroupId == id { storedSelectedGroupId = nil }
         groups.removeAll { $0.id == id }
         for index in projects.indices where projects[index].groupId == id {
             projects[index].groupId = nil
         }
-        // The active selection is not cleared here any more. It belongs to
-        // `UIPreferences`, which resolves it against the groups that exist, so a
-        // selection naming this group already reads as "All" the moment it is gone.
         save()
     }
 
@@ -370,6 +461,18 @@ package final class ProjectStore: SettingsPairSource {
         guard projects[index].groupId != groupId else { return }
         projects[index].groupId = groupId
         save()
+    }
+
+    /// Files the workspace with this id under a group, or unfiles it when `groupId`
+    /// is nil. False when the workspace is unknown or `groupId` names no group, so
+    /// no workspace is ever filed under an id no group answers to.
+    package func setGroup(of id: UUID, to groupId: UUID?) -> Bool {
+        guard let index = projects.firstIndex(where: { $0.id == id }) else { return false }
+        if let groupId, !groups.contains(where: { $0.id == groupId }) { return false }
+        guard projects[index].groupId != groupId else { return true }
+        projects[index].groupId = groupId
+        save()
+        return true
     }
 
     /// The stored list, or the seed when nothing has ever been stored.
@@ -549,6 +652,8 @@ package final class ProjectStore: SettingsPairSource {
             self.agents = Self.agents(from: cfg)
             self.approvedCommands = Self.approvals(from: cfg)
             self.groups = Self.groups(from: cfg)
+            // The line `UIPreferences` used to write: same key, same meaning.
+            self.storedSelectedGroupId = cfg[SettingsKeys.selectedGroup].flatMap { UUID(uuidString: $0) }
         } else {
             // New with the file: no build wrote it to `UserDefaults`.
             self.notificationSource = .desktopNotifications
@@ -679,22 +784,52 @@ package final class ProjectStore: SettingsPairSource {
         return result
     }
 
-    package func addProject(url: URL) {
+    /// Adds a folder as a workspace and returns it, or throws why it would not.
+    ///
+    /// Checked in this order: something is at the path, it is a folder (a symlink to
+    /// one is), no workspace is at that folder already, and a bookmark can be made of
+    /// it. The workspace keeps the standardized path it was given, as before; the
+    /// duplicate check compares folders with their symlinks resolved, because
+    /// standardizing a path does not resolve a symlink, and a folder named through
+    /// one is still the folder a workspace has.
+    @discardableResult
+    package func addProject(url: URL) throws -> Project {
         let standardized = url.standardizedFileURL
-        guard !projects.contains(where: {
-            $0.url.standardizedFileURL.path == standardized.path
-        }) else { return }
+        var isDirectory: ObjCBool = false
+        // `fileExists` follows a symlink, so one to a folder is a folder and one that
+        // leads nowhere is missing.
+        guard FileManager.default.fileExists(atPath: standardized.path, isDirectory: &isDirectory) else {
+            throw AddWorkspaceError.folderMissing
+        }
+        guard isDirectory.boolValue else { throw AddWorkspaceError.notAFolder }
+        if let existing = workspace(atFolder: standardized) {
+            throw AddWorkspaceError.alreadyAWorkspace(existing.id)
+        }
         guard (try? standardized.bookmarkData(
             options: [], includingResourceValuesForKeys: nil, relativeTo: nil
-        )) != nil else { return }
-        projects.append(Project(url: standardized))
+        )) != nil else { throw AddWorkspaceError.unbookmarkable }
+        let added = Project(url: standardized)
+        projects.append(added)
         save()
-        guard let added = projects.last else { return }
         if ConfigFile.exists(in: added.url) {
             reconcileWithFile(added.id)
             startWatching(added)
         }
         startGitWatching(added)
+        // Read back rather than returning `added`: reconciling with a `wietty.json`
+        // may have scaffolded its rows already.
+        return projects.first(where: { $0.id == added.id }) ?? added
+    }
+
+    /// The workspace whose folder this is, by its standardized path or with every
+    /// symlink on both sides resolved.
+    package func workspace(atFolder url: URL) -> Project? {
+        let standardized = url.standardizedFileURL
+        let resolved = standardized.resolvingSymlinksInPath().path
+        return projects.first {
+            let folder = $0.url.standardizedFileURL
+            return folder.path == standardized.path || folder.resolvingSymlinksInPath().path == resolved
+        }
     }
 
     /// Removes a workspace and everything the store keeps for it.
@@ -752,6 +887,21 @@ package final class ProjectStore: SettingsPairSource {
         let item = projects.remove(at: from)
         projects.append(item)
         save()
+    }
+
+    /// Moves a workspace in front of another, or to the end when `before` is nil.
+    /// False when either id names no workspace. Moved in front of itself it stays
+    /// where it is, which is not a failure: two clients dragging at once must not
+    /// get an error for a move that already happened.
+    package func moveWorkspace(id: UUID, before: UUID?) -> Bool {
+        guard projects.contains(where: { $0.id == id }) else { return false }
+        if let before {
+            guard projects.contains(where: { $0.id == before }) else { return false }
+            move(id: id, before: before)
+        } else {
+            moveToEnd(id: id)
+        }
+        return true
     }
 
     package func openTerminal(for project: Project) async {
@@ -1465,6 +1615,16 @@ package final class ProjectStore: SettingsPairSource {
         save()
     }
 
+    /// Renames the workspace with this id, or gives it back its folder's name when
+    /// `name` is nil. A blank name resets too, as `renameWorkspace(_:to:)` does; the
+    /// control channel refuses one before it gets here. False when the id names no
+    /// workspace.
+    package func renameWorkspace(id: UUID, to name: String?) -> Bool {
+        guard let project = projects.first(where: { $0.id == id }) else { return false }
+        renameWorkspace(project, to: name ?? "")
+        return true
+    }
+
     package func rename(_ ref: TerminalRef, in project: Project, to label: String) {
         guard let pIndex = projects.firstIndex(where: { $0.id == project.id }),
               let tIndex = projects[pIndex].terminals.firstIndex(where: { $0.id == ref.id }) else { return }
@@ -1533,15 +1693,23 @@ package final class ProjectStore: SettingsPairSource {
 
     package func toggleCollapsed(_ project: Project) {
         guard let index = projects.firstIndex(where: { $0.id == project.id }) else { return }
-        projects[index].collapsed.toggle()
-        let nowExpanded = !projects[index].collapsed
+        _ = setCollapsed(project.id, !projects[index].collapsed)
+    }
+
+    /// Collapses or expands the workspace with this id. False when there is none.
+    /// Expanding runs its checks at once, as a toggle does, because a collapsed card
+    /// is checked on a slower tier and its results may be old.
+    package func setCollapsed(_ id: UUID, _ collapsed: Bool) -> Bool {
+        guard let index = projects.firstIndex(where: { $0.id == id }) else { return false }
+        guard projects[index].collapsed != collapsed else { return true }
+        projects[index].collapsed = collapsed
         save()
-        if nowExpanded {
-            let id = project.id
+        if !collapsed {
             for kind in CheckKind.allCases { schedule.reset(ScheduleKey(projectId: id, kind: kind)) }
             schedule.reset(JobPoll.key)
             Task { await runDueChecks(now: Date()) }
         }
+        return true
     }
 
     /// The window's entry point to closing a row, reporting rather than throwing: a
@@ -2422,7 +2590,8 @@ package final class ProjectStore: SettingsPairSource {
 
     /// This store's half of the file. Order is the order it was written in before
     /// the writer was split out, and that is the whole point of keeping it here.
-    /// Every managed scalar except the four `UIPreferences` took.
+    /// Every managed scalar except the ones `UIPreferences` took, which since the
+    /// control channel can change the filter no longer include `selected-group`.
     package var ownedKeys: Set<String> {
         SettingsKeys.scalars.subtracting(UIPreferencesKeys.all)
     }
@@ -2446,6 +2615,11 @@ package final class ProjectStore: SettingsPairSource {
         for (i, group) in groups.enumerated() {
             pairs.append(("\(SettingsKeys.groupPrefix)\(i).id", group.id.uuidString))
             pairs.append(("\(SettingsKeys.groupPrefix)\(i).name", group.name))
+        }
+        // The resolved selection rather than the stored one, so a removed group's id
+        // leaves the file on the next write.
+        if let selectedGroupId {
+            pairs.append((SettingsKeys.selectedGroup, selectedGroupId.uuidString))
         }
         // Sorted so the file is stable: an unordered set would reshuffle the lines on
         // every write and read as a change to anyone diffing the file.

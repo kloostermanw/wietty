@@ -52,7 +52,7 @@ import WiettyCore
             checks: ["composer": CheckConfig(command: "check", message: "run composer install")],
             shellInit: ["export PATH=$HOME/bin:$PATH"]
         ), in: folder)
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
         store.approvePendingConfig()
         let project = try #require(store.projects.first)
         let view = WorkspaceSettingsView(store: store, project: project)
@@ -66,7 +66,7 @@ import WiettyCore
         let store = ProjectStore(defaults: makeDefaults(), service: FakeTerminalService())
         let folder = makeTempFolder()
         _ = try ConfigFile.write(WorkspaceConfig(name: nil, agents: [], terminals: []), in: folder)
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
         store.approvePendingConfig()
         let project = try #require(store.projects.first)
         let view = WorkspaceSettingsView(store: store, project: project)

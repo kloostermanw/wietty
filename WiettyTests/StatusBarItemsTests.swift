@@ -20,11 +20,11 @@ import WiettyCore
     }
 
     private func addWorkspace(to store: ProjectStore, processes: [String: ProcessConfig],
-                              tests: [String: TestConfig] = [:]) -> Project {
+                              tests: [String: TestConfig] = [:]) throws -> Project {
         let url = TestScratch.root
             .appendingPathComponent(UUID().uuidString).appendingPathComponent("ws")
         try! FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        store.addProject(url: url)
+        try store.addProject(url: url)
         let project = store.projects.last!
         let config = WorkspaceConfig(name: nil, agents: [], terminals: [],
                                      processes: processes, tests: tests)
@@ -42,9 +42,9 @@ import WiettyCore
     /// across every workspace rather than the selected one.
     @Test func countsOnlyRunningProcessesAcrossWorkspaces() throws {
         let (store, _, _) = makeStore()
-        let alpha = addWorkspace(to: store, processes: ["queue": ProcessConfig(command: "q"),
+        let alpha = try addWorkspace(to: store, processes: ["queue": ProcessConfig(command: "q"),
                                                         "web": ProcessConfig(command: "w")])
-        let beta = addWorkspace(to: store, processes: ["queue": ProcessConfig(command: "q")])
+        let beta = try addWorkspace(to: store, processes: ["queue": ProcessConfig(command: "q")])
 
         _ = try #require(store.processes.process(projectId: alpha.id, name: "queue")).start()
         _ = try #require(store.processes.process(projectId: beta.id, name: "queue")).start()
@@ -54,7 +54,7 @@ import WiettyCore
 
     @Test func aRunningTestCountsAsATest() throws {
         let (store, _, _) = makeStore()
-        let alpha = addWorkspace(to: store, processes: [:], tests: ["unit": TestConfig(command: "t")])
+        let alpha = try addWorkspace(to: store, processes: [:], tests: ["unit": TestConfig(command: "t")])
 
         _ = try #require(store.testSupervisor.test(projectId: alpha.id, name: "unit")).start()
 
@@ -63,7 +63,7 @@ import WiettyCore
 
     @Test func anExitedProcessStopsCounting() throws {
         let (store, procLauncher, _) = makeStore()
-        let alpha = addWorkspace(to: store, processes: ["queue": ProcessConfig(command: "q")])
+        let alpha = try addWorkspace(to: store, processes: ["queue": ProcessConfig(command: "q")])
         _ = try #require(store.processes.process(projectId: alpha.id, name: "queue")).start()
 
         procLauncher.last.onExit(0)
@@ -74,7 +74,7 @@ import WiettyCore
     /// Terminals and agents count by `isSessionRunning`, the rule the sidebar tints a
     /// row green by: a terminal while its shell lives, an agent only while the agent
     /// itself is the foreground job, not once it quit back to its shell.
-    @Test func countsRunningTerminalsAndAgentsByTheSidebarsRule() async {
+    @Test func countsRunningTerminalsAndAgentsByTheSidebarsRule() async throws {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-T", windowId: "w1"),
                         TerminalHandle(sessionId: "sess-A", windowId: "w2"),
@@ -84,7 +84,7 @@ import WiettyCore
         let url = TestScratch.root
             .appendingPathComponent(UUID().uuidString).appendingPathComponent("ws")
         try! FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        store.addProject(url: url)
+        try store.addProject(url: url)
         await store.openTerminal(for: store.projects[0])
         await store.openClaude(for: store.projects[0])
         await store.openClaude(for: store.projects[0])

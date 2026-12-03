@@ -87,7 +87,7 @@ struct WiettyApp: App {
         _preferences = State(wrappedValue: UIPreferences(
             launch: projects.launch,
             writer: projects.settingsWriter,
-            knownGroupIds: { [weak projects] in Set(projects?.groups.map(\.id) ?? []) }))
+            store: projects))
         _remoteConnections = State(wrappedValue: connections)
         _remoteWorkspaces = State(wrappedValue: WorkspaceStoresController(connections: connections))
     }

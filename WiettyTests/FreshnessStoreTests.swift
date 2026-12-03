@@ -40,11 +40,11 @@ final class FakeFreshnessProvider: FreshnessChecking, @unchecked Sendable {
                      gitProvider: FakeGitInfoProvider(), freshProvider: fresh)
     }
 
-    @Test func refreshRunsConfiguredChecksAndStoresResults() async {
+    @Test func refreshRunsConfiguredChecksAndStoresResults() async throws {
         let fresh = FakeFreshnessProvider()
         fresh.results = [FreshnessResult(name: "composer", actionNeeded: true, message: "run composer install")]
         let store = store(fresh)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         let id = store.projects[0].id
         store.addCheck(name: "composer", config: CheckConfig(command: "check"), for: id)
 
@@ -57,11 +57,11 @@ final class FakeFreshnessProvider: FreshnessChecking, @unchecked Sendable {
 
     /// The store hands the workspace's `shell_init` to the provider, so a check runs
     /// with the same shell lines a process or test does.
-    @Test func passesWorkspaceShellInitToProvider() async {
+    @Test func passesWorkspaceShellInitToProvider() async throws {
         let fresh = FakeFreshnessProvider()
         fresh.results = [FreshnessResult(name: "composer", actionNeeded: false, message: "composer")]
         let store = store(fresh)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         let id = store.projects[0].id
         store.addCheck(name: "composer", config: CheckConfig(command: "check"), for: id)
         store.setShellInit(["export PATH=/opt/bin:$PATH"], for: id)
@@ -73,13 +73,13 @@ final class FakeFreshnessProvider: FreshnessChecking, @unchecked Sendable {
 
     /// The store keeps each workspace's freshness cache and passes it back into the
     /// next tick, so a `watch` check can skip re-running while its file is unchanged.
-    @Test func carriesFreshnessCacheAcrossTicks() async {
+    @Test func carriesFreshnessCacheAcrossTicks() async throws {
         let fresh = FakeFreshnessProvider()
         let result = FreshnessResult(name: "c", actionNeeded: false, message: "c")
         fresh.results = [result]
         fresh.returnedCache = ["c": FreshnessCacheEntry(watchHash: "h", command: "check", result: result)]
         let store = store(fresh)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         let id = store.projects[0].id
         store.addCheck(name: "c", config: CheckConfig(command: "check", watch: "composer.lock"), for: id)
 
@@ -92,11 +92,11 @@ final class FakeFreshnessProvider: FreshnessChecking, @unchecked Sendable {
 
     /// A workspace with no configured checks never calls the provider and shows no
     /// marker, so an untouched workspace is unaffected.
-    @Test func noConfiguredChecksMeansNoRunAndNoResults() async {
+    @Test func noConfiguredChecksMeansNoRunAndNoResults() async throws {
         let fresh = FakeFreshnessProvider()
         fresh.results = [FreshnessResult(name: "x", actionNeeded: true, message: "x")]
         let store = store(fresh)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         let id = store.projects[0].id
 
         await store.refreshAllGitInfo()
@@ -105,11 +105,11 @@ final class FakeFreshnessProvider: FreshnessChecking, @unchecked Sendable {
         #expect(store.freshness[id] == nil)
     }
 
-    @Test func removingProjectClearsFreshness() async {
+    @Test func removingProjectClearsFreshness() async throws {
         let fresh = FakeFreshnessProvider()
         fresh.results = [FreshnessResult(name: "c", actionNeeded: true, message: "c")]
         let store = store(fresh)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         let project = store.projects[0]
         store.addCheck(name: "c", config: CheckConfig(command: "check"), for: project.id)
         await store.refreshAllGitInfo()
@@ -121,11 +121,11 @@ final class FakeFreshnessProvider: FreshnessChecking, @unchecked Sendable {
 
     /// Removing a check drops its stored result so the marker stops asking for a
     /// check that no longer exists.
-    @Test func removingCheckDropsItsResult() async {
+    @Test func removingCheckDropsItsResult() async throws {
         let fresh = FakeFreshnessProvider()
         fresh.results = [FreshnessResult(name: "c", actionNeeded: true, message: "c")]
         let store = store(fresh)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         let id = store.projects[0].id
         store.addCheck(name: "c", config: CheckConfig(command: "check"), for: id)
         await store.refreshAllGitInfo()
@@ -138,9 +138,9 @@ final class FakeFreshnessProvider: FreshnessChecking, @unchecked Sendable {
 
     /// The mutators mirror the test mutators: add, rename-via-update, and refuse a
     /// duplicate name.
-    @Test func checkMutatorsAddUpdateAndRefuseDuplicates() {
+    @Test func checkMutatorsAddUpdateAndRefuseDuplicates() throws {
         let store = store(FakeFreshnessProvider())
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         let id = store.projects[0].id
 
         #expect(store.addCheck(name: "composer", config: CheckConfig(command: "a"), for: id) == true)

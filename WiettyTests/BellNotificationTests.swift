@@ -699,11 +699,11 @@ import WiettyShared
         ProjectStore(defaults: makeDefaults(), service: fake)
     }
 
-    @Test func aBellOnATrackedRowFiresOnce() async {
+    @Test func aBellOnATrackedRowFiresOnce() async throws {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
         let store = makeStore(fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openClaude(for: store.projects[0])
         let ref = store.projects[0].terminals[0]
 
@@ -718,11 +718,11 @@ import WiettyShared
 
     /// The rule that makes a beeping tab completion one notification rather than
     /// dozens: a row already asking for attention has nothing new to say.
-    @Test func aSecondBellOnTheSameRowIsSilent() async {
+    @Test func aSecondBellOnTheSameRowIsSilent() async throws {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
         let store = makeStore(fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openClaude(for: store.projects[0])
 
         var count = 0
@@ -735,12 +735,12 @@ import WiettyShared
 
     /// And it re-arms once the row has been visited, so the next real bell is
     /// announced.
-    @Test func aBellAfterTheRowWasVisitedFiresAgain() async {
+    @Test func aBellAfterTheRowWasVisitedFiresAgain() async throws {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
         fake.focusResult = FocusResult(found: true, jobName: "node")
         let store = makeStore(fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openClaude(for: store.projects[0])
         let ref = store.projects[0].terminals[0]
 
@@ -752,11 +752,11 @@ import WiettyShared
         #expect(count == 2)
     }
 
-    @Test func aBellForAnUnknownSessionFiresNothing() async {
+    @Test func aBellForAnUnknownSessionFiresNothing() async throws {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
         let store = makeStore(fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openClaude(for: store.projects[0])
 
         var count = 0
@@ -768,11 +768,11 @@ import WiettyShared
     /// A notification a process asked for carries its words through, and raises the
     /// same flag a bell raises: the 🔔 means "this terminal wants you" whichever way
     /// the terminal said so.
-    @Test func aNotificationCarriesItsWordsAndRaisesTheFlag() async {
+    @Test func aNotificationCarriesItsWordsAndRaisesTheFlag() async throws {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
         let store = makeStore(fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openClaude(for: store.projects[0])
         let ref = store.projects[0].terminals[0]
 
@@ -796,11 +796,11 @@ import WiettyShared
     /// to send words, and "waiting for input" followed by "build failed" is two
     /// things: swallowing the second because the row had not been visited would lose
     /// the one that matters.
-    @Test func aSecondNotificationOnTheSameRowIsStillReported() async {
+    @Test func aSecondNotificationOnTheSameRowIsStillReported() async throws {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
         let store = makeStore(fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openClaude(for: store.projects[0])
 
         var bodies: [String] = []
@@ -812,11 +812,11 @@ import WiettyShared
 
     /// And a bell that follows a notification is still swallowed by its own rule:
     /// the flag is up, so the bell has nothing to add.
-    @Test func aBellAfterANotificationIsStillSilent() async {
+    @Test func aBellAfterANotificationIsStillSilent() async throws {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
         let store = makeStore(fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openClaude(for: store.projects[0])
 
         var bells = 0
@@ -826,11 +826,11 @@ import WiettyShared
         #expect(bells == 0)
     }
 
-    @Test func aNotificationForAnUnknownSessionReportsNothing() async {
+    @Test func aNotificationForAnUnknownSessionReportsNothing() async throws {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
         let store = makeStore(fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openClaude(for: store.projects[0])
 
         var count = 0
@@ -843,12 +843,12 @@ import WiettyShared
     /// Visiting a row reports its id, which is what withdraws its notification. The
     /// hook is on the attention set itself rather than on `activate`, because a dozen
     /// paths clear a flag and the next one added would forget to call it.
-    @Test func clearingAttentionReportsTheRow() async {
+    @Test func clearingAttentionReportsTheRow() async throws {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
         fake.focusResult = FocusResult(found: true, jobName: "node")
         let store = makeStore(fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openClaude(for: store.projects[0])
         let ref = store.projects[0].terminals[0]
 
@@ -863,11 +863,11 @@ import WiettyShared
 
     /// Closing a row also clears it, through a different path, which is the point of
     /// putting the hook on the set.
-    @Test func closingARowAlsoReportsIt() async {
+    @Test func closingARowAlsoReportsIt() async throws {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
         let store = makeStore(fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openClaude(for: store.projects[0])
         let ref = store.projects[0].terminals[0]
 
@@ -880,11 +880,11 @@ import WiettyShared
 
     /// A notification outlives the session it was posted about, so the tap is routed
     /// by row id.
-    @Test func aRowIsFoundByItsId() async {
+    @Test func aRowIsFoundByItsId() async throws {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
         let store = makeStore(fake)
-        store.addProject(url: makeTempFolder(named: "proj"))
+        try store.addProject(url: makeTempFolder(named: "proj"))
         await store.openClaude(for: store.projects[0])
         let ref = store.projects[0].terminals[0]
 

@@ -94,13 +94,13 @@ package final class MCPToolRouter {
     private func createProject(_ args: [String: JSONValue]) throws -> JSONValue {
         let path = try requireString(args, "path")
         let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath).standardizedFileURL
-        store.addProject(url: url)
-        guard let project = store.projects.first(where: {
-            $0.url.standardizedFileURL.path == url.path
-        }) else {
-            throw MCPToolError.failed("Could not add a workspace at \(path). The folder must exist.")
+        do {
+            return projectDetail(try store.addProject(url: url))
+        } catch let error as AddWorkspaceError {
+            // The store's sentence, the one the control channel's `workspace.create`
+            // answers with too.
+            throw MCPToolError.failed(error.message)
         }
-        return projectDetail(project)
     }
 
     private func deleteProject(_ args: [String: JSONValue]) throws -> JSONValue {
