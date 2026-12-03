@@ -88,16 +88,15 @@ menu spell the feature out in full.
 │  Terminal history                                 │
 │    Scrollback             10,000 lines   [－][＋]   │
 │    Lines of history Wietty keeps for each          │
-│    terminal. It is what a viewer on another        │
-│    device is sent when it opens the terminal:      │
-│    another Mac and the browser can scroll back     │
-│    through it; the iPad shows the screen only. It  │
-│    does not limit how far back a pane that         │
-│    already shows the terminal can scroll, on this  │
-│    Mac or another. A full terminal costs about 1   │
-│    KiB per line, so 10,000 lines is about 10 MiB   │
-│    each. Applies to terminals opened after a       │
-│    change.                                         │
+│    terminal. It is what every pane that shows the  │
+│    terminal is sent when it shows it, on this Mac  │
+│    or another, and what the browser is sent; the   │
+│    iPad shows the screen only. While a pane shows  │
+│    the terminal, what arrives piles up in that     │
+│    pane beyond this limit. A full terminal costs   │
+│    about 1 KiB per line, so 10,000 lines is about  │
+│    10 MiB each. Applies to terminals opened after  │
+│    a change.                                       │
 │                                                    │
 │  Groups                                     Add   │
 │    Work                                (✎) (🗑)   │

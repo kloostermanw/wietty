@@ -351,10 +351,11 @@ until the first claim, so the first claim is handled as a new grid even when it 
   margin of a few pixels at most.
 - An owner whose last claim was answered with a grid other than its own, with no claim waiting,
   shows the grid in force too: the server's word stands until the own grid changes again.
-- A surface that is not on display shows the grid in force whenever the pane decides its view
-  again while it is hidden (a `resize`, a lost link, a claim's answer), whoever owns the grid, once
-  no claim of the pane's own is outstanding. Until that claim's answer the view is left as it is, so
-  a hidden surface is not sized to a grid the pty is leaving and then again to the answer's.
+- A terminal never shown runs at the last claimed grid, or 120 by 34 if none was ever claimed: no
+  pane shows it, so it has no surface to size. A surface exists only while its pane shows the
+  terminal; in the turns between the show and its first layout it is not on display yet, and then
+  shows the grid in force whenever the pane decides its view (a `resize`, a lost link, a claim's
+  answer), whoever owns the grid, once no claim of the pane's own is outstanding.
 
 An imposed grid sits at the top left of the pane. A smaller one has a margin around it in the
 terminal's background colour, and a larger one is cut off at the right and bottom edges. The view
@@ -1059,6 +1060,12 @@ Read together: a snapshot of log output is somewhere around 0.6 to 1.2 MB at the
 12 MB at the ceiling, and output that changes colour all along every line was 2.8 times the larger
 figure. Real terminal output was not measured, and neither was content denser than the dense lines.
 
+Every show of a terminal costs its snapshot, this Mac's own pane included, since a pane's surface is
+made on show (step 2b). The same check times it for a terminal of this Mac with 10,000 lines of
+history (`snapshotOnShow`): 20 shows through `TerminalPanes`, each from `open` to the pane's first
+`live` and to the snapshot written to the helper, printed as `STEP5 SHOW-LOCAL` lines with the median
+and the worst. Above 150 ms at the median is one of the step 2b design's stops (its section 10).
+
 Nothing but the setting caps a snapshot on the server. An upper size reached by sending less history
 was planned for step 4b of phase 3 and was not built: the hub sends all the model holds, to every
 viewer, on every attach and every resync. The only other bound is the receiver's:
@@ -1175,7 +1182,10 @@ the program leaves: the pane's primary screen and history then stay empty of eve
 the loss, while the model still holds it for other viewers. And none of this was observed on a real
 own pane: it is read from the code path, and the reset and rebuild of a surface that already holds
 history is what `scripts/remote-surface-check.sh` measures for the pane of another Mac, which is fed
-through the same kind of bridge.
+through the same kind of bridge. What the same check measures on a real own pane is the show: a
+terminal of a real stack, shown through `TerminalPanes`, its new surface built from the model's
+snapshot and compared with the model, again after a hide and a show (`localPaneThroughTerminalPanes`,
+`STEP5 LOCAL` lines).
 
 `LocalSocketLink` is a client of `LocalStreamServer` for one session, behind the protocol
 `TerminalStreamLink`. `start()` returns at once: a reader thread of its own connects and then decodes
@@ -1821,16 +1831,17 @@ a socket that then stays silent forever.
   colours gets the longer form.
 - **ENQ's answer is not filtered.** With `enquiry-response` set, the model answers `ENQ` and so does
   this Mac's pane's surface. The answer is arbitrary text the filter cannot tell from typing, so the
-  program reads it twice while the terminal has a surface here (every local terminal does, shown or
-  hidden).
+  program reads it twice while a pane of this Mac shows the terminal (only then does it have a
+  surface here).
 - **A paste whose end marker never comes turns the filter off for that viewer** until a
   `CSI 201 ~` arrives in its input, since everything after `CSI 200 ~` passes untouched.
 - **The model follows a switch to 132 columns by itself** (issue 92). After `ESC [ ? 40 h` a program's
   `ESC [ ? 3 h` or `ESC [ ? 3 l` changes the model's column count while the pty and the surface keep
   theirs. The model keeps that width until a claim for another grid resizes it, since a claim for the
   grid already in force resizes nothing, and a viewer attaching meanwhile is told the model's grid.
-- **A terminal that is never shown stays 120 by 34** until some viewer claims a grid, because a pane
-  claims only once its surface is on display, and no surface exists for a terminal no pane shows.
+- **A terminal that is never shown runs at the last claimed grid, or 120 by 34** if no viewer ever
+  claimed one, until some viewer claims a grid, because a pane claims only once its surface is on
+  display, and no surface exists for a terminal no pane shows.
 - **A click claims the grid.** A press of any mouse button in the pane counts as using it, so a click
   that only starts a selection, or opens the context menu, takes the grid from another viewer.
 - **The imposed size is measured at scale 1 and at a simulated scale 2 only.** No real scale 2
@@ -1890,11 +1901,12 @@ a socket that then stays silent forever.
   false so libghostty knows nothing was shown. On this substrate the surface's command is the helper,
   which ends because the terminal ended rather than the other way round, and the action also fires
   when the app tears a terminal down itself, so it says nothing about whether the shell exited.
-- **The surface is kept after the child exits**, and so is the terminal's screen model, which is what
-  keeps that last screen and its scrollback readable through `readOutput` and the MCP server while the
-  pane shows the stopped screen.
-  `close`, `discard` and `closeAll` are the only things that destroy a surface, which is to say: closing
-  the row, reopening it, or quitting. See "What happens to a terminal that stopped".
+- **A pane's surface is kept after the child exits** while the pane shows the terminal, under the
+  stopped screen, and is destroyed when the pane is hidden, as every pane's surface is. The terminal's
+  screen model is kept past both, which is what keeps that last screen and its scrollback readable
+  through `readOutput` and the MCP server; `close`, `discard` and `closeAll` are the only things that
+  free it, which is to say: closing the row, reopening it, or quitting. See "What happens to a terminal
+  that stopped".
 - **Dropping files onto the pane inserts their paths.** `GhosttySurfaceView` registers for `.fileURL`
   drags, so a file dragged from Finder inserts its path at the cursor, shell quoted, several files
   separated by a single space and with no trailing newline, which is how a path is handed to a CLI

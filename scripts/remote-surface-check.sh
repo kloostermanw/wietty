@@ -10,7 +10,11 @@
 # show through TerminalPane and of 100 shows and hides (R3), large snapshots through
 # the helper's pump (R4), the ends that stop the helper (R7), fast hides and shows
 # (R8), a reconnect on a kept dirty surface through TerminalPane (RECONNECT) and the
-# SwiftUI pane (PANE). Every line of a result starts with STEP5.
+# SwiftUI pane (PANE). It also measures a terminal of this Mac shown through
+# TerminalPanes on a real stack, compared with its model, also after a hide and a
+# show (LOCAL), and the time of its snapshot on show with 10,000 lines of history,
+# 20 shows (SHOW-LOCAL, a stop above 150 ms at the median). Every line of a result
+# starts with STEP5.
 #
 # The normal suite cannot do this. It needs a window, a Metal device and minutes,
 # so the test this runs (RemoteSurfaceMeasurementTests) is skipped unless
@@ -20,7 +24,8 @@
 # session with a display awake, and Wietty itself must not be running: the test
 # host is the app.
 #
-# Usage: scripts/remote-surface-check.sh [test name, e.g. r1ASnapshotOnADirtySurface]
+# Usage: scripts/remote-surface-check.sh [test name, e.g. r1ASnapshotOnADirtySurface,
+#        localPaneThroughTerminalPanes or snapshotOnShow]
 
 set -euo pipefail
 

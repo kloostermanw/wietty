@@ -41,6 +41,12 @@ import WiettyCore
 ///   turn, own surfaces after own ones and after viewers: which late
 ///   backgrounds (`OSC 11`) and clipboard writes (`OSC 52`) of an old surface reach
 ///   its successor.
+/// - LOCAL: a terminal of this Mac (a real `TerminalStack`) shown through the stack's
+///   own `TerminalPanes`, its surface made from the model's snapshot and compared with
+///   the model, also after a hide, more output while hidden, and a show (step 2b).
+/// - SHOW-LOCAL: the time from `TerminalPanes.open` to the pane's first `live` and to
+///   the snapshot written to the helper, for a terminal of this Mac with 10,000 lines
+///   of history, 20 shows, with the median and the worst (step 2b, section 10).
 /// - PANE: `RemoteSurfacePane` in a window over `TerminalPanes` as the app builds them: a
 ///   show, a hide and a second show, a user action, the server stopped and back on the
 ///   same port, a change of session, the session ended on the server and the last hide,
@@ -590,7 +596,7 @@ struct RemoteSurfaceMeasurementTests {
     }
 
     /// `TerminalPanes` as the app builds them on this rig's host, but each link the
-    /// product's `RemoteSocketLink` wrapped in a `ProbedRemoteLink`, kept in `links`.
+    /// product's `RemoteSocketLink` wrapped in a `ProbedLink`, kept in `links`.
     private func probedPanes(_ rig: SurfaceRig, connections: RemoteConnectionsStore,
                              links: ProbedLinks) -> TerminalPanes {
         var dependencies = TerminalPanes.Dependencies.app(host: rig.host, helperPath: rig.helper, serverPath: "",
@@ -598,7 +604,7 @@ struct RemoteSurfaceMeasurementTests {
         dependencies.makeLink = { [weak connections] ref in
             guard case .connection(let id) = ref.source,
                   let connection = connections?.connections.first(where: { $0.id == id }) else { return nil }
-            let link = ProbedRemoteLink(RemoteSocketLink(connection: connection, session: ref.session))
+            let link = ProbedLink(RemoteSocketLink(connection: connection, session: ref.session))
             links.all.append(link)
             return link
         }
@@ -742,7 +748,7 @@ struct RemoteSurfaceMeasurementTests {
         server.rig.write(session, Array("\r\nSTEP5-END last screen of \(session)".utf8))
         let prefix = "STEP5 R7 run=\(run) bridge=\(keepBridge ? "kept-no-link" : "stopped-on-ended")"
         let before = Census.take()
-        let link = ProbedRemoteLink(port: server.port, token: server.token, session: session)
+        let link = ProbedLink(port: server.port, token: server.token, session: session)
         let id = "r7-\(run)-\(keepBridge)"
         let surface = try rig.open(id: id, link: link, imposeOnResize: true)
         defer { surface.close() }
@@ -964,6 +970,222 @@ struct RemoteSurfaceMeasurementTests {
         #expect(whole == reference.whole)
         #expect(viewport == reference.viewport)
         #expect(answers.hasPrefix(expected) && answers.contains(cpr))
+    }
+
+    // MARK: LOCAL. A terminal of this Mac through TerminalPanes
+
+    /// A terminal of this Mac shown as the app shows it: a real `TerminalStack` on this
+    /// rig's host (a real pty, model, hub and `LocalStreamServer`), the terminal opened
+    /// through its service, and its pane opened through the stack's own `TerminalPanes`,
+    /// so the surface is made on show from the model's snapshot and destroyed on hide.
+    /// The pane is shown once first, so its claim of the grid is made before the
+    /// history is written and no reflow of the history comes into it. Then the terminal
+    /// writes history while no pane shows it, the pane is shown and the surface compared
+    /// with the model (history, viewport and grid, as R1 compares them; the modes and
+    /// the cursor are not, since the surface's answers to queries are the hub's to drop
+    /// and the model gives them), and again after a hide, more output while hidden, and
+    /// a show. Prints `STEP5 LOCAL` lines.
+    @Test func localPaneThroughTerminalPanes() async throws {
+        let rig = try await SurfaceRig.make(width: 1100, height: 760, container: true)
+        defer { rig.close() }
+        let local = try LocalRig(rig)
+        defer { local.close() }
+        for run in 1...Self.runs {
+            try await localPane(rig, local: local, run: run)
+        }
+    }
+
+    private func localPane(_ rig: SurfaceRig, local: LocalRig, run: Int) async throws {
+        let prefix = "STEP5 LOCAL run=\(run)"
+        let session = try await local.open(command: "/bin/sh \(try local.lineRunner().path)")
+        defer { Task { try? await local.stack.service.close(sessionId: session) } }
+        let panes = local.appPanes
+        let ref = PaneSessionRef(source: .local, session: session)
+        let model = try #require(local.model(session))
+        func visible(_ pane: TerminalPane, _ marker: String) -> Bool {
+            rig.attach(pane)
+            guard let id = pane.surfaceId else { return false }
+            return (rig.host.readText(id: id, maxLines: 200) ?? []).contains { $0.contains(marker) }
+        }
+        func written(_ marker: String) async -> Bool {
+            await waitUntil(20) { model.text(maxLines: 5).contains(marker) }
+        }
+
+        // The first show: the pane claims its grid, on a terminal with nothing in it.
+        let first = panes.open(ref)
+        let claimed = await waitUntil(20) {
+            rig.attach(first)
+            guard first.state == .live, let id = first.surfaceId else { return false }
+            return rig.host.size(id: id) == model.size
+        }
+        let claimedGrid = model.size
+        panes.close(ref)
+        #expect(claimed, "the first show never took the grid")
+
+        // History while no pane shows the terminal.
+        try await local.run(session, """
+            i=0; while [ $i -lt 2000 ]; do echo "LOCAL-HIST $i of run \(run) before the show"; i=$((i+1)); done; \
+            echo STEP5-LOCAL-SHOWN-\(run)
+            """)
+        #expect(await written("STEP5-LOCAL-SHOWN-\(run)"))
+        let shown = panes.open(ref)
+        let live = await waitUntil(20) {
+            shown.state == .live && visible(shown, "STEP5-LOCAL-SHOWN-\(run)")
+                && rig.host.size(id: shown.surfaceId ?? "") == model.size
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        let firstSurface = shown.surfaceId
+        compareLocal(rig, pane: shown, model: model, step: "first-show",
+                     prefix: "\(prefix) live=\(live ? "yes" : "NO") claimed=\(claimedGrid.cols)x\(claimedGrid.rows)")
+        #expect(live)
+
+        // Hidden, more output, shown again: a new surface from a new snapshot.
+        panes.close(ref)
+        #expect(firstSurface.map { rig.host.view(id: $0) == nil } ?? false)
+        try await local.run(session, """
+            i=0; while [ $i -lt 300 ]; do echo "LOCAL-HIDDEN $i of run \(run) while no pane shows it"; i=$((i+1)); done; \
+            echo STEP5-LOCAL-BACK-\(run)
+            """)
+        #expect(await written("STEP5-LOCAL-BACK-\(run)"))
+        let again = panes.open(ref)
+        defer { panes.close(ref) }
+        let back = await waitUntil(20) {
+            again.state == .live && visible(again, "STEP5-LOCAL-BACK-\(run)")
+                && rig.host.size(id: again.surfaceId ?? "") == model.size
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        compareLocal(rig, pane: again, model: model, step: "after-hide-and-show",
+                     prefix: "\(prefix) live=\(back ? "yes" : "NO") newSurface=\(again.surfaceId != firstSurface ? "yes" : "NO")")
+        #expect(back && again.surfaceId != firstSurface)
+    }
+
+    /// The surface of `pane` against the terminal's model: the whole history, the
+    /// viewport (the surface's screen against the model's last lines) and the grid.
+    private func compareLocal(_ rig: SurfaceRig, pane: TerminalPane, model: any TerminalScreenModel,
+                              step: String, prefix: String) {
+        guard let id = pane.surfaceId else {
+            Issue.record("\(prefix) \(step): no surface")
+            return
+        }
+        let grid = rig.host.size(id: id)
+        let whole = normalised(rig.host.readText(id: id, maxLines: 1_000_000) ?? [])
+        let modelWhole = normalised(model.text(maxLines: 1_000_000).components(separatedBy: "\n"))
+        let viewport = normalised(rig.host.readText(id: id, maxLines: grid?.rows ?? model.size.rows) ?? [])
+        let modelViewport = Array(modelWhole.suffix(viewport.count))
+        report("""
+            \(prefix) \(step) grid=\(grid.map { "\($0.cols)x\($0.rows)" } ?? "none") \
+            model=\(model.size.cols)x\(model.size.rows) \
+            viewportMatchesModel=\(viewport == modelViewport ? "yes" : "NO") \
+            historyMatchesModel=\(whole == modelWhole ? "yes" : "NO") surfaceLines=\(whole.count) \
+            modelLines=\(modelWhole.count) \
+            histLines=\(whole.filter { $0.hasPrefix("LOCAL-HIST ") }.count)/\(modelWhole.filter { $0.hasPrefix("LOCAL-HIST ") }.count)
+            """)
+        if whole != modelWhole { report("\(prefix) \(step) first difference: \(firstDifference(whole, modelWhole))") }
+        if viewport != modelViewport {
+            report("\(prefix) \(step) viewport difference: \(firstDifference(viewport, modelViewport))")
+        }
+        #expect(grid == model.size)
+        #expect(whole == modelWhole)
+        #expect(viewport == modelViewport)
+    }
+
+    // MARK: SHOW-LOCAL. The time of a snapshot on show
+
+    /// How long showing a terminal of this Mac with a full history takes: 10,000 lines
+    /// of history (the default `scrollback-lines`) written before any pane shows it,
+    /// then the pane opened through `TerminalPanes` as the app builds them (each link
+    /// the product's `LocalSocketLink`, timed by `ProbedLink`), 20 times, each timed from
+    /// `open` to the pane's first `live` and to the snapshot written to the helper.
+    /// A show before the 20 claims the grid, so each timed show is at the grid in force
+    /// and passes its snapshot at once. Prints a `STEP5 SHOW-LOCAL` line per show and
+    /// one with the median and the worst; above 150 ms at the median is a stop of the
+    /// step 2b design (section 10).
+    @Test func snapshotOnShow() async throws {
+        let rig = try await SurfaceRig.make(width: 1100, height: 760, container: true)
+        defer { rig.close() }
+        let local = try LocalRig(rig)
+        defer { local.close() }
+        let script = rig.directory.appendingPathComponent("history.sh")
+        try """
+        i=0
+        while [ $i -lt 10200 ]; do
+          printf '\\033[2m12:00:%02d\\033[0m \\033[32mINFO\\033[0m worker[%d] processed item %d, status ok\\n' $((i % 60)) $((i % 97)) $i
+          i=$((i+1))
+        done
+        echo STEP5-SHOW-LOCAL-END
+        exec sleep 600
+        """.write(to: script, atomically: true, encoding: .utf8)
+        let session = try await local.open(command: "/bin/sh \(script.path)")
+        defer { Task { try? await local.stack.service.close(sessionId: session) } }
+        let model = try #require(local.model(session))
+        #expect(await waitUntil(60) { model.text(maxLines: 5).contains("STEP5-SHOW-LOCAL-END") })
+        let ref = PaneSessionRef(source: .local, session: session)
+        let panes = local.probedPanes
+        let links = local.links
+
+        /// One show: the times to the first `live` and to the snapshot written, and the
+        /// snapshot's size, or nil when it never went live.
+        func show() async -> (live: UInt64, written: UInt64, bytes: Int, visible: Bool)? {
+            let linksBefore = links.all.count
+            let start = now()
+            let pane = panes.open(ref)
+            defer { panes.close(ref) }
+            var live: UInt64?
+            let done = await waitUntil(30, poll: .milliseconds(1)) {
+                rig.attach(pane)
+                if live == nil, pane.state == .live { live = now() }
+                guard live != nil, links.all.count > linksBefore else { return false }
+                return links.all[linksBefore].probe.snapshotWrittenAt != nil
+            }
+            guard done, let live, let written = links.all[linksBefore].probe.snapshotWrittenAt else { return nil }
+            let bytes = links.all[linksBefore].probe.snapshotBytes
+            // After the timing: the surface really shows the end of the history.
+            let visible = await waitUntil(10) {
+                guard let id = pane.surfaceId else { return false }
+                return (rig.host.readText(id: id, maxLines: 40) ?? []).contains { $0.contains("STEP5-SHOW-LOCAL-END") }
+            }
+            return (live &- start, written &- start, bytes, visible)
+        }
+
+        let warm = await show()
+        report("STEP5 SHOW-LOCAL warm-up toLiveMs=\(warm.map { ms($0.live) } ?? "none") "
+               + "toSnapshotWrittenMs=\(warm.map { ms($0.written) } ?? "none")")
+        try await Task.sleep(for: .milliseconds(300))
+        var toLive: [UInt64] = [], toWritten: [UInt64] = []
+        var failures = 0, invisible = 0, bytes = 0
+        for sample in 1...20 {
+            guard let result = await show() else {
+                failures += 1
+                report("STEP5 SHOW-LOCAL sample=\(sample) never live")
+                continue
+            }
+            toLive.append(result.live)
+            toWritten.append(result.written)
+            bytes = result.bytes
+            if !result.visible { invisible += 1 }
+            report("""
+                STEP5 SHOW-LOCAL sample=\(sample) toLiveMs=\(ms(result.live)) \
+                toSnapshotWrittenMs=\(ms(result.written)) snapshotBytes=\(result.bytes) \
+                visible=\(result.visible ? "yes" : "NO")
+                """)
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        func median(_ samples: [UInt64]) -> UInt64 {
+            let sorted = samples.sorted()
+            return sorted.isEmpty ? 0 : sorted[(sorted.count - 1) / 2]
+        }
+        let liveMedian = median(toLive), writtenMedian = median(toWritten)
+        let stop: UInt64 = 150_000_000
+        report("""
+            STEP5 SHOW-LOCAL hist=10k shows=\(toLive.count) failures=\(failures) invisible=\(invisible) \
+            snapshotBytes=\(bytes) modelLines=\(model.text(maxLines: 1_000_000).components(separatedBy: "\n").count) \
+            toLive median=\(ms(liveMedian))ms worst=\(ms(toLive.max() ?? 0))ms \
+            toSnapshotWritten median=\(ms(writtenMedian))ms worst=\(ms(toWritten.max() ?? 0))ms \
+            aboveStop=\(liveMedian > stop || writtenMedian > stop ? "YES" : "no")
+            """)
+        #expect(failures == 0 && invisible == 0)
+        #expect(writtenMedian <= stop, "a snapshot on show above 150 ms at the median: a stop of the step 2b design")
+        #expect(liveMedian <= stop, "a show above 150 ms to live at the median: a stop of the step 2b design")
     }
 
     // MARK: A viewer surface
@@ -1634,6 +1856,74 @@ private final class SurfaceRig {
     }
 }
 
+/// This Mac's terminals as the app has them, on a rig's host: a real `TerminalStack`
+/// (pty, model, hub, `LocalStreamServer`) with its own `TerminalPanes`, and a second
+/// set of panes built the same way whose links are timed (`probedPanes`).
+@MainActor
+private final class LocalRig {
+    let stack: TerminalStack
+    /// The stack's own panes, exactly as the app builds them.
+    let appPanes: TerminalPanes
+    /// The app's panes, but each link the product's `LocalSocketLink` wrapped in a
+    /// `ProbedLink`, kept in `links`.
+    let probedPanes: TerminalPanes
+    let links: ProbedLinks
+    private let directory: URL
+
+    init(_ rig: SurfaceRig) throws {
+        let serverPath = testServerSocketPath()
+        stack = TerminalStack(ghosttyHost: rig.host, helperPath: rig.helper, localSocketPath: serverPath)
+        if let error = stack.setupError { throw LocalRigError.setup(error) }
+        guard let panes = stack.panes else { throw LocalRigError.setup("no panes") }
+        appPanes = panes
+        directory = rig.directory
+        var dependencies = TerminalPanes.Dependencies.app(host: rig.host, helperPath: rig.helper,
+                                                       serverPath: serverPath, connections: nil)
+        let links = ProbedLinks()
+        self.links = links
+        dependencies.makeLink = { ref in
+            let link = ProbedLink(LocalSocketLink(path: serverPath, session: ref.session))
+            links.all.append(link)
+            return link
+        }
+        probedPanes = TerminalPanes(dependencies: dependencies)
+    }
+
+    /// Opens a terminal running `command` in the rig's directory.
+    func open(command: String) async throws -> String {
+        try await stack.service.open(folder: directory, existingWindowId: nil, command: command).sessionId
+    }
+
+    func model(_ session: String) -> (any TerminalScreenModel)? {
+        stack.ghostty.ghosttyService?.screenModel(for: session)
+    }
+
+    /// A script that runs each line typed into it, with the tty's echo off, so what a
+    /// test sends (`run`) reaches the screen only as its output.
+    func lineRunner() throws -> URL {
+        let url = directory.appendingPathComponent("lines.sh")
+        try "stty -echo\nwhile IFS= read -r line; do eval \"$line\"; done\n"
+            .write(to: url, atomically: true, encoding: .utf8)
+        return url
+    }
+
+    /// Types `line` into the terminal, as MCP's `send_input` does.
+    func run(_ session: String, _ line: String) async throws {
+        try await stack.service.send(sessionId: session, text: line + "\n")
+    }
+
+    /// As at quit: the panes first, then the stack.
+    func close() {
+        appPanes.closeAll()
+        probedPanes.closeAll()
+        stack.ghostty.shutDown()
+    }
+}
+
+private enum LocalRigError: Error {
+    case setup(String)
+}
+
 /// One shown surface. `close` hides it: the bridge first, then the surface, as
 /// `GhosttySurfaceHost.destroySurface` does with the bridges it owns.
 @MainActor
@@ -1803,7 +2093,7 @@ private final class LinkOnce: @unchecked Sendable {
 /// The links `probedPanes` made, in order.
 @MainActor
 private final class ProbedLinks {
-    var all: [ProbedRemoteLink] = []
+    var all: [ProbedLink] = []
 }
 
 /// When each step of a link's life happened.
@@ -1836,11 +2126,12 @@ private final class LinkProbe: @unchecked Sendable {
     }
 }
 
-/// The product's `RemoteSocketLink` to a server on 127.0.0.1, with each callback timed
-/// for the probe. Everything else is the product link's own.
-private final class ProbedRemoteLink: TerminalStreamLink, @unchecked Sendable {
+/// A product link, with each callback timed for the probe: the `RemoteSocketLink` to a
+/// server on 127.0.0.1, or the `LocalSocketLink` to a stack's `LocalStreamServer`.
+/// Everything else is the product link's own.
+private final class ProbedLink: TerminalStreamLink, @unchecked Sendable {
     let probe = LinkProbe()
-    private let link: RemoteSocketLink
+    private let link: any TerminalStreamLink
     private let lock = NSLock()
     private var messageHandler: (@Sendable (StreamMessage) -> Void)?
 
@@ -1850,7 +2141,7 @@ private final class ProbedRemoteLink: TerminalStreamLink, @unchecked Sendable {
             session: session))
     }
 
-    init(_ link: RemoteSocketLink) {
+    init(_ link: any TerminalStreamLink) {
         self.link = link
         link.onMessage = { [weak self] message in self?.deliver(message) }
     }
