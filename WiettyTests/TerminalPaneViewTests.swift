@@ -286,14 +286,64 @@ private let sources: [SectionSource] = [.local, .connection(otherMac)]
                 == .stopped(isAgent: false, canRestart: true))
     }
 
+    /// What the window knows, turned into the pane's input as the view does it
+    /// (`TerminalPaneInputs.make`), with this window's action for `actingOn`.
+    private func inputs(_ source: SectionSource, row: TerminalRow?, last: String? = nil,
+                        actingOn: UUID?, exited: Set<String> = []) -> TerminalPaneInputs {
+        TerminalPaneInputs.make(setupError: nil, row: RowAddress(source: source, terminal: selected),
+                                workspaces: state(of: row), lastSession: last, actingOn: actingOn,
+                                exited: { exited.contains($0) })
+    }
+
     /// An awaited action on another row, or one that is for no row (an open, a tap
-    /// elsewhere, a tapped notification), takes nothing off the screen: the window
-    /// passes `acting` false for it, and a stopped screen at rest stays.
+    /// elsewhere, a tapped notification), takes nothing off the screen: a stopped
+    /// screen at rest stays, and so does the held back screen of a pane whose session
+    /// ended. Only an action on the selected row itself is `acting`.
     @Test(arguments: sources)
     func anActionOnAnotherRowLeavesAStoppedScreenWhereItIs(source: SectionSource) {
-        #expect(drawn(source, row: row(session: "")) == .stopped(isAgent: false, canRestart: true))
-        #expect(drawn(.local, row: row(session: "s1"), last: "s1", exited: true)
-                == .stopped(isAgent: false, canRestart: true))
+        for actingOn in [other, nil] as [UUID?] {
+            let noSession = inputs(source, row: row(session: ""), actingOn: actingOn)
+            #expect(!noSession.acting)
+            #expect(noSession.content(pane: nil) == .stopped(isAgent: false, canRestart: true))
+            let ended = inputs(source, row: row(session: "s1"), last: "s1", actingOn: actingOn)
+            #expect(ended.content(pane: .ended) == endedScreen(source, canRestart: true))
+            let exited = inputs(.local, row: row(session: "s1"), last: "s1", actingOn: actingOn,
+                                exited: ["s1"])
+            #expect(exited.content(pane: nil) == .stopped(isAgent: false, canRestart: true))
+        }
+        // The selected row itself is acted on.
+        let acted = inputs(source, row: row(session: ""), actingOn: selected)
+        #expect(acted.acting)
+        #expect(acted.content(pane: nil) == (TerminalPanePolicy.of(source).holdsBackStoppedScreen
+            ? .transit : .stopped(isAgent: false, canRestart: true)))
+    }
+
+    /// Which session's pane the view opens: the session the row shows, for its source,
+    /// and none for a session that exited (the stopped screen replaces it), a row with
+    /// nothing to show, no selection, or a setup error.
+    @Test(arguments: sources)
+    func thePaneOfTheShownSessionOpensUnlessItExited(source: SectionSource) {
+        let shown = inputs(source, row: row(session: "s1"), actingOn: nil)
+        #expect(shown.session == "s1")
+        #expect(shown.opens == PaneSessionRef(source: source, session: "s1"))
+        #expect(!shown.exited)
+        // A row no state has: the session it last had.
+        #expect(inputs(source, row: nil, last: "last", actingOn: nil).opens
+                == PaneSessionRef(source: source, session: "last"))
+        let exited = inputs(source, row: row(session: "s1"), actingOn: nil, exited: ["s1"])
+        #expect(exited.exited)
+        #expect(exited.opens == nil)
+        #expect(inputs(source, row: row(session: ""), last: "old", actingOn: nil).opens == nil)
+        #expect(inputs(source, row: nil, actingOn: nil).opens == nil)
+        #expect(TerminalPaneInputs.make(setupError: "no libghostty",
+                                        row: RowAddress(source: source, terminal: selected),
+                                        workspaces: state(of: row(session: "s1")), lastSession: nil,
+                                        actingOn: nil, exited: { _ in false }).opens == nil)
+        let none = TerminalPaneInputs.make(setupError: nil, row: nil, workspaces: state(of: row(session: "s1")),
+                                           lastSession: "s1", actingOn: selected, exited: { _ in true })
+        #expect(none.opens == nil)
+        #expect(!none.acting)
+        #expect(none.content(pane: nil) == .empty)
     }
 
     /// Nothing selected is the placeholder, whatever the section is doing.
@@ -591,6 +641,19 @@ private let sources: [SectionSource] = [.local, .connection(otherMac)]
             host.layoutSubtreeIfNeeded()
             return timer.delays == [TerminalPaneView.endedDelay]
         }
+        // The time passes. What the stopped screen then draws cannot be read from a view
+        // hosted in a window never put on screen (SwiftUI builds no accessibility tree
+        // for it without an assistive client), so what is asserted is that the wait is
+        // the view's one and only one: it fired, it was not withdrawn, and the draws
+        // after it start none (a key that moved with each draw would start a new wait).
+        timer.fire()
+        for _ in 0..<5 {
+            host.layoutSubtreeIfNeeded()
+            await Task { @MainActor in }.value
+        }
+        #expect(timer.delays == [TerminalPaneView.endedDelay])
+        #expect(timer.cancelled == 0)
+        #expect(timer.waiting == 0)
         host.rootView = AnyView(Color.clear)
         await controlUntil("the pane closed") {
             host.layoutSubtreeIfNeeded()
@@ -598,3 +661,4 @@ private let sources: [SectionSource] = [.local, .connection(otherMac)]
         }
     }
 }
+

@@ -1583,9 +1583,10 @@ this: the pane's surface is fed by `LocalStreamServer` as before.
 
 **A local selection is a row.** `TerminalSelection` holds the id of the selected row of this Mac,
 and the pane's selection is then a `RowAddress` with the local section as its source
-(`PaneSelection.row`), the same shape a row of another Mac has. The session the pane shows
-(`TerminalSelection.current`) is derived: it is the session that row has in the local store's
-state, read again for every state. So a restart or a revival of the selected row, from this
+(`PaneSelection.row`), the same shape a row of another Mac has. The session the pane shows is
+derived: it is the session that row has in the local store's state, read again for every state, by
+the pane's view itself (`TerminalPaneInputs`), with the session it last had when no state has it.
+`TerminalSelection.current` derives the same session for `displayedSessionChanged`. So a restart or a revival of the selected row, from this
 window, from another client of the channel or from MCP, is followed with nothing asked and nothing
 kept, and what covers the terminal (Settings, a log, a row of another Mac) stays where it is. The
 selection follows the store by observation and not from a view, because the pane's view is not
@@ -1604,7 +1605,9 @@ left with a Restart to press. A row no state has gets that screen without the bu
 or a failed pane draws its reason with Reconnect, which makes the pane again
 (`TerminalPanes.reopen`); a helper that went away is made again once by itself, since the session
 still runs. An awaited action on another row changes nothing
-of this. The pane hears of an ended session from its link, with nothing else changing.
+of this. While any action of the local section is awaited, a stopped screen's Restart is drawn
+disabled, as on a row of another Mac, and a stopped screen held back during this window's action on
+the row starts its 250 ms when the action ends. The pane hears of an ended session from its link, with nothing else changing.
 `docs/AsciiScreens/ContentView.md` has the table.
 
 A row of this Mac is the selection that is covered, never a cover: `PaneRouter.show(_:local:)` is
