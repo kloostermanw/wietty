@@ -122,17 +122,16 @@ main window. See `UpdateAlertModifier.md`.
 
 | Renderer | View | Draws |
 | --- | --- | --- |
-| libghostty | `LocalTerminalView` → `LocalSurfacePane` → `SurfaceContainer` | a local terminal, in the main window's pane |
-| libghostty | `RemoteRowPane` → `RemoteSurfacePane` → `SurfaceContainer`, inside `RightTerminalView` | the session of a selected row on another Mac, in the same pane |
+| libghostty | `TerminalPaneView` → `SurfaceContainer`, inside `RightTerminalView` | the session of a selected row, of this Mac or of another, in the main window's pane |
 | xterm.js | `remote_index.html`, not a SwiftUI view | the browser client this app serves |
 
 `RightTerminalView` is the one place a libghostty surface (this Mac's terminal or
 another Mac's), a plain text log, the settings form and a workspace's own page can appear, because
 the pane holds one thing. It draws none of them itself: a local selection goes to
-`LocalTerminalView` (which shows a `LocalSurfacePane` for the row's session), a remote one to `RemoteRowPane` (which shows a `RemoteSurfacePane` for the row's session), a log to
+`TerminalPaneView`, as a remote one does (which shows a pane for the row's session), a log to
 `ProcessLogView`, settings to `SettingsView`, a workspace page to
-`WorkspaceSettingsView`, and `PaneSelection` (not a view) says which. `RemoteRowPane`
-keys what it draws by its row's address, and the `RemoteSurfacePane` under it by the
+`WorkspaceSettingsView`, and `PaneSelection` (not a view) says which. `TerminalPaneView`
+keys what it draws by its row's address, and the pane under it by the
 session, without which a row that got another session, or another row in the same
 position, would reuse one view and keep the first session's pane.
 
@@ -167,15 +166,14 @@ Every view type, and where its layout is documented.
 | `TerminalRowView` | `TerminalRowView.swift` | `TerminalRowView.md`. Its hover and selection fills are `SidebarRowBackground.swift`, which is not a view |
 | `RowActionButton` | `RowActionButton.swift` | no file of its own. The buttons it draws are described under "Action buttons" in both `TerminalRowView.md` and `ProcessRowView.md`, which are its two callers |
 | `ProcessRowView` | `ProcessRowView.swift` | `ProcessRowView.md` |
-| `LocalTerminalView`, `SurfaceContainer` | `LocalTerminalView.swift` | `ContentView.md` |
-| `LocalSurfacePane` | `LocalSurfacePane.swift` | `ContentView.md`, under "The local terminal in the pane". What it draws is `LocalSurfacePaneModel`, in the same file; its pane is `TerminalPane.swift`, which is not a view |
-| `TerminalStoppedView` | `TerminalStoppedView.swift` | `ContentView.md`, under the local terminal's stopped screen, and `RemoteSurfacePane.md`, under "A session that ended". Both panes draw it |
+| `SurfaceContainer`, `HeldBack` | `SurfaceContainer.swift` | `ContentView.md` |
+| `TerminalPaneView` | `TerminalPaneView.swift` | `ContentView.md`, under "The local terminal in the pane", and `RemoteSurfacePane.md`. What it draws is `TerminalPaneContent` and `PaneSessionModel`, in the same file; its pane is `TerminalPane.swift`, which is not a view. Which row takes the pane when the selected one left is `SelectionAfterRemoval.swift`, which is not a view |
+| `TerminalStoppedView` | `TerminalStoppedView.swift` | `ContentView.md`, under the local terminal's stopped screen, and `RemoteSurfacePane.md`, under "A session that ended". The one pane draws it for both |
 | `RightTerminalView` | `RightTerminalView.swift` | `ContentView.md`, under "What the pane shows". Its selection rule is `PaneSelection.swift`, which is not a view |
 | `ProcessLogView` | `ProcessLogView.swift` | `ContentView.md`, under "What the pane shows" |
 | `NavBarView` | `NavBarView.swift` | `NavBarView.md`. What it says is `NavBarTitle.swift`, which is not a view |
 | `StatusBarView` | `StatusBarView.swift` | `StatusBarView.md`. What it says comes from `MCPServerStatus.swift`, `RunningProcessCounts.swift` and `AppMemory.swift`, none of which is a view |
 | `SidebarDivider` | `SidebarDivider.swift` | `ContentView.md`, under "Who gets the surplus, and where the divider is". Its arithmetic is `SidebarWidth.swift`, which is not a view |
-| `RemoteSurfacePane` | `RemoteSurfacePane.swift` | `RemoteSurfacePane.md`. What it draws for each state is `RemotePaneLayout`, in the same file; its pane is `TerminalPane.swift`, which is not a view. `RemoteRowPane`, in the same file, is the view above it: it shows the session the selected row has now, which is how the pane follows a restarted row. Which row takes the pane when the selected one left is `SelectionAfterRemoval.swift`, which is not a view |
 | `SettingsView`, `AgentRow`, `GroupRow`, `PromptTemplateRow`, `RemoteConnectionRow` | `SettingsView.swift` | `SettingsView.md`. Drawn in the pane, and reached through `PaneRouter.swift` and `SettingsCommand` (in `WiettyApp.swift`), neither of which is a view |
 | `PromptTemplatePickerView` | `PromptTemplatePickerView.swift` | `PromptTemplatePickerView.md`. A sheet over the main window, opened by ⌘P and `PromptTemplatesCommand` (in `WiettyApp.swift`), whose flag is `PromptTemplatePresentation.swift`; neither is a view |
 | `WorkspaceSettingsView` | `WorkspaceSettingsView.swift` | `WorkspaceSettingsView.md`. Drawn in the same pane, reached from a card's "Edit workspace…" |

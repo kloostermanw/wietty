@@ -47,7 +47,7 @@ import WiettyCore
 /// - SHOW-LOCAL: the time from `TerminalPanes.open` to the pane's first `live` and to
 ///   the snapshot written to the helper, for a terminal of this Mac with 10,000 lines
 ///   of history, 20 shows, with the median and the worst (step 2b, section 10).
-/// - PANE: `RemoteSurfacePane` in a window over `TerminalPanes` as the app builds them: a
+/// - PANE: `TerminalPaneView` in a window over `TerminalPanes` as the app builds them: a
 ///   show, a hide and a second show, a user action, the server stopped and back on the
 ///   same port, a change of session, the session ended on the server and the last hide,
 ///   with the state, the claims and where the surface's container sits at each step.
@@ -612,7 +612,7 @@ struct RemoteSurfaceMeasurementTests {
     }
 
     /// A show through `TerminalPanes.open`, the pane's surface put in the window as soon
-    /// as it exists (as `RemoteSurfacePane` puts it there), and the hide through
+    /// as it exists (as `TerminalPaneView` puts it there), and the hide through
     /// `TerminalPanes.close`.
     private func show(_ rig: SurfaceRig, panes: TerminalPanes, links: ProbedLinks, ref: PaneSessionRef,
                       item: ShowCase, run: Int, heartbeat: Heartbeat) async throws {
@@ -1354,7 +1354,7 @@ struct RemoteSurfaceMeasurementTests {
 
     // MARK: The SwiftUI pane
 
-    /// `RemoteSurfacePane` in a window, over `TerminalPanes` built as the app builds them
+    /// `TerminalPaneView` in a window, over `TerminalPanes` built as the app builds them
     /// (`TerminalPanes.Dependencies.app`) on this rig's host and a real `RemoteServer` on
     /// 127.0.0.1: a show, a hide and a second show of the same session, a user action
     /// that makes the pane own the grid, the server going away and coming back on the
@@ -1395,7 +1395,21 @@ struct RemoteSurfaceMeasurementTests {
         let ref = PaneSessionRef(source: .connection(connection.id), session: "pane")
         let refB = PaneSessionRef(source: .connection(connection.id), session: "pane-b")
         let shown = PaneShown(session: ref)
-        let hosting = NSHostingView(rootView: PaneProbe(shown: shown, panes: panes))
+        // The connection's section, served by the test: one row, whose session is the
+        // one shown.
+        let terminal = UUID()
+        func rows(_ session: String) -> [Workspace] {
+            [Workspace(id: UUID(), name: "loopback", terminals: [
+                TerminalRow(id: terminal, session: session, label: "sh", kind: RowKind.terminal,
+                            running: true, exited: false, needsAttention: false),
+            ])]
+        }
+        let section = ServedStore()
+        await section.connect(rows(ref.session))
+        defer { section.store.stop() }
+        let hosting = NSHostingView(rootView: PaneProbe(
+            shown: shown, panes: panes, store: section.store,
+            row: RowAddress(source: .connection(connection.id), terminal: terminal)))
         rig.window.contentView = hosting
         var seenIds: [String] = []
 
@@ -1492,6 +1506,7 @@ struct RemoteSurfaceMeasurementTests {
         // A change of session in the same view: the old surface goes, a new one comes,
         // and exactly one surface of this test is alive.
         shown.session = refB
+        await section.send(rows(refB.session))
         let changed = await waitUntil(20) {
             current()?.state == .live && visible("STEP5-PANE-B") && rig.host.view(id: liveId) == nil
         }
@@ -1506,7 +1521,10 @@ struct RemoteSurfaceMeasurementTests {
         let ended = await waitUntil(10) { current()?.state == .ended }
         let offScreen = await waitUntil(5) { current()?.surfaceView?.superview == nil }
         step("session-ended", ended && current()?.surfaceView != nil && offScreen
-             && RemotePaneLayout(state: current()?.state).content == .stopped)
+             && TerminalPaneContent.resolve(setupError: nil, row: RowAddress(source: refB.source, terminal: terminal),
+                                            state: rows(refB.session)[0].terminals[0], lastSession: nil,
+                                            exited: false, acting: false, pane: current()?.state)
+                == .stopped(isAgent: false, canRestart: true))
 
         // The last hide.
         let lastId = current()?.surfaceId
@@ -1852,7 +1870,7 @@ private final class SurfaceRig {
     }
 
     /// Puts the pane's surface in this rig's container once it exists, as
-    /// `RemoteSurfacePane` puts it in the window's pane.
+    /// `TerminalPaneView` puts it in the window's pane.
     func attach(_ pane: TerminalPane) {
         guard let container, let view = pane.surfaceView, view.superview !== container else { return }
         SurfaceContainer.attach(view, to: container)
@@ -2806,15 +2824,17 @@ private final class PaneShown {
     init(session: PaneSessionRef) { self.session = session }
 }
 
-/// The pane, as `RightTerminalView` puts it: keyed by its session, and gone when hidden.
+/// The pane, as `RightTerminalView` puts it: the selected row's, which keys the pane
+/// under it by the row's session, and gone when hidden.
 private struct PaneProbe: View {
     let shown: PaneShown
     let panes: TerminalPanes
+    let store: WorkspaceStore
+    let row: RowAddress
 
     var body: some View {
         if shown.on {
-            RemoteSurfacePane(panes: panes, session: shown.session)
-                .id(shown.session)
+            TerminalPaneView(panes: panes, setupError: nil, row: row, store: store)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             Color.clear

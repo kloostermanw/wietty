@@ -69,7 +69,7 @@ struct ProcessLogView: View {
                 ContentUnavailableView("Process not found", systemImage: "bolt.slash")
             }
         }
-        // The pane's own minimums, for the reason `LocalTerminalView` gives: a
+        // The pane's own minimums, for the reason `TerminalPaneView` gives: a
         // view that asks only for its content leaves the split as tall as its
         // content, at the bottom of the window.
         .frame(minWidth: SidebarWidth.paneMinimum,

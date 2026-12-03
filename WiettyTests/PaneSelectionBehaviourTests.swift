@@ -105,17 +105,24 @@ final class LocalWindow {
         try? FileManager.default.removeItem(at: folder)
     }
 
-    /// What the pane draws for the selected row, put together as `RightTerminalView`
-    /// does it: from the store's state, the selection and the section's busy state.
-    /// For `.terminal` the pane of the session says the rest (`paneModel(session:)`).
-    var drawn: GhosttyPaneState {
-        let content = LocalRowContent.resolve(
-            selected: pane.localRow, workspaces: local.workspaces, last: selection.current,
-            actingOn: busy.actingOn,
+    /// What the pane draws for the selected row, put together as `TerminalPaneView`
+    /// does it: from the store's state, the selection and the section's busy state,
+    /// with the state of the session's pane when there is one (`paneModel(session:)`).
+    func drawn(pane state: RemoteReconnectPolicy.State? = nil) -> TerminalPaneContent {
+        let row = pane.localRow
+        let found = row.flatMap { SelectedRow.find($0, in: local.workspaces)?.row }
+        let session = TerminalPaneContent.session(state: found, lastSession: selection.current)
+        return TerminalPaneContent.resolve(
+            setupError: terminals.setupError, row: row.map(RowAddress.local), state: found,
+            lastSession: selection.current,
+            exited: session.map { store.isSessionExited(sessionId: $0) } ?? false,
+            acting: row != nil && busy.actingOn == row, pane: state,
             agentOfSession: { [store] in store.terminal(paneId: $0)?.ref.kind == .claude })
-        return content.state(
-            setupError: terminals.setupError,
-            exited: content.session.map { store.isSessionExited(sessionId: $0) } ?? false)
+    }
+
+    /// What the pane draws for the selected row, with the state of `model`'s pane.
+    func drawn(_ model: PaneSessionModel) -> TerminalPaneContent {
+        model.drawn(drawn(pane: model.pane?.state))
     }
 
     /// Panes of this window's terminals as the app has them, with each link a real
@@ -128,9 +135,9 @@ final class LocalWindow {
         return panes
     }
 
-    /// What `LocalSurfacePane` draws from, for `session`, shown.
-    func paneModel(session: String) -> LocalSurfacePaneModel {
-        let model = LocalSurfacePaneModel(panes: panes(), session: session)
+    /// What `TerminalPaneView` draws the pane of `session` from, shown.
+    func paneModel(session: String) -> PaneSessionModel {
+        let model = PaneSessionModel(panes: panes(), ref: PaneSessionRef(source: .local, session: session))
         model.appear()
         return model
     }
@@ -534,23 +541,24 @@ private final class SentRows {
     /// window was busy and the selection is what it was. The window still draws the
     /// row's terminal; what changed is that the session ended, and the pane that
     /// shows it is told so by its link. Whoever reads what the pane draws inside
-    /// observation tracking is told of exactly that, and reads the stopped screen
-    /// with Restart once it is no longer held back, never the placeholder.
+    /// observation tracking is told of exactly that, and reads the held back stopped
+    /// screen with Restart, never the placeholder.
     @Test func aSurfaceThatGoesWithNothingElseChangingIsObservedByThePane() async throws {
         let app = try await LocalWindow()
         defer { app.end() }
         _ = try await app.openQuietly()
         let shown = try await app.openQuietly()
         app.selection.select(row: shown.id)
-        #expect(app.drawn == .terminal)
+        #expect(app.drawn() == .surface(bar: nil))
         let model = app.paneModel(session: shown.sessionId)
         await controlUntil("the pane live") { model.pane?.state == .live }
 
         // Tracked again after every announcement, so a change announced twice is
         // counted twice.
         let announced = Announced()
-        #expect(model.drawn(canRestart: true) == .surface)
-        announced.track { model.drawn(canRestart: true) }
+        #expect(app.drawn(model) == .surface(bar: nil))
+        // What the pane's view reads of its pane, so only the pane's own change counts.
+        announced.track { model.pane?.state as Any }
         let state = app.local.workspaces
 
         app.models.refuseNext = true
@@ -567,13 +575,9 @@ private final class SentRows {
         #expect(app.selection.row == shown.id)
         #expect(app.selection.current == shown.sessionId)
         #expect(!app.busy.isBusy)
-        #expect(app.drawn == .terminal)
-        let timer = ManualHoldTimer()
-        model.update(timer: timer.timer)
-        #expect(model.drawn(canRestart: true) == .nothing)
-        timer.fire()
-        #expect(model.drawn(canRestart: true) == .stopped(restart: true))
-        await controlUntil("the screen shown announced") { announced.count == 2 }
+        #expect(app.drawn() == .surface(bar: nil))
+        model.update()
+        #expect(app.drawn(model) == .ended(isAgent: false, canRestart: true))
     }
 
     /// This window's own restart of the row on screen, seen from the pane: while it
@@ -584,7 +588,7 @@ private final class SentRows {
         let app = try await LocalWindow()
         defer { app.end() }
         let shown = try await app.actions.openTerminal(try app.card())
-        #expect(app.drawn == .terminal)
+        #expect(app.drawn() == .surface(bar: nil))
         let row = try app.row(shown.terminal)
         let actions = app.actions
         let restarting = Task { try await actions.restart(row.row, row.workspace) }
@@ -593,7 +597,7 @@ private final class SentRows {
         #expect(app.busy.actingOn == shown.terminal)
         let restarted = try await restarting.value
         // Before the selection has read anything: the pane reads the store itself.
-        #expect(app.drawn == .terminal)
+        #expect(app.drawn() == .surface(bar: nil))
         #expect(try app.row(shown.terminal).row.session == restarted)
         #expect(app.busy.actingOn == nil)
     }

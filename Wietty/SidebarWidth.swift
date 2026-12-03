@@ -18,7 +18,7 @@ enum SidebarWidth {
     /// all three substrates.
     static let minimum: Double = 240
 
-    /// The terminal pane's floor. `LocalTerminalView` reads it from here rather
+    /// The terminal pane's floor. `TerminalPaneView` reads it from here rather
     /// than repeating the number, because the sidebar's ceiling and the window's
     /// minimum are both derived from it and a second literal would let them drift.
     static let paneMinimum: Double = 480

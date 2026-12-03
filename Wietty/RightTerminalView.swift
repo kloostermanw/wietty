@@ -4,15 +4,14 @@ import WiettyShared
 
 /// The right half of the main window: whatever is selected, and nothing else.
 ///
-/// Five things can be drawn here and they are not interchangeable. A local
-/// terminal is a libghostty surface fed from this Mac's own stream
-/// (`LocalTerminalView`, over `LocalSurfacePane`), and a remote one a libghostty
-/// surface fed from another Mac (`RemoteRowPane`, over `RemoteSurfacePane`); each
-/// exists only while it is on screen (`TerminalPanes`). A
+/// Four things can be drawn here and they are not interchangeable. A terminal row, of
+/// this Mac or of another, is a libghostty surface fed from the serving Mac's stream
+/// (`TerminalPaneView`), which exists only while it is on screen (`TerminalPanes`). A
 /// process log is text this app already holds (`ProcessLogView`). Settings is a
 /// form (`SettingsView`), here rather than in a window of its own, and one
 /// workspace's own page (`WorkspaceSettingsView`) is there beside it. This view is
-/// the seam, and it holds nothing itself.
+/// the seam, and it holds nothing itself: for a terminal it chooses the row, and the
+/// pane decides the rest.
 struct RightTerminalView: View {
     let store: ProjectStore
     let preferences: UIPreferences
@@ -40,19 +39,15 @@ struct RightTerminalView: View {
     /// the same reason the others are: the popup lists what that tab edits.
     let promptTemplates: PromptTemplateStore
     let selection: PaneSelection
-    /// The session the selected row of this Mac has (`TerminalSelection.current`),
-    /// which is the surface the pane shows for it. Nil when it has none. Read only
-    /// while the selection is a row of this Mac, or nothing.
-    var localSession: String?
     /// This Mac's own section, for the session the selected row has now and for
     /// whether the row is there at all. Read where the pane is drawn, so the pane is
     /// drawn again with every state, as the pane of a row on another Mac is. Nil is
     /// a store with no state: only a view built without the window has none.
     var localWorkspaces: WorkspaceStore?
-    /// The row an awaited action of the local section is for
-    /// (`SectionBusy.actingOn`), or nil. When it is the selected row, a row with
-    /// nothing to show is on its way to something (`GhosttyPaneState.transit`).
-    var localActingOn: UUID?
+    /// The local section's busy state (`SectionBusy`): an awaited action on the
+    /// selected row of this Mac holds back its stopped screen
+    /// (`TerminalPaneContent.transit`).
+    var localBusy: SectionBusy?
     /// The stopped screen's Restart, for the row the pane shows, of this Mac or of
     /// another. Handed up to `ContentView` rather than calling a store here, so it
     /// goes through the section's own awaited restart, which the sidebar row's
@@ -69,20 +64,22 @@ struct RightTerminalView: View {
     var onRestartMCPServer: () -> Void = {}
 
     var body: some View {
-        // One branch for local and nothing selected, deliberately. They are the same
-        // view with a different argument, and splitting them would give SwiftUI two
-        // identities: selecting the first terminal after a launch would then dismantle
-        // the placeholder's container and re-parent a live surface into a fresh one
-        // for no reason.
         switch selection {
-        case let .row(row) where row.source != .local:
-            remote(row)
+        case let .row(row) where !connectionExists(row):
+            // The connection was removed while its terminal was on screen. Same
+            // wording as the refusal of a pane whose connection is gone at its next
+            // attempt (`RemoteReconnectPolicy.connectionRemovedText`), because it is
+            // the same situation.
+            ContentUnavailableView(RemoteReconnectPolicy.connectionRemovedText, systemImage: "bolt.slash")
+                .frame(minWidth: SidebarWidth.paneMinimum,
+                       minHeight: SidebarWidth.paneMinimumHeight,
+                       maxHeight: .infinity)
         case let .processLog(log):
             ProcessLogView(store: store, log: log)
         case .settings:
-            // The same floor the other branches carry. The window's minimum size is
-            // built from it, so a panel that asked for its own size would change how
-            // small the window can get depending on what is on screen.
+            // The same floor the pane carries. The window's minimum size is built
+            // from it, so a panel that asked for its own size would change how small
+            // the window can get depending on what is on screen.
             SettingsView(store: store, preferences: preferences,
                          remoteConnections: remoteConnections,
                          remoteWorkspaces: remoteWorkspaces, bells: bells,
@@ -104,74 +101,41 @@ struct RightTerminalView: View {
                 // structural identity, so without an id the second workspace would
                 // inherit the first's drafts and a Save would write them into the
                 // wrong `wietty.json`. Keying to the id gives each workspace its own
-                // editor state, the same way the remote pane keys to its session.
+                // editor state, the same way the terminal pane keys to its row.
                 .id(id)
                 .frame(minWidth: SidebarWidth.paneMinimum,
                        minHeight: SidebarWidth.paneMinimumHeight,
                        maxHeight: .infinity)
-        case .row, .none:
-            // A row of this Mac, by the session it has in the store's state as this
-            // is drawn, so a row that was restarted is on its new session in the draw
-            // that state causes. `TerminalSelection.current` is the same session a
-            // main actor turn later, and what is left when no state has the row.
-            // Put together by `LocalRowContent.resolve`, which is what is tested.
-            let content = LocalRowContent.resolve(
-                selected: selection.localRow,
-                workspaces: localWorkspaces?.workspaces ?? [],
-                last: localSession,
-                actingOn: localActingOn,
-                agentOfSession: { store.terminal(paneId: $0)?.ref.kind == .claude })
-            LocalTerminalView(setupError: terminals.setupError,
-                              // The owner of the pane's surface, which exists while
-                              // the row's terminal is shown here.
-                              panes: terminals.panes,
-                              session: content.session,
-                              selected: content.selected,
-                              exited: content.session.map { store.isSessionExited(sessionId: $0) } ?? false,
-                              rowKnown: content.rowKnown,
-                              acting: content.acting,
-                              isAgent: content.isAgent,
-                              onRestart: {
-                                  if let row = selection.localRow { onRestartRow(.local(row)) }
-                              })
+        case let .row(row):
+            pane(row)
+        case .none:
+            pane(nil)
         }
     }
 
-    /// The pane of a row of another Mac. A row of this Mac is not drawn here: it is
-    /// the branch above.
-    @ViewBuilder private func remote(_ row: RowAddress) -> some View {
-        if let panes = terminals.panes, let connection = row.connection,
-           remoteConnections.connections.contains(where: { $0.id == connection }) {
-            RemoteRowPane(panes: panes, connection: connection, terminal: row.terminal,
-                          store: remoteWorkspaces.stores[connection],
-                          busy: remoteBusy?.state(for: connection),
-                          onRestart: { onRestartRow(row) },
-                          onRowGone: { onRemoteRowGone(row, $0) })
-                // No id here: `RemoteRowPane` keys what it draws by its row itself,
-                // so another row never inherits what was remembered of this one.
-                .frame(minWidth: SidebarWidth.paneMinimum,
-                       minHeight: SidebarWidth.paneMinimumHeight,
-                       maxHeight: .infinity)
-        } else if terminals.panes == nil {
-            // No surface host or no helper this launch: no terminal, local or
-            // remote, can be shown, and the reason is the stack's.
-            ContentUnavailableView {
-                Label("The internal terminal is unavailable", systemImage: "bolt.slash")
-            } description: {
-                Text(terminals.setupError ?? "")
-            }
-            .frame(minWidth: SidebarWidth.paneMinimum,
-                   minHeight: SidebarWidth.paneMinimumHeight,
-                   maxHeight: .infinity)
-        } else {
-            // The connection was removed while its terminal was on screen. Same
-            // wording as the bar of a pane whose connection is gone at its next
-            // attempt (`RemoteReconnectPolicy.connectionRemovedText`), because it is
-            // the same situation.
-            ContentUnavailableView(RemoteReconnectPolicy.connectionRemovedText, systemImage: "bolt.slash")
-                .frame(minWidth: SidebarWidth.paneMinimum,
-                       minHeight: SidebarWidth.paneMinimumHeight,
-                       maxHeight: .infinity)
-        }
+    /// Whether the section of a row is still there: always for a row of this Mac.
+    private func connectionExists(_ row: RowAddress) -> Bool {
+        guard let connection = row.connection else { return true }
+        return remoteConnections.connections.contains { $0.id == connection }
+    }
+
+    /// The pane of a row, of this Mac or of another, or of none for the placeholder.
+    /// What differs by section is only where its state, its busy state and its
+    /// Restart come from; the pane does the rest.
+    private func pane(_ row: RowAddress?) -> some View {
+        let local = row?.connection == nil
+        return TerminalPaneView(
+            panes: terminals.panes,
+            setupError: terminals.setupError,
+            row: row,
+            store: row.flatMap { row in row.connection.map { remoteWorkspaces.stores[$0] } ?? localWorkspaces },
+            // Only this Mac knows that one of its sessions exited.
+            exited: local ? { store.isSessionExited(sessionId: $0) } : { _ in false },
+            busy: row.flatMap { row in row.connection.map { remoteBusy?.state(for: $0) } ?? localBusy },
+            agentOfSession: local ? { store.terminal(paneId: $0)?.ref.kind == .claude } : { _ in false },
+            onRestart: { if let row { onRestartRow(row) } },
+            // A row of this Mac that left is replaced by `TerminalSelection`, by the
+            // same rule, also while something covers the pane.
+            onRowGone: { next in if let row, !local { onRemoteRowGone(row, next) } })
     }
 }

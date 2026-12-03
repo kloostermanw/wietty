@@ -12,7 +12,7 @@ import WiettyShared
 /// carry the same floor as everything else the pane can hold. Measured through
 /// `RightTerminalView` rather than `SettingsView` directly, because the branch that
 /// puts the panel in the pane is part of what is being asserted, and measured with
-/// `NSHostingController` the way `LocalTerminalViewTests` measures the pane, which
+/// `NSHostingController` the way `SurfaceContainerTests` measures the pane, which
 /// needs neither a window nor a Metal device.
 @MainActor
 @Suite struct SettingsPaneTests {

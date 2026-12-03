@@ -1,7 +1,7 @@
 import Foundation
 
 /// How a moment that is waited for, such as the end of the pane's held back stopped
-/// screen (`LocalTerminalView`), is scheduled and called off.
+/// screen (`TerminalPaneView`), is scheduled and called off.
 ///
 /// A value and not a call to `Task.sleep`, so a test holds the moment itself: it
 /// keeps what is scheduled and fires it when it chooses, and nothing waits.

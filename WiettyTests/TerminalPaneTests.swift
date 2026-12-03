@@ -1858,10 +1858,12 @@ private final class Rig {
         #expect(TerminalPanePolicy.of(.connection(UUID())) == .remote)
         #expect(TerminalPanePolicy.local == TerminalPanePolicy(claimsOnShow: true, clipboard: true,
                                                                showsReconnectBar: false, retriesForever: true,
-                                                               closeRequestClosesRow: true))
+                                                               closeRequestClosesRow: true,
+                                                               holdsBackStoppedScreen: true, reopensRefused: true))
         #expect(TerminalPanePolicy.remote == TerminalPanePolicy(claimsOnShow: false, clipboard: false,
                                                                 showsReconnectBar: true, retriesForever: false,
-                                                                closeRequestClosesRow: false))
+                                                                closeRequestClosesRow: false,
+                                                                holdsBackStoppedScreen: false, reopensRefused: false))
     }
 
     @Test func aLocalShowMakesASurfaceWithTheClipboardAndClaimsTheGridWhenItComesOnDisplay() throws {
@@ -1890,15 +1892,15 @@ private final class Rig {
         #expect(rig.host.clipboards[id] == false)
     }
 
-    /// What the view draws is the pane's layout, with its policy's bar: a remote pane
-    /// that lost its link shows the bar where a local one does not.
+    /// What the view draws for the pane, with its policy's bar: a remote pane that lost
+    /// its link shows the bar where a local one does not.
     @Test func aRemotePaneThatLostItsLinkShowsTheBar() {
         let rig = Rig()
         let pane = rig.shown()
         rig.snapshot()
         rig.lose()
         #expect(pane.state == .reconnecting)
-        #expect(pane.layout.bar != nil)
+        #expect(drawn(pane) == .surface(bar: .reconnecting))
     }
 
     @Test func aLocalLostLinkReconnectsWithNoBarAndStillAfterTheAutomaticPhase() {
@@ -1912,8 +1914,7 @@ private final class Rig {
             rig.lose()
             losses += 1
             #expect(pane.state == .reconnecting)
-            #expect(pane.layout.bar == nil)
-            #expect(pane.layout.content == .surface)
+            #expect(drawn(pane) == .surface(bar: nil))
             if let retry = rig.timers.retries.first { rig.timers.fire(retry) }
             #expect(rig.links.count == links + 1)
             links = rig.links.count
@@ -1936,7 +1937,7 @@ private final class Rig {
         rig.link.end(.sessionEnded)
         rig.main.drain()
         #expect(pane.state == .ended)
-        #expect(pane.layout.content == .stopped)
+        #expect(drawn(pane) == .ended(isAgent: false, canRestart: false))
         #expect(pane.surfaceId == id)
         #expect(rig.host.destroyed.isEmpty)
         #expect(rig.timers.retries.isEmpty)
@@ -2172,12 +2173,12 @@ private final class Rig {
     }
 }
 
-/// The selected row of another Mac as the window hosts it (`RemoteRowPane`): the view
-/// reads the row's session from the connection's store each time it is drawn and
+/// The selected row of another Mac as the window hosts it (`TerminalPaneView`): the
+/// view reads the row's session from the connection's store each time it is drawn and
 /// shows a pane for that session. The store is the package's, on a link the test
 /// serves, and the panes are the rig's.
 @MainActor
-@Suite struct RemoteRowPaneTests {
+@Suite struct TerminalPaneViewRowTests {
     /// What the view is given, where the test can replace it.
     @Observable
     final class Shown {
@@ -2195,9 +2196,10 @@ private final class Rig {
 
         var body: some View {
             // As `RightTerminalView` builds it: one position, whichever row is selected.
-            RemoteRowPane(panes: panes, connection: Rig.connectionId,
-                          terminal: shown.terminal ?? terminal,
-                          store: shown.store, onRowGone: { shown.gone.append($0) })
+            TerminalPaneView(panes: panes, setupError: nil,
+                             row: RowAddress(source: .connection(Rig.connectionId),
+                                             terminal: shown.terminal ?? terminal),
+                             store: shown.store, onRowGone: { shown.gone.append($0) })
         }
     }
 
@@ -2584,4 +2586,13 @@ private final class Rig {
             #expect(recorded == "1\n[\(socket)]\n", "\(shell)")
         }
     }
+}
+
+/// What `TerminalPaneView` draws for a pane, for a row no state has that last had the
+/// pane's session.
+@MainActor
+private func drawn(_ pane: TerminalPane) -> TerminalPaneContent {
+    TerminalPaneContent.resolve(setupError: nil, row: RowAddress(source: pane.ref.source, terminal: UUID()),
+                                state: nil, lastSession: pane.ref.session, exited: false, acting: false,
+                                pane: pane.state)
 }
