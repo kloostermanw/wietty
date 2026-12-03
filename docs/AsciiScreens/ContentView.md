@@ -11,7 +11,7 @@ The window is a row of three: the sidebar at an explicit width, a
 everything the user looks at lives inside this window. That third part is itself
 two rows, `NavBarView` above a `Divider` above `RightTerminalView`, so only the
 divider is to the bar's left. The sidebar has a top bar as well: `SidebarTopBar`
-with the refresh and add buttons, over the scrolling workspace list. It is the
+with the refresh button, over the scrolling workspace list. It is the
 list's top safe area inset (`sidebarTopBar(buttons:)`) rather than a row stacked
 above it, because the scroll view reaches up into the title bar strip whatever is
 stacked above it, and a stacked bar's buttons took no clicks.
@@ -55,9 +55,10 @@ panel, and is empty when nothing is selected. Its trailing gear toggles that pan
 is the only way into it that is inside the window. See `NavBarView.md`, which also
 covers why its height is part of the window's minimum.
 
-The sidebar's top bar offers refreshing git status and adding a folder, and
-nothing else. See `ContentView.localSectionButtons(refresh:add:)`. They used to
-sit in the Local header, and moved up so they stay put while the list scrolls.
+The sidebar's top bar offers refreshing git status and nothing else. See
+`ContentView.localSectionButtons(refresh:)`. It used to sit in the Local header,
+and moved up so it stays put while the list scrolls. Adding a folder is the `+` of
+each section's header.
 There is no Local header above, because this window has no remote connection: the
 word Local and its chevron only appear once there is a remote section to tell it
 apart from. See "The sidebar" below.
@@ -548,8 +549,12 @@ Choosing an entry is one `group.select` on the section's store
 builds per section); the label and the filter follow once the state answers. A failure
 is the section's message under the header. Manage groups… opens the groups sheet for
 that section (`ManageGroupsPresentation`, a `.sheet` on the window). The `+` that adds
-a workspace to the section belongs to the header too, as a button beside the
-connection's (task 9 of the plan). The Local header holds the picker also with no
+a workspace to the section is a button of the header too, beside the connection's,
+drawn only where the store manages (`WorkspaceSectionView.addButtons`). It opens
+`DirectoryBrowserView` as a sheet (`DirectoryBrowserPresentation`) on a
+`DirectoryBrowserModel(store:)` of that section, so the folders browsed are the
+section's server's, this Mac's included. The card menu's Add workspace… on this
+Mac's cards opens the same sheet. The system's open panel is gone. The Local header holds the picker also with no
 connection configured: it is then drawn untitled, with no chevron, the picker alone in
 the row.
 
@@ -624,8 +629,8 @@ Legend:
   permission. See `../notifications.md`.
 - `SidebarSectionHeaderView`: one per section, title, chevron, the group picker
   (`groupPicker`, where the store manages), and trailing icon buttons. The Local
-  header has no buttons: refresh git status and add a project folder are in
-  `SidebarTopBar`, and with no connection configured the Local header is drawn
+  header has only the `+` that adds a workspace (where the store manages), as a
+  remote header has: refresh git status is in `SidebarTopBar`, and with no connection configured the Local header is drawn
   untitled with the picker alone, or not at all before the first `groups` part.
   Remote: reconnect (`store.stop(); store.start()`), remove connection
   (`remoteConnections.remove(id:)` then `remoteWorkspaces.sync()`).

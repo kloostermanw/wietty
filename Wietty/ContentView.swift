@@ -99,6 +99,8 @@ struct ContentView: View {
     @State private var remoteRequests = SectionRequestsStates()
     /// The groups sheet that is up, for the section whose header opened it.
     @State private var manageGroups: ManageGroupsPresentation?
+    /// The directory browser that is up, for the section that opened it.
+    @State private var directoryBrowser: DirectoryBrowserPresentation?
     /// The alert that is up, for a dismissal that names none. See `dismissAlert`.
     @State private var presentedAlert = PresentedAlert()
     /// One of the awaited requests threw, and this is what the alert says of it.
@@ -285,6 +287,11 @@ struct ContentView: View {
             ManageGroupsSheet(model: presentation.model, macName: presentation.macName,
                               onDone: { manageGroups = nil })
         }
+        // `+` in a section header: that section's server's folders, over the channel.
+        .sheet(item: $directoryBrowser) { presentation in
+            DirectoryBrowserView(model: presentation.model, macName: presentation.macName,
+                                 onClose: { directoryBrowser = nil })
+        }
         .alert("Arguments for \(agentArgumentsTarget?.agent.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")",
                isPresented: agentArgumentsIsPresented) {
             TextField("Arguments", text: $agentArgumentsText)
@@ -419,7 +426,15 @@ struct ContentView: View {
                 let model = ManageGroupsModel(store: management.store, requests: management.requests)
                 model.storeIsCurrent = management.storeIsCurrent
                 manageGroups = ManageGroupsPresentation(model: model, macName: macName)
-            })
+            },
+            add: { browseFolders(for: source, macName: macName) })
+    }
+
+    /// Opens the directory browser on a section's store, to add a workspace there.
+    private func browseFolders(for source: SectionSource, macName: String) {
+        guard let store = management(for: source)?.store else { return }
+        directoryBrowser = DirectoryBrowserPresentation(model: DirectoryBrowserModel(store: store),
+                                                        macName: macName)
     }
 
     /// Sets the management of a section's workspaces on its actions, with the
@@ -603,9 +618,7 @@ struct ContentView: View {
     }
 
     private var localSectionButtons: [SidebarSectionHeaderView.ButtonSpec] {
-        Self.localSectionButtons(
-            refresh: refreshGit,
-            add: addProject)
+        Self.localSectionButtons(refresh: refreshGit)
     }
 
     /// The sidebar's buttons, in the window's top row (`SidebarTopBar`). They act on
@@ -614,11 +627,9 @@ struct ContentView: View {
     /// A static function taking its actions rather than a computed property, so
     /// which buttons the row shows is asserted in CI rather than only checkable
     /// by looking at the window.
-    static func localSectionButtons(refresh: @escaping () -> Void,
-                                    add: @escaping () -> Void)
+    static func localSectionButtons(refresh: @escaping () -> Void)
         -> [SidebarSectionHeaderView.ButtonSpec] {
-        [.init(system: "arrow.clockwise", help: "Refresh git status", action: refresh),
-         .init(system: "plus", help: "Add project folder", action: add)]
+        [.init(system: "arrow.clockwise", help: "Refresh git status", action: refresh)]
     }
 
     /// The Local header, and whether the section under it is collapsed. Titled only
@@ -664,19 +675,6 @@ struct ContentView: View {
                     actionFailure = alert
                 }
             }
-        }
-    }
-
-    private func addProject() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.allowsMultipleSelection = false
-        panel.prompt = "Add"
-        if panel.runModal() == .OK, let url = panel.url {
-            // Ignored as before: the panel picks an existing folder, and a duplicate
-            // or one that cannot be bookmarked was always dropped without a word.
-            try? store.addProject(url: url)
         }
     }
 
@@ -732,7 +730,7 @@ struct ContentView: View {
             },
             selection: { paneSelection },
             show: { router.show($0, local: selection) }), in: .local), in: .local)
-        actions.addWorkspace = addProject
+        actions.addWorkspace = { browseFolders(for: .local, macName: "This Mac") }
         actions.editWorkspace = { router.show(.workspaceSettings($0.id)) }
         actions.enableConfigSync = { workspace in
             guard let project = project(for: workspace) else { return }

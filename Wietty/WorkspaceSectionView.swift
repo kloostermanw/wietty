@@ -107,7 +107,7 @@ struct WorkspaceSectionView: View {
                     .init(system: "arrow.clockwise", help: "Reconnect",
                           action: { [store, busy] in busy.abandon(); store.stop(); store.start() }),
                     .init(system: "minus.circle", help: "Remove connection", action: onRemove)
-                ],
+                ] + Self.addButtons(supportsManagement: store.supportsManagement, add: groupActions.add),
                 busy: busy.isBusy,
                 groupPicker: groupPicker
             )
@@ -133,7 +133,8 @@ struct WorkspaceSectionView: View {
                     onToggle: { [sections] in
                         sections.setCollapsed(Self.localKey, !sections.isCollapsed(Self.localKey))
                     },
-                    buttons: [],
+                    buttons: Self.addButtons(supportsManagement: store.supportsManagement,
+                                             add: groupActions.add),
                     groupPicker: picker
                 )
             }
@@ -150,6 +151,13 @@ struct WorkspaceSectionView: View {
                 // its first state.
             }
         }
+    }
+
+    /// The header's `+`, which opens the directory browser, where the store manages
+    /// (`supportsManagement`): a Mac of 2.1.0 cannot create a workspace over the channel.
+    static func addButtons(supportsManagement: Bool, add: @escaping () -> Void)
+        -> [SidebarSectionHeaderView.ButtonSpec] {
+        supportsManagement ? [.init(system: "plus", help: "Add workspace", action: add)] : []
     }
 
     /// The header's group picker, or nil where the store does not manage.
@@ -428,6 +436,8 @@ struct SectionGroupActions {
     let select: (UUID?) -> Void
     /// Opens Manage groups… for the section.
     let manage: () -> Void
+    /// Opens the directory browser to add a workspace to the section.
+    var add: () -> Void = {}
 
     /// Does nothing. For a section hosted on its own, in a test.
     static var none: SectionGroupActions { SectionGroupActions(select: { _ in }, manage: {}) }

@@ -160,6 +160,7 @@ Every view type, and where its layout is documented.
 | `ContentView` | `ContentView.swift` | `ContentView.md` |
 | `SidebarSectionHeaderView` | `SidebarSectionHeaderView.swift` | `ContentView.md` |
 | `WorkspaceSectionView`, `SectionGroupPicker` | `WorkspaceSectionView.swift` | `ContentView.md`. The picker's entries and the filter are `WorkspaceGroupMenu.swift`, which is not a view |
+| `DirectoryBrowserView` | `DirectoryBrowserView.swift` | `DirectoryBrowserView.md`. A sheet over the main window, opened by the `+` of a section header; its state is the package's `DirectoryBrowserModel` |
 | `ManageGroupsSheet` | `ManageGroupsSheet.swift` | `ManageGroupsSheet.md`. A sheet over the main window, opened by Manage groups… in a section header; its state is `ManageGroupsModel`, in the same file |
 | `WorkspaceCardView` | `WorkspaceCardView.swift` | `WorkspaceCardView.md` |
 | `AheadBehindView` | `AheadBehindView.swift` | `WorkspaceCardView.md` |
