@@ -70,8 +70,9 @@ supervised process's log. The other two are pages: the app's own settings, which
 belongs to no workspace and so marks no row, and one workspace's own page, reached
 from that card's "Edit workspace…". `RightTerminalView` is only the seam. A local
 selection, a remote one, or none at all goes to `TerminalPaneView`, which shows the
-session its row has in a libghostty surface fed from the serving Mac (the local case is
-described next, the remote one in `RemoteSurfacePane.md`); a log
+session its row has in a libghostty surface fed from the serving Mac (every state it
+draws, for a row of either Mac, is in `TerminalPaneView.md`; what is particular to a row
+of this Mac is described next); a log
 to `ProcessLogView`, which is text this app already holds; settings to
 `SettingsView` (see `SettingsView.md`); a workspace to `WorkspaceSettingsView`
 (see `WorkspaceSettingsView.md`).
@@ -162,7 +163,7 @@ answers, and a second press is not started (`SectionBusy`). The row then has a n
 session, and the pane shows it, because the pane shows whatever session its row has.
 The same happens when the row is restarted from the sidebar or on the other Mac. A row
 with no session at all gets the stopped screen with Restart too, and no pane. See
-`RemoteSurfacePane.md`.
+`TerminalPaneView.md`.
 
 A selected remote row that is closed, by anyone, hands the pane to another row of
 its connection: the nearest below it in its workspace that has a running session,
@@ -228,7 +229,7 @@ says:
 | Its pane's link ended, the session gone, nothing is awaited on this row, and the row is in the state (a restart or close by another client or by MCP that is on its way, or a restart that closed the session and could not open the next) | the stopped screen with Restart, held back for 250 ms (`TerminalPaneView.endedDelay`). On its way, the state arrives long before that and the screen is never seen. After a failed restart it stays |
 | Its pane's link ended and no state has the row (it was just closed, and the selection moves with the next reading) | the same held back stopped screen, with no Restart, since nothing can name the row. The selection moves long before it would be seen |
 | Its pane's helper went away (the session still runs) | nothing for one turn, then the pane is made again by itself: a new surface, bridge and link. Once per showing |
-| Its pane's link was refused by the server, its surface could not be made, or its helper went away a second time | "Cannot show this terminal" with the reason and a Reconnect button, at once, as a refused pane of another Mac. Reconnect makes the pane again. Never "The process has exited", since nothing says the session ended |
+| Its pane's link was refused by the server, its surface could not be made, or its helper went away a second time | "Cannot show this terminal" with the reason and a Reconnect button, at once (a refused pane of another Mac has no button). Reconnect makes the pane again. Never "The process has exited", since nothing says the session ended |
 | It has no session and no state has the row | the same held back stopped screen, with no Restart |
 
 So with a row selected, the pane draws nothing in four cases only: while this window's

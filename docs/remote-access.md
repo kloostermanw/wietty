@@ -1021,7 +1021,7 @@ beside the sidebar with no second window and no tab bar, and its sidebar row is
 marked the same way a local one is. One terminal is on screen at a time, local or
 remote, and `PaneSelection` is what decides which. The pieces, and how they hold
 together, are in `docs/terminal.md`, "A terminal on another Mac"; what the pane
-draws in each state is in `docs/AsciiScreens/RemoteSurfacePane.md`.
+draws in each state is in `docs/AsciiScreens/TerminalPaneView.md`.
 
 Only the session on screen holds a connection, a bridge and a surface: switching
 away destroys all three, and coming back makes new ones and attaches again.
@@ -1103,21 +1103,24 @@ are dropped, never sent later. The others, with their causes, are in
 **What the other Mac's program cannot do here.** It can neither set nor read this
 Mac's clipboard (`OSC 52`): the surface runs under `clipboard-read = deny` and
 `clipboard-write = deny`. Its titles, bells, desktop notifications and close
-requests are dropped by the surface (the bell arrives through the control channel,
-below). The host handles no link action, so a link is not opened from the pane
+requests are dropped by the surface (bells and notifications arrive through the control
+channel, below). The host handles no link action, so a link is not opened from the pane
 (whether libghostty opens a URL by itself when the host leaves that action
 unhandled is not verified). What the user does, select and copy, paste and
-drop a file, works as in a local terminal. This surface answers the queries it
-sees as every viewer does, and a serving Mac on this build drops those answers
-from its input, so the program there reads only its model's (`ViewerAnswerFilter`,
+drop a file, works as in a local terminal. The program's queries are answered by
+the serving Mac's own model of the terminal. This surface still answers the ones it
+sees, as every viewer does, and the serving Mac drops every viewer's answer from its
+input, so the program reads one answer, its model's (`ViewerAnswerFilter`,
 `docs/terminal.md`, "Viewers are silent"). A serving Mac on an older build still
-gets them (issue 91).
+gets this surface's answer too (issue 91).
 
-A session that rings the bell on a connected Mac also posts a notification here,
-built by diffing the `needs_attention` flag across successive states of the
-`workspaces` part, since the protocol has no bell message of its own. `docs/notifications.md`
-covers that diff and the two rules that keep a reconnect from re-announcing every
-waiting agent.
+A session that rings the bell on a connected Mac, or whose program asks for a desktop
+notification (`OSC 9`, `OSC 777`), also posts a notification here. That Mac's model
+reports it, and its core sends it to every connection as an event of the control
+channel (`bell`, `notification`, "Events" above), which the connection's store yields
+and `ControlEventRouter` posts as it posts one of this Mac. Nothing is diffed, and a
+reconnect replays no event, so it announces nothing again. `docs/notifications.md`,
+"One path for every section", covers the rest.
 
 A connection removed while one of its terminals is still on screen never
 reconnects it. The pane goes back to the local terminal
