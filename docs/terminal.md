@@ -1164,9 +1164,11 @@ surface under the stopped screen until it is hidden. A `.refused` link (the serv
 answered `busy`) is final: the pane shows the refusal with a Reconnect button. The helper going away
 is the pane's too: it shows `TerminalPane.helperGoneText`, its surface and bridge go, and
 `LocalSurfacePane` makes the pane again once by itself; the terminal keeps running throughout. The
-pane learns of it from the bridge for a helper that had connected, and from libghostty's close request
-for the exited child (below) for one that exits before it connects (a crash at start, a socket it
-cannot reach), which the bridge never accepted and so never reports.
+pane learns of it from the bridge for a helper that had connected. For one that exits before it
+connects (a crash at start, a socket it cannot reach), which the bridge never accepted and so never
+reports, it learns of it from libghostty's close request for the exited child (below), which libghostty
+sends with the next key typed into the pane (see "An exited shell leaves a notice on its surface" under
+"Limitations"), not by itself. Until that key the pane keeps trying links no helper carries.
 
 **After a lost link, the pane's history is the model's.** A fresh link is attached like any viewer:
 `LocalStreamServer` calls `PaneStreamHub.attachLocal`, which answers with a `resize` and a
@@ -1272,7 +1274,9 @@ is `TerminalPanePolicy`, and nothing else:
 A surface whose helper went away asks to close too. libghostty says so (`process_alive` false, the
 helper being the surface's child), and such a request closes no row: it is the pane's helper gone
 (`TerminalPane.childExited`), for a pane of either Mac, and whichever of it and the bridge's own report
-lands second does nothing. One with the helper alive is the
+lands second does nothing. libghostty sends it when the user types the next key into the dead
+surface, not when the child exits, so for a helper that never connected that key is what fails the
+pane. One with the helper alive is the
 `close_surface` binding: it is decided on the main turn after it arrives, so the end of a helper
 already on its way lands first and leaves the pane not live, and it closes the row once however often
 the binding is pressed. Host side the request reaches `onSurfaceCloseRequested` with that flag, the
@@ -1331,9 +1335,10 @@ that would start after the 2 minutes is not made, and the pane waits for its but
 the 2 minutes start over only after a link stayed live for 10 seconds, so a link that delivers its
 snapshot and drops at once cannot reconnect at once forever. An attempt that has delivered no snapshot
 15 seconds after it was handed to the bridge counts as lost; for the first link that runs from the
-show, so it also covers a helper that never connects. Each attempt reads the connection the store
-holds at that moment, so an edited host or token is used, and a removed connection ends the pane.
-Input typed while no link is live is dropped. A wrong token arrives as a lost connection (the other Mac
+show, so it also covers a helper that stays alive without connecting (one that exits is the pane's
+helper gone, once its close request comes; see "A surface whose helper went away" above). Each
+attempt reads the connection the store holds at that moment, so an edited host or token is used, and
+a removed connection ends the pane. Input typed while no link is live is dropped. A wrong token arrives as a lost connection (the other Mac
 refuses the HTTP upgrade and the package cannot see why), so it is retried like one.
 
 **Ends.** The session ending on the other Mac keeps the bridge, the helper and the surface until the
@@ -1893,8 +1898,10 @@ a socket that then stays silent forever.
   second timeout covers only an attempt that has not delivered its snapshot.
 - **A helper that stays alive but never connects reads as "Connection lost. Reconnecting…"**, although
   the fault is on this Mac: the pane sees no snapshot within 15 seconds and counts the link as lost, as
-  for any other attempt. A helper that exits before it connects is not this case: libghostty's close
-  request for the exited child fails the pane at once with `TerminalPane.helperGoneText`.
+  for any other attempt. A helper that exits before it connects is the same until the user types into
+  the pane: libghostty sends its close request for the exited child with that next key, and the request
+  fails the pane with `TerminalPane.helperGoneText` (a pane of this Mac is then made again once). Without
+  a key it reads as a lost connection, like any other attempt that delivers no snapshot.
 - **A snapshot that takes longer than 15 seconds to arrive times out every attempt**, a long history
   over a slow link for example, so such a pane never goes live.
 - **A grid the surface cannot take holds every snapshot for the full second.** Beyond the view's texture
