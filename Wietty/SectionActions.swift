@@ -418,6 +418,20 @@ enum LocalRows {
         return nil
     }
 
+    /// What the `close_surface` binding in a pane does (`TerminalPanes.onCloseRow`):
+    /// the row of the local state with the pane's session is closed through `close`,
+    /// the local section's, as the row's menu closes it. Nothing for a session no row
+    /// has, nor for a pane of another Mac.
+    static func closeHandler(workspaces: @escaping @MainActor () -> [Workspace],
+                             close: @escaping @MainActor (TerminalRow, Workspace) async throws -> Void)
+        -> @MainActor (PaneSessionRef) -> Void {
+        { ref in
+            guard case .local = ref.source,
+                  let found = find(session: ref.session, in: workspaces()) else { return }
+            Task { try? await close(found.row, found.workspace) }
+        }
+    }
+
     /// A row the core has and no state of the local store has carried yet, as far as
     /// an action needs it: its id. It has no session to show, so a tap on it is one
     /// that activates first (`RowTap.rule`).

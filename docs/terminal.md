@@ -1600,10 +1600,13 @@ on a restarted row's new session in the draw the state causes. A selected row ne
 terminal selected" placeholder. A selected row with a session that has not exited is the terminal
 (`GhosttyPaneState.resolve`), shown by `LocalSurfacePane`; a row with no session draws nothing while
 an action of this window on it is awaited (`SectionBusy.actingOn`). When the pane's link ends (the
-server's `ended`: the session went) or is refused, the pane draws the stopped screen, held back for
-250 ms (`HeldBackModel`): a restart or a close is settled by a state long before that, and a restart
-that could not open its replacement is left with a Restart to press. A row no state has, and a
-refused link, get that screen without the button. An awaited action on another row changes nothing
+server's `ended`: the session went), the pane draws the stopped screen, held back for 250 ms
+(`HeldBackModel`) and not at all while this window's action on the row is awaited: a restart or a
+close is settled by a state long before that, and a restart that could not open its replacement is
+left with a Restart to press. A row no state has gets that screen without the button. A refused link
+or a failed pane draws its reason with Reconnect, which makes the pane again
+(`TerminalPanes.reopen`); a helper that went away is made again once by itself, since the session
+still runs. An awaited action on another row changes nothing
 of this. The pane hears of an ended session from its link, with nothing else changing.
 `docs/AsciiScreens/ContentView.md` has the table.
 

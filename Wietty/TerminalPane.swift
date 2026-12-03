@@ -1011,6 +1011,21 @@ final class TerminalPanes {
     /// The pane of `ref` while it is open.
     func pane(for ref: PaneSessionRef) -> TerminalPane? { panes[ref]?.pane }
 
+    /// Replaces the open pane of `ref` with a new one, keeping its count of opens: the
+    /// old pane is closed (its surface destroyed) and the new one makes a surface, a
+    /// bridge and a link from nothing. For a pane that was refused, whose surface and
+    /// bridge are gone (a helper that went away). Opens `ref` if it is not open; after
+    /// `closeAll` it is as inert as `open`.
+    @discardableResult
+    func reopen(_ ref: PaneSessionRef) -> TerminalPane {
+        guard !closedAll, let entry = panes[ref] else { return open(ref) }
+        entry.pane.close()
+        let pane = TerminalPane(ref: ref, dependencies: dependencies, gate: gate)
+        panes[ref] = (pane, entry.opens)
+        pane.start()
+        return pane
+    }
+
     /// The open pane whose surface is `id`, nil for a surface no pane has (one of the
     /// core's, or one already destroyed).
     func pane(ofSurface id: String) -> TerminalPane? {
