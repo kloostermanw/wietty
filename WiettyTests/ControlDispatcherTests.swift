@@ -1004,11 +1004,10 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         #expect(rowHadIt == Array(repeating: true, count: 8))
     }
 
-    /// The service as the app has it, with real terminals behind a host that draws
-    /// nothing: through the dispatcher no request to show is raised, and through MCP
+    /// The service as the app has it, with real terminals and no pane: through the dispatcher no request to show is raised, and through MCP
     /// on the same store one is, once the row has the session.
     @Test func noRequestToShowIsRaisedThroughTheDispatcher() async throws {
-        let stack = GhosttyStack.testing(host: FakeSurfaceHost())
+        let stack = GhosttyStack.testing()
         defer { stack.shutDown() }
         let store = makeStore(service: stack.service)
         let dispatcher = ControlDispatcher(store: store)
@@ -1064,10 +1063,10 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     /// asked, and a record of every request to show the store raises from then on.
     /// What the app's own frontend then makes of a request and of a state is
     /// `LocalRowSelectionTests`.
-    private func makeDisplayed(second: Bool, host: FakeSurfaceHost = FakeSurfaceHost()) async throws
+    private func makeDisplayed(second: Bool, models: RefusingModels = RefusingModels()) async throws
         -> (dispatcher: ControlDispatcher, store: ProjectStore, stack: GhosttyStack,
             service: GhosttyService, shown: Shown, a: TerminalRef, b: TerminalRef?) {
-        let stack = GhosttyStack.testing(host: host)
+        let stack = GhosttyStack.testing(models: models)
         let service = try #require(stack.ghosttyService)
         let store = makeStore(service: stack.service)
         let a = try await openRow(in: store)
@@ -1167,38 +1166,38 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
 
     // MARK: - A replacement that cannot be opened
 
-    private let noSurface = ControlError(code: "failed", message: "The terminal's surface could not be created.")
+    private let noTerminal = ControlError(code: "failed", message: "The terminal could not be opened.")
 
     /// The restart closed A and could not open its replacement. Nothing is asked
     /// here either: the row is still there, with the session that is gone, and the
     /// window that shows it stays on it.
     @Test(arguments: [true, false])
     func aFailedRestartOfTheDisplayedTerminalAsksNothing(second: Bool) async throws {
-        let host = FakeSurfaceHost()
-        let (dispatcher, store, stack, service, shown, a, _) = try await makeDisplayed(second: second, host: host)
+        let models = RefusingModels()
+        let (dispatcher, store, stack, service, shown, a, _) = try await makeDisplayed(second: second, models: models)
         defer { stack.shutDown() }
         service.displayedSessionChanged(from: nil, to: a.sessionId)
-        host.failNextCreate = true
+        models.refuseNext = true
 
         let result = await dispatcher.handle(method: ControlMethod.terminalRestart,
                                              params: try params(TerminalParams(terminal: a.id)))
-        #expect(error(of: result) == noSurface)
+        #expect(error(of: result) == noTerminal)
         #expect(shown.events.isEmpty)
         #expect(store.session(withRefId: a.id)?.ref.sessionId == a.sessionId)
         #expect(store.lastError == sentinel)
     }
 
     @Test func aFailedRevivalOfTheDisplayedTerminalAsksNothing() async throws {
-        let host = FakeSurfaceHost()
-        let (dispatcher, store, stack, service, shown, a, _) = try await makeDisplayed(second: true, host: host)
+        let models = RefusingModels()
+        let (dispatcher, store, stack, service, shown, a, _) = try await makeDisplayed(second: true, models: models)
         defer { stack.shutDown() }
         service.displayedSessionChanged(from: nil, to: a.sessionId)
         let row = try params(TerminalParams(terminal: a.id))
         #expect(isEmptyObject(await dispatcher.handle(method: ControlMethod.terminalStop, params: row)))
-        host.failNextCreate = true
+        models.refuseNext = true
 
         let result = await dispatcher.handle(method: ControlMethod.terminalActivate, params: row)
-        #expect(error(of: result) == noSurface)
+        #expect(error(of: result) == noTerminal)
         #expect(shown.events.isEmpty)
         #expect(store.lastError == sentinel)
     }

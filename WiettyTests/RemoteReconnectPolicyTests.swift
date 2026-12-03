@@ -29,6 +29,13 @@ import WiettyShared
         return result
     }
 
+    /// `ReconnectBackoff`: from nothing, doubling to its cap.
+    @Test func theWaitGrowsFromNothingToItsCap() {
+        let backoff = ReconnectBackoff.standard
+        #expect((0..<8).map { backoff.delay(forAttempt: $0) } == [0, 0.25, 0.5, 1, 2, 4, 5, 5])
+        #expect(backoff.resetAfter == 10)
+    }
+
     @Test func aNewPolicyIsConnecting() {
         #expect(Policy().state == .connecting)
     }

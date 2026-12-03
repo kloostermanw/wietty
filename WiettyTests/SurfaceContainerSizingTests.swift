@@ -330,39 +330,23 @@ import WiettyCore
     }
 }
 
-/// What the hosts answer about metrics and imposed grids, short of a real surface
-/// (that is `scripts/imposed-grid-check.sh`).
+/// What the host decides about metrics and reads, short of a real surface (that is
+/// `scripts/imposed-grid-check.sh`).
 @MainActor
 @Suite struct SurfaceHostMetricsTests {
-    @Test func theFakeHostScriptsMetricsAndRecordsImposedGrids() {
-        let host = FakeSurfaceHost()
-        let metrics = SurfaceMetrics(cellWidth: 8, cellHeight: 17, paddingX: 4, paddingY: 4, scale: 1)
-        #expect(host.metrics(id: "gt:1") == nil)
-        host.scriptedMetrics["gt:1"] = metrics
-        #expect(host.metrics(id: "gt:1") == metrics)
-        #expect(host.metrics(id: "gt:unknown") == nil)
-
-        host.impose(grid: TerminalSize(cols: 80, rows: 24), on: "gt:1")
-        host.impose(grid: nil, on: "gt:1")
-        #expect(host.imposeCalls.map(\.id) == ["gt:1", "gt:1"])
-        #expect(host.imposeCalls.map(\.grid) == [TerminalSize(cols: 80, rows: 24), nil])
-        #expect(host.imposedGrids["gt:1"] == nil)
-    }
-
-    @Test func theFakeHostReportsAMetricsChange() {
-        let host = FakeSurfaceHost()
-        var reported: [String] = []
-        host.onMetricsChanged = { reported.append($0) }
-        let metrics = SurfaceMetrics(cellWidth: 16, cellHeight: 34, paddingX: 8, paddingY: 8, scale: 2)
-        host.emitMetrics("gt:1", metrics)
-        #expect(reported == ["gt:1"])
-        #expect(host.metrics(id: "gt:1") == metrics)
-    }
-
-    @Test func theInertHostHasNoMetrics() {
-        let host = InertSurfaceHost()
-        host.impose(grid: TerminalSize(cols: 80, rows: 24), on: "gt:1")
-        #expect(host.metrics(id: "gt:1") == nil)
+    /// The one branch of the real host that decides what a read costs, asserted
+    /// without a live surface.
+    ///
+    /// A read of exactly the grid's own row count is the visible screen, and the
+    /// cheap read answers it in full. Reading the boundary as `>=` sends it down
+    /// the whole screen path, roughly 34 ms of main actor time instead of
+    /// 0.14 ms, and nothing else would notice. The read is only the coexistence
+    /// check's now, which asks for exactly the grid on every poll.
+    @Test func exactlyTheGridIsTheCheapReadAndOnlyMoreReachesScrollback() {
+        #expect(GhosttySurfaceHost.readsScrollback(maxLines: 28, gridRows: 28) == false)
+        #expect(GhosttySurfaceHost.readsScrollback(maxLines: 27, gridRows: 28) == false)
+        #expect(GhosttySurfaceHost.readsScrollback(maxLines: 29, gridRows: 28) == true)
+        #expect(GhosttySurfaceHost.readsScrollback(maxLines: 5000, gridRows: 28) == true)
     }
 
     /// One report bounds the true padding to `[remainder - cell + 1, remainder]`;

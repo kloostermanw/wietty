@@ -127,9 +127,9 @@ and hands every chunk to `PaneStreamHub.write`; the relay only reads. **The byte
 on the wire are the child's own**, so a rendering fault is fixed once for the
 browser, the iPad, the pane of another Mac showing this session, and the serving
 Mac's own pane, which is a client of the same stream on the local socket. The pty
-is not read until that pane has attached, or 5 seconds have passed without it
-(`docs/terminal.md`, "The deferred read"), so a viewer that attaches to a new
-terminal first can be sent an empty snapshot and then nothing for that long.
+is read from the terminal's open, whether or not any pane shows it
+(`docs/terminal.md`, "The read from open"), and a viewer that attaches later is sent
+what came before in its snapshot.
 Remote keystrokes take the same path the pane's take, into the pty master, so
 both orders are the pty's: the hub hands them to the pty's writer on the thread
 they arrived on, without the main actor. Four things are worth knowing on the
@@ -257,8 +257,8 @@ so the cap is a limit on live terminals: at most 1024 connections are served at
 once. One more is not attached: once its first frame has arrived it is answered
 with one `error`, code `busy`, and closed (one that sends nothing is closed at the
 hello timeout with no reply). The pane's link then ends as refused and is not made
-again; its terminal is read without it after 5 seconds, so remote viewers still
-have it.
+again (the pane offers a Reconnect button); its terminal is read all the same, so
+remote viewers still have it.
 
 The first frame must be a `hello` carrying `protocol` 2, a `session`, and
 optionally `resize` (missing means `reflow`), for example

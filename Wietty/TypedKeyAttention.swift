@@ -36,7 +36,7 @@ final class TypedKeyAttention {
     /// answers: for a terminal of this Mac, the row of the local state that has the
     /// pane's session (`LocalRows.find`), whatever is selected; for one of another Mac,
     /// the selected row of another Mac, the one the pane shows. A surface no pane has
-    /// (one of the core's, never shown) answers nothing here.
+    /// (one already destroyed) answers nothing here.
     ///
     /// - Parameter workspaces: the state of a section.
     func typed(inSurface id: String, panes: TerminalPanes?, selection: PaneSelection,

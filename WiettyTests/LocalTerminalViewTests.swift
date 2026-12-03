@@ -477,7 +477,7 @@ import WiettyShared
     /// The split is an `HStack` in a `GeometryReader` now, and the greed still has to
     /// be here: the pane is the half that has to fill.
     @Test func theEmptyPaneFillsTheHeightItIsOffered() {
-        let stack = TerminalStack.testing(host: FakeSurfaceHost())
+        let stack = TerminalStack.testing()
         defer { stack.ghostty.shutDown() }
         #expect(stack.setupError == nil)
         let size = heightOffered(LocalTerminalView(setupError: stack.setupError,
@@ -509,7 +509,7 @@ import WiettyShared
     /// with a `Double` inside `#expect` fails even for two values it prints as
     /// `480.0`, so the conversion is explicit.
     @Test func thePaneKeepsItsMinimumInAWindowSmallerThanIt() {
-        let stack = TerminalStack.testing(host: FakeSurfaceHost())
+        let stack = TerminalStack.testing()
         defer { stack.ghostty.shutDown() }
         let size = heightOffered(LocalTerminalView(setupError: stack.setupError,
                                                    panes: stack.panes,

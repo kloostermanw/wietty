@@ -334,7 +334,7 @@ private struct HeldBack<Content: View>: View {
 @MainActor
 protocol GridSizedSurface: AnyObject {
     /// The size in points that shows the grid imposed on this surface, or nil to
-    /// fill the pane. Set through `TerminalSurfaceHosting.impose(grid:on:)`.
+    /// fill the pane. Set through `PaneSurfaceHosting.impose(grid:on:)`.
     var imposedSize: CGSize? { get }
     /// The terminal's background colour, which the pane draws around a grid
     /// smaller than itself.

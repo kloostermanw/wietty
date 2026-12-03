@@ -834,15 +834,6 @@ struct ContentView: View {
                 try await store.clearAttention(terminal: address.terminal)
             }
         }
-        // A surface the core made reports its keys here. The core's surfaces are never
-        // shown any more, so none of them takes a key; a key typed in a pane reaches
-        // `onUserTyped` alone, so no bell is answered twice.
-        if terminals.ghostty.ghosttyService != nil {
-            terminals.ghostty.onInput = { session in
-                guard let found = LocalRows.find(session: session, in: local.workspaces) else { return }
-                attention.typed(in: .local(found.row.id), current: found.row)
-            }
-        }
         // Every surface reports its keys here, and the pane that has it says which row
         // the key answers: of this Mac by the pane's session, of another Mac the row the
         // pane shows.

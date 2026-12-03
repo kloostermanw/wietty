@@ -91,7 +91,7 @@ private final class Flag: @unchecked Sendable {
     /// and thrown as the same error, like a missing helper. The panes reach their
     /// terminals only through it.
     @Test func aLocalSocketThatCannotBeBoundIsAStartupError() async {
-        let stack = GhosttyStack(host: FakeSurfaceHost(), localSocketPath: "not-absolute.sock")
+        let stack = GhosttyStack(localSocketPath: "not-absolute.sock")
         let expected = TerminalError.localSocketFailed(
             String(describing: LocalSocketError.relativeSocketPath("not-absolute.sock")))
         #expect(stack.setupError == expected.errorDescription)
@@ -106,7 +106,7 @@ private final class Flag: @unchecked Sendable {
     /// and `shutDown()` (what quitting calls) stops it and removes its socket file.
     @Test func aWorkingStackServesItsLocalSocketUntilShutDown() throws {
         let path = testServerSocketPath()
-        let stack = GhosttyStack(host: FakeSurfaceHost(), localSocketPath: path, readDelay: 0)
+        let stack = GhosttyStack(localSocketPath: path)
         #expect(stack.localSocketPath == path)
         #expect(stack.localServer != nil)
         let client = try UnixTestSocket(connectingTo: path)
@@ -120,7 +120,7 @@ private final class Flag: @unchecked Sendable {
     /// explain itself. Every terminal action then fails with the one actionable
     /// message instead of appearing to do nothing.
     @Test func abrokenStackStillServesAnActionableError() async {
-        let stack = GhosttyStack(host: FakeSurfaceHost(), localSocketPath: testServerSocketPath(),
+        let stack = GhosttyStack(localSocketPath: testServerSocketPath(),
                                  startupFailure: .ghosttyHelperMissing)
         #expect(stack.service is UnavailableTerminalService)
         await #expect(throws: TerminalError.self) {
@@ -137,7 +137,7 @@ private final class Flag: @unchecked Sendable {
     /// nothing with certainty, and the sidebar can offer such a session at any time,
     /// including a row that was never opened.
     @Test func abrokenStackEndsAnAttachRatherThanLeavingItSilent() {
-        let stack = GhosttyStack(host: FakeSurfaceHost(), localSocketPath: testServerSocketPath(),
+        let stack = GhosttyStack(localSocketPath: testServerSocketPath(),
                                  startupFailure: .ghosttyHelperMissing)
         let ended = Flag()
         stack.hub.attach(session: "gt:anything", resize: .repaint) { if case .ended = $0 { ended.raise() } }
@@ -150,7 +150,7 @@ private final class Flag: @unchecked Sendable {
     /// reinstall the app for a missing helper, sending them to fix the wrong thing.
     @Test func aLibghosttyFailureIsReportedAndThrownAsTheSameError() async {
         let expected = TerminalError.ghosttyInitFailed("no Metal device")
-        let stack = GhosttyStack(host: FakeSurfaceHost(), localSocketPath: testServerSocketPath(),
+        let stack = GhosttyStack(localSocketPath: testServerSocketPath(),
                                  startupFailure: expected)
         #expect(stack.setupError == expected.errorDescription)
         await #expect(throws: expected) {
@@ -160,7 +160,7 @@ private final class Flag: @unchecked Sendable {
     }
 
     @Test func aWorkingStackBuildsTheRealPieces() {
-        let stack = GhosttyStack.testing(host: FakeSurfaceHost())
+        let stack = GhosttyStack.testing()
         defer { stack.shutDown() }
         #expect(stack.setupError == nil)
         #expect(stack.service is GhosttyService)
@@ -170,7 +170,7 @@ private final class Flag: @unchecked Sendable {
     /// The hub is the one streaming path, so a terminal's bytes have to arrive in
     /// it without the service knowing the hub exists.
     @Test func terminalBytesReachTheHub() async throws {
-        let stack = GhosttyStack.testing(host: FakeSurfaceHost())
+        let stack = GhosttyStack.testing()
         defer { stack.shutDown() }
         let handle = try await stack.service.open(folder: URL(fileURLWithPath: "/tmp"),
                                                   existingWindowId: nil,
@@ -194,7 +194,7 @@ private final class Flag: @unchecked Sendable {
     /// prove only that something was written; `remote-21` can only come from a
     /// shell that read the line.
     @Test func remoteKeystrokesReachTheTerminal() async throws {
-        let stack = GhosttyStack.testing(host: FakeSurfaceHost())
+        let stack = GhosttyStack.testing()
         defer { stack.shutDown() }
         let handle = try await stack.service.open(folder: URL(fileURLWithPath: "/tmp"),
                                                   existingWindowId: nil,
@@ -229,7 +229,7 @@ private final class Flag: @unchecked Sendable {
     /// the write order, whether or not the child has started reading yet. A shell
     /// would add its own startup, its own line editor, and nothing to the claim.
     @Test func rapidKeystrokesReachTheTerminalInOrder() async throws {
-        let stack = GhosttyStack.testing(host: FakeSurfaceHost())
+        let stack = GhosttyStack.testing()
         defer { stack.shutDown() }
         let handle = try await stack.service.open(folder: URL(fileURLWithPath: "/tmp"),
                                                   existingWindowId: nil,
@@ -263,7 +263,7 @@ private final class Flag: @unchecked Sendable {
     /// The input is a viewer's, so the terminal is a real one with a viewer
     /// attached, and its writer is replaced by one the test watches.
     @Test func inputReachesTheWriterWhileTheMainActorIsBlocked() async throws {
-        let stack = GhosttyStack.testing(host: FakeSurfaceHost())
+        let stack = GhosttyStack.testing()
         defer { stack.shutDown() }
         let shared = try #require(stack.ghosttyService?.shared)
         let session = try await open(stack, "sleep 30")
@@ -286,7 +286,7 @@ private final class Flag: @unchecked Sendable {
     /// no session id at all, so the sidebar can offer an unattachable session at
     /// any time.
     @Test func attachingToADeadSessionEndsTheViewer() {
-        let stack = GhosttyStack.testing(host: FakeSurfaceHost())
+        let stack = GhosttyStack.testing()
         defer { stack.shutDown() }
         let ended = Flag()
         stack.hub.attach(session: "gt:never-existed", resize: .repaint) { if case .ended = $0 { ended.raise() } }
@@ -302,7 +302,7 @@ private final class Flag: @unchecked Sendable {
     /// silent forever, indistinguishable from an idle terminal, which is exactly the
     /// state the census exists to prevent for a viewer arriving later.
     @Test func anAttachedViewerIsToldWhenTheChildExits() async throws {
-        let stack = GhosttyStack.testing(host: FakeSurfaceHost())
+        let stack = GhosttyStack.testing()
         defer { stack.shutDown() }
         let handle = try await stack.service.open(folder: URL(fileURLWithPath: "/tmp"),
                                                   existingWindowId: nil,
@@ -320,7 +320,7 @@ private final class Flag: @unchecked Sendable {
     /// has no more claim on a closed row than on an exited one, and the same silence
     /// follows if nobody tells it.
     @Test func anAttachedViewerIsToldWhenTheRowIsClosed() async throws {
-        let stack = GhosttyStack.testing(host: FakeSurfaceHost())
+        let stack = GhosttyStack.testing()
         defer { stack.shutDown() }
         let handle = try await stack.service.open(folder: URL(fileURLWithPath: "/tmp"),
                                                   existingWindowId: nil,
@@ -338,7 +338,7 @@ private final class Flag: @unchecked Sendable {
     /// buffer when the terminal ends: an ending that dropped them showed a browser
     /// watching `echo` a session that ended and never what it printed.
     @Test func theLastOutputReachesAViewerBeforeTheEnding() async throws {
-        let stack = GhosttyStack.testing(host: FakeSurfaceHost())
+        let stack = GhosttyStack.testing()
         defer { stack.shutDown() }
         let handle = try await stack.service.open(folder: URL(fileURLWithPath: "/tmp"),
                                                   existingWindowId: nil,
@@ -365,8 +365,7 @@ private final class Flag: @unchecked Sendable {
     /// from this and from nothing else. Read back through a terminal rather than
     /// matched as bytes: where things end up is the contract.
     @Test func aViewerAttachingToALiveTerminalIsPaintedTheScreenTheModelHolds() async throws {
-        let host = FakeSurfaceHost()
-        let stack = GhosttyStack.testing(host: host)
+        let stack = GhosttyStack.testing()
         defer { stack.shutDown() }
         let handle = try await stack.service.open(
             folder: URL(fileURLWithPath: "/tmp"), existingWindowId: nil,
@@ -398,8 +397,7 @@ private final class Flag: @unchecked Sendable {
     /// `resize` messages, so this is what stands between another viewer's claim and
     /// this one rendering reflowed bytes against the old grid until it reattaches.
     @Test func resizingATerminalTellsItsViewersTheNewGrid() async throws {
-        let host = FakeSurfaceHost()
-        let stack = GhosttyStack.testing(host: host)
+        let stack = GhosttyStack.testing()
         defer { stack.shutDown() }
         // Ninety columns of output: two rows on a grid of eighty, one on a hundred.
         let handle = try await stack.service.open(
@@ -448,7 +446,7 @@ private final class Flag: @unchecked Sendable {
     /// attach route's), claim in turn. Each claim resizes the model, and each viewer
     /// is told every grid with `own` true exactly for its own claim.
     @Test func aLocalAndARemoteViewerClaimInTurnAndEachSeesWhoseItIs() async throws {
-        let stack = GhosttyStack.testing(host: FakeSurfaceHost())
+        let stack = GhosttyStack.testing()
         defer { stack.shutDown() }
         let handle = try await stack.service.open(folder: URL(fileURLWithPath: "/tmp"),
                                                   existingWindowId: nil, command: "sleep 30")
@@ -482,25 +480,11 @@ private final class Flag: @unchecked Sendable {
                                                          .resize(cols: 70, rows: 20, own: true)])
     }
 
-    /// A keystroke into the pane's surface reaches whatever the app wired `onInput`
-    /// to, so the store can drop that terminal's attention flag. Forwarded to the
-    /// host because the host is private to this stack, and unclaimed by the substrate
-    /// itself, which reads only output.
-    @Test func surfaceInputReachesTheWiredHandler() {
-        let host = FakeSurfaceHost()
-        let stack = GhosttyStack.testing(host: host)
-        defer { stack.shutDown() }
-        var typed: [String] = []
-        stack.onInput = { session in typed.append(session) }
-        host.emitInput("gt:sess-A")
-        #expect(typed == ["gt:sess-A"])
-    }
-
     /// A report a program prints reaches the monitor, which is the app's one
     /// listener, against the session that printed it. It arrives on the main actor,
     /// because that is where the listener runs.
     @Test func aProgramStatusReportReachesTheMonitor() async throws {
-        let stack = GhosttyStack.testing(host: FakeSurfaceHost())
+        let stack = GhosttyStack.testing()
         defer { stack.shutDown() }
         var events: [MonitorEvent] = []
         stack.monitor.start { events.append($0) }
@@ -524,7 +508,7 @@ private final class Flag: @unchecked Sendable {
     /// A title a program sets (`OSC 0`) is read by the terminal's model and reaches
     /// the monitor, the app's one listener, on the main actor.
     @Test func aTitleFromTheModelReachesTheMonitor() async throws {
-        let stack = GhosttyStack.testing(host: FakeSurfaceHost())
+        let stack = GhosttyStack.testing()
         defer { stack.shutDown() }
         var events: [MonitorEvent] = []
         stack.monitor.start { events.append($0) }
@@ -533,7 +517,7 @@ private final class Flag: @unchecked Sendable {
     }
 
     @Test func aBellFromTheModelReachesTheMonitor() async throws {
-        let stack = GhosttyStack.testing(host: FakeSurfaceHost())
+        let stack = GhosttyStack.testing()
         defer { stack.shutDown() }
         var events: [MonitorEvent] = []
         stack.monitor.start { events.append($0) }
@@ -544,7 +528,7 @@ private final class Flag: @unchecked Sendable {
     /// `OSC 9` carries a body and no title, `OSC 777` both, and either stays its own
     /// event, not a bell.
     @Test func aNotificationFromTheModelReachesTheMonitor() async throws {
-        let stack = GhosttyStack.testing(host: FakeSurfaceHost())
+        let stack = GhosttyStack.testing()
         defer { stack.shutDown() }
         var events: [MonitorEvent] = []
         stack.monitor.start { events.append($0) }
@@ -563,7 +547,7 @@ private final class Flag: @unchecked Sendable {
     @Test func aNotificationWithTheGateOffPostsNothingAndTheBellStillRings() async throws {
         var profile = TerminalProfile.ghosttyDefault
         profile.desktopNotifications = false
-        let stack = GhosttyStack.testing(host: FakeSurfaceHost(), profile: profile)
+        let stack = GhosttyStack.testing(profile: profile)
         defer { stack.shutDown() }
         var events: [MonitorEvent] = []
         stack.monitor.start { events.append($0) }
@@ -583,7 +567,7 @@ private final class Flag: @unchecked Sendable {
     /// answer is the new one. The model answers through the terminal's writer,
     /// looked up when it answers, so a writer put in its place here hears it.
     @Test func aProfileSetOnTheStackReachesAnOpenModel() async throws {
-        let stack = GhosttyStack.testing(host: FakeSurfaceHost())
+        let stack = GhosttyStack.testing()
         defer { stack.shutDown() }
         let service = try #require(stack.ghosttyService)
         let session = try await open(stack, "sleep 30")
@@ -602,11 +586,11 @@ private final class Flag: @unchecked Sendable {
         #expect(replies.contains("\u{1b}]10;rgb:1010/2020/3030\u{7}"))
     }
 
-    /// With no viewer at all (a fake host has no surface to answer), a program
+    /// With no viewer at all (the core makes no surface to answer), a program
     /// asking for the device attributes is answered, by the model. What it read
     /// is printed without its leading ESC, so the screen shows it as text.
     @Test func aTerminalWithNoViewerAnswersDeviceAttributes() async throws {
-        let stack = GhosttyStack.testing(host: FakeSurfaceHost())
+        let stack = GhosttyStack.testing()
         defer { stack.shutDown() }
         let session = try await open(stack, #"stty raw -echo; printf '\033[c'; read -r -t 2 -d c a; stty sane; printf 'got:%s\n' "${a#?}"; sleep 5"#)
         let model = try #require(stack.ghosttyService?.screenModel(for: session))
@@ -617,7 +601,7 @@ private final class Flag: @unchecked Sendable {
     /// order: the status tap answers before the chunk reaches the hub, and the
     /// model answers when the hub writes it, both through the pty's one write queue.
     @Test func theStatusAnswerStillPrecedesTheDeviceAttributes() async throws {
-        let stack = GhosttyStack.testing(host: FakeSurfaceHost())
+        let stack = GhosttyStack.testing()
         defer { stack.shutDown() }
         let command = #"stty raw -echo; printf '\033]7501;?\033\\\033[c'; "#
             + #"r=$(dd bs=1 count=22 2>/dev/null | od -An -tx1 | tr -d ' \n'); stty sane; echo "got:$r"; sleep 5"#
@@ -660,7 +644,7 @@ private final class Flag: @unchecked Sendable {
     /// with no input.
     @Test(arguments: answeredQueries)
     func twoViewersAnsweringGiveTheProgramOneAnswer(_ query: AnsweredQuery) async throws {
-        let stack = GhosttyStack.testing(host: FakeSurfaceHost())
+        let stack = GhosttyStack.testing()
         defer { stack.shutDown() }
         let command = #"stty raw -echo; printf 'ready-%s\r\n' $((1+1)); head -c 1 >/dev/null; "#
             + "stty min 0 time 20; printf '\(query.printed)'; "
@@ -689,7 +673,7 @@ private final class Flag: @unchecked Sendable {
     /// report at row 1), an SGR mouse press, focus, a clipboard reply, and a paste
     /// that holds an answer between its markers.
     @Test func keysAndAPasteReachTheProgramUnchanged() async throws {
-        let stack = GhosttyStack.testing(host: FakeSurfaceHost())
+        let stack = GhosttyStack.testing()
         defer { stack.shutDown() }
         let reads: [String] = [
             "a", "\u{1B}", "\u{1B}[A", "\u{1B}[1;5R", "\u{1B}[<0;10;5M", "\u{1B}[I",
@@ -719,7 +703,7 @@ private final class Flag: @unchecked Sendable {
     /// The job poll the store is handed has to be bound to this stack, or it
     /// answers nothing and every agent's status freezes.
     @Test func theJobPollIsBoundToThisStack() async throws {
-        let stack = GhosttyStack.testing(host: FakeSurfaceHost())
+        let stack = GhosttyStack.testing()
         defer { stack.shutDown() }
         let handle = try await stack.service.open(folder: URL(fileURLWithPath: "/tmp"),
                                                   existingWindowId: nil,

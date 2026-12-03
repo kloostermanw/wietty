@@ -1136,33 +1136,7 @@ private func numberedChunks(upTo count: Int, using random: inout SystemRandomNum
         #expect(second.overlapping == 0)
     }
 
-    // MARK: - The hook, claims, other sessions
-
-    /// The hook fires on the delivery queue once the snapshot is taken and the
-    /// viewer reserved for it, which is before the attaching thread writes it:
-    /// output read from then on waits for that write.
-    @Test func theFirstLocalViewerOfASessionIsReportedOnceItsSnapshotIsTaken() {
-        let hub = PaneStreamHub()
-        defer { hub.stop() }
-        let timeline = Box<[String]>([])
-        hub.onSnapshot = { _ in
-            TerminalSnapshotFrame(size: TerminalSize(cols: 80, rows: 24), bytes: [], alternate: false)
-        }
-        hub.onLocalViewerAttached = { session in timeline.value.append("attached \(session)") }
-        hub.attachLocal(session: Self.session, resize: .repaint) { message in
-            switch message {
-            case .resize: timeline.value.append("first resize")
-            case .snapshot: timeline.value.append("first snapshot")
-            default: break
-            }
-        }
-        #expect(timeline.value == ["attached \(Self.session)", "first resize", "first snapshot"])
-        hub.attachLocal(session: Self.session, resize: .repaint) { _ in }
-        hub.attachLocal(session: "gt:other", resize: .repaint) { _ in }
-        #expect(settled(hub))
-        #expect(timeline.value == ["attached \(Self.session)", "first resize", "first snapshot",
-                                   "attached gt:other"])
-    }
+    // MARK: - Claims, other sessions
 
     /// The own pane will claim the grid: a local claimant is answered through its
     /// own write, `own` true, and a queued viewer of the same session is told the

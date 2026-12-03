@@ -22,7 +22,7 @@ final class DesktopNotificationSetting {
     /// writing a file nothing ever reloads, which is a toggle that looks like it
     /// works and does nothing. Nil is reserved for the launch that has no libghostty
     /// at all.
-    private let host: (any TerminalSurfaceHosting)?
+    private let host: (any GhosttyConfiguring)?
     private let file: GhosttyOverrideFile
 
     /// Why the last write failed, for the one thing that can go wrong that the user
@@ -31,7 +31,7 @@ final class DesktopNotificationSetting {
     /// that springs back with no explanation.
     private(set) var writeFailure: String?
 
-    init(host: (any TerminalSurfaceHosting)?, file: GhosttyOverrideFile = GhosttyOverrideFile()) {
+    init(host: (any GhosttyConfiguring)?, file: GhosttyOverrideFile = GhosttyOverrideFile()) {
         self.host = host
         self.file = file
         refresh()

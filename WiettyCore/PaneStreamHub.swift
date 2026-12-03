@@ -309,8 +309,6 @@ package final class PaneStreamHub: ScreenStreaming, @unchecked Sendable {
         /// The local viewers. One that is gone stays here until the next holder of
         /// the lock drops it, because `detach` does not take this lock.
         var locals: [UUID: LocalViewer] = [:]
-        /// Whether `onLocalViewerAttached` has been called for this session.
-        var localAttachReported = false
         /// Ticks in a row on which a flush found this session's lock held. Only
         /// `delivery` reads or writes it.
         var skippedFlushes = 0
@@ -519,17 +517,6 @@ package final class PaneStreamHub: ScreenStreaming, @unchecked Sendable {
     /// Called on `delivery` with no lock of the hub's held, because it takes the
     /// model's lock and signals the child. It must not call back into the hub.
     package var onClaim: (@Sendable (_ session: String, _ size: TerminalSize) -> Void)?
-    /// Called once per session, when its first local viewer has been given its
-    /// snapshot (or, with no snapshot, whatever its attach is sent): taken, and
-    /// reserved for the thread that called `attachLocal`, which writes it after
-    /// this. So it may come before the snapshot is on the viewer's transport, and
-    /// that is safe: output read from now on waits, unaccepted, for that write and
-    /// follows it.
-    ///
-    /// Called on `delivery` with no lock of the hub's held, before that viewer's
-    /// `attachLocal` returns. It must not call `attach`, `attachLocal`, `flush` or
-    /// `waitForPendingDeliveries`, which wait for `delivery`.
-    package var onLocalViewerAttached: (@Sendable (_ session: String) -> Void)?
 
     /// Interval chosen so typing feels immediate while a burst of output still
     /// coalesces into one message.
@@ -903,8 +890,6 @@ package final class PaneStreamHub: ScreenStreaming, @unchecked Sendable {
             messages = [.resize(cols: grid.cols, rows: grid.rows, own: false)]
         }
         let sinks = stream.viewers.values.map(\.sink)
-        let first = !stream.localAttachReported
-        stream.localAttachReported = true
         // New, so idle: the attaching thread becomes its writer. What `delivery`
         // has for it from now on is left with it, and the writer thread does not
         // accept a chunk until that thread has given it up.
@@ -913,12 +898,6 @@ package final class PaneStreamHub: ScreenStreaming, @unchecked Sendable {
         registered(viewer.id)
 
         Self.deliver(outstanding, to: sinks)
-        if first {
-            lock.lock()
-            let attached = onLocalViewerAttached
-            lock.unlock()
-            attached?(session)
-        }
         if frame == nil, hook != nil {
             GhosttyLog.stack.error("""
                 no snapshot of session \(session, privacy: .public) for a local viewer \

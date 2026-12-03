@@ -28,11 +28,12 @@ them.
 | `TerminalStack.ghostty` | the `GhosttyStack` |
 
 `TerminalStack` finds the bundled helper, names the local stream server's socket
-(`LocalSocketPaths.server()`), builds the surface host with the `PaneBridges` that make every
-surface's bridge, hands any failure to `GhosttyStack` as a `TerminalError`, sweeps the sockets a dead
-run left, and passes the three protocol shaped pieces on. The protocols stay because they are test
-seams: a fake service, a fake hub and a `FakeSurfaceHost` are how most of this is exercised without a
-Metal device. `UnavailableTerminalService` is what every terminal action reaches when libghostty, the
+(`LocalSocketPaths.server()`), builds the surface host and the `TerminalPanes` that make every
+surface, hands any failure to `GhosttyStack` as a `TerminalError`, sweeps the sockets a dead run left,
+and passes the three protocol shaped pieces on. `GhosttyStack` holds no surface host: the core makes
+no surface. The protocols stay because they are test seams: a fake service, a fake hub and a
+`FakeSurfaceHost` (the panes' `PaneSurfaceHosting` and Settings' `GhosttyConfiguring`) are how most
+of this is exercised without a Metal device. `UnavailableTerminalService` is what every terminal action reaches when libghostty, the
 bundled helper or the local socket could not start, so the failure is one actionable message rather
 than a crash at each call site.
 
@@ -43,18 +44,19 @@ Mac (see "A terminal on another Mac" below), and so is a process's log.
 
 ## What a terminal is
 
-A terminal is a pty and its child, read by the core and served as a stream. The pane in the window
-is one viewer of that stream, joined to it by a bridge in the app. These parts are made when a
-terminal opens and go when its row is closed or reopened:
+A terminal is a pty and its child, read by the core into its screen model and served as a stream.
+The pane in the window is one viewer of that stream, joined to it by a bridge in the app. The core's
+parts are made when a terminal opens and go when its row is closed or reopened; the app's parts are
+made when a pane shows the terminal and go when it is hidden (D3 of the step 2b design):
 
 | Part | File | Target | What it is |
 | --- | --- | --- | --- |
 | The pty | `WiettyCore/RawPTY.swift` | core | The master fd, the child's process group, one serial queue that reads the master and one that writes it. |
 | The reader | `WiettyCore/TerminalRelay.swift` | core | Starts the pty's read and hands every chunk to the stream hub. It only reads: input reaches the pty through the writer `GhosttyService` registers for the session. |
 | The screen model | `WiettyCore/TerminalScreenModel.swift`, `GhosttyVtTerminal.swift`, `TerminalProfile.swift` | core | libghostty-vt parsing the same bytes with no window, and what it answers a program; see "The server's own terminal". |
-| The surface | `Wietty/GhosttySurfaceHost.swift` | app | One `ghostty_surface_t` and the `NSView` it renders into. |
-| The bridge | `Wietty/OwnPaneBridge.swift`, `TerminalBridge.swift`, `LocalSocketLink.swift` | app | A socket the helper connects to, and a link from it to the local stream server; see "The link and the bridge". |
-| The pane's grid | `Wietty/PaneGrid.swift`, `OwnPaneGrid` in `OwnPaneBridge.swift` | app | Decides when the pane claims the grid and which grid its view shows; see "Sizing". |
+| The surface | `Wietty/GhosttySurfaceHost.swift` | app | One `ghostty_surface_t` and the `NSView` it renders into, made by the pane (`TerminalPane`) while it shows the terminal. |
+| The bridge | `Wietty/TerminalBridge.swift`, `LocalSocketLink.swift` | app | A socket the helper connects to, and a link from it to the local stream server, made by the pane; see "The link and the bridge". |
+| The pane's grid | `Wietty/PaneGrid.swift` (`PaneGrid`, carried out by `OwnPaneGrid`) | app | Decides when the pane claims the grid and which grid its view shows; see "Sizing". |
 | The helper | `wietty-pty/main.swift` | its own executable | Run as the surface's command. It connects to the bridge's socket and copies bytes. |
 
 Two more pieces are shared by every terminal and live as long as the app: the stream hub
@@ -66,9 +68,9 @@ the surface host's.
 
 `GhosttyService` (`WiettyCore/GhosttyService.swift`) keeps the parts of one terminal in step and is the
 only type that knows a terminal is not a single object. It mints the session id itself, as
-`gt:<uuid>`, because there is nothing to ask for one: the PTY belongs to the app. It asks the host
-for a surface by session, directory and title, and builds no command line: the app builds the
-bridge and the helper's command.
+`gt:<uuid>`, because there is nothing to ask for one: the PTY belongs to the app. It makes no surface
+and asks nothing of the app: a pane that shows the terminal builds its own surface, bridge and the
+helper's command (`TerminalPanes`).
 
 **A pane's surface lives while the pane is shown, and its `NSView` with it.**
 `ghostty_surface_new` takes the view in its config (the macOS platform union is `{ void *nsview; }`),
@@ -79,8 +81,7 @@ showing the terminal again builds a new one from the model's snapshot, history i
 the terminal is lost meanwhile, because its pty and its model are the core's. While the pane is
 shown, SwiftUI may still rebuild the container around the view, and a live surface survives being
 removed from its superview and added into another one, so `SurfaceContainer.dismantleNSView` frees
-nothing. Until the core stops making surfaces, it still makes one per terminal, never shown, whose
-answers the hub drops.
+nothing. A terminal no pane shows has no surface at all.
 
 ## Why there is a helper process
 
@@ -93,8 +94,8 @@ from.
 
 So Wietty owns the pty and the surface runs the helper. The surface's command is
 `'<wietty-pty>' '<bridge socket>'` (each path in single quotes, an embedded quote written `'\''`,
-because libghostty runs the command through a shell), never the user's shell. `PaneBridges.open`
-builds it, after it has made the terminal's bridge, before the host creates the surface. That is
+because libghostty runs the command through a shell), never the user's shell. The pane builds it
+(`TerminalPanes.command`), after it has made its bridge, before the host creates the surface. That is
 the entire reason `wietty-pty` is a second target in `project.yml` and is copied into
 `Contents/MacOS` of the app bundle. A build where the copy phase did not run has no helper, which
 `TerminalStack` reports as a startup error rather than failing per terminal, because every surface's
@@ -118,8 +119,8 @@ meaningful, since the surface displays them: 64 for usage, 69 for a socket nobod
 
 **Output**, hop by hop, with the thread each hop runs on:
 
-1. **The child** writes to the pty's slave. Nothing reads the master until the pane's viewer has
-   attached (see "The deferred read" below).
+1. **The child** writes to the pty's slave. The master is read from the terminal's open, whether or
+   not a pane shows it (see "The read from open" below).
 2. **The pty's read queue.** `RawPTY.startReading` reads the master on one serial dispatch queue per
    pty, and `TerminalRelay` hands each chunk, on that queue, to the closure `GhosttyService.open` gave
    it. The closure feeds the terminal's `ProgramStatusTap` first, which answers an `OSC 7501` support
@@ -226,35 +227,22 @@ queues them on the pty's serial queue in that order; the pane's link writes its 
 thread in the order `send` queued them. So a paste arriving as several messages cannot be
 reassembled scrambled. A `Task` per keystroke anywhere on that path would break it.
 
-## The deferred read
+## The read from open
 
-**A terminal's pty is not read until its pane's viewer has attached** (decision P2 of the phase 3
-design). `GhosttyService.open` registers the start of the read in `SharedTerminalState`, and two
-triggers race for it: the hub's `onLocalViewerAttached`, called on its delivery queue once the
-session's first local viewer has been given its snapshot (taken, and about to be written by the
-thread that attached it; what the read brings meanwhile waits for that write), and a timer of
-`GhosttyService.unattachedReadDelay`, 5 seconds, on a global queue. Whichever takes the start runs
-it, once. The timer's path is logged as an error ("terminal <id> is read without its pane: no local
-viewer attached within 5.0 seconds"): a pane that does not attach is a fault, but a terminal that
-is never read would hang its child at the first full buffer.
+**A terminal's pty is read from its open** (step 2b, which replaced decision P2's deferred read).
+`GhosttyService.open` builds the model, spawns the pty, registers the model, the writer and the
+resizer in `SharedTerminalState`, puts the session in the census, and then starts the relay, last, so
+the first chunk finds all of them. Every byte goes to the hub and into the model whether or not a
+pane shows the terminal, and whether or not this Mac has a window at all.
 
-So the pane's first snapshot is the empty screen, and every byte the child writes reaches the surface
-through the stream. None of it is folded into a snapshot taken before the pane could read, and a
-query the shell asks at startup reaches the surface, which answers it, as the model does; the hub
-drops the surface's answer (see "Viewers are silent"). Nothing is buffered for the pane in the app:
-what the child wrote meanwhile waits in the pty.
+A pane that shows the terminal later is given what came before in its snapshot, which is the model's
+history and screen with colours, modes and the cursor (see "The server's own terminal"); what follows
+reaches it through the stream. A query the shell asks at startup is answered by the model (see "The
+model can answer the program"), so nothing waits for a surface to answer it. Nothing is buffered for a
+pane: the model is what holds the past.
 
-Until the read starts, the child sees a terminal whose reader is slow. Its output stays in the pty,
-and once the pty's buffer is full its next write blocks until the read starts. Input works from the
-start, because the writer is registered before the surface is asked for, and so does the census:
-the session is live before `createSurface` runs, since the bridge's link can attach while it runs. A
-terminal closed or stopped before either trigger is never read; its end is noticed by the close or
-the stop instead.
-
-The cost is a dependency on the frontend. A terminal opened through MCP or from the iPad produces
-no output for any viewer until its surface on this Mac has attached, or 5 seconds have passed, and a
-pane the local server refused (`busy`, see "The sockets, and what they cost") costs its terminal
-those 5 seconds. Running the core without a frontend, phase 5 of issue #84, has to remove it.
+Nothing after the pty can fail, so an open that throws has spawned nothing (the model is built first)
+or failed to spawn. A terminal closed or stopped at once ends its read with it.
 
 ## Sizing
 
@@ -348,10 +336,9 @@ as an owner with a claim outstanding does, and any other shows the grid in force
 **Before the first claim the grid is 120 by 34** (`GhosttyService.initialSize`). The pty is spawned
 at that size as `forkpty` creates it and the model is built at it: a full screen program lays itself
 out from the size it finds at startup, so a terminal is spawned with a size rather than resized into
-one, and the pane's first claim corrects it moments later. A surface that is never shown claims
-nothing, so its terminal stays 120 by 34 until some viewer claims, and its pane imposes that grid on
-the surface while it is hidden (see below), so the surface lays the child's output out for the same
-grid as the pty and the model. The hub keeps no record of a grid
+one, and the pane's first claim corrects it moments later. A terminal no pane shows has no surface
+and nothing claims for it, so it stays 120 by 34, or at the last grid a viewer claimed, until some
+viewer claims; a pane that shows it later is given that grid in its attach (see below). The hub keeps no record of a grid
 until the first claim, so the first claim is handled as a new grid even when it is 120 by 34.
 
 **What the pane shows** follows one rule in `PaneGrid`:
@@ -387,34 +374,27 @@ on every drag, with a margin or a clipped edge meanwhile. The choice is kept in 
 
 **The surface's own grid report is not a claim.** `GhosttySurfaceView` still sends the surface its
 content scale and then its pixel size (in that order, because libghostty derives the grid from size
-divided by scale) and reports the grid it reads back through `TerminalSurfaceHosting.onResized`, but
-the service sets no handler for it and nothing resizes the pty from it. The first grid and metrics
+divided by scale) and reports the grid it reads back through `GhosttySurfaceHost.onResized` (and to
+the pane that made it, `observeGrid`), but nothing resizes the pty from it. The first grid and metrics
 reports arrive one main queue turn after `createSurface` has returned, so a handler that resolves
-the session through its own registry finds it. The first metrics report is what lets the pane work
+the surface through its own registry finds it. The first metrics report is what lets the pane work
 out its first own grid.
 
 A surface that is not in the view hierarchy is not laid out and claims nothing, with one exception:
 once after a lost link, if the pane owned the grid and the new attach names the grid it claimed
-last, it claims the grid in force to keep it (see "After a lost link" above). **It is kept at the
-grid in force**. The pty and the model are at that grid, and the surface keeps the layout and the
-history of the child's output (its answers to queries are dropped), so it has to lay that output out
-for the same grid even while nobody sees it. A grid imposed on a view that no container holds is applied to the view directly
-(`GhosttySurfaceView.applyImposedSizeOffDisplay`, which sets its frame), at the scale the surface
-last rendered at, the one `synchronizeMetrics` uses for a view with no window. That covers a
-terminal created and never shown (the attach imposes 120 by 34 on the 800 by 480 point view
-`createSurface` makes), a hidden terminal whose grid another viewer claims, and a hidden terminal
-whose link is lost and made again: for a surface already hidden, the grid in force is imposed when
-the link is lost; in either case the grid the new attach names is imposed when it differs. With nothing imposed (the pane owned the grid when it was
-hidden) the view keeps the size its pane last gave it, which is the grid the pane claimed and so the
-grid in force; when another viewer claims, the pane is no longer the owner, the grid is imposed, and
-the view follows it. Shown again with a grid imposed, the view is already at the size the
-container's constraints ask for, so showing it changes nothing about its grid. A pane that owns the
-grid is different when its window was resized while the terminal was hidden: shown again, its view
-fills the new pane and the pane claims that grid.
+last, it claims the grid in force to keep it (see "After a lost link" above). Such a surface exists
+only for the turns between its pane's show and its first layout, or while SwiftUI moves it: a surface
+lives while its pane shows the terminal, so no hidden surface has to be kept at the grid in force,
+and a view that no container holds keeps its frame. A terminal no pane shows runs at the last grid a
+viewer claimed, or 120 by 34 if none ever did (`GhosttyService.initialSize`). A pane shown before it
+is on display shows the grid in force the attach names, and holds the snapshot until its surface has
+that grid ("A snapshot waits for the grid" under "A terminal on another Mac", which a pane of this
+Mac's terminal does the same way). A pane that owns the grid and is shown in a window
+that changed size since claims the grid that fits it.
 
 ### Metrics and an imposed size
 
-The pane can also show a grid that is not the one that fits it. `TerminalSurfaceHosting.metrics(id:)`
+The pane can also show a grid that is not the one that fits it. `GhosttySurfaceHost.metrics(id:)`
 answers the surface's cell size in pixels, its configured padding in pixels (both sides together) and
 the backing scale it renders at, as a `SurfaceMetrics`, which turns a grid into the size in points of
 a view that shows exactly it, `(cols * cell_width + padding_x) / scale` by the same for rows, and a
@@ -479,8 +459,10 @@ metric written to it is silently invisible. Write to `view.layer`, never to a ca
 
 **The user's own Ghostty configuration is loaded, deliberately** (`ghostty_config_load_default_files`).
 The font, theme, and cursor they already chose for Ghostty are the right defaults for a Ghostty terminal
-inside another app. It also means their keybindings are live, which is why `onCloseRequested` has to
-handle a `close_surface` binding as well as a command exiting: that binding has no other way in.
+inside another app. It also means their keybindings are live, which is why
+`onSurfaceCloseRequested` carries libghostty's `process_alive`: a `close_surface` binding (the helper
+alive) closes the row of a pane of this Mac's terminal, and a helper that exited closes nothing
+(`TerminalPanes.closeRequested`).
 `ghostty_init` is called with argc 0 on purpose, and `ghostty_cli_try_action` must never be called;
 either would make this process behave like the `ghostty` CLI rather than like Wietty.
 
@@ -507,7 +489,7 @@ nothing that can belong to something else. Two things are worth stating:
   and the store is built before one exists.
 - **The launch wipe is guarded against running twice in one process.** The guard is not optional:
   `store` is `@State` one level above the window that hosts `ContentView`, so closing and reopening
-  the "Wietty" window recreates the view and re-fires its `.task` while the surfaces keep running
+  the "Wietty" window recreates the view and re-fires its `.task` while the terminals keep running
   underneath. A second run would read those live rows' real session ids as stale leftovers, wipe them,
   orphan their PTYs, and make running terminals look closed. It is a per process flag rather than a
   `UserDefaults` one, because the wipe must still run on every real relaunch.
@@ -523,8 +505,7 @@ is live never sees the terminal it is being told about.
 
 **Removing a row closes its terminal.** "Remove" reads as "forget this row, leave its terminal
 alone", and there is nothing here for that to mean: a session id is recorded nowhere but on its row,
-so the row is the handle, and dropping it silently left a live shell, its pty, its socket file, its
-helper process and its surface running with nothing in the UI able to name any of them until the app
+so the row is the handle, and dropping it silently left a live shell, its pty and its model running with nothing in the UI able to name any of them until the app
 quit. `ProjectStore.releaseOrphaned` closes them instead, on the row removal and on the workspace
 removal alike.
 
@@ -540,21 +521,22 @@ like the closed row it is:
   false because the master was closed, so the store had nothing to act on either.
 - **`send` throws.** The master is closed, so the bytes went nowhere and nothing said so. An MCP
   `send_input` and a remote keystroke both looked delivered.
-- **`readOutput` keeps working.** The terminal's screen model outlives the child exactly as the
-  surface does, so the last screen and the scrollback above it stay readable.
+- **`readOutput` keeps working.** The terminal's screen model outlives the child, so the last screen
+  and the scrollback above it stay readable.
 
-The pane is the one place that does not show the kept surface. A selected session that has ended gets
-the stopped screen with a Restart button instead (`GhosttyPaneState.stopped`, issue #70); see
-`docs/AsciiScreens/ContentView.md`. Taking the surface off screen costs a reader nothing: `readOutput`
+The pane shows no surface for it. A selected session that has ended gets the stopped screen with a
+Restart button instead (`GhosttyPaneState.stopped`, issue #70); see
+`docs/AsciiScreens/ContentView.md`. A pane that was showing the terminal when it ended keeps its
+surface under that screen until it is hidden. None of this costs a reader anything: `readOutput`
 answers from the model, which does not care what is displayed.
 
-The reopen is what frees the surface and the model, through `TerminalService.discard`. It is a protocol method with a
+The reopen is what frees the model, through `TerminalService.discard`. It is a protocol method with a
 default that does nothing, and `ProjectStore.activate` calls it on the old id before opening the
 replacement.
 It deliberately does not happen in `focus`: `focus` is also the MCP select, and a query must not
 destroy the screen it was asked about. The moment of revival is the one moment that screen is finished
-with, and without the call a revived row cost a leaked surface and `NSView` for the life of the
-process. A `discard` naming a live terminal does nothing, so a caller that reached it by mistake cannot
+with, and without the call a revived row cost a leaked model, megabytes of scrollback, for the life
+of the process. A `discard` naming a live terminal does nothing, so a caller that reached it by mistake cannot
 turn a click on a running row into a silent close.
 
 ## Where events come from
@@ -830,15 +812,12 @@ still can); the ceiling is where a typo in the file stops being able to take the
   `scrollback-limit`, which is a number of bytes and not of lines, in the user's Ghostty
   configuration. Wietty never writes that key: `GhosttyOverrideFile` writes only the lines it manages
   into `~/.config/wietty/ghostty.cfg`, and `scrollback-limit` is not one of them, so there is no
-  control for it and a line the user adds by hand is kept. The own pane is attached before its pty is
-  read, so the snapshot it is sent at open is empty and everything after it is the live stream.
-  There are two exceptions, and in both the pane is sent a snapshot that is not empty, so its history
-  starts from the model's. One is a lost local link, see "After a lost link, the pane's history is
-  the model's" under "The link and the bridge". The other is a pane that has not attached within 5
-  seconds of its terminal opening (`GhosttyService.unattachedReadDelay`): the pty is then read
-  without it, which is reported as an error, and whenever the pane does attach its first snapshot
-  holds what the child wrote meanwhile, or a full screen program's screen with no history under it,
-  as after a lost link.
+  control for it and a line the user adds by hand is kept. A pane is made when it shows the
+  terminal, and its first snapshot holds the model's history and screen, as after a lost link (see
+  "After a lost link, the pane's history is the model's" under "The link and the bridge"), so what
+  the pane can scroll back to starts from the model's history, bounded by this setting, and grows
+  from the live stream while the pane is shown. A full screen program's screen comes with no history
+  under it.
 - Output that arrives while a pane shows the terminal, on this Mac or on another. It goes into
   the pane's surface as it arrives and stays there up to that surface's own limit, whatever the
   setting is. With the setting at 1,000, `seq 1 200000` in a shown pane could be scrolled back
@@ -991,10 +970,6 @@ the stream), and after that each chunk is written to it by the thread that calle
 pty as it would behind a slow terminal. Nothing is ever dropped, so it is never resynchronised: the
 alternate screen rule does not apply to it, and a `resync` asked for its id answers `onUnavailable`. A
 session whose only viewers are local keeps nothing in its buffer and schedules no quiet flush.
-`onLocalViewerAttached` is called once per session, on the delivery queue, when its first local
-viewer has been given its snapshot: taken, and reserved for the thread that attached it, which writes
-it after that. So the call can come before the snapshot is on the pane's socket. That is safe, because
-output read from then on waits for that write and follows it.
 
 The messages for one local viewer come from three threads: output from the writer's, the attach (the
 grid and the snapshot, or the ending of a session that is gone) from the thread that called
@@ -1106,10 +1081,11 @@ that has stopped, not one that reads very slowly, and several stopped panes cost
 `data` has no such deadline, by design: it waits for as long as the pane does not read, because that
 wait is the backpressure, and it runs on the pty's read queue rather than on the delivery queue.
 
-A pane the server dropped this way is not lost for good. Its link ends as a lost connection, and
-`OwnPaneBridge` makes a new one while the terminal lives: at once, then after 250 ms, doubling up to
-5 seconds, the count starting over once a link has stayed up for 10 seconds (`ReconnectBackoff`). The
-new link's attach brings a snapshot, which begins with a full reset, so the surface starts over from
+A pane the server dropped this way is not lost for good. Its link ends as a lost connection, and the
+pane (`TerminalPane`) makes a new one while the terminal lives: at once, then after 250 ms, doubling
+up to 5 seconds, the count starting over once a link has stayed live for 10 seconds
+(`RemoteReconnectPolicy`, with `ReconnectBackoff`); for a pane of this Mac's terminal without end and
+without a bar. The new link's attach brings a snapshot, which begins with a full reset, so the surface starts over from
 the server's screen. The backoff is there because a pane that is still stalled is dropped again
 within the deadline, and each attach costs a snapshot it cannot deliver: formatted on the delivery
 queue, and held for its terminal for up to 5 seconds.
@@ -1166,20 +1142,21 @@ answers `onUnavailable`, and on a resize the viewer is sent the bare `resize`.
 
 ## The link and the bridge
 
-Two types in the app make this Mac's own pane a local viewer of the stream. `OwnPaneBridge` (in
-`Wietty/OwnPaneBridge.swift`) gives every local surface one of each: a `TerminalBridge` whose socket
-the surface's `wietty-pty` connects to, with a `LocalSocketLink` to the app's `LocalStreamServer`
-for that session. `PaneBridges`, which `GhosttySurfaceHost` owns, makes one `OwnPaneBridge` and one
-`OwnPaneGrid` per surface before the surface is created, and stops both when it is destroyed.
-`OwnPaneBridge` makes a fresh link when one ends as `.connectionLost` while the terminal lives (at
-once, then after 250 ms, doubling up to 5 s, the count reset once a link stayed up 10 s). Before it
-asks for the new link it tells the pane's grid, which drops the claims the bridge held since the end
-and starts its count of unanswered claims over; whether it claims again is decided by the new link's
-first `resize` (see "After a lost link" under "Sizing"). On `.sessionEnded` it stops the bridge
-instead, so the helper exits with the child and its socket goes, while the surface keeps its last
-screen until the row is closed or restarted. A `.refused` link (the server is at its cap and
-answered `busy`) is logged and not made again; the terminal is then read without its pane after 5
-seconds. The helper going away means the surface went away, and the bridge is stopped.
+The pane makes this Mac's own terminal a local viewer of the stream, as it makes another Mac's a
+remote one (`TerminalPanes`, see "A terminal on another Mac"). When it shows the terminal it makes a
+`TerminalBridge` whose socket the surface's `wietty-pty` connects to, with a `LocalSocketLink` to the
+app's `LocalStreamServer` for that session, and an `OwnPaneGrid` that claims the grid through the
+bridge; when it is hidden it stops the grid and the bridge and destroys the surface. What it does on
+each end of a link is its policy's (`TerminalPanePolicy.local`, carried out by `RemoteReconnectPolicy`):
+a link that ends as `.connectionLost` while the terminal lives is made again, at once, then after
+250 ms, doubling up to 5 s, the count reset once a link stayed live 10 s, without end and without a
+bar. Before the new link the pane's grid drops the claims the bridge held since the end and starts its
+count of unanswered claims over; whether it claims again is decided by the new link's first `resize`
+(see "After a lost link" under "Sizing"). On `.sessionEnded` the pane keeps its bridge, helper and
+surface under the stopped screen until it is hidden. A `.refused` link (the server is at its cap and
+answered `busy`) is final: the pane shows the refusal with a Reconnect button. The helper going away
+is the pane's too: it shows `TerminalPane.helperGoneText`, its surface and bridge go, and
+`LocalSurfacePane` makes the pane again once by itself; the terminal keeps running throughout.
 
 **After a lost link, the pane's history is the model's.** A fresh link is attached like any viewer:
 `LocalStreamServer` calls `PaneStreamHub.attachLocal`, which answers with a `resize` and a
@@ -1187,9 +1164,9 @@ seconds. The helper going away means the surface went away, and the bridge is st
 the model holds and the screen. The bridge writes that payload to the helper unchanged, so the
 surface is reset, its own history with it, and rebuilt from the server's. Here `scrollback-lines`
 does bound what this Mac's own pane can scroll back to: a pane that had kept more than the model
-(Ghostty's `scrollback-limit` allowing it) has the model's rows afterwards. The only other case is a
-pane that attached late (see "What it does not bound" under "The server's own terminal"). A local
-link is lost when the server
+(Ghostty's `scrollback-limit` allowing it) has the model's rows afterwards, as every pane has when it
+is shown (see "What it does not bound" under "The server's own terminal"). A local link is lost when
+the server
 drops a pane that stopped reading for 5 seconds (see "Serving the stream") or when its socket fails;
 it is not part of ordinary use. Two things follow from the pane being a local viewer. If the terminal
 is on the alternate screen at that moment, the snapshot carries that screen and no history, and
@@ -1283,15 +1260,15 @@ A surface whose helper went away asks to close too. libghostty says so (`process
 helper being the surface's child), and such a request closes nothing. One with the helper alive is the
 `close_surface` binding: it is decided on the main turn after it arrives, so the end of a helper
 already on its way lands first and leaves the pane not live, and it closes the row once however often
-the binding is pressed. Host side the request reaches `onSurfaceCloseRequested` with that flag, apart
-from the core's `onCloseRequested` until the core makes no surface.
+the binding is pressed. Host side the request reaches `onSurfaceCloseRequested` with that flag, the
+one close hook there is, since every surface is a pane's.
 
 **The viewer surface.** `GhosttySurfaceHost.createSurface(id:command:grid:clipboard:)` makes a
 pane's surface, with the clipboard closed for a terminal of another Mac. No surface reports titles,
 bells or desktop notifications to the app: the server's model does (piece A). Every surface reports a
 typed key (`onUserTyped`), which for a pane of another Mac clears the row's bell there
-(`TypedKeyAttention`, `docs/notifications.md`), and a close request (`onCloseRequested`), which
-`TerminalPanes` decides on; `onInput` stays for the core's own surfaces. A program's title still
+(`TypedKeyAttention`, `docs/notifications.md`), and a close request (`onSurfaceCloseRequested`),
+which `TerminalPanes` decides on. A program's title still
 becomes the surface view's accessibility label, for a terminal of another Mac too, and reaches nothing
 else. A bell of a session on another Mac still reaches
 Notification Center, through the workspace state its section receives (`docs/notifications.md`). A viewer surface runs under a
@@ -1416,7 +1393,7 @@ A window that does not start at the top of the history can start in the middle o
 first partial entry is dropped and never returned.
 
 **The surface can still be read, by one caller.** `GhosttySurfaceHost.readText` wraps
-`ghostty_surface_read_text` and is not part of `TerminalSurfaceHosting`. It exists for the coexistence
+`ghostty_surface_read_text` and is not part of `PaneSurfaceHosting`. It exists for the coexistence
 check, which has to ask the surface itself what it drew in order to compare it with the model. Two
 facts about it are worth keeping. The coordinate mode decides the span, not the point tag:
 `GHOSTTY_POINT_COORD_EXACT` addresses a row, while `TOP_LEFT` and `BOTTOM_RIGHT` mean "the extreme of
@@ -1691,8 +1668,9 @@ client waits in the backlog meanwhile.
 **The server serves at most 1024 connections at once** (`LocalStreamServer.maxConnections`). Every
 live local terminal's pane holds one for as long as the terminal lives, so this is a limit on live
 terminals, set far above what a person opens. One more is answered `error` with code `busy` once its
-first frame has arrived, and closed; its link ends as refused and is not made again, and its terminal
-is read without the pane after 5 seconds (see "The deferred read"), so remote viewers still have it.
+first frame has arrived, and closed; its link ends as refused and is not made again (the pane shows
+the refusal with a Reconnect button), and its terminal is read all the same, since it is read from its
+open (see "The read from open"), so remote viewers still have it.
 Each accepted socket gets a send buffer of 256 KiB, so the hub's control messages fit without
 waiting for a pane that is momentarily not reading.
 
@@ -1746,12 +1724,12 @@ a socket that then stays silent forever.
 - **A viewer's snapshot does not carry the screen beneath an alternate screen.** A viewer that
   attaches while a full screen program runs gets that program's screen with no history, and a fresh
   snapshot when the program leaves it. Causes above, under "Serving the stream" and "The server's own
-  terminal". This Mac's own pane, a local viewer, gets no such second snapshot. It attaches before its
-  pty is read, so that only matters after a lost local link and for a pane that attached later than
-  5 seconds after its terminal opened: see "The link and the bridge" and "What it does not bound"
-  under "The server's own terminal".
-- **After a lost local link the own pane's history is the server's**, at most `scrollback-lines`
-  rows, whatever its surface had kept. See "The link and the bridge".
+  terminal". This Mac's own pane, a local viewer, gets no such second snapshot: a pane shown while a
+  full screen program runs, or after a lost local link, keeps that program's screen with no history
+  once the program leaves it. See "The link and the bridge" and "What it does not bound" under "The
+  server's own terminal".
+- **A pane's history is the server's when it is shown and after a lost local link**, at most
+  `scrollback-lines` rows, whatever a surface kept before. See "The link and the bridge".
 - **The palette is left out of the paint frame, on purpose.** A viewer draws indexed colours with its
   own theme, for the paint as for the stream, so the same terminal can look different on the Mac, in the
   browser and on the iPad. What the model could send is its own table (the profile's palette, with a
@@ -1793,9 +1771,9 @@ a socket that then stays silent forever.
 - **A pane whose last claim was not carried out before its link was lost shows the server's grid
   until a key or a click.** The claim may have been held by the hub, in flight, or made while the
   link was down and lost with the next link too. See "After a lost link".
-- **A terminal produces nothing until its pane has attached, or for 5 seconds** (decision P2). A
-  terminal opened through MCP or from the iPad depends on its surface on this Mac for that long. See
-  "The deferred read".
+- **`OSC 52` from a program in a terminal no pane shows is lost.** No surface exists to take it (step
+  2b, section 7 of its design); a shown pane of this Mac's terminal takes it as before. It could
+  become an event of the control channel.
 - **Two profile keys are read from the files, and not everything in them is understood.** For
   `cursor-color` an X11 colour name (`red`), `cell-foreground` and `cell-background` are not read, a
   theme only a Ghostty.app install carries (this app ships none) or one that cannot be found is
@@ -1851,9 +1829,8 @@ a socket that then stays silent forever.
   `ESC [ ? 3 h` or `ESC [ ? 3 l` changes the model's column count while the pty and the surface keep
   theirs. The model keeps that width until a claim for another grid resizes it, since a claim for the
   grid already in force resizes nothing, and a viewer attaching meanwhile is told the model's grid.
-- **A terminal that is never shown stays 120 by 34** until some viewer claims a grid, because its pane
-  claims only once its surface is on display. Its surface is kept at that grid meanwhile, so the
-  surface, the pty and the model agree.
+- **A terminal that is never shown stays 120 by 34** until some viewer claims a grid, because a pane
+  claims only once its surface is on display, and no surface exists for a terminal no pane shows.
 - **A click claims the grid.** A press of any mouse button in the pane counts as using it, so a click
   that only starts a selection, or opens the context menu, takes the grid from another viewer.
 - **The imposed size is measured at scale 1 and at a simulated scale 2 only.** No real scale 2
@@ -1940,9 +1917,9 @@ user cancelled (the C API has no cancel entry point), and `acceptsFirstMouse`.
 
 `GhosttyKit` comes from `Lakr233/libghostty-spm`, **pinned exactly** (`exactVersion: "1.3.2"`, never a
 range) because the libghostty embedding API is explicitly unstable. `GhosttySurfaceHost.swift` is the
-only file in Wietty that imports it, and nothing above `TerminalSurfaceHosting` may, so a breaking
-release lands in one file and every test in this substrate runs against `FakeSurfaceHost` with no
-framework and no Metal device.
+only file in Wietty that imports it, and nothing above its protocols (`PaneSurfaceHosting`,
+`GhosttyConfiguring`) may, so a breaking release lands in one file and every test in this substrate
+runs against `FakeSurfaceHost` with no framework and no Metal device.
 
 Three things about that package are worth knowing before changing anything here:
 
@@ -1990,20 +1967,21 @@ imports neither SwiftUI nor AppKit, holds everything a terminal is without a win
 relay, the screen model, the stream hub, the local stream server, the socket names and the private
 bind, the descriptor limit, the arithmetic of an imposed size (`SurfaceMetrics`), the service and the
 stack. The app holds the pane's side of the stream: `GhosttySurfaceHost`, the one type that touches
-libghostty and an `NSView`, and the bridge it makes for every surface (`PaneBridges`, `OwnPaneBridge`,
-`TerminalBridge`, `LocalSocketLink`), the pane's grid (`PaneGrid`, `OwnPaneGrid`) and the padding it
-reads (`GhosttyPadding`). The pane's bytes reach the core's terminal only through the stream. The
+libghostty and an `NSView`, the panes that make every surface and its bridge (`TerminalPanes`,
+`TerminalBridge`, `LocalSocketLink`), the pane's grid (`PaneGrid`, `OwnPaneGrid`) and the padding the
+host reads (`GhosttyPadding`). The core holds no surface host at all. The pane's bytes reach the core's terminal only through the stream. The
 split is not for reuse. It is so the compiler refuses an import of the UI on the side that will become
 a separate process in phase 5 of issue
 #84, years before the process is cut.
 
 Two seams follow from it and are worth knowing before changing this code.
 
-**The surface protocol is in two halves.** `TerminalSurfaceHosting` is the AppKit free
-one and lives in the core beside the service that uses it. `TerminalSurfaceViewing`,
-which is the single method returning an `NSView`, is in the app (`TerminalStack.surfaceView(for:)`,
-for the core's surfaces, which the pane no longer shows). A pane reaches its own surface's view
-through `PaneSurfaceHosting`. `GhosttySurfaceHost` conforms to all three.
+**The surface protocols are the app's.** The core makes no surface and holds no host, so nothing of
+libghostty reaches it: what a model needs of the ghostty configuration (the colours, grapheme
+clustering, whether notifications are reported) the app hands over as a `TerminalProfile`, read by
+the host and followed after every reload. A pane makes and shows its surface through
+`PaneSurfaceHosting`, and Settings and the stack read the configuration through `GhosttyConfiguring`.
+`GhosttySurfaceHost` conforms to both.
 
 **The service does not decide what the pane shows.** It used to: `focus` answered
 whether a session was alive and selected it while answering, so an MCP tool call or a

@@ -4,10 +4,77 @@ import GhosttyKit
 import WiettyCore
 import os
 
+/// Why a surface, or the host itself, could not be made.
+enum SurfaceHostError: LocalizedError, Equatable {
+    case initFailed(String)
+    case surfaceFailed
+
+    /// Words a person can read, because this reaches one: a pane that could not make
+    /// its surface says so, and a host that would not start is the launch's setup
+    /// error. Without it Foundation words the error as a type name and a number.
+    var errorDescription: String? {
+        switch self {
+        case let .initFailed(message): message
+        case .surfaceFailed: "The terminal's surface could not be created."
+        }
+    }
+}
+
+/// What the Settings window and the terminal stack need of the ghostty
+/// configuration: whether `desktop-notifications` is on, reloading after a write,
+/// and what the terminals' models answer with as the configuration resolves it.
+///
+/// Only `GhosttySurfaceHost` can answer, because only libghostty resolves the files
+/// that make up the configuration; the rest of the app and the tests see this, so
+/// Settings and the stack work with no libghostty (`InertGhosttyConfiguration`, a
+/// test's fake).
+@MainActor
+protocol GhosttyConfiguring: AnyObject {
+    /// What libghostty resolved for `desktop-notifications`, both as it stands and
+    /// as it would stand without Wietty's own overlay (`GhosttyOverrideFile`).
+    ///
+    /// Two values rather than one because the Settings toggle has to be able to say
+    /// which answer won. When they differ, the user's own Ghostty config asked for
+    /// something Wietty is deliberately overriding, and a toggle that showed only
+    /// the winner would look like it had ignored their config. `OSC 9` and `OSC 777`
+    /// are gated on this: false means the model reports no notification at all.
+    var desktopNotifications: (effective: Bool, userConfig: Bool) { get }
+
+    /// Rebuilds the configuration from disk and hands it to every live surface and
+    /// to the models (`onProfileChanged`), so a setting changed in the Settings
+    /// window takes effect on terminals that are already open.
+    func reloadConfig()
+
+    /// What the terminals' models must answer with, as the configuration resolves it
+    /// now, grapheme clustering included.
+    var terminalProfile: TerminalProfile { get }
+    /// Told the profile after every `reloadConfig()` and when a surface reports a
+    /// cell size it did not have before.
+    var onProfileChanged: (@MainActor (TerminalProfile) -> Void)? { get set }
+}
+
+/// The configuration of a launch whose libghostty could not initialise: libghostty's
+/// own defaults, and a reload that does nothing.
+///
+/// Exists because the stack and Settings are handed a configuration either way. The
+/// reason libghostty would not start travels separately, as the stack's setup error.
+@MainActor
+final class InertGhosttyConfiguration: GhosttyConfiguring {
+    /// libghostty's own default, which is what a launch with no libghostty would
+    /// have resolved to. Reporting the default rather than false keeps the Settings
+    /// toggle from claiming notifications are turned off when the truth is that
+    /// there is no terminal at all to turn them off for.
+    var desktopNotifications: (effective: Bool, userConfig: Bool) { (true, true) }
+    func reloadConfig() {}
+    var terminalProfile: TerminalProfile { .ghosttyDefault }
+    var onProfileChanged: (@MainActor (TerminalProfile) -> Void)?
+}
+
 /// The one `ghostty_app_t` and every live surface.
 ///
 /// The only file in Wietty that imports GhosttyKit. Everything else reaches
-/// libghostty through `TerminalSurfaceHosting`, so an unstable API's breaking
+/// libghostty through this type's protocols (`PaneSurfaceHosting` for the panes,
+/// `GhosttyConfiguring` for Settings and the stack), so an unstable API's breaking
 /// release lands here and nowhere else. The package is pinned exactly for the
 /// same reason; see `project.yml`.
 ///
@@ -31,11 +98,11 @@ import os
 ///   only.
 /// - **A view holding a live surface survives re-parenting.** Removed from its
 ///   superview and added back, and moved into a brand new `NSWindow`, with the
-///   shell still running and the scrollback intact. The whole pane design rests on
-///   that: the surface is never recreated, because recreating it is what would
-///   lose the scrollback.
+///   shell still running and the scrollback intact. The panes no longer need it: a
+///   surface exists only while its pane shows the terminal, and a pane shown again
+///   makes a new one, whose history comes from the screen model's snapshot.
 @MainActor
-final class GhosttySurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
+final class GhosttySurfaceHost: GhosttyConfiguring {
     /// A surface and the view libghostty renders it into. The two are created
     /// together and freed together: `ghostty_surface_new` takes the view, so a
     /// surface without one cannot exist.
@@ -80,24 +147,25 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
     /// nothing is pushed into the terminal.
     private var titles: [String: String] = [:]
 
+    /// The surface's grid changed: its view was given another size, by the pane or
+    /// by `impose(grid:on:)`. A report, not a claim. Every new surface reports its
+    /// grid once, on a main queue turn after it was created. Nothing in the app sets
+    /// a handler; the measurements do.
     var onResized: (@MainActor (String, TerminalSize) -> Void)?
+    /// The surface's `metrics(id:)` changed: its window moved to a display with
+    /// another scale, its font changed, or a reloaded configuration changed its
+    /// padding. Nothing in the app sets a handler (the pane's grid hears of it
+    /// directly, `reportMetrics`); the measurements do.
     var onMetricsChanged: (@MainActor (String) -> Void)?
-    /// libghostty asked to close a surface, any surface: its child exited, or the
-    /// `close_surface` key binding fired. For a pane's surface `TerminalPanes` decides
-    /// what it means (`closeRequested(surface:)`); for one of the core's, the core.
-    var onCloseRequested: (@MainActor (String) -> Void)?
-    /// The same request, with libghostty's `process_alive`: false when the surface's
-    /// child (the helper) exited, which is never the user's binding. What
-    /// `TerminalPanes.closeRequested(surface:processAlive:)` is told. Apart from
-    /// `onCloseRequested` because that one is the core's (`TerminalSurfaceHosting`)
-    /// until the core makes no surface; then the two become one.
+    /// libghostty asked to close a surface, with its `process_alive`: false when the
+    /// surface's child (the helper) exited, which is never the user's binding; true
+    /// for the `close_surface` key binding. Every surface is a pane's, so what it
+    /// means is `TerminalPanes.closeRequested(surface:processAlive:)`'s to decide.
+    /// The host frees nothing on this path.
     var onSurfaceCloseRequested: (@MainActor (_ surfaceId: String, _ processAlive: Bool) -> Void)?
-    /// Told a key typed in a surface the core made (`createSurface(id:directory:)`),
-    /// by its session. Not for a pane's surface: `onUserTyped` reports those.
-    var onInput: (@MainActor (String) -> Void)?
-    /// Told the id of every surface the user typed a key in, from `keyDown`, a pane's
-    /// and the core's. A surface's automatic answers (size, focus, colour and status
-    /// replies) never come through `keyDown`.
+    /// Told the id of every surface the user typed a key in, from `keyDown`. A
+    /// surface's automatic answers (size, focus, colour and status replies) never
+    /// come through `keyDown`.
     var onUserTyped: (@MainActor (_ surfaceId: String) -> Void)?
 
     /// The window padding the configuration sets, read from its files because
@@ -131,20 +199,11 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
     /// another branch, because the stack would not be holding it. This can.
     static private(set) var initCount = 0
 
-    /// The bridge of every surface `createSurface(id:directory:)` made. Nil for
-    /// a host built with none, which can create a surface only for an explicit
-    /// command (`createSurface(id:command:directory:)`).
-    private let bridges: PaneBridges?
-
-    /// - Parameter bridges: joins each surface to its terminal's stream. The app
-    ///   passes one; a test that drives a surface with a command of its own does not.
     /// - Parameter pasteboard: the general pasteboard unless a test says otherwise.
     /// - Parameter drainsOnDestroy: whether `destroySurface` drains libghostty's
     ///   mailbox. Always on in the app, which never passes it; only the R8
     ///   measurement turns it off, to show what happens without it.
-    init(bridges: PaneBridges? = nil, pasteboard: NSPasteboard = .general,
-         drainsOnDestroy: Bool = true) throws {
-        self.bridges = bridges
+    init(pasteboard: NSPasteboard = .general, drainsOnDestroy: Bool = true) throws {
         self.pasteboard = pasteboard
         self.drainsOnDestroy = drainsOnDestroy
         // Counted first, so a construction that then fails still shows. What is
@@ -373,8 +432,6 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
         return value
     }
 
-    var graphemeClustering: Bool { Self.graphemeClustering(in: config) }
-
     /// What a configuration made of one file alone resolves for grapheme
     /// clustering. The user's own Ghostty config is not loaded, so this answers for
     /// the file and nothing else, which is what lets the suite pin both values of
@@ -589,29 +646,10 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
 
     // MARK: - Surfaces
 
-    /// The surface of terminal `id`, joined to its stream: the bridge is built and
-    /// listening first, then the surface runs the helper pointed at it
-    /// (`TerminalPanes.command`). A surface that cannot be created takes its bridge
-    /// with it.
-    func createSurface(id: String, directory: URL) throws {
-        guard let bridges, app != nil, surfaces[id] == nil else { throw SurfaceHostError.surfaceFailed }
-        // The pane's grid shows through the same `impose` any caller has.
-        let command = try bridges.open(session: id) { [weak self] grid in
-            self?.impose(grid: grid, on: id)
-        }
-        do {
-            try makeSurface(id: id, command: command, directory: directory,
-                            pane: false, clipboard: true, grid: nil)
-        } catch {
-            bridges.close(session: id)
-            throw error
-        }
-    }
-
-    /// A surface running `command` in `directory`, with no bridge: what the surface
-    /// shows is whatever `command` prints. Not part of `TerminalSurfaceHosting`; the
-    /// coexistence check and the imposed grid measurement drive a surface this way.
-    /// `destroySurface(id:)` frees it as any other.
+    /// A surface running `command` in `directory`, with no bridge and no pane: what
+    /// the surface shows is whatever `command` prints. Not part of
+    /// `PaneSurfaceHosting`; the coexistence check and the imposed grid measurement
+    /// drive a surface this way. `destroySurface(id:)` frees it as any other.
     func createSurface(id: String, command: String, directory: URL) throws {
         try makeSurface(id: id, command: command, directory: directory,
                         pane: false, clipboard: true, grid: nil)
@@ -619,19 +657,17 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
 
     /// A pane's surface (`TerminalPanes`), for a terminal of this Mac or of another: it
     /// runs `command`, the helper pointed at a bridge its owner made, in the home
-    /// directory, and belongs to no session of the core's. Not part of
-    /// `TerminalSurfaceHosting`.
+    /// directory. Every surface of the app is made here (`PaneSurfaceHosting`).
     ///
     /// Every callback is passed on as for any surface, typed keys (`onUserTyped`) and
-    /// close requests (`onCloseRequested`) included, and the pane's owner decides
-    /// what they mean. With `clipboard` false a program's `OSC 52` read and write are
+    /// close requests (`onSurfaceCloseRequested`) included, and the pane's owner
+    /// decides what they mean. With `clipboard` false a program's `OSC 52` read and write are
     /// refused by libghostty itself (`viewerOverlay`), and a program's read is never
     /// put to the user (`passesOn`); the user's own copy and paste work either way.
     ///
     /// - Parameter grid: the pane's grid, told the pane's size as the surface comes on
-    ///   and off display and every user action, as `PaneBridges` grids are for the
-    ///   core's surfaces. The host keeps it until `destroySurface(id:)` and never stops
-    ///   it; its owner does.
+    ///   and off display and every user action. The host keeps it until
+    ///   `destroySurface(id:)` and never stops it; its owner does.
     func createSurface(id: String, command: String, grid: OwnPaneGrid?, clipboard: Bool) throws {
         try makeSurface(id: id, command: command,
                         directory: FileManager.default.homeDirectoryForCurrentUser,
@@ -703,14 +739,11 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
         view.adopt(surface: handle)
     }
 
+    /// Frees the surface. Its pane has stopped the bridge first (`TerminalPane`), so
+    /// the helper sees its socket end and exits; a close request libghostty raises for
+    /// that exit arrives on a later main turn and finds no surface. A surface that
+    /// does not exist is nothing to do.
     func destroySurface(id: String) {
-        // The bridge first, as the relay's socket used to be closed first: the
-        // helper sees its socket end and exits, and a write of the bridge's that is
-        // blocked on a surface no longer reading fails at once rather than outlive
-        // the surface. A close request libghostty raises for that exit arrives on a
-        // later main turn and finds no surface. Also for a surface that is already
-        // gone, since stopping a bridge twice is nothing.
-        bridges?.close(session: id)
         paneSurfaces.remove(id)
         paneGrids[id] = nil
         closedClipboard.remove(id)
@@ -764,8 +797,8 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
     ///
     /// For one caller, the imposed grid measurement (`scripts/imposed-grid-check.sh`),
     /// which has to see the cell size and the pixel size the grid was derived from,
-    /// not only the grid. Not part of `TerminalSurfaceHosting`: the pane uses
-    /// `metrics(id:)` and `impose(grid:on:)`.
+    /// not only the grid. Not part of `PaneSurfaceHosting`: the pane uses
+    /// `impose(grid:on:)`, and its grid is told the metrics by the host.
     func pixelMetrics(id: String) -> (columns: Int, rows: Int, widthPx: Int, heightPx: Int,
                                       cellWidthPx: Int, cellHeightPx: Int)? {
         guard let surface = surfaces[id] else { return nil }
@@ -799,7 +832,7 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
     /// text, with no cursor. This stays for one caller, the coexistence check
     /// (`scripts/coexistence-check.sh`), which has to ask the surface itself what
     /// it drew in order to compare it with the model. That is also why it is not
-    /// part of `TerminalSurfaceHosting`.
+    /// part of `PaneSurfaceHosting`.
     ///
     /// Two reads, because they cost very differently and only one of them can see
     /// history. `ghostty_surface_read_text` takes a selection, and a selection's
@@ -981,7 +1014,7 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
     /// is closed is never put to the user, only the user's own paste. Everything else
     /// is passed on for every surface: what draws and sizes it, the user's own actions,
     /// typed keys and close requests, whose meaning is for the pane's owner
-    /// (`TerminalPanes`) or the core to decide. Titles and bells are the model's (piece
+    /// (`TerminalPanes`) to decide. Titles and bells are the model's (piece
     /// A), so nothing a surface reports reaches the store.
     nonisolated static func passesOn(_ callback: SurfaceCallback, clipboard: Bool) -> Bool {
         guard !clipboard, case .confirmClipboard(let request) = callback else { return true }
@@ -1028,7 +1061,7 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
     /// Tells `handler` every grid the pane's surface `id` reports from now on, as
     /// `onResized` is told: after `ghostty_surface_set_size`, whenever the grid changed.
     /// For the pane, which holds a snapshot until its surface has the grid the view was
-    /// given. Forgotten at `destroySurface`. Not part of `TerminalSurfaceHosting`.
+    /// given. Forgotten at `destroySurface`.
     func observeGrid(id: String, _ handler: @escaping @MainActor (TerminalSize) -> Void) {
         guard paneSurfaces.contains(id) else { return }
         gridObservers[id] = handler
@@ -1049,19 +1082,17 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
         paneChanged(for: id)
     }
 
-    /// Called by a view on every key the user typed: `onUserTyped` for every surface,
-    /// and `onInput` too for one the core made.
+    /// Called by a view on every key the user typed.
     fileprivate func userTyped(in id: String) {
         guard passesOn(.input, for: id) else { return }
         onUserTyped?(id)
-        if !paneSurfaces.contains(id) { onInput?(id) }
     }
 
     // MARK: - The pane's grid
 
     /// The pane around a surface changed size, or the surface came on or left
     /// display: its pane's grid is told the grid that fits the pane now, nil when the
-    /// surface is not on display. A surface with no bridge (a measurement's) has none.
+    /// surface is not on display. A surface with no pane (a measurement's) has none.
     fileprivate func paneChanged(for id: String) {
         guard let view = surfaces[id]?.view, let grid = grid(for: id) else { return }
         grid.paneChanged(ownGrid: view.ownGrid)
@@ -1074,11 +1105,8 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
         grid(for: id)?.userActed()
     }
 
-    /// The pane's grid of surface `id`: the one a pane's surface was given, or the
-    /// core's surface's bridge's.
-    private func grid(for id: String) -> OwnPaneGrid? {
-        paneSurfaces.contains(id) ? paneGrids[id] : bridges?.grid(for: id)
-    }
+    /// The grid surface `id`'s pane gave it, nil for a surface with none.
+    private func grid(for id: String) -> OwnPaneGrid? { paneGrids[id] }
 
     // MARK: - Close requests
 
@@ -1111,14 +1139,12 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting, TerminalSurfaceViewing {
 
     /// Reports a close request, and frees nothing.
     ///
-    /// Not freeing is the point. This fires when the surface's command exits,
-    /// which on this substrate is the helper losing its bridge, and the last
-    /// screen a command left behind is what the user wants to read. The handler's
-    /// job is to retire the terminal, and `close`/`closeAll` remain the only
-    /// things that destroy a surface.
+    /// Not freeing is the point. This fires when the surface's command exits, which
+    /// on this substrate is the helper losing its bridge, and for the `close_surface`
+    /// binding. Its pane decides what either means, and only the pane, closing,
+    /// destroys its surface.
     private func requestClose(_ id: String, processAlive: Bool) {
         guard surfaces[id] != nil, passesOn(.closeRequest, for: id) else { return }
-        onCloseRequested?(id)
         onSurfaceCloseRequested?(id, processAlive)
     }
 
@@ -1260,10 +1286,9 @@ private struct RawPointerBox: @unchecked Sendable {
 /// input, because libghostty installs nothing on the view and nothing reaches the
 /// shell until the host forwards it.
 ///
-/// It is added to and removed from the window's view hierarchy by the pane. It is
-/// never recreated: the spike proved a live surface survives being re-parented,
-/// including into a different `NSWindow`, and rebuilding on attach is what would
-/// wipe a pane's scrollback.
+/// It is added to and removed from the window's view hierarchy by the pane, and lives
+/// as long as its pane shows the terminal: hidden, the surface goes, and shown again
+/// a new one is made, whose history is the screen model's snapshot.
 @MainActor
 final class GhosttySurfaceView: NSView, GridSizedSurface {
     /// The session this surface belongs to. Immutable and read from libghostty's
@@ -1295,7 +1320,6 @@ final class GhosttySurfaceView: NSView, GridSizedSurface {
     /// What the closed loop may still correct of the imposed size: twice per grid
     /// imposed and per metrics key (`ImposedSizeCorrections`).
     private var corrections = ImposedSizeCorrections()
-    private static let maxCorrections = ImposedSizeCorrections.limit
 
     /// The grid imposed on this surface, kept whether or not it is on display. As
     /// asked: the size it gets is that of `shownGrid`, which is this clamped.
@@ -1312,8 +1336,9 @@ final class GhosttySurfaceView: NSView, GridSizedSurface {
     /// shows fewer columns or rows than the grid in force, which looks like clipping.
     private(set) var shownGrid: TerminalSize?
     /// The size in points that shows `shownGrid` at the current metrics, which the
-    /// pane's container applies, and the view applies to itself while no container
-    /// holds it (`applyImposedSizeOffDisplay`). Nil with no grid imposed, or with
+    /// pane's container applies. A view no container holds is left at its frame: a
+    /// surface exists only while its pane shows it (`TerminalPanes`), so no hidden
+    /// surface has to follow the grid in force. Nil with no grid imposed, or with
     /// metrics not known yet.
     private(set) var imposedSize: CGSize?
 
@@ -1476,7 +1501,7 @@ final class GhosttySurfaceView: NSView, GridSizedSurface {
     }
 
     /// Recomputes the imposed size from the metrics as they stand and, when it
-    /// moved, asks the container to apply it, or applies it itself with no container.
+    /// moved, asks the container to apply it.
     private func refreshImposedSize() {
         shownGrid = imposedGrid.map { Self.shownGrid(for: $0, metrics: metrics) }
         if let imposedGrid, let shownGrid, shownGrid != imposedGrid, !reportedClamp {
@@ -1493,36 +1518,6 @@ final class GhosttySurfaceView: NSView, GridSizedSurface {
         guard size != imposedSize else { return }
         imposedSize = size
         container?.surfaceSizingDidChange()
-        applyImposedSizeOffDisplay()
-    }
-
-    /// Set while `applyImposedSizeOffDisplay` sizes the view, whose own
-    /// `setFrameSize` comes back here through `synchronizeMetrics`.
-    private var applyingOffDisplaySize = false
-
-    /// A view held by no container is given the imposed size directly, so the
-    /// surface's grid follows the grid in force while the terminal is not on display:
-    /// the pty and the model are at that grid, and the surface, which answers the
-    /// terminal's queries and keeps its history, has to lay the child's output out
-    /// for the same one. Outside the view hierarchy the view is frame based; `hold`
-    /// replaces that with the container's constraints when it is shown, which then
-    /// find it at the size they ask for. With no grid imposed the frame is left as
-    /// it is.
-    ///
-    /// The size in points comes from `metrics`, taken at the scale the surface last
-    /// rendered at, which is the scale `synchronizeMetrics` uses for a view with no
-    /// window, so the pixel size it sets is the one the size was computed for. A new
-    /// size can move the metrics (the padding bounds narrow), and with them the
-    /// imposed size, so the size is applied again until it holds, as often as the
-    /// closed loop may correct it.
-    private func applyImposedSizeOffDisplay() {
-        guard superview == nil, !applyingOffDisplaySize else { return }
-        applyingOffDisplaySize = true
-        defer { applyingOffDisplaySize = false }
-        for _ in 0...Self.maxCorrections {
-            guard let imposedSize, frame.size != imposedSize else { return }
-            setFrameSize(imposedSize)
-        }
     }
 
     /// Hands the view metrics as `synchronizeMetrics` would take them, for a test of
@@ -1532,18 +1527,11 @@ final class GhosttySurfaceView: NSView, GridSizedSurface {
         noteMetrics(report: false)
     }
 
-    override func viewDidMoveToSuperview() {
-        super.viewDidMoveToSuperview()
-        // Taken out of a container before its constraints gave the view the
-        // imposed size it asked for: it gets that size now.
-        applyImposedSizeOffDisplay()
-    }
-
     /// The closed loop: with a grid imposed and the view at its size, the surface
     /// must show exactly that grid. When it does not, the padding in use was wrong;
     /// this observation has already narrowed the padding bounds, so sizing again
-    /// from the new metrics corrects it. At most `maxCorrections` times per grid and
-    /// per metrics key.
+    /// from the new metrics corrects it. At most `ImposedSizeCorrections.limit` times
+    /// per grid and per metrics key.
     private func checkImposedGrid() {
         guard let shownGrid, let imposedSize, bounds.size == imposedSize,
               let grid = currentGrid(), grid != shownGrid else { return }

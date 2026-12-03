@@ -50,13 +50,11 @@ private func liveSessionsOffTheMainActor(_ service: GhosttyService) -> Set<Strin
 
 @MainActor
 @Suite struct GhosttyServiceTests {
-    private func service(_ host: FakeSurfaceHost,
-                         onOutput: @escaping @Sendable (String, [UInt8]) -> Void = { _, _ in },
+    private func service(onOutput: @escaping @Sendable (String, [UInt8]) -> Void = { _, _ in },
                          onProgramStatus: @escaping @Sendable (String, ProgramStatusScanner.Event) -> Void = { _, _ in },
                          onTerminated: @escaping @MainActor (String) -> Void = { _ in })
         -> GhosttyService {
-        GhosttyService(host: host, readDelay: 0,
-                       onOutput: onOutput, onProgramStatus: onProgramStatus,
+        GhosttyService(onOutput: onOutput, onProgramStatus: onProgramStatus,
                        onTerminated: onTerminated)
     }
 
@@ -64,8 +62,8 @@ private func liveSessionsOffTheMainActor(_ service: GhosttyService) -> Set<Strin
     /// back. Through the stack, because the service does not write a screen model
     /// itself: the hub does, and the stack is what connects the two. The service
     /// keeps the hub alive through the hooks it was built with.
-    private func wiredService(_ host: FakeSurfaceHost) throws -> GhosttyService {
-        try #require(GhosttyStack.testing(host: host).ghosttyService)
+    private func wiredService() throws -> GhosttyService {
+        try #require(GhosttyStack.testing().ghosttyService)
     }
 
     /// A program asking whether the terminal speaks `OSC 7501` gets the answer on
@@ -73,9 +71,8 @@ private func liveSessionsOffTheMainActor(_ service: GhosttyService) -> Set<Strin
     /// reply is neither echoed nor held for a newline, then prints what it read as
     /// hex, which only a reply that really arrived can produce.
     @Test func aProgramStatusQueryIsAnsweredOnThePty() async throws {
-        let host = FakeSurfaceHost()
         let seen = SessionSink()
-        let service = service(host, onOutput: { session, bytes in
+        let service = service(onOutput: { session, bytes in
             seen.append(bytes, for: session)
         })
         defer { service.closeAll() }
@@ -87,9 +84,8 @@ private func liveSessionsOffTheMainActor(_ service: GhosttyService) -> Set<Strin
     }
 
     @Test func aProgramStatusReportIsReportedAgainstItsSession() async throws {
-        let host = FakeSurfaceHost()
         let reported = StatusLog()
-        let service = service(host, onProgramStatus: { session, event in
+        let service = service(onProgramStatus: { session, event in
             reported.add(session, event)
         })
         defer { service.closeAll() }
@@ -101,77 +97,47 @@ private func liveSessionsOffTheMainActor(_ service: GhosttyService) -> Set<Strin
         try await waitUntil { reported.events(for: handle.sessionId) == [done] }
     }
 
-    @Test func openingMintsASessionAndASurface() async throws {
-        let host = FakeSurfaceHost()
-        let service = service(host)
+    @Test func openingMintsASessionAndAModel() async throws {
+        let service = service()
         defer { service.closeAll() }
         let handle = try await service.open(folder: URL(fileURLWithPath: "/tmp"),
                                             existingWindowId: nil, command: nil)
         #expect(handle.sessionId.hasPrefix("gt:"))
-        #expect(host.created == [handle.sessionId])
+        #expect(service.screenModel(for: handle.sessionId) != nil)
         #expect(service.liveSessions == [handle.sessionId])
         // The registry the hub reads has to agree, and has to be readable from
         // where the hub reads it.
         #expect(liveSessionsOffTheMainActor(service) == [handle.sessionId])
     }
 
-    /// The core asks the host for a surface for the session, in the terminal's
-    /// folder, and builds no command: what the surface runs to reach the stream (the
-    /// helper, pointed at its bridge) is the host's business. Never the user's shell
-    /// either way: libghostty spawning the shell itself would leave Wietty owning no
-    /// byte stream.
-    @Test func theSurfaceIsAskedForBySessionAndFolderAlone() async throws {
-        let host = FakeSurfaceHost()
-        let service = service(host)
+    /// The terminal's shell starts in the folder it was opened for, and the core
+    /// spawns it itself: no surface is asked for, and nothing but the pty runs the
+    /// shell, so Wietty owns the byte stream.
+    @Test func aTerminalStartsInItsFolder() async throws {
+        let seen = SessionSink()
+        let service = service(onOutput: { session, bytes in seen.append(bytes, for: session) })
         defer { service.closeAll() }
         let folder = URL(fileURLWithPath: "/private/tmp")
         let handle = try await service.open(folder: folder, existingWindowId: nil,
-                                            command: nil)
-        #expect(host.created == [handle.sessionId])
-        #expect(host.directories[handle.sessionId] == folder)
+                                            command: #"printf 'in:%s:end\n' "$(pwd -P)""#)
+        try await waitUntil { seen.text(for: handle.sessionId).contains("in:/private/tmp:end") }
     }
 
     /// A stored workspace id must survive. Nothing reads it, and minting one here
     /// would invent a name that then looks like something the app chose.
     @Test func aStoredWorkspaceIdIsEchoedBackUnchanged() async throws {
-        let host = FakeSurfaceHost()
-        let service = service(host)
+        let service = service()
         defer { service.closeAll() }
         let handle = try await service.open(folder: URL(fileURLWithPath: "/tmp"),
                                             existingWindowId: "w0t2p0", command: nil)
         #expect(handle.windowId == "w0t2p0")
     }
 
-    /// A surface that will not create leaves nothing behind. Without the cleanup
-    /// the shell keeps running with no renderer and no way to reach it.
-    @Test func aFailedSurfaceLeavesNoTerminal() async throws {
-        let host = FakeSurfaceHost()
-        host.failNextCreate = true
-        let service = service(host)
-        defer { service.closeAll() }
-        var asked: String?
-        host.whileCreating = { asked = $0 }
-        await #expect(throws: (any Error).self) {
-            _ = try await service.open(folder: URL(fileURLWithPath: "/tmp"),
-                                        existingWindowId: nil, command: nil)
-        }
-        let session = try #require(asked)
-        #expect(service.liveSessions.isEmpty)
-        // Taken back out of everything the hub reads, so a viewer that attaches to
-        // it is answered `ended`, and never read.
-        #expect(service.shared.liveSessions.isEmpty)
-        #expect(service.screenModel(for: session) == nil)
-        #expect(service.shared.writer(for: session) == nil)
-        #expect(service.shared.resizer(for: session) == nil)
-        #expect(service.shared.takeReadStart(for: session) == nil)
-    }
-
     /// Output reaches the callback tagged with its session, which is what
     /// `PaneStreamHub.write` needs to fan it out.
     @Test func outputIsReportedAgainstItsSession() async throws {
-        let host = FakeSurfaceHost()
         let seen = SessionSink()
-        let service = service(host, onOutput: { session, bytes in
+        let service = service(onOutput: { session, bytes in
             seen.append(bytes, for: session)
         })
         defer { service.closeAll() }
@@ -189,9 +155,8 @@ private func liveSessionsOffTheMainActor(_ service: GhosttyService) -> Set<Strin
     /// that asks what is running (which is exactly what a row updating itself
     /// does) must not be shown the terminal it is being told about.
     @Test func anExitingChildIsReported() async throws {
-        let host = FakeSurfaceHost()
         let ended = ExitLog()
-        let service = service(host, onTerminated: { ended.add($0) })
+        let service = service(onTerminated: { ended.add($0) })
         ended.service = service
         defer { service.closeAll() }
         let handle = try await service.open(folder: URL(fileURLWithPath: "/tmp"),
@@ -205,9 +170,8 @@ private func liveSessionsOffTheMainActor(_ service: GhosttyService) -> Set<Strin
     /// the way an exit does. The store never marks a stopped row itself; this
     /// event is its only source.
     @Test func aStoppedTerminalIsReportedTerminated() async throws {
-        let host = FakeSurfaceHost()
         let ended = ExitLog()
-        let service = service(host, onTerminated: { ended.add($0) })
+        let service = service(onTerminated: { ended.add($0) })
         ended.service = service
         defer { service.closeAll() }
         let handle = try await service.open(folder: URL(fileURLWithPath: "/tmp"),
@@ -218,7 +182,6 @@ private func liveSessionsOffTheMainActor(_ service: GhosttyService) -> Set<Strin
         try await waitUntil { ended.names.contains(handle.sessionId) }
         #expect(ended.liveAtExit?.contains(handle.sessionId) == false)
         #expect(service.jobEvents().isEmpty)
-        #expect(host.destroyed.isEmpty)
     }
 
     /// An exited child is reaped by the service itself: it leaves the census and it
@@ -228,8 +191,7 @@ private func liveSessionsOffTheMainActor(_ service: GhosttyService) -> Set<Strin
     /// it is not a cosmetic problem: the census gates a remote viewer's attach, and
     /// an exited terminal reported as live is streamed instead of answered `ended`.
     @Test func anExitedChildLeavesTheCensusWithoutWaitingForAClose() async throws {
-        let host = FakeSurfaceHost()
-        let service = service(host)
+        let service = service()
         defer { service.closeAll() }
         _ = try await service.open(folder: URL(fileURLWithPath: "/tmp"),
                                    existingWindowId: nil, command: "exit 0")
@@ -238,74 +200,13 @@ private func liveSessionsOffTheMainActor(_ service: GhosttyService) -> Set<Strin
         #expect(service.jobEvents().isEmpty)
     }
 
-    /// The surface outlives the child on purpose. The last screen a command left
-    /// behind is what a user wants to read when something died, and `readOutput`
-    /// has to keep answering from it; only closing the row tears it down.
-    ///
-    /// Closing a row that was already reaped must also not free anything twice,
-    /// which is the other half of what this asserts: a double `stop` or a double
-    /// `terminate` would take the test host down with it rather than fail.
-    @Test func anExitedTerminalKeepsItsSurfaceUntilItIsClosed() async throws {
-        let host = FakeSurfaceHost()
-        let service = try wiredService(host)
-        defer { service.closeAll() }
-        let handle = try await service.open(folder: URL(fileURLWithPath: "/tmp"),
-                                            existingWindowId: nil,
-                                            command: "echo died-$((20+3))")
-        try await waitUntil { service.liveSessions.isEmpty }
-        #expect(host.destroyed.isEmpty)
-        let text = try await service.readOutput(sessionId: handle.sessionId, maxLines: 10)
-        #expect(text == "died-23")
-        try await service.close(sessionId: handle.sessionId)
-        #expect(host.destroyed == [handle.sessionId])
-    }
-
-    /// libghostty asking for a surface to be closed means the terminal has ended,
-    /// and is answered exactly as an exit noticed on the pty is: the pty goes, the
-    /// census stops counting it, the caller is told, and the surface stays so the
-    /// last screen is still readable.
-    ///
-    /// It reaches here when the surface's command exits, and when a `close_surface`
-    /// keybinding in the user's own Ghostty configuration fires, which has no other
-    /// way into the app.
-    @Test func aCloseRequestFromLibghosttyRetiresTheTerminal() async throws {
-        let host = FakeSurfaceHost()
-        let log = TerminationLog()
-        let service = service(host, onTerminated: { log.ids.append($0) })
-        defer { service.closeAll() }
-        let handle = try await service.open(folder: URL(fileURLWithPath: "/tmp"),
-                                            existingWindowId: nil, command: "sleep 30")
-        #expect(service.liveSessions == [handle.sessionId])
-        host.onCloseRequested?(handle.sessionId)
-        #expect(service.liveSessions.isEmpty)
-        #expect(log.ids == [handle.sessionId])
-        #expect(host.destroyed.isEmpty)
-    }
-
-    /// Both halves of the same event can arrive: the shell's exit reaches the relay
-    /// as EOF and reaches libghostty as its helper's child exiting. Whichever is
-    /// first does the work, and the second must not report a second termination or
-    /// signal a pty that is already gone.
-    @Test func asecondCloseRequestIsIgnored() async throws {
-        let host = FakeSurfaceHost()
-        let log = TerminationLog()
-        let service = service(host, onTerminated: { log.ids.append($0) })
-        defer { service.closeAll() }
-        let handle = try await service.open(folder: URL(fileURLWithPath: "/tmp"),
-                                            existingWindowId: nil, command: "sleep 30")
-        host.onCloseRequested?(handle.sessionId)
-        host.onCloseRequested?(handle.sessionId)
-        #expect(log.ids == [handle.sessionId])
-    }
-
     /// `probe` answers whether a row is alive and what it is running, and the sidebar
     /// acts on that answer. It deliberately does not move the pane: showing a terminal
     /// is a request the frontend honours, so an agent asking this question no longer
     /// moves somebody's window as a side effect. `PaneSelectionBehaviourTests` covers
     /// what the pane does.
     @Test func probeAnswersForTheRowWithoutMovingThePane() async throws {
-        let host = FakeSurfaceHost()
-        let service = service(host)
+        let service = service()
         defer { service.closeAll() }
         let first = try await service.open(folder: URL(fileURLWithPath: "/tmp"),
                                            existingWindowId: nil, command: "sleep 5")
@@ -327,11 +228,10 @@ private func liveSessionsOffTheMainActor(_ service: GhosttyService) -> Set<Strin
     /// so the store had nothing to act on either. "Close terminal", which deletes the
     /// row, was the only way out.
     ///
-    /// The last screen survives the answer. The whole point of keeping the surface is
+    /// The last screen survives the answer. The whole point of keeping the model is
     /// that a user can read what died, and a query must not be what destroys it.
     @Test func anExitedTerminalIsNotFoundSoItsRowCanReopen() async throws {
-        let host = FakeSurfaceHost()
-        let service = try wiredService(host)
+        let service = try wiredService()
         defer { service.closeAll() }
         let handle = try await service.open(folder: URL(fileURLWithPath: "/tmp"),
                                             existingWindowId: nil,
@@ -341,26 +241,24 @@ private func liveSessionsOffTheMainActor(_ service: GhosttyService) -> Set<Strin
         let result = try await service.probe(sessionId: handle.sessionId)
         #expect(result.found == false)
         #expect(result.jobKnown == false)
-        #expect(host.destroyed.isEmpty)
         #expect(try await service.readOutput(sessionId: handle.sessionId, maxLines: 10)
                 == "died-23")
     }
 
-    /// The other half of that: the reopen path frees the surface the exited entry was
-    /// still holding, or a revived row costs a leaked surface and `NSView` for the
-    /// life of the process.
-    @Test func discardingAnExitedTerminalFreesItsSurface() async throws {
-        let host = FakeSurfaceHost()
-        let service = service(host)
+    /// The other half of that: the reopen path frees the model the exited entry was
+    /// still holding, or a revived row costs a leaked model, megabytes of scrollback,
+    /// for the life of the process.
+    @Test func discardingAnExitedTerminalFreesItsModel() async throws {
+        let service = service()
         defer { service.closeAll() }
         let handle = try await service.open(folder: URL(fileURLWithPath: "/tmp"),
                                             existingWindowId: nil, command: "exit 0")
         try await waitUntil { service.liveSessions.isEmpty }
+        #expect(service.screenModel(for: handle.sessionId) != nil)
 
         await service.discard(sessionId: handle.sessionId)
-        #expect(host.destroyed == [handle.sessionId])
-        // And the id is gone from the registry entirely, its screen model with
-        // it, so nothing is left to paint or to read from a dead terminal.
+        // The id is gone from the registry entirely, its screen model with it, so
+        // nothing is left to paint or to read from a dead terminal.
         #expect(service.screenModel(for: handle.sessionId) == nil)
         await #expect(throws: (any Error).self) {
             _ = try await service.readOutput(sessionId: handle.sessionId, maxLines: 10)
@@ -371,22 +269,19 @@ private func liveSessionsOffTheMainActor(_ service: GhosttyService) -> Set<Strin
     /// one is left alone. Without the guard a caller reaching here with a running
     /// terminal would turn a click on a live row into a silent close.
     @Test func discardingALiveTerminalDoesNothing() async throws {
-        let host = FakeSurfaceHost()
-        let service = service(host)
+        let service = service()
         defer { service.closeAll() }
         let handle = try await service.open(folder: URL(fileURLWithPath: "/tmp"),
                                             existingWindowId: nil, command: "sleep 5")
         await service.discard(sessionId: handle.sessionId)
         #expect(service.liveSessions == [handle.sessionId])
-        #expect(host.destroyed.isEmpty)
     }
 
     /// A keystroke for a terminal whose child has exited must be refused rather than
     /// written into a closed master, where it went nowhere and nothing said so: an
     /// MCP `send_input` and a remote keystroke both looked delivered.
     @Test func sendingToAnExitedTerminalThrows() async throws {
-        let host = FakeSurfaceHost()
-        let service = service(host)
+        let service = service()
         defer { service.closeAll() }
         let handle = try await service.open(folder: URL(fileURLWithPath: "/tmp"),
                                             existingWindowId: nil, command: "exit 0")
@@ -401,7 +296,7 @@ private func liveSessionsOffTheMainActor(_ service: GhosttyService) -> Set<Strin
     /// row takes it away with the model.
     @Test func aTerminalsWriterIsRegisteredWhileItIsOpen() async throws {
         let seen = SessionSink()
-        let service = service(FakeSurfaceHost(), onOutput: { session, bytes in
+        let service = service(onOutput: { session, bytes in
             seen.append(bytes, for: session)
         })
         defer { service.closeAll() }
@@ -421,7 +316,7 @@ private func liveSessionsOffTheMainActor(_ service: GhosttyService) -> Set<Strin
     /// writer: its master is closed, and input for it is refused, as `send` refuses
     /// it, rather than handed to a pty that drops it without a word.
     @Test func anExitedTerminalHasNoWriter() async throws {
-        let service = service(FakeSurfaceHost())
+        let service = service()
         defer { service.closeAll() }
         let handle = try await service.open(folder: URL(fileURLWithPath: "/tmp"),
                                             existingWindowId: nil, command: "exit 0")
@@ -433,7 +328,7 @@ private func liveSessionsOffTheMainActor(_ service: GhosttyService) -> Set<Strin
     /// A session id the service does not hold is not found, and reports no job
     /// rather than a wrong one.
     @Test func focusingAnUnknownSessionIsNotFound() async throws {
-        let service = service(FakeSurfaceHost())
+        let service = service()
         defer { service.closeAll() }
         let result = try await service.probe(sessionId: "gt:nope")
         #expect(result.found == false)
@@ -453,9 +348,8 @@ private func liveSessionsOffTheMainActor(_ service: GhosttyService) -> Set<Strin
     /// appear whether or not any shell ran the line; echo can only reproduce
     /// `$((30+5))`.
     @Test func sendWritesToThePtyMaster() async throws {
-        let host = FakeSurfaceHost()
         let seen = SessionSink()
-        let service = service(host, onOutput: { session, bytes in
+        let service = service(onOutput: { session, bytes in
             seen.append(bytes, for: session)
         })
         defer { service.closeAll() }
@@ -492,8 +386,7 @@ private func liveSessionsOffTheMainActor(_ service: GhosttyService) -> Set<Strin
     /// of one long line proves nothing here, while a paste of lines, which is what a
     /// real paste is, parks on the first `write` that finds the queue full.
     @Test func sendDoesNotBlockOnATerminalThatIsNotReading() async throws {
-        let host = FakeSurfaceHost()
-        let service = service(host)
+        let service = service()
         defer { service.closeAll() }
         let handle = try await service.open(folder: URL(fileURLWithPath: "/tmp"),
                                             existingWindowId: nil, command: "sleep 5")
@@ -507,31 +400,30 @@ private func liveSessionsOffTheMainActor(_ service: GhosttyService) -> Set<Strin
     /// vanish. It is the MCP path as well as the UI's, and a caller that typed
     /// into a closed row must be told.
     @Test func sendingToAnUnknownSessionThrows() async {
-        let service = service(FakeSurfaceHost())
+        let service = service()
         defer { service.closeAll() }
         await #expect(throws: (any Error).self) {
             try await service.send(sessionId: "gt:nope", text: "hello\n")
         }
     }
 
-    @Test func closingRemovesTheTerminalAndItsSurface() async throws {
-        let host = FakeSurfaceHost()
-        let service = service(host)
+    @Test func closingRemovesTheTerminalAndItsModel() async throws {
+        let service = service()
         defer { service.closeAll() }
         let handle = try await service.open(folder: URL(fileURLWithPath: "/tmp"),
                                             existingWindowId: nil, command: "sleep 5")
+        #expect(service.screenModel(for: handle.sessionId) != nil)
         try await service.close(sessionId: handle.sessionId)
         #expect(service.liveSessions.isEmpty)
-        // Destroying the surface is what stops the pane's bridge and removes its
-        // socket file; `OwnPaneStreamTests` follows that through a real bridge.
-        #expect(host.destroyed == [handle.sessionId])
+        // The stream ends, which ends a pane showing it; its bridge goes when the
+        // pane is hidden (`OwnPaneStreamTests`).
+        #expect(service.screenModel(for: handle.sessionId) == nil)
     }
 
     /// `readOutput` is the MCP path: the most recent lines, capped at the number
     /// asked for, with the blank rows below the last line left off.
     @Test func readOutputReturnsTheMostRecentLines() async throws {
-        let host = FakeSurfaceHost()
-        let service = try wiredService(host)
+        let service = try wiredService()
         defer { service.closeAll() }
         let handle = try await service.open(folder: URL(fileURLWithPath: "/tmp"),
                                             existingWindowId: nil,
@@ -548,7 +440,7 @@ private func liveSessionsOffTheMainActor(_ service: GhosttyService) -> Set<Strin
     /// The protocol requires a throw for a session that is not there, and MCP
     /// consumers rely on it to tell "empty terminal" from "no such terminal".
     @Test func readOutputThrowsForAnUnknownSession() async {
-        let service = service(FakeSurfaceHost())
+        let service = service()
         defer { service.closeAll() }
         await #expect(throws: (any Error).self) {
             _ = try await service.readOutput(sessionId: "gt:nope", maxLines: 10)
@@ -561,11 +453,10 @@ private func liveSessionsOffTheMainActor(_ service: GhosttyService) -> Set<Strin
     /// never the one pane the window shows. A surface answers nothing for a
     /// terminal that is not displayed, so this used to come back as one recorded
     /// viewport however many lines were asked for. Nothing here is displayed at
-    /// all: the host is a fake with no window, and the answer still reaches two
-    /// hundred lines up, on a grid of thirty four rows.
+    /// all, and the answer still reaches two hundred lines up, on a grid of thirty
+    /// four rows.
     @Test func readOutputReachesScrollbackForATerminalThatIsNotDisplayed() async throws {
-        let host = FakeSurfaceHost()
-        let service = try wiredService(host)
+        let service = try wiredService()
         defer { service.closeAll() }
         let handle = try await service.open(
             folder: URL(fileURLWithPath: "/tmp"), existingWindowId: nil,
@@ -577,48 +468,12 @@ private func liveSessionsOffTheMainActor(_ service: GhosttyService) -> Set<Strin
         #expect(text.components(separatedBy: "\n") == (101...300).map { "row-\($0)" })
     }
 
-    /// A surface's own grid report is not a claim and resizes nothing (decision P4):
-    /// the child is not signalled. What does reach it is the resizer the service
-    /// registered for the hub's claims, which is the check that the probe works
-    /// (`PaneStreamClaimWiringTests` makes the same claim through the hub, and
-    /// `OwnPaneStreamTests` through a real bridge).
-    ///
-    /// The child loops over a short sleep rather than sitting in a long one. A
-    /// shell defers a trap until the foreground command it is waiting on returns,
-    /// measured at 4.2 s for `sleep 5`, which is most of this test's budget spent
-    /// proving nothing about the resize.
-    @Test func aSurfaceReportAloneDoesNotReachThePty() async throws {
-        let host = FakeSurfaceHost()
-        let service = service(host)
-        defer { service.closeAll() }
-        let probe = NSTemporaryDirectory() + "ipx-resize-\(UInt32.random(in: 0..<0xFFFFFF))"
-        defer { try? FileManager.default.removeItem(atPath: probe) }
-        let handle = try await service.open(
-            folder: URL(fileURLWithPath: "/tmp"), existingWindowId: nil,
-            command: "trap 'stty size > \(probe)' WINCH; while true; do sleep 0.2; done")
-        try await Task.sleep(for: .milliseconds(600))
-        // Nothing has resized this terminal yet, so a probe file here would mean
-        // the assertion below could pass on a stale reading.
-        #expect(FileManager.default.fileExists(atPath: probe) == false)
-        host.emitResize(handle.sessionId, TerminalSize(cols: 111, rows: 41))
-        // Several turns of the child's loop: a signal would have been written by now.
-        try await Task.sleep(for: .milliseconds(800))
-        #expect(FileManager.default.fileExists(atPath: probe) == false)
-
-        let resizer = try #require(service.shared.resizer(for: handle.sessionId))
-        resizer(TerminalSize(cols: 99, rows: 33))
-        try await waitUntil {
-            (try? String(contentsOfFile: probe, encoding: .utf8))?.contains("33 99") ?? false
-        }
-    }
-
     /// The polled job, per live terminal. A terminal whose query fails emits no
     /// event at all rather than an empty name, because `ProjectStore.runState`
     /// treats a job it has never been told as unknown and that is the correct
     /// reading of a failed query.
     @Test func jobEventsCoverEveryLiveTerminal() async throws {
-        let host = FakeSurfaceHost()
-        let service = service(host)
+        let service = service()
         defer { service.closeAll() }
         let handle = try await service.open(folder: URL(fileURLWithPath: "/tmp"),
                                             existingWindowId: nil, command: "sleep 5")

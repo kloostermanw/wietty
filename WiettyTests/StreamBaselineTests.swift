@@ -28,23 +28,25 @@ struct StreamBaselineTests {
 
     /// One terminal and whatever carries its bytes to the helper side.
     ///
-    /// The own pane's route, wired the way `GhosttyService.open`, `GhosttyStack` and
-    /// `GhosttySurfaceHost` wire every terminal: a `TerminalRelay` reads the pty, and
-    /// its output callback runs the `ProgramStatusTap`, then `PaneStreamHub.write`,
-    /// whose `onIngest` feeds the session's libghostty-vt screen model under the
-    /// session's lock and which then writes the chunk, on the same thread, to the
-    /// session's local viewer: a `LocalStreamServer` connection, read by the
-    /// `LocalSocketLink` of an `OwnPaneBridge`, whose `TerminalBridge` writes it to
-    /// the helper's socket. Input runs back the same way to the pty's writer. As in
-    /// the app (decision P2), the pty is read once that local viewer has attached,
-    /// which is when the helper side connects, or after five seconds without it. The
-    /// hub's flush timer runs, as the app's does.
+    /// This Mac's pane's route, wired the way `GhosttyService.open`, `GhosttyStack`
+    /// and `TerminalPanes` wire every terminal and the pane that shows it: a
+    /// `TerminalRelay` reads the pty, and its output callback runs the
+    /// `ProgramStatusTap`, then `PaneStreamHub.write`, whose `onIngest` feeds the
+    /// session's libghostty-vt screen model under the session's lock and which then
+    /// writes the chunk, on the same thread, to the session's local viewer: a
+    /// `LocalStreamServer` connection, read by a `LocalSocketLink`, whose
+    /// `TerminalBridge` writes it to the helper's socket (the pane's bridge and link,
+    /// made at once, as a shown pane makes them). Input runs back the same way to the
+    /// pty's writer. As in the app, the pty is read from the terminal's open, after
+    /// its model, writer and resizer are registered; the pane joins when the helper
+    /// side connects and is given what came before in its snapshot. The hub's flush
+    /// timer runs, as the app's does.
     private final class Session {
         let pty: RawPTY
         let relay: TerminalRelay
         let hub: PaneStreamHub
         let server: LocalStreamServer
-        let pane: OwnPaneBridge
+        let pane: TerminalBridge
 
         init(command: String) throws {
             let session = "gt:" + UUID().uuidString.lowercased()
@@ -68,7 +70,6 @@ struct StreamBaselineTests {
             hub.onAlternateScreen = { session in shared.model(for: session)?.isAlternateScreen ?? false }
             hub.onInput = { session, bytes in GhosttyStack.input(bytes, for: session, in: shared) }
             hub.onClaim = { session, size in shared.resizer(for: session)?(size) }
-            hub.onLocalViewerAttached = { session in shared.takeReadStart(for: session)?() }
             self.hub = hub
             let pty: RawPTY
             do {
@@ -92,20 +93,18 @@ struct StreamBaselineTests {
                 pty?.resize(to: size)
                 model?.resize(to: size)
             }, for: session)
-            shared.register(readStart: { relay.start(onExit: { _ in }) }, for: session)
             do {
                 server = try LocalStreamServer(path: shortSocketPath("sbs"), streamer: hub)
                 server.start()
-                pane = try OwnPaneBridge(session: session, serverPath: server.path,
-                                         helperSocketPath: shortSocketPath("sbh"))
+                pane = try TerminalBridge(helperSocketPath: shortSocketPath("sbh"),
+                                          link: LocalSocketLink(path: server.path, session: session))
             } catch {
                 pty.terminate()
                 hub.stop()
                 throw error
             }
-            DispatchQueue.global().asyncAfter(deadline: .now() + GhosttyService.unattachedReadDelay) {
-                shared.takeReadStart(for: session)?()
-            }
+            // Last, as `GhosttyService.open` starts it.
+            relay.start(onExit: { _ in })
         }
 
         func close() {
@@ -124,7 +123,7 @@ struct StreamBaselineTests {
         guard fd >= 0 else { throw BaselineError.connectFailed(errno) }
         var addr = sockaddr_un()
         addr.sun_family = sa_family_t(AF_UNIX)
-        let bytes = Array(session.pane.bridge.helperSocketPath.utf8)
+        let bytes = Array(session.pane.helperSocketPath.utf8)
         withUnsafeMutableBytes(of: &addr.sun_path) { $0.copyBytes(from: bytes) }
         addr.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
         let result = withUnsafePointer(to: &addr) { pointer in
@@ -155,9 +154,10 @@ struct StreamBaselineTests {
     /// would otherwise be read by the next round as its own, in microseconds, and
     /// every sample after it would be shifted with no error.
     ///
-    /// The command first prints a token (see `skipThrough(token:in:)`), so the
-    /// snapshot the helper side is sent first is consumed before the first round.
-    private static func echoCommand(token: String) -> String { "printf \(token); exec /bin/cat" }
+    /// The command waits for the helper side's first line (`ready`), then prints a
+    /// token (see `skipThrough(token:in:)`), so the snapshot the helper side is sent
+    /// first is consumed before the first round.
+    private static func echoCommand(token: String) -> String { "read ready; printf \(token); exec /bin/cat" }
     /// The pause is well past the hub's 8 ms quiet interval, as a person's typing is.
     /// That interval matters to a queued viewer (a browser or an iPad), whose echo
     /// finds a quiet session and is flushed at once, where at 5 ms the rounds after the
@@ -213,14 +213,25 @@ struct StreamBaselineTests {
     }
 
     private static let throughputBytes = 100_000_000
-    /// Every throughput command waits for one line of input first. The pty is not
-    /// read until the pane (here the helper side) has attached, and the helper side
+    /// Every throughput command waits for two lines of input first. The helper side
     /// first receives a snapshot of the screen, escape sequences and all, so the
-    /// payload must not start before that has been read past. Echo goes off first so
-    /// the line costs no output, and a random token says it has: everything up to and
-    /// including the token is discarded (`skipThrough(token:in:)`), and the clock
-    /// starts with the line.
-    private static func handshake(token: String) -> String { "stty -echo; printf \(token); read go; " }
+    /// payload must not start before that has been read past. The first line
+    /// (`ready`) is sent once the helper side has connected: it reaches the child
+    /// behind the pane's attach, so the token after it reaches the helper side behind
+    /// the snapshot, never inside it. Echo goes off first so the second line costs no
+    /// output, and the token says it has: everything up to and including the token is
+    /// discarded (`skipThrough(token:in:)`), and the clock starts with the second line.
+    private static func handshake(token: String) -> String {
+        "stty -echo; read ready; printf \(token); read go; "
+    }
+
+    /// The first line every command waits for, sent once the helper side has
+    /// connected: the bridge has started the pane's link by then, so it travels
+    /// behind the attach.
+    private static func sendReady(_ fd: Int32) throws {
+        var ready = [UInt8(ascii: "\n")]
+        try writeAll(fd, &ready)
+    }
 
     /// 16 hex characters, new for each session: printed by the child once it is
     /// ready, and found nowhere before it, unlike any single byte, which a snapshot
@@ -302,6 +313,7 @@ struct StreamBaselineTests {
         defer { session.close() }
         let fd = try openHelperSide(session: session)
         defer { Darwin.close(fd) }
+        try Self.sendReady(fd)
         let mark = Int32(Self.endMark)
         let capacity = payload + 2 * lines + (1 << 20)
         let result = try await Self.offMain { () -> (nanoseconds: UInt64, bytes: Int, crs: Int, lfs: Int) in
@@ -349,6 +361,7 @@ struct StreamBaselineTests {
         defer { session.close() }
         let fd = try openHelperSide(session: session)
         defer { Darwin.close(fd) }
+        try Self.sendReady(fd)
         return try await Self.offMain {
             // The snapshot and anything before `cat` runs, so the first byte read
             // below is the echo of the first byte sent.

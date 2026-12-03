@@ -128,7 +128,7 @@ import WiettyShared
         let pane = RightTerminalView(
             store: fixture.store,
             preferences: fixture.preferences,
-            terminals: TerminalStack.testing(host: FakeSurfaceHost()),
+            terminals: TerminalStack.testing(),
             remoteConnections: connections,
             remoteWorkspaces: WorkspaceStoresController(connections: connections),
             bells: BellNotifier(sink: FakeNotificationSink()),

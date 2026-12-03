@@ -350,7 +350,7 @@ private func faultInNumberedLines(_ lines: [String], endingAt last: Int,
         let lines = 12_000
         var attachedWhileRunning = 0
         for round in 0..<6 {
-            let stack = GhosttyStack.testing(host: FakeSurfaceHost())
+            let stack = GhosttyStack.testing()
             defer { stack.shutDown() }
             let handle = try await stack.service.open(
                 folder: URL(fileURLWithPath: "/tmp"), existingWindowId: nil,

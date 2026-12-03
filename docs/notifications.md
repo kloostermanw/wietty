@@ -296,8 +296,8 @@ pane reports a typed key through `GhosttySurfaceHost.onUserTyped`, by the id of 
 surface, and the pane that has that surface (`TerminalPanes.pane(ofSurface:)`) says which
 row the key answers: for this Mac's own pane the local row with the pane's session
 (`LocalRows.find`), and for a pane of another Mac's terminal the row of another Mac the
-pane shows (`TypedKeyAttention.typed(inSurface:)`). The core's own surfaces, which still
-report through `TerminalSurfaceHosting.onInput`, are never shown, so they take no key.
+pane shows (`TypedKeyAttention.typed(inSurface:)`). Every surface is a pane's: the core
+makes none.
 Either way the key goes to `TypedKeyAttention`, which sends `terminal.clear_attention` for the row through the
 section store's `clearAttention(terminal:)`. The server lowers the flag and acknowledges a
 `done` or `error` status. A request is sent when the row has a flag or such a status and

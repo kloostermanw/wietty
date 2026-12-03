@@ -21,8 +21,9 @@ import WiettyShared
 @MainActor
 final class LocalWindow {
     let terminals: TerminalStack
-    /// The host behind the stack, which draws nothing and can refuse a surface.
-    let host = FakeSurfaceHost()
+    /// What builds the terminals' models, which can refuse one, the one way an open
+    /// fails once the stack is up.
+    let models = RefusingModels()
     let store: ProjectStore
     let server: LocalControlServer
     /// The core's events for the channel's sessions, as `ServerRuntime` makes it.
@@ -57,7 +58,7 @@ final class LocalWindow {
     init() async throws {
         folder = TestScratch.root.appendingPathComponent("window-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        terminals = TerminalStack.testing(host: host)
+        terminals = TerminalStack.testing(models: models)
         store = ProjectStore(defaults: UserDefaults(suiteName: suite)!,
                              config: WiettyConfigFile.temporary(), service: terminals.service,
                              gitProvider: FakeGitInfoProvider())
@@ -552,7 +553,7 @@ private final class SentRows {
         announced.track { model.drawn(canRestart: true) }
         let state = app.local.workspaces
 
-        app.host.failNextCreate = true
+        app.models.refuseNext = true
         await #expect(throws: (any Error).self) {
             _ = try await app.mcp.call("restart_process",
                                        arguments: ["session_id": .string(shown.sessionId)])
@@ -573,28 +574,6 @@ private final class SentRows {
         timer.fire()
         #expect(model.drawn(canRestart: true) == .stopped(restart: true))
         await controlUntil("the screen shown announced") { announced.count == 2 }
-    }
-
-    /// The other way round: a surface that is made is announced too, which is what
-    /// puts a restarted row's terminal on screen when the state that names its
-    /// session was read before the surface existed.
-    @Test func aSurfaceThatIsMadeIsObservedToo() async throws {
-        let app = try await LocalWindow()
-        defer { app.end() }
-        let announced = Announced()
-        _ = withObservationTracking { app.terminals.surfaceView(for: "none") } onChange: {
-            announced.count += 1
-        }
-        let opened = try await app.openQuietly()
-        #expect(announced.count == 1)
-        #expect(app.terminals.surfaceView(for: opened.sessionId) != nil)
-        // A create that is refused makes no surface and announces none.
-        let count = app.terminals.surfaceChanges.count
-        app.host.failNextCreate = true
-        await #expect(throws: (any Error).self) {
-            _ = try await app.store.openSessionThrowing(for: app.store.projects[0], kind: .terminal, show: false)
-        }
-        #expect(app.terminals.surfaceChanges.count == count)
     }
 
     /// This window's own restart of the row on screen, seen from the pane: while it

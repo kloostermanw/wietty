@@ -8,8 +8,10 @@ import Foundation
 /// helper or a local socket that cannot be bound is reported rather than thrown, so
 /// the app launches and can explain itself instead of failing at every call site.
 ///
-/// The host is injected so tests can drive the whole stack with no framework and
-/// no Metal device. `WiettyApp` passes the real `GhosttySurfaceHost`.
+/// It holds no surface host and makes no surface: a terminal is a pty, a relay and a
+/// screen model, and every view of it, this app's own pane included, is a viewer of
+/// the stream that the frontend makes while it shows the terminal. So the whole
+/// stack runs in a test with no framework and no window.
 @MainActor
 package final class GhosttyStack {
     /// The one streaming path, shared with the app's own pane, whose viewer reaches it
@@ -29,14 +31,10 @@ package final class GhosttyStack {
     /// not be built. Stopped by `shutDown()`.
     package let localServer: LocalStreamServer?
 
-    /// The concrete service, for the pane, which needs the selection and the
-    /// views, and for teardown. Nil when the stack could not be built.
+    /// The concrete service, for the selection's report and for teardown. Nil when
+    /// the stack could not be built.
     package private(set) var ghosttyService: GhosttyService?
     private let ghosttyMonitor: GhosttyMonitor?
-    /// Held so the pane can ask for a session's view. The pane must not reach the
-    /// host directly: it is the seam onto an unstable API and only this stack owns
-    /// it.
-    private let host: any TerminalSurfaceHosting
     /// The profile of a stack that has no service, kept so `profile` reads back
     /// what was set.
     private var unservedProfile: TerminalProfile
@@ -56,22 +54,22 @@ package final class GhosttyStack {
     ///   `LocalSocketPaths.server()`; a path that cannot be bound is a startup error.
     /// - Parameter startupFailure: why the app could not give this stack what it
     ///   needs, or nil when it could: libghostty would not initialise, or the bundled
-    ///   helper the surfaces run is missing, or the socket path could not be made.
+    ///   helper the panes' surfaces run is missing, or the socket path could not be
+    ///   made.
     ///   Passed in rather than patched on afterwards so that ONE error both reaches
     ///   `setupError` and is thrown by every terminal action. Reporting one reason
     ///   and throwing a different one sends the user to fix the wrong thing.
-    /// - Parameter readDelay: how long a new terminal waits for its pane's viewer
-    ///   before its pty is read anyway (see `GhosttyService.open`). Shorter in tests,
-    ///   whose hosts have no pane to attach.
     /// - Parameter profile: what the terminals' models answer with, as the app's
     ///   ghostty configuration resolves it. Ghostty's defaults unless told.
-    package init(host: any TerminalSurfaceHosting, localSocketPath: String,
-                 startupFailure: TerminalError? = nil,
-                 readDelay: TimeInterval = GhosttyService.unattachedReadDelay,
-                 profile: TerminalProfile = .ghosttyDefault) {
+    /// - Parameter makeScreenModel: builds each terminal's model; the real one unless
+    ///   a test needs an open that fails (`GhosttyService.init`).
+    package init(localSocketPath: String, startupFailure: TerminalError? = nil,
+                 profile: TerminalProfile = .ghosttyDefault,
+                 makeScreenModel: @escaping @MainActor (TerminalSize, _ scrollbackLines: Int, TerminalProfile,
+                                                        TerminalModelEffects) throws -> any TerminalScreenModel
+                     = { try GhosttyVtScreenModel(size: $0, scrollbackLines: $1, profile: $2, effects: $3) }) {
         let hub = PaneStreamHub(startTimer: true)
         self.hub = hub
-        self.host = host
         self.unservedProfile = profile
         self.localSocketPath = localSocketPath
         // Every way this stack can be born broken reduces to one question, so there
@@ -109,11 +107,10 @@ package final class GhosttyStack {
 
         let monitor = GhosttyMonitor()
         let service = GhosttyService(
-            host: host,
-            readDelay: readDelay,
+            profile: profile,
             // Straight into the hub, off the main actor, in stream order. This is
-            // the whole reason Wietty owns the PTY: the same bytes reach the
-            // app's own surface (a local viewer, through `localServer`), every
+            // the whole reason Wietty owns the PTY: the same bytes reach a pane
+            // showing the terminal (a local viewer, through `localServer`), every
             // remote viewer, and the terminal's screen model, which the hub feeds
             // through `onIngest` below.
             onOutput: { session, bytes in hub.write(session: session, bytes: bytes) },
@@ -145,8 +142,8 @@ package final class GhosttyStack {
             // same reason: one main queue block per event, FIFO with the status
             // reports, which run on the same read thread. This runs inside the
             // model's lock and the hub's session lock, so it does nothing but queue
-            // the block. The surface's reports of the same three are not listened
-            // to: the model is the one reporter, so each is reported once.
+            // the block. The model is the one reporter of the three, so each is
+            // reported once, whether or not a pane shows the terminal.
             onModelEvent: { session, event in
                 let reported = Self.monitorEvent(event, for: session)
                 DispatchQueue.main.async {
@@ -163,6 +160,7 @@ package final class GhosttyStack {
             // deliberately does not participate in it: a composition root that had
             // to remember to reap would be a seam that breaks the first time
             // someone builds a service another way.
+            makeScreenModel: makeScreenModel,
             onTerminated: { session in monitor.emit([.terminated(sessionId: session)]) })
 
         // Every hook below reads `shared`, never the service itself. The hub calls
@@ -206,15 +204,6 @@ package final class GhosttyStack {
         // path that resizes a terminal: the own pane claims through its bridge and
         // `LocalStreamServer`, a browser or an iPad through the attach route.
         hub.onClaim = { session, size in shared.resizer(for: session)?(size) }
-        // A terminal's pty is read once its pane's viewer has attached, so the
-        // pane's first snapshot is the empty screen and the pane is handed every
-        // byte. Called on the hub's delivery queue; starting the read calls nothing
-        // of the hub's. The one hook that names the service, through a
-        // `nonisolated` method that reads only `shared`. Weakly, as the service
-        // holds hooks that hold the hub.
-        hub.onLocalViewerAttached = { [weak service] session in
-            service?.localViewerAttached(session: session)
-        }
         // The hub holds the escape state needed to tell a real bell from an OSC
         // terminator, but the terminal's model has already parsed both and reports
         // the bell (`onModelEvent` above), so this hook stays unwired.
@@ -225,7 +214,6 @@ package final class GhosttyStack {
         // in it.
         server.start()
 
-        service.profile = profile
         self.service = service
         self.monitor = monitor
         self.ghosttyService = service
@@ -291,26 +279,15 @@ package final class GhosttyStack {
         }
     }
 
-    /// The pane's own keystrokes, by session, forwarded to the surface host.
-    ///
-    /// Here rather than on the host directly because the host is the seam onto an
-    /// unstable API and this stack is its one owner; the frontend maps a typed key to
-    /// the local row of that session and hands it to `TypedKeyAttention`. Free to claim:
-    /// unlike the host's other callbacks, no part of this substrate reads input, so
-    /// nothing here contends for it.
-    package var onInput: (@MainActor (String) -> Void)? {
-        get { host.onInput }
-        set { host.onInput = newValue }
-    }
-
     /// The store facing half of this substrate, bound to this stack: the job
     /// events the sidebar reads, collected on the app's poll.
     package var pollJobs: @MainActor () -> [MonitorEvent] {
         { [weak self] in self?.ghosttyService?.jobEvents() ?? [] }
     }
 
-    /// Tears the stack down at quit: every terminal, its surface and its pane's
-    /// bridge, and then the local socket server, whose socket file goes with it.
+    /// Tears the stack down at quit: every terminal, and then the local socket
+    /// server, whose socket file goes with it. The panes are closed before this
+    /// (`TerminalQuitTeardown`).
     /// Idempotent. It does not wait for the server's connection threads; each ends
     /// on its own once its socket is shut down.
     package func shutDown() {

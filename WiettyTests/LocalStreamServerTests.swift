@@ -890,7 +890,7 @@ private final class Client: @unchecked Sendable {
     }
 
     /// The pane's own link, refused at the cap, ends as `.refused` with that code:
-    /// what `OwnPaneBridge` does not retry.
+    /// what a pane does not retry (`RemoteReconnectPolicy`).
     @Test func aLinkOverTheCapEndsRefusedBusy() throws {
         let streamer = LocalFakeStreamer()
         let server = try LocalStreamServer(path: Self.path(), streamer: streamer, helloTimeout: 20,
