@@ -937,7 +937,9 @@ A card's collapse is the serving Mac's, shared by every viewer: the card draws
 the workspace's `collapsed`, and its chevron sends `workspace.set_collapsed` with
 the opposite, drawing nothing ahead of the state that answers. Only a section's
 own collapse is a preference of the Mac doing the viewing, kept in
-`SectionCollapseState`. A card of a Mac of 2.1.0 is always expanded.
+`SectionCollapseState`. A card of a Mac of 2.1.0 is drawn expanded, with no chevron. A card
+dropped on a section whose store does not have its workspace (one dragged from
+another section) is refused, and nothing is sent.
 
 Each remote section is a `WorkspaceSectionView` on its connection's
 `WorkspaceStore`. The store and `WorkspaceStoresController` are `@Observable`,

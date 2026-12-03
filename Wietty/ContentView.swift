@@ -392,7 +392,10 @@ struct ContentView: View {
         case .connection(let id):
             guard let remoteStore = remoteWorkspaces.stores[id],
                   let requests = remoteRequests.state(for: id) else { return nil }
-            return WorkspaceManagement(store: remoteStore, requests: requests)
+            // An edited connection gets a new store and keeps its section's requests,
+            // so a failure of the old store's request is not the new section's.
+            return WorkspaceManagement(store: remoteStore, requests: requests,
+                                       storeIsCurrent: { remoteWorkspaces.stores[id] === remoteStore })
         }
     }
 

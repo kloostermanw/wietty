@@ -299,8 +299,26 @@ import WiettyShared
     @Test func aCardDrawsTheCollapseOfTheState() async {
         let served = ServedStore(connection: connection)
         await served.connect(workspaces(collapsed: true))
+        // Only a store that manages has collapsible cards.
+        await served.send(groups: GroupList(groups: []))
         let drawn = Drawn()
         let host = hosted(served, drawn)
+        #expect(await eventually(host) { drawn.builds > 0 })
+        #expect(drawn.last == nil)
+
+        await served.send(workspaces(collapsed: false))
+        #expect(await eventually(host) { drawn.last?.label == "Claude 1" })
+        served.store.stop()
+    }
+
+    /// The same in this Mac's own section: the local card draws the collapse its
+    /// store's state carries, not a value read from `ProjectStore`.
+    @Test func aLocalCardDrawsTheCollapseOfTheState() async {
+        let served = ServedStore()
+        await served.connect(workspaces(collapsed: true))
+        await served.send(groups: GroupList(groups: []))
+        let drawn = Drawn()
+        let host = hostedLocal(served, drawn)
         #expect(await eventually(host) { drawn.builds > 0 })
         #expect(drawn.last == nil)
 

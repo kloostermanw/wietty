@@ -78,6 +78,9 @@ import WiettyShared
             workspace: workspace,
             collapsed: collapsed,
             actions: .everything(),
+            // A store that manages, the only kind whose card can be collapsed.
+            management: WorkspaceCardActions(canManage: true, canResetName: false,
+                                             groups: [], currentGroup: nil),
             onToggleCollapsed: {}
         )
         .frame(width: 320)

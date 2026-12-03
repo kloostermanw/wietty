@@ -15,6 +15,15 @@ import WiettyShared
 struct WorkspaceManagement {
     let store: WorkspaceStore
     let requests: SectionRequests
+    /// Whether `store` is still the one the section draws. A failure of a request
+    /// made on a store that was replaced since is not shown in the section.
+    var storeIsCurrent: @MainActor () -> Bool = { true }
+
+    /// Runs one request on the section's `requests`, shown only while the store is
+    /// current.
+    private func run(_ request: @escaping @MainActor () async throws -> Void) -> Task<Void, Never> {
+        requests.run(reports: storeIsCurrent, request)
+    }
 
     /// Renames the workspace to what was typed. A field left blank gives the
     /// workspace back its own name, as the rename dialog says, and as Reset name does.
@@ -22,18 +31,18 @@ struct WorkspaceManagement {
     func rename(_ workspace: UUID, to typed: String) -> Task<Void, Never> {
         let trimmed = typed.trimmingCharacters(in: .whitespacesAndNewlines)
         let name = trimmed.isEmpty ? nil : trimmed
-        return requests.run { [store] in try await store.renameWorkspace(workspace, to: name) }
+        return run { [store] in try await store.renameWorkspace(workspace, to: name) }
     }
 
     @discardableResult
     func resetName(_ workspace: UUID) -> Task<Void, Never> {
-        requests.run { [store] in try await store.renameWorkspace(workspace, to: nil) }
+        run { [store] in try await store.renameWorkspace(workspace, to: nil) }
     }
 
     /// Puts the workspace in `group`, or in none for nil.
     @discardableResult
     func setGroup(of workspace: UUID, to group: UUID?) -> Task<Void, Never> {
-        requests.run { [store] in try await store.setGroup(of: workspace, to: group) }
+        run { [store] in try await store.setGroup(of: workspace, to: group) }
     }
 
     /// Creates a group with the name typed, and puts the workspace in the group the
@@ -42,7 +51,7 @@ struct WorkspaceManagement {
     @discardableResult
     func createGroup(named typed: String, for workspace: UUID) -> Task<Void, Never> {
         let name = typed.trimmingCharacters(in: .whitespacesAndNewlines)
-        return requests.run { [store] in
+        return run { [store] in
             let group = try await store.createGroup(named: name)
             try await store.setGroup(of: workspace, to: group)
         }
@@ -52,13 +61,13 @@ struct WorkspaceManagement {
     /// confirmed it (`removal(of:in:)`).
     @discardableResult
     func delete(_ workspace: UUID) -> Task<Void, Never> {
-        requests.run { [store] in try await store.deleteWorkspace(workspace) }
+        run { [store] in try await store.deleteWorkspace(workspace) }
     }
 
     /// Moves the workspace in front of `before`, or to the end for nil.
     @discardableResult
     func move(_ workspace: UUID, before: UUID?) -> Task<Void, Never> {
-        requests.run { [store] in try await store.moveWorkspace(workspace, before: before) }
+        run { [store] in try await store.moveWorkspace(workspace, before: before) }
     }
 
     /// Asks for the opposite of the collapse the state carries for the workspace.
@@ -70,7 +79,7 @@ struct WorkspaceManagement {
               let collapsed = store.workspaces.first(where: { $0.id == workspace })?.collapsed else {
             return nil
         }
-        return requests.run { [store] in try await store.setCollapsed(workspace, !collapsed) }
+        return run { [store] in try await store.setCollapsed(workspace, !collapsed) }
     }
 
     /// The question Remove asks for the workspace, from the state as it is now, or

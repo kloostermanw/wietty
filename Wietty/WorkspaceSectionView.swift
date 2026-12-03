@@ -179,7 +179,7 @@ struct WorkspaceSectionView: View {
     @ViewBuilder
     private func cards<Card: View>(_ workspaces: [Workspace],
                                    @ViewBuilder card: @escaping (Workspace) -> Card) -> some View {
-        let move = store.supportsManagement ? actions.moveWorkspace : nil
+        let move = Self.reorder(on: store, actions: actions)
         let dropTarget = $dropTarget
         ForEach(workspaces) { workspace in
             if let move {
@@ -191,7 +191,7 @@ struct WorkspaceSectionView: View {
                     .draggable(workspace.id.uuidString)
                     .dropDestination(for: String.self) { items, _ in
                         dropTarget.wrappedValue = .none
-                        guard let first = items.first, let dragged = UUID(uuidString: first) else { return false }
+                        guard let dragged = Self.droppedWorkspace(items, in: store.workspaces) else { return false }
                         move(dragged, workspace.id)
                         return true
                     } isTargeted: { targeted in
@@ -218,7 +218,7 @@ struct WorkspaceSectionView: View {
                 }
                 .dropDestination(for: String.self) { items, _ in
                     dropTarget.wrappedValue = .none
-                    guard let first = items.first, let dragged = UUID(uuidString: first) else { return false }
+                    guard let dragged = Self.droppedWorkspace(items, in: store.workspaces) else { return false }
                     move(dragged, nil)
                     return true
                 } isTargeted: { targeted in
@@ -226,6 +226,24 @@ struct WorkspaceSectionView: View {
                     dropTarget.wrappedValue = targeted ? .end : (current.indicatesEnd ? .none : current)
                 }
         }
+    }
+
+    /// How a section reorders its cards, or nil for one that does not: a drop is a
+    /// move only where the store manages (`supportsManagement`) and the section has
+    /// the action. Static so a test can ask without a window.
+    static func reorder(on store: WorkspaceStore,
+                        actions: SectionActions) -> ((_ dragged: UUID, _ before: UUID?) -> Void)? {
+        store.supportsManagement ? actions.moveWorkspace : nil
+    }
+
+    /// The workspace a drop carries, or nil for a drop the section refuses: a payload
+    /// that is no workspace id, or the id of a workspace this section's store does not
+    /// have (a card dragged from another section). A refused drop sends nothing, and
+    /// the card goes back where it came from.
+    nonisolated static func droppedWorkspace(_ items: [String], in workspaces: [Workspace]) -> UUID? {
+        guard let first = items.first, let dragged = UUID(uuidString: first),
+              workspaces.contains(where: { $0.id == dragged }) else { return nil }
+        return dragged
     }
 
     /// No extras: processes, tests, checks, freshness and the config flags are the

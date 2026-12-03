@@ -666,8 +666,8 @@ Legend:
   `action` on release (`SectionActions.moveWorkspace`, `workspace.move` with the card
   dropped on as `before`, or none for the end), so one reorder is one request. The
   cards move when the state that follows arrives. A card of another section dropped
-  here names a workspace this store does not have, which the server answers with
-  `not-found`, and nothing shows. `WorkspaceDropTargetTests`
+  here names a workspace this store does not have, so the drop is refused
+  (`WorkspaceSectionView.droppedWorkspace`), the card goes back, and nothing is sent. `WorkspaceDropTargetTests`
   covers where the line sits.
 - `minWidth: 240`: the sidebar has a minimum width. It is also
   `SidebarWidth.minimum`, the floor a divider drag stops at, since the outer
@@ -680,7 +680,9 @@ Legend:
   every viewer. The card draws `Workspace.collapsed` from its store, and its chevron
   sends `workspace.set_collapsed` with the opposite (`SectionActions.toggleWorkspaceCollapsed`),
   with nothing drawn ahead of the state that answers. A card of a Mac of 2.1.0 is
-  always open and its chevron does nothing. Entries this map once kept for remote
+  drawn expanded with no chevron, and its header takes no tap
+  (`WorkspaceCardView.isCollapsible`). A failure of a request made on a store that
+  was replaced since (an edited connection) is not shown in the new section. Entries this map once kept for remote
   cards are dropped when it is read.
 
 ## Overlays and alerts

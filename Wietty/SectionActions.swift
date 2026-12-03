@@ -136,17 +136,24 @@ final class SectionRequests {
 
     /// Starts `request`. Answers the task it runs in, which only a test awaits: the
     /// sidebar has nothing to wait for, since a change comes back in the state.
+    ///
+    /// - Parameter reports: asked when the request fails, whether the failure is
+    ///   still this section's to show. False for a request made on a store that has
+    ///   since been replaced (an edited connection): its failure is the old store's,
+    ///   as `ActionAlert.reports` holds for the section's other actions.
     @discardableResult
-    func run(_ request: @escaping @MainActor () async throws -> Void) -> Task<Void, Never> {
+    func run(reports: @escaping @MainActor () -> Bool = { true },
+             _ request: @escaping @MainActor () async throws -> Void) -> Task<Void, Never> {
         Task { @MainActor in
             do {
                 try await request()
             } catch let error as ControlError {
                 // Another client removed what this request named, and the state
                 // already shows it.
-                guard error.code != ControlErrorCode.notFound else { return }
+                guard error.code != ControlErrorCode.notFound, reports() else { return }
                 message = error.message
             } catch {
+                guard reports() else { return }
                 message = error.localizedDescription
             }
         }
