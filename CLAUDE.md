@@ -87,11 +87,14 @@ The app is split in two, and the split is enforced by the compiler rather than b
   path, the supervisors, the MCP and LAN servers. It imports neither SwiftUI nor AppKit, and must
   not start. That is the point: phase 5 of issue #84 makes it a separate process, and the boundary
   is being held years before the process is cut.
-- **`Wietty/`** is the frontend: every view, `WiettyApp`, `GhosttySurfaceHost`, `UIPreferences`,
-  `ServerRuntime`, `TerminalSelection`, and the pane's side of the terminal stream: the bridge each
-  surface's helper connects to (`TerminalBridge`, made per surface by `OwnPaneBridge` and
-  `PaneBridges`), its link to `LocalStreamServer` (`LocalSocketLink`, behind `TerminalStreamLink`),
-  and what decides when the pane claims the grid (`PaneGrid`, carried out by `OwnPaneGrid`). The
+- **`Wietty/`** is the frontend: every view, `WiettyApp`, `GhosttySurfaceHost` (with
+  `GhosttyConfiguring`, what Settings and the stack read of the ghostty configuration),
+  `UIPreferences`, `ServerRuntime`, `TerminalSelection`, and the pane's side of the terminal stream:
+  the bridge each surface's helper connects to (`TerminalBridge`, made per pane by `TerminalPanes`),
+  its link to `LocalStreamServer` (`LocalSocketLink`, behind `TerminalStreamLink`), and what decides
+  when the pane claims the grid (`PaneGrid`, carried out by `OwnPaneGrid`). The core holds no
+  surface host and makes no surface: a terminal's libghostty surface exists only while a pane shows
+  it, and the core reads every terminal from its open. The
   pane of a terminal on another Mac is frontend too: its link (`RemoteSocketLink`), its owner and
   registry (`TerminalPane`, `TerminalPanes`, with `ObservedLink` and `RemoteReconnectPolicy`;
   `TerminalPanes` owns the panes of this Mac's terminals too, keyed by `PaneSessionRef`, with what
