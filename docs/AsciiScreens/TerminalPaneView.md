@@ -3,7 +3,8 @@
 The main window's pane for the selected terminal row, of this Mac or of another
 (`Wietty/TerminalPaneView.swift`). `RightTerminalView` shows it for a selected row of any
 section and, with no row, for the placeholder; it chooses only where the row's store, its
-busy state, its Restart and, for a row of this Mac, its exited sessions come from. There is
+busy state, its Restart, whether a session is an agent's (`agentOfSession`) and, for a row of
+this Mac, its exited sessions come from. There is
 one pane view for every terminal: what differs by the row's source is its pane's policy
 (`TerminalPanePolicy`), never a second view.
 
@@ -100,7 +101,7 @@ on the channel.
 
 | | a row of this Mac | a row of another Mac |
 | --- | --- | --- |
-| a lost link (`showsReconnectBar`) | made again for ever, with no bar | the bar, two minutes of attempts, then its button |
+| a lost link (`retriesForever`, `showsReconnectBar`) | made again for ever, with no bar | the bar, two minutes of attempts, then its button |
 | an ended link (`holdsBackStoppedScreen`) | the stopped screen held back 250 ms, and nothing while this window acts on the row | the stopped screen at once |
 | a refusal (`reopensRefused`) | Reconnect, and the pane is made again once by itself after its helper went | the message only |
 | exited sessions | the core's (`ProjectStore.isSessionExited`): an exited session is stopped at once and opens no pane | never known here |
@@ -211,7 +212,7 @@ here or on the sidebar row, is not started and sends nothing. That is the only g
 restarting the same row at the same moment is not known here; the second restart is served
 after the first, as any two requests are.
 
-A restart that fails (the other Mac unreachable, no answer in 15 seconds, or the row unknown
+A restart that fails (the serving Mac unreachable, no answer in time, or the row unknown
 there) leaves the stopped screen up, with the reason in the window's alert, and its button
 live again.
 
@@ -263,7 +264,8 @@ What is not a row that left:
   last had. The first state after the connection is back decides: the row is there and the
   pane shows the session it has now, or it is not and the rule above applies.
 - A row no state has carried yet. Nothing is decided until it has been seen once.
-- Anything while the pane shows something else (a log, settings, a workspace's page). There
-  is no row selection to move then.
+- Anything, for a row of another Mac, while the pane shows something else (a log, settings, a
+  workspace's page): there is no remote selection to move then. A row of this Mac is still
+  followed by `TerminalSelection` under the cover.
 
 `SelectionAfterRemovalTests`, `SelectedRowTrackTests` and `PaneRouterTests` assert these.

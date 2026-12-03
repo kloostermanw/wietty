@@ -1149,26 +1149,27 @@ answers `onUnavailable`, and on a resize the viewer is sent the bare `resize`.
 
 ## The link and the bridge
 
-The pane makes this Mac's own terminal a local viewer of the stream, as it makes another Mac's a
-remote one (`TerminalPanes`, see "A terminal on another Mac"). When it shows the terminal it makes a
+The pane makes this Mac's own terminal a local viewer of the stream, as it makes another Mac's a remote
+one (`TerminalPanes`, see "A terminal on another Mac"). When it shows the terminal it makes a
 `TerminalBridge` whose socket the surface's `wietty-pty` connects to, with a `LocalSocketLink` to the
 app's `LocalStreamServer` for that session, and an `OwnPaneGrid` that claims the grid through the
 bridge; when it is hidden it stops the grid and the bridge and destroys the surface. What it does on
 each end of a link is its policy's (`TerminalPanePolicy.local`, carried out by `RemoteReconnectPolicy`):
-a link that ends as `.connectionLost` while the terminal lives is made again, at once, then after
-250 ms, doubling up to 5 s, the count reset once a link stayed live 10 s, without end and without a
-bar. Before the new link the pane's grid drops the claims the bridge held since the end and starts its
-count of unanswered claims over; whether it claims again is decided by the new link's first `resize`
-(see "After a lost link" under "Sizing"). On `.sessionEnded` the pane keeps its bridge, helper and
-surface under the stopped screen until it is hidden. A `.refused` link (the server is at its cap and
-answered `busy`) is final: the pane shows the refusal with a Reconnect button. The helper going away
-is the pane's too: it shows `TerminalPane.helperGoneText`, its surface and bridge go, and
-`TerminalPaneView` makes the pane again once by itself (`TerminalPanePolicy.reopensRefused`); the
-terminal keeps running throughout. The pane learns of it from the bridge for a helper that had connected. For one that exits before it
-connects (a crash at start, a socket it cannot reach), which the bridge never accepted and so never
-reports, it learns of it from libghostty's close request for the exited child (below), which libghostty
-sends with the next key typed into the pane (see "An exited shell leaves a notice on its surface" under
-"Limitations"), not by itself. Until that key the pane keeps trying links no helper carries.
+a link that ends as `.connectionLost` while the terminal lives is made again, at once, then after 250
+ms, doubling up to 5 s, the count reset once a link stayed live 10 s, without end and without a bar.
+Before the new link the pane's grid drops the claims the bridge held since the end and starts its count
+of unanswered claims over; whether it claims again is decided by the new link's first `resize` (see
+"After a lost link" under "Sizing"). On `.sessionEnded` the pane keeps its bridge, helper and surface
+under the stopped screen until it is hidden. A `.refused` link (the server is at its cap and answered
+`busy`) is final: the pane shows the refusal with a Reconnect button. The helper going away is the
+pane's too: it shows `TerminalPane.helperGoneText`, its surface and bridge go, and `TerminalPaneView`
+makes the pane again once by itself (`TerminalPanePolicy.reopensRefused`); the terminal keeps running
+throughout. The pane learns of it from the bridge for a helper that had connected. For one that exits
+before it connects (a crash at start, a socket it cannot reach), which the bridge never accepted and so
+never reports, it learns of it from libghostty's close request for the exited child (below), which
+libghostty sends with the next key typed into the pane (see "An exited shell leaves a notice on its
+surface" under "Limitations"), not by itself. Until that key the pane keeps trying links no helper
+carries.
 
 **After a lost link, the pane's history is the model's.** A fresh link is attached like any viewer:
 `LocalStreamServer` calls `PaneStreamHub.attachLocal`, which answers with a `resize` and a
@@ -1290,24 +1291,24 @@ already on its way lands first and leaves the pane not live, and it closes the r
 the binding is pressed. Host side the request reaches `onSurfaceCloseRequested` with that flag, the
 one close hook there is, since every surface is a pane's.
 
-**The viewer surface.** `GhosttySurfaceHost.createSurface(id:command:grid:clipboard:)` makes a
-pane's surface, with the clipboard closed for a terminal of another Mac. No surface reports titles,
-bells or desktop notifications to the app: the server's model does (piece A). Every surface reports a
-typed key (`onUserTyped`), which for a pane of another Mac clears the row's bell there
-(`TypedKeyAttention`, `docs/notifications.md`), and a close request (`onSurfaceCloseRequested`),
-which `TerminalPanes` decides on. A program's title still
-becomes the surface view's accessibility label, for a terminal of another Mac too, and reaches nothing
-else. A bell or a notification of a session on another Mac still reaches Notification Center, as an
-event of the control channel that Mac's model reported (`docs/notifications.md`). A viewer surface
-runs under a configuration of its own: the app's, with `clipboard-read = deny` and `clipboard-write = deny` loaded
-last, so libghostty itself refuses a program's `OSC 52` read and write. The host reads both keys back
-from the configuration it built, and makes no surface with the clipboard closed at all if either is not
-`deny`; a reload gives those surfaces a configuration that passed the same check. The one decision the
-host still takes by surface (`passesOn(_:clipboard:)`) is that a program's clipboard request on such a
-surface is never put to the user. For a write the configuration is the
-only line: the write callback is not told whether a program or a copy binding of the user's own asked.
-What the user does works as in the own pane: select and copy, paste, drop a file. Everything else is
-this Mac's: font, theme, padding and the `scrollback-limit` of this Mac's Ghostty configuration.
+**The viewer surface.** `GhosttySurfaceHost.createSurface(id:command:grid:clipboard:)` makes a pane's
+surface, with the clipboard closed for a terminal of another Mac. No surface reports titles, bells or
+desktop notifications to the app: the server's model does (piece A). Every surface reports a typed key
+(`onUserTyped`), which for a pane of another Mac clears the row's bell there (`TypedKeyAttention`,
+`docs/notifications.md`), and a close request (`onSurfaceCloseRequested`), which `TerminalPanes` decides
+on. A program's title still becomes the surface view's accessibility label, for a terminal of another
+Mac too, and reaches nothing else. A bell or a notification of a session on another Mac still reaches
+Notification Center, as an event of the control channel that Mac's model reported
+(`docs/notifications.md`). A viewer surface runs under a configuration of its own: the app's, with
+`clipboard-read = deny` and `clipboard-write = deny` loaded last, so libghostty itself refuses a
+program's `OSC 52` read and write. The host reads both keys back from the configuration it built, and
+makes no surface with the clipboard closed at all if either is not `deny`; a reload gives those surfaces
+a configuration that passed the same check. The one decision the host still takes by surface
+(`passesOn(_:clipboard:)`) is that a program's clipboard request on such a surface is never put to the
+user. For a write the configuration is the only line: the write callback is not told whether a program
+or a copy binding of the user's own asked. What the user does works as in the own pane: select and copy,
+paste, drop a file. Everything else is this Mac's: font, theme, padding and the `scrollback-limit` of
+this Mac's Ghostty configuration.
 
 **The grid.** The pane's grid is an `OwnPaneGrid` made as a viewer: showing the session claims
 nothing. The surface shows its own size until the first `resize`, then the grid in force, imposed as
@@ -2053,11 +2054,10 @@ place (`TerminalService.keepPlace(of:)` and the `replacing` parameter of `open`)
 gone, because the window selects a row and follows the session the row has, so there is
 no session to keep a place for.
 
-`TerminalSelection`, owned by `WiettyApp` and wired by `TerminalSelectionWiring`, holds the
-selected row. It no longer turns a request into a row: on `show_terminal` the router selects
-the row by its id (above, "A request from the core"). `HoldTimer` stays for
-the local pane's held back stopped screen only (`TerminalPaneView`). The service is still told
-which session is displayed, through `displayedSessionChanged(from:to:)`, for every change of the session the pane shows, a
-restart of the selected row included. It only remembers it
-(`GhosttyService.displayedSession`) and acts on it nowhere. Nothing that can be read
-depends on it, since a terminal's screen is held by its model.
+`TerminalSelection`, owned by `WiettyApp` and wired by `TerminalSelectionWiring`, holds the selected
+row. It no longer turns a request into a row: on `show_terminal` the router selects the row by its id
+(above, "A request from the core"). `HoldTimer` stays for the local pane's held back stopped screen only
+(`TerminalPaneView`). The service is still told which session is displayed, through
+`displayedSessionChanged(from:to:)`, for every change of the session the pane shows, a restart of the
+selected row included. It only remembers it (`GhosttyService.displayedSession`) and acts on it nowhere.
+Nothing that can be read depends on it, since a terminal's screen is held by its model.
