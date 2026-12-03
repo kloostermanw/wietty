@@ -11,7 +11,7 @@ import WiettyCore
 /// filtering to was a fourth until the control channel could change it; it is the
 /// store's now, and `selectedGroupId` here only forwards to it.
 ///
-/// In the app target rather than the core, because two of the four are what would
+/// In the app target rather than the core, because two of the three are what would
 /// otherwise drag SwiftUI and AppKit across the boundary: `SidebarColors` holds
 /// SwiftUI `Color`s and `BellSound` reaches `NSSound`.
 ///

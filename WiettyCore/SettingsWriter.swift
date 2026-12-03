@@ -4,7 +4,7 @@ import Foundation
 ///
 /// The settings in that file belong to two owners now: the store keeps the
 /// workspaces and everything the server side needs, and `UIPreferences` keeps the
-/// four that are this Mac's view of them. Both still write one file.
+/// three that are this Mac's view of them. Both still write one file.
 @MainActor
 package protocol SettingsPairSource: AnyObject {
     /// This source's lines, in the order they should appear.

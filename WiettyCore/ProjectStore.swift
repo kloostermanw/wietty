@@ -402,7 +402,8 @@ package final class ProjectStore: SettingsPairSource {
             guard groups.contains(where: { $0.id == before }) else { return false }
             guard before != id else { return true }
             let group = reordered.remove(at: from)
-            guard let to = reordered.firstIndex(where: { $0.id == before }) else { return false }
+            // Present: checked above, and only `id`, which is not `before`, was removed.
+            let to = reordered.firstIndex(where: { $0.id == before })!
             reordered.insert(group, at: to)
         } else {
             reordered.append(reordered.remove(at: from))
@@ -626,7 +627,7 @@ package final class ProjectStore: SettingsPairSource {
         // or not; migrate from `UserDefaults` only when there is genuinely no file.
         let migrating = !fileExisted && readError == nil
 
-        // What `UIPreferences` needs to load its own four keys. Captured here rather
+        // What `UIPreferences` needs to load its own keys. Captured here rather
         // than read again there, because a migrating launch removes the old
         // `UserDefaults` keys once this init has seeded the file, so a later read
         // would find both the file lines and the defaults gone. On that path the two

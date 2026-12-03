@@ -144,13 +144,19 @@ import WiettyCore
         #expect(store.projects.isEmpty)
     }
 
-    @Test func createProjectWithAWorkspaceFolderThrowsAlreadyAWorkspace() async throws {
+    /// Unlike the control channel, MCP answers a folder that already is a workspace
+    /// with that workspace, as it did before the store said why it refused.
+    @Test func createProjectWithAWorkspaceFolderReturnsThatWorkspace() async throws {
         let (router, store, _) = try makeRouter()
         let folder = makeTempFolder(named: "gamma")
-        _ = try await router.call("create_project", arguments: ["path": .string(folder.path)])
-        await #expect(throws: MCPToolError.failed("The folder is already a workspace.")) {
-            _ = try await router.call("create_project", arguments: ["path": .string(folder.path)])
-        }
+        let link = folder.deletingLastPathComponent().appendingPathComponent("gamma-link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: folder)
+        let first = try await router.call("create_project", arguments: ["path": .string(folder.path)])
+        let again = try await router.call("create_project", arguments: ["path": .string(folder.path)])
+        let viaLink = try await router.call("create_project", arguments: ["path": .string(link.path)])
+        let id = try #require(first["id"]?.stringValue)
+        #expect(again["id"]?.stringValue == id)
+        #expect(viaLink["id"]?.stringValue == id)
         #expect(store.projects.count == 1)
     }
 

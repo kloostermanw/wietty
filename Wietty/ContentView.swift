@@ -578,7 +578,7 @@ struct ContentView: View {
         if panel.runModal() == .OK, let url = panel.url {
             // Ignored as before: the panel picks an existing folder, and a duplicate
             // or one that cannot be bookmarked was always dropped without a word.
-            _ = try? store.addProject(url: url)
+            try? store.addProject(url: url)
         }
     }
 

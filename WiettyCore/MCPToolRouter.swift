@@ -96,6 +96,14 @@ package final class MCPToolRouter {
         let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath).standardizedFileURL
         do {
             return projectDetail(try store.addProject(url: url))
+        } catch AddWorkspaceError.alreadyAWorkspace(let id) {
+            // Answered with that workspace, as `create_project` always has, so a script
+            // that makes sure a folder is a workspace can call it again. The control
+            // channel's `workspace.create` refuses this one.
+            guard let existing = store.projects.first(where: { $0.id == id }) else {
+                throw MCPToolError.failed(AddWorkspaceError.alreadyAWorkspace(id).message)
+            }
+            return projectDetail(existing)
         } catch let error as AddWorkspaceError {
             // The store's sentence, the one the control channel's `workspace.create`
             // answers with too.
@@ -501,7 +509,7 @@ package final class MCPToolRouter {
                   description: "Get a workspace's details including its terminals and git status. Uses the selected workspace if project_id is omitted.",
                   inputSchema: Self.schema(properties: ["project_id": Self.stringProp("Workspace id")], required: [])),
             .init(name: "create_project",
-                  description: "Add an existing folder as a workspace. The folder must already exist on disk.",
+                  description: "Add an existing folder as a workspace. The folder must already exist on disk. A folder that already is a workspace returns that workspace.",
                   inputSchema: Self.schema(properties: ["path": Self.stringProp("Absolute path to the folder")], required: ["path"])),
             .init(name: "delete_project",
                   description: "Remove a workspace from Wietty. Uses the selected workspace if project_id is omitted.",
