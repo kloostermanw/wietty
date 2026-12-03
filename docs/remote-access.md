@@ -561,7 +561,7 @@ treated as a frame that is no message.
 
 ### State
 
-State is divided into named parts: `workspaces` and `agents`. A part is
+State is divided into named parts: `agents`, `groups` and `workspaces`. A part is
 always sent whole, and a client replaces what it holds. There are no diffs.
 
 - The server sends a part to a connection when its encoding differs from what that
@@ -644,6 +644,45 @@ its id through a restart, and a row that was never opened has no session to name
 | `terminal.clear_attention` | `terminal` | `{}` | Lowers the row's attention flag and acknowledges a `done` or `error` status, as a typed key does. A row with no attention answers success. |
 | `git.refresh` | none | `{}` | Starts a refresh of the git state of every workspace and answers at once. What the refresh finds arrives as state. One pass runs at a time, for all clients. A request that arrives while a pass runs answers the same and starts none beside it, and exactly one further pass follows when the running one ends, however many requests arrived. Known limit: the lookups run commands with no time limit, so one that never returns keeps its pass running, and later requests start nothing until it ends (the periodic refresh has the same limit). |
 
+**Workspaces, groups and folders** (2.2.0). A workspace or a group is named by its id. A
+client offers these only when a `groups` part has arrived, because a 2.1.0 server answers
+`unknown-method` to all of them. Every change reaches every client through the state
+(`workspaces` and `groups`), also the one that asked, and its response follows that state.
+Each error message is the server's own sentence and none repeats a path or a name the
+client sent, except that `fs.list` names the folder it was asked for.
+
+| Method | Params | Result | Errors |
+|---|---|---|---|
+| `workspace.create` | `path` (`~` and `~/…` are expanded against the serving user's home) | `workspace` (the new id) | `invalid`: "The folder does not exist.", "The path is not a folder." (also a path that is not absolute after the expansion), "The folder is already a workspace." (also when it is named through a symlink). `failed`: "The folder could not be added." |
+| `workspace.delete` | `workspace` | `{}` | `not-found` "No such workspace." Removes the workspace and closes its terminals, as the window's Remove does. |
+| `workspace.rename` | `workspace`, optional `name` | `{}` | `not-found`. `invalid` "A name cannot be empty." for a name that is empty or only spaces. No `name` gives the workspace its folder's name back. |
+| `workspace.move` | `workspace`, optional `before` | `{}` | `not-found` "No such workspace." for either id. No `before` moves it to the end. `before` equal to `workspace` succeeds and changes nothing. |
+| `workspace.set_collapsed` | `workspace`, `collapsed` | `{}` | `not-found` |
+| `workspace.set_group` | `workspace`, optional `group` | `{}` | `not-found`: "No such workspace." or "No such group." No `group` unfiles it. |
+| `group.create` | `name` | `group` (the new id) | `invalid` "A name cannot be empty." The name is trimmed. |
+| `group.rename` | `group`, `name` | `{}` | `not-found` "No such group.", `invalid` "A name cannot be empty." |
+| `group.delete` | `group` | `{}` | `not-found`. Unfiles the group's workspaces, and selects All when it was the selected group. |
+| `group.move` | `group`, optional `before` | `{}` | `not-found` for either id. As `workspace.move`. |
+| `group.select` | optional `group` | `{}` | `not-found`. No `group` selects All. The selection is the server's and shared by every client, and it is kept in the config's `selected-group`. |
+| `fs.list` | optional `path`, optional `hidden` (default false) | `path`, optional `parent`, `entries`, `truncated` | `invalid` "Not a folder." (no such folder, a file, or a path that is not absolute after `~` is expanded). `failed` "The folder could not be read." |
+
+Two clients that move at once are both answered success, and the last move wins. A
+`before` that was deleted meanwhile is `not-found`, and the state has already moved.
+Nothing here writes into a workspace's folder.
+
+`fs.list` answers with the folders of one folder (a symlink to a folder counts as one),
+and no files. No path starts at the serving user's home. `path` in the answer is
+standardized and `parent` is left out at `/`. `entries` are sorted with
+`localizedStandardCompare`, which ignores case, at most 2000, with `truncated` true when
+more exist. Each entry has `name`, `git` (it holds a `.git`), `config` (it holds a
+`wietty.json`) and, when the folder is a workspace, `workspace` with its id. The mark
+compares folders with every symlink resolved, so a workspace added through a symlink is
+marked too. Dot folders are left out unless `hidden` is true.
+
+Known exposure: `fs.list` shows the names of every folder the serving user can read to
+every holder of the token, anywhere on the disk, and `workspace.create` adds any of them.
+That is meant: the token already opens a shell on that Mac as the same user.
+
 No method moves anybody's pane, the pane of the Mac that serves included. The client
 that asked shows the terminal in its own pane. A client's selection names a row, so
 its pane follows a restart of that row (by anyone) through the session the row has in
@@ -674,6 +713,14 @@ version. An optional field is left out when it has no value, never written as `n
 | `name` | string | |
 | `terminals` | list of terminal rows | in the order of the card |
 | `git` | git state, optional | absent until the serving Mac knows it |
+| `path` | string | the folder on the serving Mac, standardized (symlinks not resolved) |
+| `group` | UUID, optional | the id of the group the workspace is filed under, left out for none |
+| `collapsed` | bool | the card is folded in the sidebar |
+| `custom_name` | bool | `name` was set by a rename, so it can be reset |
+
+The last four are from 2.2.0. A client decodes a workspace from a 2.1.0 server, which
+sends none of them, with `path` `""`, `group` nil, `collapsed` false and `custom_name`
+false (`customName` in Swift). A 2.1.0 client ignores them in a 2.2.0 server's part.
 
 **Terminal row**
 
@@ -691,8 +738,17 @@ version. An optional field is left out when it has no value, never written as `n
 
 **The `agents` part** is a JSON array of the agents of the Settings menu, in menu order. Each has
 `id` (UUID), `name` (the trimmed display name), `command` and `default_arguments` (a string, empty
-for none). A session writes its parts in sorted name order, so `agents` comes before `workspaces`
-after `hello`. A 2.0.0 client ignores the part.
+for none). A session writes its parts in this order after `hello`: `agents`, `groups`, `workspaces`
+(the order the encoder offers them, not the alphabet). `groups` comes before `workspaces`
+so that a client that knows management is offered, by the part's arrival, has it by the
+time it holds the workspaces. A 2.0.0 client ignores the part.
+
+**The `groups` part** is `{"groups": [{"id", "name"}], "selected": id}`: the groups in the
+server's order and the one the sidebar's filter shows. `selected` is left out for "All",
+and when the stored id answers to no group. A server of 2.2.0 always sends the part, also
+with no groups, and a client takes its arrival as "this server can be managed". A 2.1.0
+server sends none, so a client offers no management against it. A 2.1.0 client ignores
+the part.
 
 **Git state**
 
@@ -719,7 +775,7 @@ and safe to show.
 
 | Code | From | Meaning |
 |---|---|---|
-| `not-found` | server | no workspace or row has that id |
+| `not-found` | server | no workspace, group or row has that id |
 | `invalid` | server | params that are missing or malformed, a kind this Mac cannot open, or a message that could not be read (also one that is too large) |
 | `failed` | server | the store refused. The message is the store's own, the words a local failure shows. |
 | `unknown-method` | server | |
