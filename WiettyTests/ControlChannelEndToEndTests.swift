@@ -437,6 +437,77 @@ private final class ChannelWorld {
         }
     }
 
+    /// Workspace and group management through one store, each change seen in a
+    /// second one. Each wait is for the state the change produces.
+    @Test(arguments: ControlTransport.allCases)
+    func managingWorkspacesAndGroupsShowsInASecondStore(transport: ControlTransport) async throws {
+        let world = try await ChannelWorld(transport)
+        defer { world.shutDown() }
+        let acting = await connected(world)
+        let watching = await connected(world)
+        #expect(acting.supportsManagement)
+        let first = try #require(acting.workspaces.first?.id)
+
+        // Create.
+        let folder = TestScratch.root.appendingPathComponent(UUID().uuidString).appendingPathComponent("added")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let added = try await acting.createWorkspace(at: folder.path)
+        await controlUntil("the second store listing the new workspace") {
+            watching.workspaces.map(\.id) == [first, added]
+        }
+        #expect(watching.workspaces.last?.path == folder.standardizedFileURL.path)
+
+        // Move to the front.
+        try await acting.moveWorkspace(added, before: first)
+        await controlUntil("the second store seeing the new order") {
+            watching.workspaces.map(\.id) == [added, first]
+        }
+
+        // Collapse.
+        try await acting.setCollapsed(added, true)
+        await controlUntil("the second store seeing it collapsed") {
+            watching.workspaces.first?.collapsed == true
+        }
+
+        // Rename, with the name marked as custom.
+        try await acting.renameWorkspace(added, to: "Renamed")
+        await controlUntil("the second store seeing the new name") {
+            watching.workspaces.first.map { $0.name == "Renamed" && $0.customName } == true
+        }
+
+        // A group, filed, and selected.
+        let group = try await acting.createGroup(named: "Work")
+        await controlUntil("the second store listing the group") {
+            watching.groups?.groups.map(\.id) == [group]
+        }
+        try await acting.setGroup(of: added, to: group)
+        await controlUntil("the second store seeing the workspace filed") {
+            watching.workspaces.first?.group == group
+        }
+        try await acting.selectGroup(group)
+        await controlUntil("the second store seeing the group selected") {
+            watching.groups?.selected == group
+        }
+
+        // Deleting the group unfiles the workspace and clears the selection.
+        try await acting.deleteGroup(group)
+        await controlUntil("the second store seeing the group gone") {
+            watching.groups?.groups.isEmpty == true && watching.groups?.selected == nil
+                && watching.workspaces.first?.group == nil
+        }
+
+        // The folder browser sees the workspace added through the channel.
+        let listing = try await acting.listDirectory(folder.deletingLastPathComponent().path)
+        #expect(listing.entries.map(\.workspace) == [added])
+
+        // Delete.
+        try await acting.deleteWorkspace(added)
+        await controlUntil("the second store seeing the workspace gone") {
+            watching.workspaces.map(\.id) == [first]
+        }
+        #expect(watching.workspaces == world.served)
+    }
+
     // MARK: The WebSocket
 
     @Test func aWrongTokenIsUnauthorized() async throws {

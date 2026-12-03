@@ -3,8 +3,10 @@ import WiettyShared
 
 /// The folders of a folder on this Mac, for `fs.list`: what a client's folder browser
 /// shows when it adds a workspace. Nothing is written, and nothing below the listed
-/// folder is read except one `stat` per entry (and two more for each entry kept, for
-/// its `.git` and `wietty.json`).
+/// folder is looked at except its entries: each is checked for being a folder, and each
+/// one kept is checked for a `.git` and a `wietty.json` of its own and has its path
+/// resolved (a few file system calls per entry, none of them reading a file or
+/// listing a folder).
 package enum DirectoryLister {
     /// The most entries an answer holds.
     package static let limit = 2000
@@ -64,7 +66,8 @@ package enum DirectoryLister {
                                 entries: entries, truncated: folders.count > limit)
     }
 
-    private static func expand(_ path: String?, home: String) -> String {
+    /// `~` and `~/…` against `home`, anything else as it is.
+    package static func expand(_ path: String?, home: String) -> String {
         guard let path else { return home }
         if path == "~" { return home }
         if path.hasPrefix("~/") { return home + String(path.dropFirst(1)) }

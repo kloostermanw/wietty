@@ -31,6 +31,8 @@ package extension ControlLog {
 @MainActor
 package final class ControlDispatcher {
     private let store: ProjectStore
+    /// The server user's home folder: where `fs.list` starts and what `~` means.
+    private let home: String
 
     /// The refresh of git state that `git.refresh` started and that still runs.
     private var refresh: Task<Void, Never>?
@@ -41,8 +43,10 @@ package final class ControlDispatcher {
     /// Whether a refresh that `git.refresh` started still runs. For tests and logs.
     package var isRefreshing: Bool { refresh != nil }
 
-    package init(store: ProjectStore) {
+    package init(store: ProjectStore,
+                 home: String = FileManager.default.homeDirectoryForCurrentUser.path) {
         self.store = store
+        self.home = home
     }
 
     /// Starts a refresh of every workspace's git state. `git.refresh` answers at
@@ -107,6 +111,30 @@ package final class ControlDispatcher {
                 // No params to read, so whatever came with it is not looked at.
                 startRefresh()
                 return .success(ControlJSON.emptyObject)
+            case ControlMethod.workspaceCreate:
+                return .success(try createWorkspace(try decode(WorkspaceCreateParams.self, from: params)))
+            case ControlMethod.workspaceDelete:
+                return .success(try deleteWorkspace(try decode(WorkspaceParams.self, from: params)))
+            case ControlMethod.workspaceRename:
+                return .success(try renameWorkspace(try decode(WorkspaceRenameParams.self, from: params)))
+            case ControlMethod.workspaceMove:
+                return .success(try moveWorkspace(try decode(WorkspaceMoveParams.self, from: params)))
+            case ControlMethod.workspaceSetCollapsed:
+                return .success(try setCollapsed(try decode(WorkspaceCollapsedParams.self, from: params)))
+            case ControlMethod.workspaceSetGroup:
+                return .success(try setGroup(try decode(WorkspaceGroupParams.self, from: params)))
+            case ControlMethod.groupCreate:
+                return .success(try createGroup(try decode(GroupCreateParams.self, from: params)))
+            case ControlMethod.groupRename:
+                return .success(try renameGroup(try decode(GroupRenameParams.self, from: params)))
+            case ControlMethod.groupDelete:
+                return .success(try deleteGroup(try decode(GroupParams.self, from: params)))
+            case ControlMethod.groupMove:
+                return .success(try moveGroup(try decode(GroupMoveParams.self, from: params)))
+            case ControlMethod.groupSelect:
+                return .success(try selectGroup(try decode(GroupSelectParams.self, from: params)))
+            case ControlMethod.fsList:
+                return .success(try listDirectory(try decode(DirectoryListParams.self, from: params)))
             default:
                 // The method's name is not repeated: it is the client's own, and as
                 // long as the client made it.
@@ -231,6 +259,105 @@ package final class ControlDispatcher {
         return ControlJSON.emptyObject
     }
 
+    // MARK: - Workspaces and groups
+
+    /// What the store does with a `false`: a workspace or a group that is not there.
+    private func found(_ done: Bool, _ error: ControlError) throws {
+        if !done { throw error }
+    }
+
+    private func createWorkspace(_ params: WorkspaceCreateParams) throws -> Data {
+        let expanded = DirectoryLister.expand(params.path, home: home)
+        // A relative path would be taken against the app's own working folder.
+        guard expanded.hasPrefix("/") else {
+            throw ControlError(code: Code.invalid, message: AddWorkspaceError.notAFolder.message)
+        }
+        do {
+            let project = try store.addProject(url: URL(fileURLWithPath: expanded))
+            return try encode(WorkspaceCreateResult(workspace: project.id))
+        } catch let error as AddWorkspaceError {
+            let code: String
+            switch error {
+            case .folderMissing, .notAFolder, .alreadyAWorkspace: code = Code.invalid
+            case .unbookmarkable: code = Code.failed
+            }
+            throw ControlError(code: code, message: error.message)
+        }
+    }
+
+    private func deleteWorkspace(_ params: WorkspaceParams) throws -> Data {
+        guard let project = store.projects.first(where: { $0.id == params.workspace }) else {
+            throw Self.noWorkspaceNamed
+        }
+        store.remove(project)
+        return ControlJSON.emptyObject
+    }
+
+    private func renameWorkspace(_ params: WorkspaceRenameParams) throws -> Data {
+        if let name = params.name, name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw Self.emptyName
+        }
+        try found(store.renameWorkspace(id: params.workspace, to: params.name), Self.noWorkspaceNamed)
+        return ControlJSON.emptyObject
+    }
+
+    private func moveWorkspace(_ params: WorkspaceMoveParams) throws -> Data {
+        try found(store.moveWorkspace(id: params.workspace, before: params.before), Self.noWorkspaceNamed)
+        return ControlJSON.emptyObject
+    }
+
+    private func setCollapsed(_ params: WorkspaceCollapsedParams) throws -> Data {
+        try found(store.setCollapsed(params.workspace, params.collapsed), Self.noWorkspaceNamed)
+        return ControlJSON.emptyObject
+    }
+
+    /// The store answers false for either id, so the group is looked up here to say
+    /// which of the two is missing.
+    private func setGroup(_ params: WorkspaceGroupParams) throws -> Data {
+        guard store.projects.contains(where: { $0.id == params.workspace }) else { throw Self.noWorkspaceNamed }
+        try found(store.setGroup(of: params.workspace, to: params.group), Self.noGroupNamed)
+        return ControlJSON.emptyObject
+    }
+
+    private func createGroup(_ params: GroupCreateParams) throws -> Data {
+        let name = params.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { throw Self.emptyName }
+        return try encode(GroupCreateResult(group: store.createGroup(named: name).id))
+    }
+
+    private func renameGroup(_ params: GroupRenameParams) throws -> Data {
+        let name = params.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { throw Self.emptyName }
+        try found(store.renameGroup(id: params.group, to: name), Self.noGroupNamed)
+        return ControlJSON.emptyObject
+    }
+
+    private func deleteGroup(_ params: GroupParams) throws -> Data {
+        guard store.groups.contains(where: { $0.id == params.group }) else { throw Self.noGroupNamed }
+        store.removeGroup(id: params.group)
+        return ControlJSON.emptyObject
+    }
+
+    private func moveGroup(_ params: GroupMoveParams) throws -> Data {
+        try found(store.moveGroup(id: params.group, before: params.before), Self.noGroupNamed)
+        return ControlJSON.emptyObject
+    }
+
+    private func selectGroup(_ params: GroupSelectParams) throws -> Data {
+        if let group = params.group, !store.groups.contains(where: { $0.id == group }) {
+            throw Self.noGroupNamed
+        }
+        store.selectedGroupId = params.group
+        return ControlJSON.emptyObject
+    }
+
+    private func listDirectory(_ params: DirectoryListParams) throws -> Data {
+        // Once per call, so an entry is looked up in a map and not by a scan of the workspaces.
+        let listing = try DirectoryLister.list(path: params.path, hidden: params.hidden, home: home,
+                                               workspaces: store.workspacesByResolvedPath())
+        return try encode(listing)
+    }
+
     // MARK: - Rows
 
     private func row(_ id: UUID) throws -> (project: Project, ref: TerminalRef) {
@@ -284,6 +411,10 @@ package final class ControlDispatcher {
 
     private static let noWorkspace = ControlError(code: Code.notFound, message: "No workspace has that id.")
     private static let noRow = ControlError(code: Code.notFound, message: "No terminal has that id.")
+
+    private static let noWorkspaceNamed = ControlError(code: Code.notFound, message: "No such workspace.")
+    private static let noGroupNamed = ControlError(code: Code.notFound, message: "No such group.")
+    private static let emptyName = ControlError(code: Code.invalid, message: "A name cannot be empty.")
 
     /// The codes a server answers with, shared with `ControlSession`.
     private typealias Code = ControlErrorCode
