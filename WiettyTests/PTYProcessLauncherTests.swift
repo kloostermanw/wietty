@@ -3,14 +3,11 @@ import Testing
 import WiettyCore
 @testable import Wietty
 
-/// Every test here waits for the OUTPUT it asserts on, not only for the exit.
-///
-/// `PTYProcessLauncher` hops output to the main actor from a `.utility` read source
-/// and hops the exit from an independent `waitpid` thread, with no ordering between
-/// the two, so the exit routinely lands first and the output arrives a turn later.
-/// Waiting on the exit alone made this suite fail roughly two runs in five, which
-/// blocks CI on a product-side ordering bug that predates the substrate work and is
-/// filed separately.
+/// The older tests here wait for the output they assert on, not only for the exit,
+/// from when `PTYProcessLauncher` hopped output and exit to the main actor from two
+/// threads with no order between them and the exit routinely landed first. The
+/// launcher now delivers the output ahead of the exit, which
+/// `everyOutputArrivesBeforeTheExit` pins.
 @MainActor
 @Suite struct PTYProcessLauncherTests {
     let dir = URL(fileURLWithPath: "/tmp")
@@ -167,6 +164,84 @@ import WiettyCore
             permissive.processes.process(projectId: permissiveProject.id, name: "boot")
         )
         #expect(permissiveProcess.state == .running)
+    }
+
+    // MARK: Output before exit
+
+    /// Launches every command at once and returns, per launch, what `onOutput` had
+    /// delivered at the moment `onExit` was called, without the PTY's carriage
+    /// returns.
+    private func outputsAtExit(_ commands: [String]) async throws -> [String] {
+        let launcher = PTYProcessLauncher(spawnsFromTestHost: true)
+        var outputs = Array(repeating: "", count: commands.count)
+        var atExit = Array(repeating: "", count: commands.count)
+        var pending = commands.count
+        var done: CheckedContinuation<Void, Never>?
+        for index in commands.indices {
+            _ = try launcher.launch(
+                command: commands[index], directory: dir, environment: [:],
+                onOutput: { outputs[index] += $0 },
+                onExit: { _ in
+                    // A chunk can end between the `\r` and the `\n` of a line, so the
+                    // carriage returns are dropped scalar by scalar.
+                    atExit[index] = String(String.UnicodeScalarView(
+                        outputs[index].unicodeScalars.filter { $0 != "\r" }))
+                    pending -= 1
+                    if pending == 0 { done?.resume(); done = nil }
+                }
+            )
+        }
+        if pending > 0 { await withCheckedContinuation { done = $0 } }
+        return atExit
+    }
+
+    /// A command that prints and exits at once has all of its output delivered before
+    /// its exit is reported, so a result built when a run ends holds the whole output.
+    /// Launched in concurrent batches, many times over: before the fix, output hopped
+    /// to the main actor from the read source and the exit from the `waitpid` thread
+    /// with no order between them, and the exit regularly came first.
+    @Test func everyOutputArrivesBeforeTheExit() async throws {
+        let lines = (1...300).map { "line \($0)\n" }.joined()
+        let many = "i=1; while [ $i -le 300 ]; do echo \"line $i\"; i=$((i+1)); done"
+        let single = "printf 'no newline at the end'"
+        var misses = 0
+        var runs = 0
+        for _ in 0..<5 {
+            let commands = Array(repeating: [many, single], count: 8).flatMap { $0 }
+            let outputs = try await outputsAtExit(commands)
+            for (command, output) in zip(commands, outputs) {
+                runs += 1
+                let expected = command == many ? lines : "no newline at the end"
+                if !output.hasSuffix(expected) { misses += 1 }
+            }
+        }
+        #expect(misses == 0, "\(misses) of \(runs) exits came before their output")
+    }
+
+    /// The exit is reported without waiting for the pty's end of file: a grandchild
+    /// that keeps the terminal open (a daemon's start command that forks) does not
+    /// hold the exit back, and what the child printed is already in the output.
+    @Test func aGrandchildHoldingTheTerminalDoesNotDelayTheExit() async throws {
+        let marker = "wietty-grandchild-\(UUID().uuidString.prefix(8))"
+        let launcher = PTYProcessLauncher(spawnsFromTestHost: true)
+        var output = ""
+        var handle: ProcessHandle?
+        let started = ContinuousClock.now
+        let atExit: String = try await withCheckedThrowingContinuation { continuation in
+            do {
+                handle = try launcher.launch(
+                    command: "sleep 30 & echo \(marker)", directory: dir, environment: [:],
+                    onOutput: { output += $0 },
+                    onExit: { _ in continuation.resume(returning: output) }
+                )
+            } catch {
+                continuation.resume(throwing: error)
+            }
+        }
+        // The grandchild is in the child's process group; take it down.
+        handle?.send(signal: SIGKILL)
+        #expect(ContinuousClock.now - started < .seconds(20))
+        #expect(atExit.contains(marker))
     }
 
     private func waitUntil(_ condition: @MainActor () -> Bool, timeout: Duration = .seconds(5)) async throws {
