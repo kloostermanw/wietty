@@ -375,7 +375,7 @@ private func oneMoreTurn() async {
     @Test func partsAreTheEncodedWorkspaces() throws {
         let (store, _) = makeSmallStore()
         let source = ControlStateSource(store: store)
-        #expect(Set(source.parts().keys) == [ControlPart.workspaces, ControlPart.agents, ControlPart.groups])
+        #expect(Set(source.parts().keys) == [ControlPart.workspaces, ControlPart.agents, ControlPart.groups, ControlPart.jobs])
         #expect(try decoded(source) == ControlStateEncoder.workspaces(from: store))
     }
 
@@ -740,5 +740,217 @@ private func oneMoreTurn() async {
 
         store.handle(.title(sessionId: "sess-A", name: "Claude 1"))
         #expect(source.parts()[ControlPart.workspaces] == part)
+    }
+
+    // MARK: The jobs part
+
+    /// A store whose supervisors run on a fake launcher, with the given workspaces.
+    private func makeJobStore(_ names: [String] = ["alpha"])
+        -> (store: ProjectStore, launcher: FakeProcessLauncher) {
+        let launcher = FakeProcessLauncher()
+        let defaults = UserDefaults(suiteName: "test.controlstate.jobs.\(UUID().uuidString)")!
+        let records = names.map { name in
+            try! JSONEncoder().encode(SeededProject(
+                id: UUID(), bookmark: try! makeFolder(named: name).bookmarkData(),
+                terminals: [], terminalSeq: 0, claudeSeq: 0, windowId: nil, collapsed: false))
+        }
+        defaults.set(records, forKey: storageKey)
+        let store = ProjectStore(defaults: defaults, service: FakeTerminalService(),
+                                 gitProvider: FakeGitInfoProvider(),
+                                 processSupervisor: ProcessSupervisor(launcher: launcher),
+                                 testSupervisor: TestSupervisor(launcher: launcher),
+                                 checkSupervisor: CheckSupervisor(launcher: launcher))
+        return (store, launcher)
+    }
+
+    private func applyJobs(_ store: ProjectStore, project: Int = 0,
+                           processes: [String: ProcessConfig] = [:],
+                           tests: [String: TestConfig] = [:],
+                           checks: [String: CheckConfig] = [:]) {
+        let id = store.projects[project].id
+        let dir = store.projects[project].url
+        let config = WorkspaceConfig(name: nil, agents: [], terminals: [], processes: processes,
+                                     tests: tests, checks: checks)
+        store.processes.apply(config, projectId: id, directory: dir)
+        store.testSupervisor.apply(config, projectId: id, directory: dir)
+        store.checkSupervisor.apply(config, projectId: id, directory: dir)
+    }
+
+    private func jobs(_ source: ControlStateSource) throws -> [JobWorkspace] {
+        try ControlJSON.decode([JobWorkspace].self, from: try #require(source.parts()[ControlPart.jobs]))
+    }
+
+    @Test func theRowsOfAnIdleARunningAFailedAFinishedAndAnOrphanedProcess() throws {
+        let (store, launcher) = makeJobStore()
+        let id = store.projects[0].id
+        applyJobs(store, processes: [
+            "idle": ProcessConfig(command: "i", kind: .daemon),
+            "run": ProcessConfig(command: "r", kind: .longRunning),
+            "bad": ProcessConfig(command: "b", kind: .shortRunning),
+            "done": ProcessConfig(command: "d", kind: .shortRunning),
+            "gone": ProcessConfig(command: "g", kind: .longRunning),
+        ])
+        for name in ["run", "bad", "done", "gone"] {
+            #expect(store.processes.process(projectId: id, name: name)?.start() == true)
+        }
+        let launch = { (command: String) in launcher.launches.first { $0.command == command }! }
+        launch("r").onOutput("one\ntwo\n")
+        launch("b").onExit(3)
+        launch("d").onExit(0)
+        // Dropping the definition of a live process leaves it orphaned.
+        applyJobs(store, processes: [
+            "idle": ProcessConfig(command: "i", kind: .daemon),
+            "run": ProcessConfig(command: "r", kind: .longRunning),
+            "bad": ProcessConfig(command: "b", kind: .shortRunning),
+            "done": ProcessConfig(command: "d", kind: .shortRunning),
+        ])
+
+        let rows = ControlStateEncoder.jobs(from: store)[0].processes
+        #expect(rows.map(\.name) == ["bad", "done", "gone", "idle", "run"])
+        #expect(rows[0] == JobRow(name: "bad", state: .failed, exitCode: 3, kind: "short_running", logEnd: rows[0].logEnd))
+        #expect(rows[1] == JobRow(name: "done", state: .finished, kind: "short_running", logEnd: rows[1].logEnd))
+        #expect(rows[2].state == .orphaned)
+        #expect(rows[2].exitCode == nil)
+        #expect(rows[2].kind == "long_running")
+        #expect(rows[3] == JobRow(name: "idle", state: .idle, kind: "daemon", logEnd: 0))
+        #expect(rows[4].state == .running)
+        #expect(rows[4].exitCode == nil)
+        #expect(rows[4].kind == "long_running")
+        #expect(rows[4].logEnd == store.processes.process(projectId: id, name: "run")?.log.end)
+        #expect(rows[4].logEnd >= 2)
+        #expect(rows[4].actionNeeded == nil && rows[4].message == nil && rows[4].detail == nil)
+    }
+
+    @Test func everyProcessStateMapsToItsJobState() {
+        #expect(ControlStateEncoder.jobState(.idle) == (.idle, nil))
+        #expect(ControlStateEncoder.jobState(.starting) == (.starting, nil))
+        #expect(ControlStateEncoder.jobState(.running) == (.running, nil))
+        #expect(ControlStateEncoder.jobState(.stopping) == (.stopping, nil))
+        #expect(ControlStateEncoder.jobState(.finished) == (.finished, nil))
+        #expect(ControlStateEncoder.jobState(.failed(3)) == (.failed, 3))
+        #expect(ControlStateEncoder.jobState(.failed(-1)) == (.failed, -1))
+        #expect(ControlStateEncoder.jobState(.orphaned) == (.orphaned, nil))
+    }
+
+    @Test func aTestHasNoKindAndAFinishedOneGoesStaleToIdle() throws {
+        let (store, launcher) = makeJobStore()
+        let id = store.projects[0].id
+        applyJobs(store, tests: ["unit": TestConfig(command: "phpunit")])
+        #expect(store.testSupervisor.run(projectId: id, name: "unit"))
+        launcher.last.onExit(0)
+        var row = ControlStateEncoder.jobs(from: store)[0].tests[0]
+        #expect(row == JobRow(name: "unit", state: .finished, kind: nil, logEnd: row.logEnd))
+
+        store.testSupervisor.tests(for: id).forEach { $0.resetToIdleIfFinished() }
+        row = ControlStateEncoder.jobs(from: store)[0].tests[0]
+        #expect(row.state == .idle)
+        #expect(row.kind == nil)
+    }
+
+    @Test func aCheckBeforeAndAfterARun() throws {
+        let (store, launcher) = makeJobStore()
+        let id = store.projects[0].id
+        applyJobs(store, checks: ["lint": CheckConfig(command: "lint", message: "Fix lint")])
+        var row = ControlStateEncoder.jobs(from: store)[0].checks[0]
+        #expect(row == JobRow(name: "lint", state: .idle, logEnd: 0))
+
+        #expect(store.checkSupervisor.run(projectId: id, name: "lint"))
+        launcher.last.onOutput("3 problems\n")
+        launcher.last.onExit(1)
+        // The result is recorded when the watch over the run resumes; the row's
+        // state is already read from the process.
+        let failing = FreshnessResult(name: "lint", actionNeeded: true, message: "Fix lint", detail: "3 problems")
+        row = ControlStateEncoder.jobRow(store.checkSupervisor.checks(for: id)[0], kind: .check, result: failing)
+        #expect(row.state == .failed)
+        #expect(row.exitCode == 1)
+        #expect(row.kind == nil)
+        #expect(row.actionNeeded == true)
+        #expect(row.message == "Fix lint")
+        #expect(row.detail == "3 problems")
+        #expect(row.logEnd >= 1)
+
+        let passing = FreshnessResult(name: "lint", actionNeeded: false, message: "lint")
+        row = ControlStateEncoder.jobRow(store.checkSupervisor.checks(for: id)[0], kind: .check, result: passing)
+        #expect(row.actionNeeded == false)
+        #expect(row.message == "lint")
+        #expect(row.detail == "")
+    }
+
+    @Test func workspacesComeInTheOrderOfTheStoreAndOneWithoutConfigIsEmpty() {
+        let (store, _) = makeJobStore(["alpha", "beta", "gamma"])
+        applyJobs(store, project: 1, processes: ["p": ProcessConfig(command: "p")],
+                  tests: ["t": TestConfig(command: "t")], checks: ["c": CheckConfig(command: "c")])
+        let all = ControlStateEncoder.jobs(from: store)
+        #expect(all.map(\.workspace) == store.projects.map(\.id))
+        #expect(all[0].processes.isEmpty && all[0].tests.isEmpty && all[0].checks.isEmpty)
+        #expect(all[1].processes.map(\.name) == ["p"])
+        #expect(all[1].tests.map(\.name) == ["t"])
+        #expect(all[1].checks.map(\.name) == ["c"])
+        #expect(all[2].processes.isEmpty && all[2].tests.isEmpty && all[2].checks.isEmpty)
+    }
+
+    @Test func aStateChangeOfOneProcessAloneIsReported() async throws {
+        let (store, launcher) = makeJobStore()
+        let id = store.projects[0].id
+        applyJobs(store, processes: ["web": ProcessConfig(command: "serve")])
+        let source = ControlStateSource(store: store)
+        let heard = Heard()
+        _ = source.subscribe { heard.call() }
+        let before = source.parts()
+
+        _ = store.processes.process(projectId: id, name: "web")?.start()
+        await heard.next()
+        #expect(try jobs(source)[0].processes[0].state == .running)
+        #expect(source.parts()[ControlPart.jobs] != before[ControlPart.jobs])
+        #expect(source.parts()[ControlPart.workspaces] == before[ControlPart.workspaces])
+        _ = launcher
+    }
+
+    @Test func anAppendedLogLineAloneIsReported() async throws {
+        let (store, launcher) = makeJobStore()
+        let id = store.projects[0].id
+        applyJobs(store, processes: ["web": ProcessConfig(command: "serve")])
+        _ = store.processes.process(projectId: id, name: "web")?.start()
+        let source = ControlStateSource(store: store)
+        let heard = Heard()
+        _ = source.subscribe { heard.call() }
+        let before = try jobs(source)[0].processes[0].logEnd
+
+        launcher.last.onOutput("hello\n")
+        await heard.next()
+
+        #expect(try jobs(source)[0].processes[0].logEnd > before)
+    }
+
+    @Test func aNewCheckResultAloneIsReported() async throws {
+        let (store, launcher) = makeJobStore()
+        let id = store.projects[0].id
+        applyJobs(store, checks: ["lint": CheckConfig(command: "lint", message: "Fix lint")])
+        #expect(store.checkSupervisor.run(projectId: id, name: "lint"))
+        launcher.last.onOutput("bad\n")
+        launcher.last.onExit(1)
+        let source = ControlStateSource(store: store)
+        let heard = Heard()
+        _ = source.subscribe { heard.call() }
+        // The run's exit changed the state already; wait until the result is in.
+        while try jobs(source)[0].checks[0].actionNeeded == nil {
+            await heard.next()
+        }
+        let row = try jobs(source)[0].checks[0]
+        #expect(row.actionNeeded == true)
+        #expect(row.message == "Fix lint")
+        #expect(row.detail == "bad")
+    }
+
+    @Test func thePartDecodesWithThePackagesType() throws {
+        let (store, _) = makeJobStore()
+        applyJobs(store, processes: ["web": ProcessConfig(command: "serve", kind: .daemon)],
+                  tests: ["unit": TestConfig(command: "t")])
+        let source = ControlStateSource(store: store)
+        let decoded = try jobs(source)
+        #expect(decoded == ControlStateEncoder.jobs(from: store))
+        #expect(decoded[0].processes[0].kind == "daemon")
+        let json = try text(of: source, ControlPart.jobs)
+        #expect(json.contains(#""log_end""#))
     }
 }

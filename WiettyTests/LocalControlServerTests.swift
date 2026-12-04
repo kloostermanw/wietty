@@ -114,11 +114,12 @@ final class ControlSocketClient: @unchecked Sendable {
     }
 
     /// The next `workspaces` part: a session writes its parts in sorted name order,
-    /// so the `agents` and `groups` parts come first and are skipped here.
+    /// so the `agents`, `groups` and `jobs` parts come first and are skipped here.
     func nextWorkspaces(within seconds: Double = 10) -> ControlMessage? {
         let message = next(within: seconds)
         if case .state(ControlPart.agents, _)? = message { return nextWorkspaces(within: seconds) }
         if case .state(ControlPart.groups, _)? = message { return nextWorkspaces(within: seconds) }
+        if case .state(ControlPart.jobs, _)? = message { return nextWorkspaces(within: seconds) }
         return message
     }
 
@@ -207,6 +208,9 @@ final class ControlServerFixture {
         source.parts()[ControlPart.agents].map { .state(part: ControlPart.agents, value: $0) }
     }
 
+    var jobs: ControlMessage? {
+        source.parts()[ControlPart.jobs].map { .state(part: ControlPart.jobs, value: $0) }
+    }
     var groups: ControlMessage? {
         source.parts()[ControlPart.groups].map { .state(part: ControlPart.groups, value: $0) }
     }

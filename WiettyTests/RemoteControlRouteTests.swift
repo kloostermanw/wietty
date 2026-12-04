@@ -45,11 +45,12 @@ final class ControlWebSocketClient: @unchecked Sendable {
     }
 
     /// The next `workspaces` part: a session writes its parts in sorted name order,
-    /// so the `agents` and `groups` parts come first and are skipped here.
+    /// so the `agents`, `groups` and `jobs` parts come first and are skipped here.
     func nextWorkspaces() async throws -> ControlMessage? {
         let message = try await next()
         if case .state(ControlPart.agents, _)? = message { return try await nextWorkspaces() }
         if case .state(ControlPart.groups, _)? = message { return try await nextWorkspaces() }
+        if case .state(ControlPart.jobs, _)? = message { return try await nextWorkspaces() }
         return message
     }
 
