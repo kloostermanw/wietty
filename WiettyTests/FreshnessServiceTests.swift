@@ -3,133 +3,92 @@ import Testing
 import WiettyCore
 @testable import Wietty
 
+/// The cache rule of a workspace's checks: whether a check's last passing result
+/// still stands (`reuse`) or the check has to run, and what to remember it against.
+/// Running is `CheckSupervisor`'s; this is only the decision.
 @Suite struct FreshnessServiceTests {
-    private func service(_ handler: @escaping @Sendable (String, [String]) -> CommandResult) -> FreshnessService {
-        FreshnessService(runner: FakeCommandRunner(handler: handler), shell: "/bin/zsh")
+    private let folder = URL(fileURLWithPath: "/tmp/x")
+
+    private func service(hash: @escaping @Sendable (URL) -> String?) -> FreshnessService {
+        FreshnessService(hashFile: hash)
     }
 
-    /// A check whose command exits non-zero is asking for action; its message and
-    /// output are carried through to the result.
-    @Test func nonZeroExitMeansActionNeeded() async {
-        let svc = service { _, _ in CommandResult(stdout: "3 commits behind\n", stderr: "", status: 1) }
-        let (results, _) = await svc.run(
-            checks: ["behind": CheckConfig(command: "check", message: "git pull")],
-            in: URL(fileURLWithPath: "/tmp/x"), cache: [:]
-        )
-        #expect(results.count == 1)
-        #expect(results.first?.actionNeeded == true)
-        #expect(results.first?.message == "git pull")
-        #expect(results.first?.detail == "3 commits behind")
+    private func entry(hash: String, script: String) -> FreshnessCacheEntry {
+        FreshnessCacheEntry(watchHash: hash, command: script,
+                            result: FreshnessResult(name: "c", actionNeeded: false, message: "c"))
     }
 
-    /// A check whose command exits zero is clean, so nothing is asked of the user.
-    @Test func zeroExitMeansClean() async {
-        let svc = service { _, _ in CommandResult(stdout: "", stderr: "", status: 0) }
-        let (results, _) = await svc.run(
-            checks: ["composer": CheckConfig(command: "check")],
-            in: URL(fileURLWithPath: "/tmp/x"), cache: [:]
-        )
-        #expect(results.first?.actionNeeded == false)
+    /// An unchanged watch file and an unchanged script keep the remembered pass.
+    @Test func reusesAPassWhenTheHashAndTheScriptAreUnchanged() {
+        let svc = service(hash: { _ in "hash-1" })
+        let decision = svc.decision(
+            for: CheckConfig(command: "check", watch: "composer.lock"), name: "c", in: folder,
+            cache: ["c": entry(hash: "hash-1", script: "check")], shellInit: [])
+        #expect(decision == .reuse)
     }
 
-    /// With no message set, the check's name stands in, so the popover never shows a
-    /// blank instruction.
-    @Test func emptyMessageFallsBackToName() async {
-        let svc = service { _, _ in CommandResult(stdout: "", stderr: "", status: 2) }
-        let (results, _) = await svc.run(
-            checks: ["npm": CheckConfig(command: "check")],
-            in: URL(fileURLWithPath: "/tmp/x"), cache: [:]
-        )
-        #expect(results.first?.message == "npm")
+    /// A first run of a watched check remembers it against the file's hash.
+    @Test func runsAWatchedCheckWithNothingRememberedAndHandsTheHash() {
+        let svc = service(hash: { _ in "hash-1" })
+        let decision = svc.decision(
+            for: CheckConfig(command: "check", watch: "composer.lock"), name: "c", in: folder,
+            cache: [:], shellInit: [])
+        #expect(decision == .run(script: "check", watchHash: "hash-1"))
     }
 
-    /// The command runs in a login shell rooted at the workspace directory, the same
-    /// invocation the process/test supervisors use, so PATH and tooling resolve.
-    @Test func runsCommandInLoginShellAtWorkspace() async {
-        let folder = URL(fileURLWithPath: "/tmp/ws")
-        let captured = Captured()
-        let svc = FreshnessService(
-            runner: FakeCommandRunner(handler: { exe, args in
-                captured.record(exe: exe, args: args)
-                return CommandResult(stdout: "", stderr: "", status: 0)
-            }),
-            shell: "/bin/zsh"
-        )
-        _ = await svc.run(checks: ["c": CheckConfig(command: "git status")], in: folder, cache: [:])
-        #expect(captured.exe == "/bin/zsh")
-        #expect(captured.args == ["-l", "-c", "git status"])
+    @Test func runsWhenTheWatchFileChanged() {
+        let svc = service(hash: { _ in "hash-2" })
+        let decision = svc.decision(
+            for: CheckConfig(command: "check", watch: "composer.lock"), name: "c", in: folder,
+            cache: ["c": entry(hash: "hash-1", script: "check")], shellInit: [])
+        #expect(decision == .run(script: "check", watchHash: "hash-2"))
     }
 
-    /// The workspace-wide `shell_init` is prepended to the check's command, composed
-    /// into one script the same way a process or test command is, so a check sees the
-    /// `PATH` and tooling those lines set up.
-    @Test func prependsShellInitBeforeCommand() async {
-        let folder = URL(fileURLWithPath: "/tmp/ws")
-        let captured = Captured()
-        let svc = FreshnessService(
-            runner: FakeCommandRunner(handler: { exe, args in
-                captured.record(exe: exe, args: args)
-                return CommandResult(stdout: "", stderr: "", status: 0)
-            }),
-            shell: "/bin/zsh"
-        )
-        _ = await svc.run(
-            checks: ["c": CheckConfig(command: "git status")], in: folder, cache: [:],
-            shellInit: ["export PATH=/opt/bin:$PATH", "source .env"]
-        )
-        #expect(captured.args == ["-l", "-c", "export PATH=/opt/bin:$PATH\nsource .env\ngit status"])
+    /// Editing the command invalidates a remembered pass even with the file unchanged.
+    @Test func runsWhenTheCommandChanged() {
+        let svc = service(hash: { _ in "hash-1" })
+        let decision = svc.decision(
+            for: CheckConfig(command: "new", watch: "f"), name: "c", in: folder,
+            cache: ["c": entry(hash: "hash-1", script: "old")], shellInit: [])
+        #expect(decision == .run(script: "new", watchHash: "hash-1"))
     }
 
-    /// With no `shell_init`, the command runs verbatim: the prelude adds nothing and
-    /// leaves the single-line command untouched.
-    @Test func emptyShellInitLeavesCommandUnchanged() async {
-        let folder = URL(fileURLWithPath: "/tmp/ws")
-        let captured = Captured()
-        let svc = FreshnessService(
-            runner: FakeCommandRunner(handler: { exe, args in
-                captured.record(exe: exe, args: args)
-                return CommandResult(stdout: "", stderr: "", status: 0)
-            }),
-            shell: "/bin/zsh"
-        )
-        _ = await svc.run(
-            checks: ["c": CheckConfig(command: "git status")], in: folder, cache: [:], shellInit: [])
-        #expect(captured.args == ["-l", "-c", "git status"])
+    /// The script is the workspace-wide `shell_init` ahead of the command, so editing
+    /// a `shell_init` line invalidates a remembered pass too.
+    @Test func runsWhenTheShellInitChanged() {
+        let svc = service(hash: { _ in "hash-1" })
+        let decision = svc.decision(
+            for: CheckConfig(command: "check", watch: "f"), name: "c", in: folder,
+            cache: ["c": entry(hash: "hash-1", script: "export A=1\ncheck")], shellInit: ["export A=2"])
+        #expect(decision == .run(script: "export A=2\ncheck", watchHash: "hash-1"))
     }
 
-    /// Editing a `shell_init` line invalidates a cached passing result even when the
-    /// `watch` file is unchanged, because the effective script is what changed.
-    @Test func changedShellInitBustsWatchCache() async {
-        let runs = Counter()
-        let svc = countingService(hash: { _ in "hash-1" }, onRun: { runs.bump() })
-        let checks = ["composer": CheckConfig(command: "check", watch: "composer.lock")]
-        let folder = URL(fileURLWithPath: "/tmp/x")
-
-        let first = await svc.run(checks: checks, in: folder, cache: [:], shellInit: ["export A=1"])
-        _ = await svc.run(checks: checks, in: folder, cache: first.cache, shellInit: ["export A=2"])
-
-        #expect(runs.value == 2)
+    /// A watch file that cannot be read cannot be remembered against, so the check
+    /// runs on every tick like an ordinary one.
+    @Test func runsWithNothingToCacheAgainstWhenTheWatchFileIsUnreadable() {
+        let svc = service(hash: { _ in nil })
+        let decision = svc.decision(
+            for: CheckConfig(command: "check", watch: "missing.lock"), name: "c", in: folder,
+            cache: ["c": entry(hash: "hash-1", script: "check")], shellInit: [])
+        #expect(decision == .run(script: "check", watchHash: nil))
     }
 
-    /// Results are name-sorted, so the marker's popover keeps a stable order across
-    /// runs rather than following the dictionary's hashing.
-    @Test func resultsAreNameSorted() async {
-        let svc = service { _, _ in CommandResult(stdout: "", stderr: "", status: 0) }
-        let (results, _) = await svc.run(
-            checks: [
-                "npm": CheckConfig(command: "a"),
-                "composer": CheckConfig(command: "b"),
-                "migrations": CheckConfig(command: "c"),
-            ],
-            in: URL(fileURLWithPath: "/tmp/x"), cache: [:]
-        )
-        #expect(results.map(\.name) == ["composer", "migrations", "npm"])
+    @Test func runsWithNothingToCacheAgainstWithoutAWatch() {
+        let svc = service(hash: { _ in "hash-1" })
+        let decision = svc.decision(
+            for: CheckConfig(command: "git status"), name: "c", in: folder,
+            cache: [:], shellInit: ["export PATH=/opt/bin:$PATH", "source .env"])
+        #expect(decision == .run(script: "export PATH=/opt/bin:$PATH\nsource .env\ngit status", watchHash: nil))
     }
 
-    @Test func emptyChecksReturnNoResults() async {
-        let svc = service { _, _ in CommandResult(stdout: "", stderr: "", status: 0) }
-        let (results, _) = await svc.run(checks: [:], in: URL(fileURLWithPath: "/tmp/x"), cache: [:])
-        #expect(results.isEmpty)
+    /// The `watch` path is resolved against the workspace folder, so "src/composer.lock"
+    /// hashes the file inside the workspace, not a bare or absolute path.
+    @Test func watchFileResolvesRelativeToWorkspace() {
+        let captured = CapturedURL()
+        let svc = service(hash: { url in captured.record(url); return "h" })
+        _ = svc.decision(for: CheckConfig(command: "x", watch: "src/composer.lock"), name: "c",
+                         in: URL(fileURLWithPath: "/tmp/ws"), cache: [:], shellInit: [])
+        #expect(captured.path == "/tmp/ws/src/composer.lock")
     }
 
     /// A workspace needs the marker when any check is asking for action, and not
@@ -141,115 +100,6 @@ import WiettyCore
             FreshnessResult(name: "a", actionNeeded: false, message: "a"),
             FreshnessResult(name: "b", actionNeeded: true, message: "b"),
         ].needsAttention == true)
-    }
-
-    // MARK: - watch caching
-
-    private func countingService(
-        status: Int32 = 0,
-        hash: @escaping @Sendable (URL) -> String?,
-        onRun: @escaping @Sendable () -> Void
-    ) -> FreshnessService {
-        FreshnessService(
-            runner: FakeCommandRunner(handler: { _, _ in
-                onRun()
-                return CommandResult(stdout: "", stderr: "", status: status)
-            }),
-            shell: "/bin/zsh",
-            hashFile: hash
-        )
-    }
-
-    /// A passing check with a `watch` file is not run again while the file's hash is
-    /// unchanged: the cached result is reused.
-    @Test func cachedResultSkipsCommandWhenWatchFileUnchanged() async {
-        let runs = Counter()
-        let svc = countingService(hash: { _ in "hash-1" }, onRun: { runs.bump() })
-        let checks = ["composer": CheckConfig(command: "check", watch: "composer.lock")]
-        let folder = URL(fileURLWithPath: "/tmp/x")
-
-        let first = await svc.run(checks: checks, in: folder, cache: [:])
-        let second = await svc.run(checks: checks, in: folder, cache: first.cache)
-
-        #expect(runs.value == 1)
-        #expect(second.results.first?.actionNeeded == false)
-    }
-
-    /// When the `watch` file's hash changes, the command runs again rather than
-    /// serving the stale cached result.
-    @Test func changedWatchFileReRunsCommand() async {
-        let runs = Counter()
-        let hash = Box("hash-1")
-        let svc = countingService(hash: { _ in hash.value }, onRun: { runs.bump() })
-        let checks = ["composer": CheckConfig(command: "check", watch: "composer.lock")]
-        let folder = URL(fileURLWithPath: "/tmp/x")
-
-        let first = await svc.run(checks: checks, in: folder, cache: [:])
-        hash.value = "hash-2"
-        _ = await svc.run(checks: checks, in: folder, cache: first.cache)
-
-        #expect(runs.value == 2)
-    }
-
-    /// A failing `watch` check is never cached, so it keeps being re-run until it
-    /// passes even while the file is unchanged.
-    @Test func failingWatchCheckIsNotCached() async {
-        let runs = Counter()
-        let svc = countingService(status: 1, hash: { _ in "hash-1" }, onRun: { runs.bump() })
-        let checks = ["composer": CheckConfig(command: "check", watch: "composer.lock")]
-        let folder = URL(fileURLWithPath: "/tmp/x")
-
-        let first = await svc.run(checks: checks, in: folder, cache: [:])
-        _ = await svc.run(checks: checks, in: folder, cache: first.cache)
-
-        #expect(first.cache.isEmpty)
-        #expect(runs.value == 2)
-    }
-
-    /// Editing the check's command invalidates a cached passing result even when the
-    /// `watch` file is unchanged, so a new script is not skipped as still-green.
-    @Test func changedCommandBustsCache() async {
-        let runs = Counter()
-        let svc = countingService(hash: { _ in "hash-1" }, onRun: { runs.bump() })
-        let folder = URL(fileURLWithPath: "/tmp/x")
-
-        let first = await svc.run(
-            checks: ["c": CheckConfig(command: "old", watch: "f")], in: folder, cache: [:])
-        _ = await svc.run(
-            checks: ["c": CheckConfig(command: "new", watch: "f")], in: folder, cache: first.cache)
-
-        #expect(runs.value == 2)
-    }
-
-    /// A `watch` file that cannot be read hashes to nil, which cannot be cached, so
-    /// the check runs on every tick like an ordinary one.
-    @Test func unreadableWatchFileRunsEveryTick() async {
-        let runs = Counter()
-        let svc = countingService(hash: { _ in nil }, onRun: { runs.bump() })
-        let checks = ["c": CheckConfig(command: "check", watch: "missing.lock")]
-        let folder = URL(fileURLWithPath: "/tmp/x")
-
-        let first = await svc.run(checks: checks, in: folder, cache: [:])
-        _ = await svc.run(checks: checks, in: folder, cache: first.cache)
-
-        #expect(first.cache.isEmpty)
-        #expect(runs.value == 2)
-    }
-
-    /// The `watch` path is resolved against the workspace folder, so "src/composer.lock"
-    /// hashes the file inside the workspace, not a bare or absolute path.
-    @Test func watchFileResolvesRelativeToWorkspace() async {
-        let captured = CapturedURL()
-        let svc = FreshnessService(
-            runner: FakeCommandRunner(handler: { _, _ in CommandResult(stdout: "", stderr: "", status: 0) }),
-            shell: "/bin/zsh",
-            hashFile: { url in captured.record(url); return "h" }
-        )
-        _ = await svc.run(
-            checks: ["c": CheckConfig(command: "x", watch: "src/composer.lock")],
-            in: URL(fileURLWithPath: "/tmp/ws"), cache: [:]
-        )
-        #expect(captured.path == "/tmp/ws/src/composer.lock")
     }
 
     /// The real hasher is stable for identical contents and changes when the file
@@ -272,24 +122,8 @@ import WiettyCore
         #expect(FreshnessService.hashFileContents(dir.appendingPathComponent("missing")) == nil)
     }
 
-    private final class Captured: @unchecked Sendable {
-        var exe = ""
-        var args: [String] = []
-        func record(exe: String, args: [String]) { self.exe = exe; self.args = args }
-    }
-
     private final class CapturedURL: @unchecked Sendable {
         var path = ""
         func record(_ url: URL) { path = url.path }
-    }
-
-    private final class Counter: @unchecked Sendable {
-        private(set) var value = 0
-        func bump() { value += 1 }
-    }
-
-    private final class Box<T>: @unchecked Sendable {
-        var value: T
-        init(_ value: T) { self.value = value }
     }
 }

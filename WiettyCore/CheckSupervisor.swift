@@ -1,22 +1,31 @@
 import Foundation
 import Observation
 
-/// Owns the on-demand run of each workspace's freshness `checks` and reconciles
-/// them against the on-disk `checks` definitions. A check is run-to-completion, so
-/// it is a `ManagedProcess` in `short_running` mode, the same shape a test is; this
-/// is the run-now-and-open-log half of a check, reached from the card's "Checks"
-/// submenu.
+/// Owns every run of each workspace's freshness `checks`, reconciles them against
+/// the on-disk `checks` definitions, and records the result of each run. A check is
+/// run-to-completion, so it is a `ManagedProcess` in `short_running` mode, the same
+/// shape a test is.
 ///
-/// The scheduled `!` marker is a separate path (`ProjectStore` drives
-/// `FreshnessService` on a tick), so this type carries none of that path's
-/// watch-file caching or staleness tracking: a check here runs when the user asks
-/// and its output is what "Open log" shows. Both paths run the same command with
-/// the same workspace-wide `shell_init`, so they cannot disagree about what a check
-/// is. The file is the source of truth; this type never writes definitions back.
+/// There is one path: the scheduled freshness pass (`ProjectStore`, which applies
+/// `FreshnessService`'s cache rule first) and Run now (`ProjectStore.runCheckNow`,
+/// from the card's Checks menu) both start the same process through `run`, and the end of
+/// the run is the result the `!` marker reads and the log "Open log" shows. Every
+/// run starts from an empty log, so the two always describe the same run. The file
+/// is the source of truth; this type never writes definitions back.
 @MainActor
 @Observable
 package final class CheckSupervisor {
     private var byProject: [UUID: [ManagedProcess]] = [:]
+    /// Each check's `message`, from the last `apply`, resolved to the name when empty.
+    private var messages: [UUID: [String: String]] = [:]
+    /// The last result of every check that has run, by workspace and name. Stored and
+    /// observed, so whoever reads a result inside observation tracking hears of the
+    /// next one.
+    private var recorded: [UUID: [String: FreshnessResult]] = [:]
+    /// The watch over each run in flight, keyed by its process, ending in the run's
+    /// result (nil when it recorded none). The token tells a run from the one after
+    /// it, which can start before the watch over the first has resumed.
+    @ObservationIgnored private var inFlight: [ObjectIdentifier: (token: UUID, watch: Task<FreshnessResult?, Never>)] = [:]
     private let launcher: ProcessLaunching
 
     package init(launcher: ProcessLaunching = PTYProcessLauncher()) {
@@ -31,23 +40,32 @@ package final class CheckSupervisor {
         byProject[projectId]?.first { $0.name == name }
     }
 
+    /// The last result of every check of a workspace that has run, sorted by name.
+    package func results(for projectId: UUID) -> [FreshnessResult] {
+        (recorded[projectId] ?? [:]).values.sorted { $0.name < $1.name }
+    }
+
+    package func result(projectId: UUID, name: String) -> FreshnessResult? {
+        recorded[projectId]?[name]
+    }
+
     /// A check is a `short_running` process. A `CheckConfig` has only a command (its
-    /// `message` and `watch` belong to the marker path, not the run), so the mapping
-    /// is simpler than a test's: no env, no per-check `shell_init`. The workspace-wide
+    /// `message` is the result's, its `watch` the store's cache), so the mapping is
+    /// simpler than a test's: no env, no per-check `shell_init`. The workspace-wide
     /// lines are folded in per launch by `ManagedProcess`, as for tests and processes.
+    ///
+    /// A check gets no `WIETTY_*` variables (`apply` hands the process none), so a
+    /// reference expands to empty in the shell; `allowEmptyVars` keeps such a
+    /// reference from being refused as blocked, which it would be with no variables.
     private func processConfig(_ def: CheckConfig) -> ProcessConfig {
-        ProcessConfig(command: def.command, kind: .shortRunning)
+        ProcessConfig(command: def.command, kind: .shortRunning, allowEmptyVars: true)
     }
 
     /// Reconciles check definitions for one workspace: adds new, updates existing,
     /// drops removed. Checks are not daemons and never auto-start, so a removed
-    /// definition is simply dropped (any in-flight run is torn down).
-    package func apply(
-        _ config: WorkspaceConfig?,
-        projectId: UUID,
-        directory: URL,
-        variables: @escaping @MainActor () -> [String: String] = { [:] }
-    ) {
+    /// definition is simply dropped (any in-flight run is torn down) and its result
+    /// goes with it.
+    package func apply(_ config: WorkspaceConfig?, projectId: UUID, directory: URL) {
         let defined = config?.checks ?? [:]
         let current = byProject[projectId] ?? []
         let global = config?.shellInit ?? []
@@ -58,7 +76,7 @@ package final class CheckSupervisor {
                 check.updateDefinition(processConfig(def), globalShellInit: global)
                 kept.append(check)
             } else {
-                check.kill() // drop: stop any in-flight run
+                drop(check)
             }
         }
 
@@ -66,26 +84,99 @@ package final class CheckSupervisor {
         for (name, def) in defined where !existingNames.contains(name) {
             kept.append(ManagedProcess(
                 name: name, config: processConfig(def), globalShellInit: global,
-                directory: directory, launcher: launcher, variables: variables
+                directory: directory, launcher: launcher
             ))
         }
 
         byProject[projectId] = kept
+        messages[projectId] = defined.mapValues { $0.message }
+            .reduce(into: [:]) { $0[$1.key] = $1.value.isEmpty ? $1.key : $1.value }
+        if let results = recorded[projectId] {
+            let remaining = results.filter { defined[$0.key] != nil }
+            if remaining.count != results.count { recorded[projectId] = remaining }
+        }
     }
 
-    /// Starts one check and reports whether it actually launched. `start()` refuses a
-    /// check that is already in flight; an unknown name returns false rather than
-    /// throwing.
+    /// Clears the check's log and starts it. False when it is unknown or in flight,
+    /// and then the log of the run in flight is left alone. The run's end is
+    /// recorded whoever started it.
     @discardableResult
     package func run(projectId: UUID, name: String) -> Bool {
-        guard let check = check(projectId: projectId, name: name) else { return false }
-        return check.start()
+        guard let check = check(projectId: projectId, name: name), isStartable(check.state) else { return false }
+        check.clearLog()
+        guard check.start() else { return false }
+        let key = ObjectIdentifier(check)
+        let token = UUID()
+        let watch = Task { [weak self] () -> FreshnessResult? in
+            let result = await self?.settle(check, projectId: projectId, name: name, token: token)
+            if self?.inFlight[key]?.token == token { self?.inFlight[key] = nil }
+            return result
+        }
+        inFlight[key] = (token, watch)
+        return true
+    }
+
+    /// As `run`, and returns the result when the run ends. Nil when it did not start,
+    /// or when the run was cancelled (it ended idle) or the check went away meanwhile.
+    package func runAndWait(projectId: UUID, name: String) async -> FreshnessResult? {
+        guard run(projectId: projectId, name: name),
+              let check = check(projectId: projectId, name: name),
+              let watch = inFlight[ObjectIdentifier(check)]?.watch else { return nil }
+        return await watch.value
     }
 
     /// A `CheckConfig` never defines a `stop` command, so `kill()` alone is the full
     /// teardown, the same as a test.
     package func removeWorkspace(_ projectId: UUID) {
-        byProject[projectId]?.forEach { $0.kill() }
+        byProject[projectId]?.forEach(drop)
         byProject[projectId] = nil
+        messages[projectId] = nil
+        recorded[projectId] = nil
+    }
+
+    // MARK: Internals
+
+    private func isStartable(_ state: ProcessState) -> Bool {
+        switch state {
+        case .idle, .finished, .failed: return true
+        case .starting, .running, .stopping, .orphaned: return false
+        }
+    }
+
+    /// Kills a check that left its workspace and ends the watch over its run, so a
+    /// `runAndWait` on it answers nil rather than waiting on an exit a fake or a
+    /// stuck process may never deliver.
+    private func drop(_ check: ManagedProcess) {
+        check.kill()
+        inFlight.removeValue(forKey: ObjectIdentifier(check))?.watch.cancel()
+    }
+
+    /// Waits, without polling, for the run to leave the running states, then records
+    /// its result: `finished` passes, `failed` asks for action, and anything else (a
+    /// stop leaves it idle) records nothing, so the earlier result stands. A check
+    /// that is no longer the supervisor's records nothing either, nor does a run
+    /// whose next run started before this watch resumed: that run's watch records.
+    private func settle(_ check: ManagedProcess, projectId: UUID, name: String,
+                        token: UUID) async -> FreshnessResult? {
+        while processIsRunning(for: check.state) {
+            if Task.isCancelled || inFlight[ObjectIdentifier(check)]?.token != token { return nil }
+            await check.waitForStateChange(from: check.state)
+        }
+        guard !Task.isCancelled, inFlight[ObjectIdentifier(check)]?.token == token,
+              self.check(projectId: projectId, name: name) === check else { return nil }
+        let actionNeeded: Bool
+        switch check.state {
+        case .finished: actionNeeded = false
+        case .failed: actionNeeded = true
+        default: return nil
+        }
+        let result = FreshnessResult(
+            name: name,
+            actionNeeded: actionNeeded,
+            message: messages[projectId]?[name] ?? name,
+            detail: check.log.lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+        recorded[projectId, default: [:]][name] = result
+        return result
     }
 }

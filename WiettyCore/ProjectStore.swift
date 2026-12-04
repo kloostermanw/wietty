@@ -63,14 +63,13 @@ package final class ProjectStore: SettingsPairSource {
     package private(set) var projects: [Project] = []
     package var lastError: String?
     package private(set) var gitInfo: [UUID: GitInfo] = [:]
-    /// The last freshness-check results per workspace, produced by the `.freshness`
-    /// check. Drives the card's `!` marker and its detail popover. Absent or empty
-    /// means nothing to show.
-    package private(set) var freshness: [UUID: [FreshnessResult]] = [:]
     /// Per-workspace freshness cache: the passing results a `watch` check remembers
     /// against its file's hash, so an unchanged file skips re-running the command.
-    /// In memory only, like `freshness` itself, so it is rebuilt from launch.
+    /// Written by the scheduled pass, forgotten per check by `runCheckNow`. In memory
+    /// only, like the results themselves, so it is rebuilt from launch.
     private var freshnessCache: [UUID: FreshnessCache] = [:]
+    /// The cache rule the scheduled pass applies before it runs a check.
+    private let freshnessRule = FreshnessService()
     package private(set) var attention: Set<UUID> = [] {
         didSet {
             // Every path that clears a flag, in one place. There are a dozen of them
@@ -182,7 +181,6 @@ package final class ProjectStore: SettingsPairSource {
     package let launch: SettingsLaunch
     private let service: TerminalService
     private let gitProvider: GitInfoProviding
-    private let freshProvider: FreshnessChecking
     package let processes: ProcessSupervisor
     package let testSupervisor: TestSupervisor
     package let checkSupervisor: CheckSupervisor
@@ -590,7 +588,6 @@ package final class ProjectStore: SettingsPairSource {
         service: TerminalService,
         jobEvents: @escaping @MainActor () -> [MonitorEvent] = { [] },
         gitProvider: GitInfoProviding = GitInfoService(),
-        freshProvider: FreshnessChecking = FreshnessService(),
         processSupervisor: ProcessSupervisor = ProcessSupervisor(),
         testSupervisor: TestSupervisor = TestSupervisor(),
         checkSupervisor: CheckSupervisor = CheckSupervisor(),
@@ -604,7 +601,6 @@ package final class ProjectStore: SettingsPairSource {
         self.jobEvents = jobEvents
         self.now = now
         self.gitProvider = gitProvider
-        self.freshProvider = freshProvider
         self.processes = processSupervisor
         self.testSupervisor = testSupervisor
         self.checkSupervisor = checkSupervisor
@@ -869,7 +865,6 @@ package final class ProjectStore: SettingsPairSource {
         releaseOrphaned(rows.map(\.sessionId))
         projects.removeAll { $0.id == project.id }
         gitInfo[project.id] = nil
-        freshness[project.id] = nil
         freshnessCache[project.id] = nil
         for id in terminalIds {
             jobNames[id] = nil
@@ -1980,22 +1975,65 @@ package final class ProjectStore: SettingsPairSource {
                 gitInfo[key.projectId] = info
             }
         case .freshness:
-            let checks = projects.first(where: { $0.id == key.projectId })?.configChecks ?? [:]
-            // No checks configured means nothing to run and nothing to show, so the
-            // slot is cleared rather than left holding a stale result. Only write when
-            // there is something to clear, so a workspace with no checks does not churn
-            // the observable dictionary on every tick.
-            guard !checks.isEmpty else {
-                if freshness[key.projectId] != nil { freshness[key.projectId] = nil }
-                if freshnessCache[key.projectId] != nil { freshnessCache[key.projectId] = nil }
-                return
-            }
-            let shellInit = projects.first(where: { $0.id == key.projectId })?.configShellInit ?? []
-            let (results, cache) = await freshProvider.run(
-                checks: checks, in: url, cache: freshnessCache[key.projectId] ?? [:], shellInit: shellInit)
-            freshness[key.projectId] = results
-            freshnessCache[key.projectId] = cache
+            await runFreshnessChecks(for: key.projectId, in: url)
         }
+    }
+
+    /// The scheduled pass over a workspace's checks, sorted by name. The cache rule
+    /// decides first: a remembered pass that still stands runs nothing, and its
+    /// result in `CheckSupervisor` stands. Otherwise the check runs through the
+    /// supervisor, which records the result; a pass with a watch hash is remembered,
+    /// a failure never is. A check already running (a Run now) is skipped:
+    /// `runAndWait` answers nil for it.
+    private func runFreshnessChecks(for projectId: UUID, in url: URL) async {
+        let project = projects.first(where: { $0.id == projectId })
+        let checks = project?.configChecks ?? [:]
+        // No checks configured means nothing to run and nothing to remember. Only
+        // write when there is something to clear, so a workspace with no checks does
+        // not churn the observable on every tick.
+        guard !checks.isEmpty else {
+            if freshnessCache[projectId] != nil { freshnessCache[projectId] = nil }
+            return
+        }
+        let shellInit = project?.configShellInit ?? []
+        // Entries of checks no longer defined go, so a check removed from the file and
+        // added back is not reused with no result to show.
+        if let cache = freshnessCache[projectId], cache.keys.contains(where: { checks[$0] == nil }) {
+            freshnessCache[projectId] = cache.filter { checks[$0.key] != nil }
+        }
+        for name in checks.keys.sorted() {
+            guard let config = checks[name] else { continue }
+            func decide() -> FreshnessDecision {
+                freshnessRule.decision(for: config, name: name, in: url,
+                                       cache: freshnessCache[projectId] ?? [:], shellInit: shellInit)
+            }
+            var decision = decide()
+            if decision == .reuse, checkSupervisor.result(projectId: projectId, name: name) == nil {
+                // Remembered, but with no result to let stand: run it afresh.
+                freshnessCache[projectId]?[name] = nil
+                decision = decide()
+            }
+            guard case .run(let script, let watchHash) = decision,
+                  let result = await checkSupervisor.runAndWait(projectId: projectId, name: name) else { continue }
+            if !result.actionNeeded, let watchHash {
+                freshnessCache[projectId, default: [:]][name] =
+                    FreshnessCacheEntry(watchHash: watchHash, command: script, result: result)
+            } else {
+                freshnessCache[projectId]?[name] = nil
+            }
+        }
+    }
+
+    /// Run now: past the cache. Forgets the check's cache entry, then starts it.
+    @discardableResult
+    package func runCheckNow(projectId: UUID, name: String) -> Bool {
+        freshnessCache[projectId]?[name] = nil
+        return checkSupervisor.run(projectId: projectId, name: name)
+    }
+
+    /// Derived from the supervisor; there is no second store of results.
+    package func freshness(for projectId: UUID) -> [FreshnessResult] {
+        checkSupervisor.results(for: projectId)
     }
 
     /// Forwards a freshly-computed working-tree fingerprint to the test
@@ -2170,9 +2208,7 @@ package final class ProjectStore: SettingsPairSource {
         testSupervisor.apply(config, projectId: projectId, directory: url) { [weak self] in
             self?.processVariables(for: projectId) ?? [:]
         }
-        checkSupervisor.apply(config, projectId: projectId, directory: url) { [weak self] in
-            self?.processVariables(for: projectId) ?? [:]
-        }
+        checkSupervisor.apply(config, projectId: projectId, directory: url)
         localOnlyTerminals.formUnion(result.localOnly)
         lastConfigData[projectId] = ConfigFile.rawData(in: url)
         save()
@@ -2275,9 +2311,7 @@ package final class ProjectStore: SettingsPairSource {
         testSupervisor.apply(config, projectId: projectId, directory: project.url) { [weak self] in
             self?.processVariables(for: projectId) ?? [:]
         }
-        checkSupervisor.apply(config, projectId: projectId, directory: project.url) { [weak self] in
-            self?.processVariables(for: projectId) ?? [:]
-        }
+        checkSupervisor.apply(config, projectId: projectId, directory: project.url)
         save()
         emitConfig(for: projectId)
     }
@@ -2415,7 +2449,6 @@ package final class ProjectStore: SettingsPairSource {
               var checks = projects[index].configChecks, checks[name] != nil else { return }
         checks[name] = nil
         projects[index].configChecks = checks.isEmpty ? nil : checks
-        freshness[projectId] = freshness[projectId]?.filter { $0.name != name }
         freshnessCache[projectId]?[name] = nil
         commitConfigEdits(for: projectId)
     }

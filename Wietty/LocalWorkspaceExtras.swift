@@ -37,7 +37,7 @@ struct LocalWorkspaceExtras {
 
     /// The last freshness results of a workspace, which the red `!` marker is drawn from.
     func freshness(for workspace: UUID) -> [FreshnessResult] {
-        store.freshness[workspace] ?? []
+        store.freshness(for: workspace)
     }
 
     /// Whether the workspace writes a `wietty.json`. True for a workspace that is no

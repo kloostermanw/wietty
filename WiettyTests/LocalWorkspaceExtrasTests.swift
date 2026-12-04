@@ -18,12 +18,12 @@ import WiettyShared
 
     private func makeStore(service: FakeTerminalService = FakeTerminalService(),
                            git: FakeGitInfoProvider = FakeGitInfoProvider(),
-                           fresh: FakeFreshnessProvider = FakeFreshnessProvider()) -> ProjectStore {
+                           checks: FakeProcessLauncher = FakeProcessLauncher()) -> ProjectStore {
         ProjectStore(defaults: UserDefaults(suiteName: "test.extras.\(UUID().uuidString)")!,
-                     service: service, gitProvider: git, freshProvider: fresh,
+                     service: service, gitProvider: git,
                      processSupervisor: ProcessSupervisor(launcher: FakeProcessLauncher()),
                      testSupervisor: TestSupervisor(launcher: FakeProcessLauncher()),
-                     checkSupervisor: CheckSupervisor(launcher: FakeProcessLauncher()))
+                     checkSupervisor: CheckSupervisor(launcher: checks))
     }
 
     /// A store with two workspaces. The first has an agent row with a live title, a
@@ -87,15 +87,15 @@ import WiettyShared
     // MARK: Freshness, the config flags, collapse
 
     @Test func freshnessIsTheStoresOwnAndEmptyWithoutResults() async throws {
-        let fresh = FakeFreshnessProvider()
-        fresh.results = [FreshnessResult(name: "composer", actionNeeded: true,
-                                         message: "run composer install")]
-        let store = makeStore(fresh: fresh)
+        let checks = FakeProcessLauncher()
+        checks.immediateExit["check"] = 1
+        let store = makeStore(checks: checks)
         try store.addProject(url: makeFolder())
         let id = store.projects[0].id
-        store.addCheck(name: "composer", config: CheckConfig(command: "check"), for: id)
+        store.addCheck(name: "composer", config: CheckConfig(command: "check", message: "run composer install"),
+                       for: id)
         await store.refreshAllGitInfo()
-        let stored = try #require(store.freshness[id])
+        let stored = store.freshness(for: id)
         try #require(stored.needsAttention)
 
         let extras = LocalWorkspaceExtras(store: store)

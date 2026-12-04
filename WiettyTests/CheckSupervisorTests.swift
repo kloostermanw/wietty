@@ -1,12 +1,13 @@
 import Foundation
+import Observation
 import Testing
 import WiettyCore
 @testable import Wietty
 
-/// The on-demand side of a workspace's `checks`: one `ManagedProcess` per check,
-/// run from the card's "Checks" submenu, its output shown in the pane. The scheduled
-/// freshness marker is a separate path (`FreshnessService`); this type is only the
-/// run-now and open-log half, so it carries none of the marker's watch-file caching.
+/// Every run of a workspace's `checks`: one `ManagedProcess` per check, started by
+/// the scheduled freshness pass and by Run now alike, whose end records the result
+/// the `!` marker reads. The watch-file cache is the store's (`FreshnessService`'s
+/// rule), not this type's.
 @MainActor
 @Suite struct CheckSupervisorTests {
     let dir = URL(fileURLWithPath: "/tmp")
@@ -109,5 +110,196 @@ import WiettyCore
         sup.removeWorkspace(pid)
         #expect(launcher.last.handle.signals.contains(SIGKILL))
         #expect(sup.checks(for: pid).isEmpty)
+    }
+
+    // MARK: Results
+
+    /// Starts a `runAndWait` and returns its task once the check has launched, so
+    /// the test can script the run's output and exit through the fake.
+    private func startWaiting(_ sup: CheckSupervisor, _ launcher: FakeProcessLauncher,
+                              name: String) async -> Task<FreshnessResult?, Never> {
+        let before = launcher.launches.count
+        let task = Task { await sup.runAndWait(projectId: pid, name: name) }
+        while launcher.launches.count == before { await Task.yield() }
+        return task
+    }
+
+    @Test func anExitOfZeroRecordsAPassWithTheLogAsDetail() async throws {
+        let launcher = FakeProcessLauncher()
+        let sup = CheckSupervisor(launcher: launcher)
+        sup.apply(config(["behind": CheckConfig(command: "check", message: "git pull")]),
+                  projectId: pid, directory: dir)
+        let task = await startWaiting(sup, launcher, name: "behind")
+        launcher.last.onOutput("up to date\n")
+        launcher.last.onExit(0)
+        let result = try #require(await task.value)
+        #expect(result == FreshnessResult(name: "behind", actionNeeded: false,
+                                          message: "git pull", detail: "up to date"))
+        #expect(sup.result(projectId: pid, name: "behind") == result)
+    }
+
+    @Test func aNonZeroExitRecordsActionNeededWithEveryLineOfTheLog() async throws {
+        let launcher = FakeProcessLauncher()
+        let sup = CheckSupervisor(launcher: launcher)
+        sup.apply(config(["behind": CheckConfig(command: "check", message: "git pull")]),
+                  projectId: pid, directory: dir)
+        let task = await startWaiting(sup, launcher, name: "behind")
+        launcher.last.onOutput("\n3 commits behind\nfrom stderr too\n\n")
+        launcher.last.onExit(1)
+        let result = try #require(await task.value)
+        #expect(result.actionNeeded)
+        #expect(result.message == "git pull")
+        #expect(result.detail == "3 commits behind\nfrom stderr too")
+    }
+
+    /// With no message set, the check's name stands in, so the popover never shows a
+    /// blank instruction.
+    @Test func anEmptyMessageFallsBackToTheName() async throws {
+        let launcher = FakeProcessLauncher()
+        launcher.immediateExit["check"] = 2
+        let sup = CheckSupervisor(launcher: launcher)
+        sup.apply(config(["npm": CheckConfig(command: "check")]), projectId: pid, directory: dir)
+        let result = try #require(await sup.runAndWait(projectId: pid, name: "npm"))
+        #expect(result.message == "npm")
+    }
+
+    /// A launch that fails ends the run failed, which is a result like any other.
+    @Test func aLaunchThatFailsRecordsActionNeeded() async throws {
+        let launcher = FakeProcessLauncher()
+        launcher.failingCommands = ["check"]
+        let sup = CheckSupervisor(launcher: launcher)
+        sup.apply(config(["c": CheckConfig(command: "check")]), projectId: pid, directory: dir)
+        let result = try #require(await sup.runAndWait(projectId: pid, name: "c"))
+        #expect(result.actionNeeded)
+        #expect(result.detail.isEmpty)
+    }
+
+    /// Every run starts from an empty log, so the log and the detail are the output
+    /// of the last run only.
+    @Test func everyRunClearsTheLog() async throws {
+        let launcher = FakeProcessLauncher()
+        let sup = CheckSupervisor(launcher: launcher)
+        sup.apply(config(["c": CheckConfig(command: "check")]), projectId: pid, directory: dir)
+        let first = await startWaiting(sup, launcher, name: "c")
+        launcher.last.onOutput("first run\n")
+        launcher.last.onExit(1)
+        _ = await first.value
+        let second = await startWaiting(sup, launcher, name: "c")
+        #expect(sup.check(projectId: pid, name: "c")?.log.lines.isEmpty == true)
+        launcher.last.onOutput("second run\n")
+        launcher.last.onExit(1)
+        let result = try #require(await second.value)
+        #expect(result.detail == "second run")
+        #expect(sup.check(projectId: pid, name: "c")?.log.lines.filter { !$0.isEmpty } == ["second run"])
+    }
+
+    /// A run stopped before it ended says nothing about the workspace, so the result
+    /// of the run before it stands.
+    @Test func aCancelledRunKeepsTheEarlierResult() async throws {
+        let launcher = FakeProcessLauncher()
+        let sup = CheckSupervisor(launcher: launcher)
+        sup.apply(config(["c": CheckConfig(command: "check")]), projectId: pid, directory: dir)
+        let first = await startWaiting(sup, launcher, name: "c")
+        launcher.last.onOutput("behind\n")
+        launcher.last.onExit(1)
+        let earlier = try #require(await first.value)
+
+        let second = await startWaiting(sup, launcher, name: "c")
+        sup.check(projectId: pid, name: "c")?.stop()
+        launcher.last.onExit(130)
+        #expect(await second.value == nil)
+        #expect(sup.check(projectId: pid, name: "c")?.state == .idle)
+        #expect(sup.result(projectId: pid, name: "c") == earlier)
+    }
+
+    /// A check already in flight is not started again, and `runAndWait` says so at
+    /// once rather than waiting on someone else's run.
+    @Test func runAndWaitAnswersNilForARunInFlight() async {
+        let launcher = FakeProcessLauncher()
+        let sup = CheckSupervisor(launcher: launcher)
+        sup.apply(config(["c": CheckConfig(command: "check")]), projectId: pid, directory: dir)
+        #expect(sup.run(projectId: pid, name: "c"))
+        #expect(await sup.runAndWait(projectId: pid, name: "c") == nil)
+        #expect(await sup.runAndWait(projectId: pid, name: "ghost") == nil)
+        #expect(launcher.launches.count == 1)
+    }
+
+    /// A run refused because it is in flight leaves the log of the run alone.
+    @Test func aRefusedRunDoesNotClearTheLog() {
+        let launcher = FakeProcessLauncher()
+        let sup = CheckSupervisor(launcher: launcher)
+        sup.apply(config(["c": CheckConfig(command: "check")]), projectId: pid, directory: dir)
+        sup.run(projectId: pid, name: "c")
+        launcher.last.onOutput("halfway\n")
+        #expect(sup.run(projectId: pid, name: "c") == false)
+        #expect(sup.check(projectId: pid, name: "c")?.log.lines.first == "halfway")
+    }
+
+    @Test func aRemovedDefinitionTakesItsResultWithIt() async throws {
+        let launcher = FakeProcessLauncher()
+        launcher.immediateExit["a"] = 1
+        launcher.immediateExit["b"] = 0
+        let sup = CheckSupervisor(launcher: launcher)
+        sup.apply(config(["a": CheckConfig(command: "a"), "b": CheckConfig(command: "b")]),
+                  projectId: pid, directory: dir)
+        _ = await sup.runAndWait(projectId: pid, name: "a")
+        _ = await sup.runAndWait(projectId: pid, name: "b")
+        #expect(sup.results(for: pid).map(\.name) == ["a", "b"])
+
+        sup.apply(config(["b": CheckConfig(command: "b")]), projectId: pid, directory: dir)
+        #expect(sup.results(for: pid).map(\.name) == ["b"])
+        #expect(sup.result(projectId: pid, name: "a") == nil)
+
+        sup.removeWorkspace(pid)
+        #expect(sup.results(for: pid).isEmpty)
+    }
+
+    /// Results come back name sorted, so the popover keeps a stable order.
+    @Test func resultsAreSortedByName() async {
+        let launcher = FakeProcessLauncher()
+        for command in ["a", "b", "c"] { launcher.immediateExit[command] = 0 }
+        let sup = CheckSupervisor(launcher: launcher)
+        sup.apply(config(["npm": CheckConfig(command: "a"), "composer": CheckConfig(command: "b"),
+                          "migrations": CheckConfig(command: "c")]),
+                  projectId: pid, directory: dir)
+        #expect(sup.results(for: pid).isEmpty)
+        for name in ["npm", "migrations", "composer"] { _ = await sup.runAndWait(projectId: pid, name: name) }
+        #expect(sup.results(for: pid).map(\.name) == ["composer", "migrations", "npm"])
+    }
+
+    /// The results are observable state: the control channel encodes them inside
+    /// observation tracking, so a new result has to reach an observer.
+    @Test func aNewResultReachesAnObserver() async {
+        let launcher = FakeProcessLauncher()
+        launcher.immediateExit["check"] = 1
+        let sup = CheckSupervisor(launcher: launcher)
+        sup.apply(config(["c": CheckConfig(command: "check")]), projectId: pid, directory: dir)
+        let changed = Flag()
+        withObservationTracking {
+            _ = sup.result(projectId: pid, name: "c")
+        } onChange: {
+            changed.set()
+        }
+        _ = await sup.runAndWait(projectId: pid, name: "c")
+        #expect(changed.value)
+    }
+
+    /// A check gets no `WIETTY_*` variables, as the scheduled path never gave it any:
+    /// a reference expands to empty in the shell, and the run is never refused as
+    /// blocked for an unset variable.
+    @Test func aCheckNamingAWiettyVariableLaunchesWithoutBeingBlocked() {
+        let launcher = FakeProcessLauncher()
+        let sup = CheckSupervisor(launcher: launcher)
+        sup.apply(config(["pr": CheckConfig(command: "test -n \"$WIETTY_PR_NUMBER\"")]),
+                  projectId: pid, directory: dir)
+        #expect(sup.run(projectId: pid, name: "pr"))
+        #expect(launcher.launches.count == 1)
+        #expect(launcher.last.environment.keys.contains { $0.hasPrefix("WIETTY_") } == false)
+        #expect(sup.check(projectId: pid, name: "pr")?.state == .running)
+    }
+
+    private final class Flag: @unchecked Sendable {
+        private(set) var value = false
+        func set() { value = true }
     }
 }

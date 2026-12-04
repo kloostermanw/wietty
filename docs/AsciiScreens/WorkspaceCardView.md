@@ -241,7 +241,8 @@ Legend:
   listing each check that tripped, with its message and any command output. When
   every check is clean, or none are configured, no marker is shown. The marker sits
   in the header beside the name, so it stays visible whether the card is expanded or
-  collapsed. The freshness results come from the `.freshness` periodic check; see
+  collapsed. The freshness results are the last run of each check, from the
+  `.freshness` periodic check or from Run in the Checks menu; see
   `docs/periodic-checks.md` and the `checks` key in `docs/wietty-json.md`. A remote
   card never shows it: freshness is local and the LAN protocol does not carry it.
 - `(local)`: a row tracked locally but absent from `wietty.json`, kept alive
@@ -304,12 +305,14 @@ one.
   sends an empty one.
 - "Checks" is a submenu over the workspace's configured `checks` (from
   `wietty.json`), one entry per check, each itself a submenu offering "Run"
-  (`actions.runCheck`, runs that check now, on demand, independent of the scheduled
-  freshness tick that drives the `!` marker), "Open log" (`actions.openCheckLog`, puts
+  (`actions.runCheck`, `store.runCheckNow`, runs that check now, past the cache of the
+  scheduled freshness tick, and its result drives the `!` marker as a scheduled run's
+  does), "Open log" (`actions.openCheckLog`, puts
   that check's output in the pane, the same log view a test or process row uses),
   and "Clear log" (`check.clearLog()`, empties that check's output buffer). A
-  check runs as a `short_running` `ManagedProcess` held by `CheckSupervisor`, the
-  run-now twin of the `FreshnessService` path. With no checks configured the submenu
+  check runs as a `short_running` `ManagedProcess` held by `CheckSupervisor`, on the
+  menu and on the tick alike, and every run clears the log first, so the log is the
+  last run's. With no checks configured the submenu
   holds one disabled line pointing at `wietty.json` (`WorkspaceMenu.noChecks`), for
   the same reason a disabled line stands for nothing to run.
 - "Add workspace…" (`actions.addWorkspace`) is the `+` in the Local header, offered here

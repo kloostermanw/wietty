@@ -1480,7 +1480,7 @@ whatever is numbered above it.
 
 The other spawn sites get the same answer by other means. `PTYProcessLauncher` (managed processes,
 tests and checks) sets `POSIX_SPAWN_CLOEXEC_DEFAULT`, so its child keeps only the pty slave its file
-actions put on 0, 1 and 2. `ProcessCommandRunner` (the git and freshness probes) uses Foundation's
+actions put on 0, 1 and 2. `ProcessCommandRunner` (the git probes) uses Foundation's
 `Process`, which already closes everything above 2. `InheritedDescriptorTests` holds all three to it
 with a listening socket and a file open and not `FD_CLOEXEC`. The one spawn Wietty does not control is
 libghostty starting the `wietty-pty` helper: what the surface library passes on is its own choice, and
