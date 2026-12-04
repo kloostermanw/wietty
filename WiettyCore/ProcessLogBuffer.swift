@@ -116,9 +116,26 @@ package struct ProcessLogBuffer: Equatable {
         }
     }
 
+    /// The number after the last line. Only grows, also across `clear()`.
+    package var end: Int { firstLineNumber + lines.count }
+
+    /// Lines below this number never change again: `end`, or `end - 1` while the
+    /// last line is open.
+    package var settledEnd: Int { hasOpenLine ? end - 1 : end }
+
+    /// The line with this number, or nil when it was trimmed, cleared or not
+    /// written yet.
+    package func line(_ number: Int) -> String? {
+        let index = number - firstLineNumber
+        guard index >= 0, index < lines.count else { return nil }
+        return lines[index]
+    }
+
     package mutating func clear() {
+        // The next line takes the number after the last one ever written, so a
+        // reader that kept a position across the clear never sees a number twice.
+        firstLineNumber = end
         lines.removeAll()
-        firstLineNumber = 0
         hasOpenLine = false
         openColumn = 0
     }
