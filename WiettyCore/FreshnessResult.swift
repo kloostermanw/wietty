@@ -1,8 +1,9 @@
 import Foundation
 
-/// The outcome of running one workspace freshness check (`CheckConfig`). Produced
-/// by `FreshnessService` and stored per workspace in `ProjectStore.freshness`, it
-/// is what the card's `!` marker and its detail popover read.
+/// The outcome of running one workspace freshness check (`CheckConfig`). Recorded
+/// by `CheckSupervisor` when a run of the check ends, and read through
+/// `ProjectStore.freshness(for:)`, it is what the card's `!` marker and its detail
+/// popover read.
 ///
 /// `actionNeeded` is the whole point: a check whose command exited non-zero is
 /// asking the user to do something. `message` is the instruction to show (the
@@ -17,8 +18,9 @@ package struct FreshnessResult: Equatable, Sendable, Identifiable {
     /// What the user should do, already resolved: the check's `message`, or its
     /// `name` when the message is empty. Never blank.
     package var message: String
-    /// The command's trimmed output, shown as secondary text under the message.
-    /// Empty when the command printed nothing.
+    /// The run's log, trimmed (stdout and stderr together, as the pty merges them),
+    /// shown as secondary text under the message. Empty when the command printed
+    /// nothing.
     package var detail: String
 
     package var id: String { name }

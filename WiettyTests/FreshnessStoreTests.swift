@@ -3,26 +3,8 @@ import Testing
 import WiettyCore
 @testable import Wietty
 
-final class FakeFreshnessProvider: FreshnessChecking, @unchecked Sendable {
-    var results: [FreshnessResult] = []
-    /// The cache this provider hands back, so a store test can assert the store keeps
-    /// and re-passes it. Defaults to empty, matching a provider that caches nothing.
-    var returnedCache: FreshnessCache = [:]
-    private(set) var lastChecks: [String: CheckConfig] = [:]
-    private(set) var lastCache: FreshnessCache = [:]
-    private(set) var lastShellInit: [String] = []
-    private(set) var runCount = 0
-
-    func run(checks: [String: CheckConfig], in folder: URL, cache: FreshnessCache, shellInit: [String])
-        async -> (results: [FreshnessResult], cache: FreshnessCache) {
-        lastChecks = checks
-        lastCache = cache
-        lastShellInit = shellInit
-        runCount += 1
-        return (results, returnedCache)
-    }
-}
-
+/// The store's scheduled freshness pass: the cache rule decides, `CheckSupervisor`
+/// runs, and the results the marker reads are the supervisor's.
 @Suite @MainActor struct FreshnessStoreTests {
     private func makeDefaults() -> UserDefaults {
         UserDefaults(suiteName: "test.\(UUID().uuidString)")!
@@ -35,111 +17,198 @@ final class FakeFreshnessProvider: FreshnessChecking, @unchecked Sendable {
         return url
     }
 
-    private func store(_ fresh: FakeFreshnessProvider) -> ProjectStore {
+    private func store(_ launcher: FakeProcessLauncher) -> ProjectStore {
         ProjectStore(defaults: makeDefaults(), service: FakeTerminalService(),
-                     gitProvider: FakeGitInfoProvider(), freshProvider: fresh)
+                     gitProvider: FakeGitInfoProvider(),
+                     processSupervisor: ProcessSupervisor(launcher: FakeProcessLauncher()),
+                     testSupervisor: TestSupervisor(launcher: FakeProcessLauncher()),
+                     checkSupervisor: CheckSupervisor(launcher: launcher))
     }
 
-    @Test func refreshRunsConfiguredChecksAndStoresResults() async throws {
-        let fresh = FakeFreshnessProvider()
-        fresh.results = [FreshnessResult(name: "composer", actionNeeded: true, message: "run composer install")]
-        let store = store(fresh)
-        try store.addProject(url: makeTempFolder(named: "proj"))
+    /// A store with one workspace holding one check, and its folder.
+    private func storeWithCheck(_ launcher: FakeProcessLauncher, _ check: CheckConfig,
+                                name: String = "c") throws -> (ProjectStore, UUID, URL) {
+        let store = store(launcher)
+        let folder = makeTempFolder(named: "proj")
+        try store.addProject(url: folder)
         let id = store.projects[0].id
-        store.addCheck(name: "composer", config: CheckConfig(command: "check"), for: id)
+        store.addCheck(name: name, config: check, for: id)
+        return (store, id, folder)
+    }
+
+    @Test func aScheduledPassRunsACheckOnceAndReusesThePassOnTheNextTick() async throws {
+        let launcher = FakeProcessLauncher()
+        launcher.immediateExit["check"] = 0
+        let (store, id, folder) = try storeWithCheck(launcher, CheckConfig(command: "check", watch: "composer.lock"))
+        try "one".write(to: folder.appendingPathComponent("composer.lock"), atomically: true, encoding: .utf8)
 
         await store.refreshAllGitInfo()
+        #expect(launcher.launches.count == 1)
+        #expect(store.freshness(for: id).map(\.actionNeeded) == [false])
 
-        #expect(fresh.lastChecks["composer"]?.command == "check")
-        #expect(store.freshness[id]?.first?.actionNeeded == true)
-        #expect(store.freshness[id].map(\.needsAttention) == true)
+        await store.refreshAllGitInfo()
+        #expect(launcher.launches.count == 1)
+        #expect(store.freshness(for: id).map(\.actionNeeded) == [false])
     }
 
-    /// The store hands the workspace's `shell_init` to the provider, so a check runs
-    /// with the same shell lines a process or test does.
-    @Test func passesWorkspaceShellInitToProvider() async throws {
-        let fresh = FakeFreshnessProvider()
-        fresh.results = [FreshnessResult(name: "composer", actionNeeded: false, message: "composer")]
-        let store = store(fresh)
-        try store.addProject(url: makeTempFolder(named: "proj"))
-        let id = store.projects[0].id
-        store.addCheck(name: "composer", config: CheckConfig(command: "check"), for: id)
+    @Test func aChangedWatchFileRunsTheCheckAgain() async throws {
+        let launcher = FakeProcessLauncher()
+        launcher.immediateExit["check"] = 0
+        let (store, _, folder) = try storeWithCheck(launcher, CheckConfig(command: "check", watch: "composer.lock"))
+        let lock = folder.appendingPathComponent("composer.lock")
+        try "one".write(to: lock, atomically: true, encoding: .utf8)
+
+        await store.refreshAllGitInfo()
+        try "two".write(to: lock, atomically: true, encoding: .utf8)
+        await store.refreshAllGitInfo()
+        #expect(launcher.launches.count == 2)
+    }
+
+    /// A failing check is never remembered, so it runs on every tick until it passes.
+    @Test func aFailingCheckRunsOnEveryTick() async throws {
+        let launcher = FakeProcessLauncher()
+        launcher.immediateExit["check"] = 1
+        let (store, id, folder) = try storeWithCheck(
+            launcher, CheckConfig(command: "check", message: "run composer install", watch: "composer.lock"))
+        try "one".write(to: folder.appendingPathComponent("composer.lock"), atomically: true, encoding: .utf8)
+
+        await store.refreshAllGitInfo()
+        await store.refreshAllGitInfo()
+        #expect(launcher.launches.count == 2)
+        #expect(store.freshness(for: id).needsAttention)
+        #expect(store.freshness(for: id).first?.message == "run composer install")
+    }
+
+    /// Run now goes past a remembered pass, and forgets it, so the next tick runs the
+    /// check once more and remembers that pass again.
+    @Test func runCheckNowRunsPastACacheHitAndTheNextTickRunsOnceMore() async throws {
+        let launcher = FakeProcessLauncher()
+        launcher.immediateExit["check"] = 0
+        let (store, id, folder) = try storeWithCheck(launcher, CheckConfig(command: "check", watch: "composer.lock"))
+        try "one".write(to: folder.appendingPathComponent("composer.lock"), atomically: true, encoding: .utf8)
+
+        await store.refreshAllGitInfo()
+        #expect(launcher.launches.count == 1)
+        #expect(store.runCheckNow(projectId: id, name: "c"))
+        #expect(launcher.launches.count == 2)
+        await store.refreshAllGitInfo()
+        #expect(launcher.launches.count == 3)
+        await store.refreshAllGitInfo()
+        #expect(launcher.launches.count == 3)
+        #expect(store.runCheckNow(projectId: id, name: "ghost") == false)
+    }
+
+    /// A Run now that fails is not papered over by a pass remembered before it.
+    @Test func aFailingRunNowIsNotHiddenByARememberedPass() async throws {
+        let launcher = FakeProcessLauncher()
+        launcher.immediateExit["check"] = 0
+        let (store, id, folder) = try storeWithCheck(launcher, CheckConfig(command: "check", watch: "composer.lock"))
+        try "one".write(to: folder.appendingPathComponent("composer.lock"), atomically: true, encoding: .utf8)
+        await store.refreshAllGitInfo()
+
+        launcher.immediateExit["check"] = 1
+        store.runCheckNow(projectId: id, name: "c")
+        // The run ended at launch; the pass after it runs the check again rather than
+        // reusing the old pass, and records the failure.
+        await store.refreshAllGitInfo()
+        #expect(launcher.launches.count == 3)
+        #expect(store.freshness(for: id).needsAttention)
+    }
+
+    /// A scheduled pass skips a check that Run now has in flight, rather than waiting
+    /// on it or starting it twice.
+    @Test func aScheduledPassSkipsACheckRunNowHasInFlight() async throws {
+        let launcher = FakeProcessLauncher()
+        let (store, id, _) = try storeWithCheck(launcher, CheckConfig(command: "check"))
+        #expect(store.runCheckNow(projectId: id, name: "c"))
+
+        await store.refreshAllGitInfo()
+        #expect(launcher.launches.count == 1)
+        #expect(store.checkSupervisor.check(projectId: id, name: "c")?.state == .running)
+    }
+
+    /// There is no second store of results: the store's answer is the supervisor's,
+    /// whoever started the run.
+    @Test func freshnessFollowsTheSupervisor() async throws {
+        let launcher = FakeProcessLauncher()
+        launcher.immediateExit["check"] = 1
+        let (store, id, _) = try storeWithCheck(launcher, CheckConfig(command: "check"))
+        #expect(store.freshness(for: id).isEmpty)
+
+        await store.refreshAllGitInfo()
+        #expect(store.freshness(for: id) == store.checkSupervisor.results(for: id))
+        #expect(store.freshness(for: id).needsAttention)
+
+        launcher.immediateExit["check"] = 0
+        _ = await store.checkSupervisor.runAndWait(projectId: id, name: "c")
+        #expect(store.freshness(for: id) == store.checkSupervisor.results(for: id))
+        #expect(store.freshness(for: id).needsAttention == false)
+    }
+
+    /// The workspace's `shell_init` runs ahead of the check's command.
+    @Test func aCheckRunsWithTheWorkspaceShellInit() async throws {
+        let launcher = FakeProcessLauncher()
+        let (store, id, _) = try storeWithCheck(launcher, CheckConfig(command: "check"))
         store.setShellInit(["export PATH=/opt/bin:$PATH"], for: id)
+        launcher.immediateExit["export PATH=/opt/bin:$PATH\ncheck"] = 0
 
         await store.refreshAllGitInfo()
-
-        #expect(fresh.lastShellInit == ["export PATH=/opt/bin:$PATH"])
+        #expect(launcher.last.command == "export PATH=/opt/bin:$PATH\ncheck")
     }
 
-    /// The store keeps each workspace's freshness cache and passes it back into the
-    /// next tick, so a `watch` check can skip re-running while its file is unchanged.
-    @Test func carriesFreshnessCacheAcrossTicks() async throws {
-        let fresh = FakeFreshnessProvider()
-        let result = FreshnessResult(name: "c", actionNeeded: false, message: "c")
-        fresh.results = [result]
-        fresh.returnedCache = ["c": FreshnessCacheEntry(watchHash: "h", command: "check", result: result)]
-        let store = store(fresh)
-        try store.addProject(url: makeTempFolder(named: "proj"))
-        let id = store.projects[0].id
-        store.addCheck(name: "c", config: CheckConfig(command: "check", watch: "composer.lock"), for: id)
-
-        await store.refreshAllGitInfo()
-        #expect(fresh.lastCache.isEmpty)
-
-        await store.refreshAllGitInfo()
-        #expect(fresh.lastCache["c"]?.watchHash == "h")
+    /// The store hands a check no `WIETTY_*` variables, on a Run now as on a tick, so a
+    /// check naming one is run, with the reference expanding to empty, never blocked.
+    @Test func aCheckGetsNoWiettyVariablesAndIsNeverBlockedForOne() throws {
+        let launcher = FakeProcessLauncher()
+        let (store, id, _) = try storeWithCheck(launcher, CheckConfig(command: "echo $WIETTY_WORKSPACE_PATH $WIETTY_PR_NUMBER"))
+        #expect(store.runCheckNow(projectId: id, name: "c"))
+        #expect(launcher.launches.count == 1)
+        #expect(launcher.last.environment.keys.contains { $0.hasPrefix("WIETTY_") } == false)
+        #expect(store.checkSupervisor.check(projectId: id, name: "c")?.state == .running)
     }
 
-    /// A workspace with no configured checks never calls the provider and shows no
-    /// marker, so an untouched workspace is unaffected.
+    /// A workspace with no configured checks runs nothing and shows no marker.
     @Test func noConfiguredChecksMeansNoRunAndNoResults() async throws {
-        let fresh = FakeFreshnessProvider()
-        fresh.results = [FreshnessResult(name: "x", actionNeeded: true, message: "x")]
-        let store = store(fresh)
+        let launcher = FakeProcessLauncher()
+        let store = store(launcher)
         try store.addProject(url: makeTempFolder(named: "proj"))
         let id = store.projects[0].id
 
         await store.refreshAllGitInfo()
 
-        #expect(fresh.runCount == 0)
-        #expect(store.freshness[id] == nil)
+        #expect(launcher.launches.isEmpty)
+        #expect(store.freshness(for: id).isEmpty)
     }
 
     @Test func removingProjectClearsFreshness() async throws {
-        let fresh = FakeFreshnessProvider()
-        fresh.results = [FreshnessResult(name: "c", actionNeeded: true, message: "c")]
-        let store = store(fresh)
-        try store.addProject(url: makeTempFolder(named: "proj"))
-        let project = store.projects[0]
-        store.addCheck(name: "c", config: CheckConfig(command: "check"), for: project.id)
+        let launcher = FakeProcessLauncher()
+        launcher.immediateExit["check"] = 1
+        let (store, id, _) = try storeWithCheck(launcher, CheckConfig(command: "check"))
         await store.refreshAllGitInfo()
-        #expect(store.freshness[project.id] != nil)
+        #expect(store.freshness(for: id).isEmpty == false)
 
-        store.remove(project)
-        #expect(store.freshness[project.id] == nil)
+        store.remove(store.projects[0])
+        #expect(store.freshness(for: id).isEmpty)
     }
 
     /// Removing a check drops its stored result so the marker stops asking for a
     /// check that no longer exists.
     @Test func removingCheckDropsItsResult() async throws {
-        let fresh = FakeFreshnessProvider()
-        fresh.results = [FreshnessResult(name: "c", actionNeeded: true, message: "c")]
-        let store = store(fresh)
-        try store.addProject(url: makeTempFolder(named: "proj"))
-        let id = store.projects[0].id
-        store.addCheck(name: "c", config: CheckConfig(command: "check"), for: id)
+        let launcher = FakeProcessLauncher()
+        launcher.immediateExit["check"] = 1
+        let (store, id, _) = try storeWithCheck(launcher, CheckConfig(command: "check"))
         await store.refreshAllGitInfo()
-        #expect(store.freshness[id]?.isEmpty == false)
+        #expect(store.freshness(for: id).isEmpty == false)
 
         store.removeCheck(name: "c", for: id)
-        #expect(store.freshness[id]?.contains { $0.name == "c" } != true)
+        #expect(store.freshness(for: id).contains { $0.name == "c" } == false)
         #expect(store.projects[0].configChecks == nil)
     }
 
     /// The mutators mirror the test mutators: add, rename-via-update, and refuse a
     /// duplicate name.
     @Test func checkMutatorsAddUpdateAndRefuseDuplicates() throws {
-        let store = store(FakeFreshnessProvider())
+        let store = store(FakeProcessLauncher())
         try store.addProject(url: makeTempFolder(named: "proj"))
         let id = store.projects[0].id
 

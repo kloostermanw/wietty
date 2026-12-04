@@ -752,7 +752,7 @@ struct ContentView: View {
         actions.runAllTests = { store.testSupervisor.runAll(projectId: $0.id) }
         actions.openTestLog = { test, workspace in openTestLog(test, in: workspace.id) }
         actions.runCheck = { check, workspace in
-            store.checkSupervisor.run(projectId: workspace.id, name: check.name)
+            store.runCheckNow(projectId: workspace.id, name: check.name)
         }
         actions.openCheckLog = { check, workspace in openCheckLog(check, in: workspace.id) }
         return actions

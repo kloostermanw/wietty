@@ -331,7 +331,9 @@ code 0 means the workspace is fine, so nothing is shown. A non-zero exit means t
 check needs attention: a red `!` marker appears next to the workspace name on its
 card, and clicking it opens a popover listing every check that tripped, each with
 its `message` (or its name when the message is empty) and, when the command printed
-anything, that output as a secondary line.
+anything, that output as a secondary line. The output is the check's log, trimmed:
+stdout and stderr together, because a check runs on a pseudo terminal, with colour
+codes removed.
 
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -343,7 +345,9 @@ The command runs in a login shell rooted at the workspace folder, the same way a
 process or test command does, with the workspace-wide `shell_init` prepended, so
 `PATH` and your tooling resolve. Unlike a process or test, a check carries no `env`
 or `allow_empty_vars` and has no per-check `shell_init` field of its own: it is a
-single line whose exit code is the whole signal. Because the file runs commands, a
+single line whose exit code is the whole signal. It gets none of the `WIETTY_*`
+variables either (see [Variables](#variables)): a reference expands to nothing, and
+a check is never blocked for one. Because the file runs commands, a
 `checks` command added on disk is agreed to the same way a process or test command
 is (see [The file runs commands](#the-file-runs-commands-so-it-is-agreed-to-first)).
 
@@ -362,7 +366,13 @@ after the app launches and then settles. Leave `watch` out to run the command on
 every tick.
 
 Checks are run by the periodic scheduler, tiered like the other per-workspace
-checks (slower while the card is collapsed). See `docs/periodic-checks.md`.
+checks (slower while the card is collapsed), and on demand by Run in the card's
+Checks menu, which runs past a remembered pass. Both are the same run: it starts by
+clearing the check's log, so "Open log" shows the output of the last run, whoever
+started it, and its end is what the marker shows. A check that is running is not
+started again. Because the check runs on a terminal that never gets input, a command
+that opens a pager or asks a question waits until it is stopped from the menu. See
+`docs/periodic-checks.md`, "How a Check Runs".
 
 ```json
 "checks": {
