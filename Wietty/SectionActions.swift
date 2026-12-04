@@ -95,6 +95,7 @@ struct SectionActions {
     var runAllTests: ((Workspace) -> Void)?
     var openTestLog: ((ManagedProcess, Workspace) -> Void)?
     var runCheck: ((ManagedProcess, Workspace) -> Void)?
+    var stopCheck: ((ManagedProcess, Workspace) -> Void)?
     var openCheckLog: ((ManagedProcess, Workspace) -> Void)?
 
     /// Which of the optional actions exist, in the order they are declared. This is
@@ -109,7 +110,7 @@ struct SectionActions {
          applyConfig != nil,
          startProcess != nil, stopProcess != nil, restartProcess != nil, killProcess != nil,
          openProcessLog != nil, runTest != nil, runAllTests != nil, openTestLog != nil,
-         runCheck != nil, openCheckLog != nil]
+         runCheck != nil, stopCheck != nil, openCheckLog != nil]
     }
 }
 

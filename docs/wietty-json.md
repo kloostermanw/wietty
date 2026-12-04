@@ -371,7 +371,9 @@ Checks menu, which runs past a remembered pass. Both are the same run: it starts
 clearing the check's log, so "Open log" shows the output of the last run, whoever
 started it, and its end is what the marker shows. A check that is running is not
 started again. Because the check runs on a terminal that never gets input, a command
-that opens a pager or asks a question waits until it is stopped from the menu. See
+that opens a pager or asks a question waits: it shows as running, Stop in its Checks
+submenu ends it, and until then that workspace's scheduled checks wait behind it
+(nothing else does). See
 `docs/periodic-checks.md`, "How a Check Runs".
 
 ```json

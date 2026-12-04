@@ -255,8 +255,8 @@ import WiettyShared
 
     /// Every optional action has its own place in what is compared.
     @Test func everyOptionalActionIsOneOfTheOffered() {
-        #expect(SectionActions.requestsOnly().offered == Array(repeating: false, count: 23))
-        #expect(SectionActions.everything().offered == Array(repeating: true, count: 23))
+        #expect(SectionActions.requestsOnly().offered == Array(repeating: false, count: 24))
+        #expect(SectionActions.everything().offered == Array(repeating: true, count: 24))
         var seen: Set<[Bool]> = []
         let setters: [(inout SectionActions) -> Void] = [
             { $0.askRename = { _, _ in } }, { $0.askAgentArguments = { _, _ in } },
@@ -267,7 +267,8 @@ import WiettyShared
             { $0.restartProcess = { _, _ in } }, { $0.killProcess = { _, _ in } },
             { $0.openProcessLog = { _, _ in } }, { $0.runTest = { _, _ in } },
             { $0.runAllTests = { _ in } }, { $0.openTestLog = { _, _ in } },
-            { $0.runCheck = { _, _ in } }, { $0.openCheckLog = { _, _ in } },
+            { $0.runCheck = { _, _ in } }, { $0.stopCheck = { _, _ in } },
+            { $0.openCheckLog = { _, _ in } },
             { $0.resetWorkspaceName = { _ in } }, { $0.setWorkspaceGroup = { _, _ in } },
             { $0.askNewGroup = { _ in } }, { $0.moveWorkspace = { _, _ in } },
             { $0.toggleWorkspaceCollapsed = { _ in } },
@@ -278,7 +279,7 @@ import WiettyShared
             #expect(actions.offered.filter { $0 }.count == 1)
             seen.insert(actions.offered)
         }
-        #expect(seen.count == 23)
+        #expect(seen.count == 24)
     }
 
     /// A section that hands over complete rows has nothing else to draw them from, so

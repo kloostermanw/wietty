@@ -165,13 +165,15 @@ private final class PTYMaster: @unchecked Sendable {
 
     init(fd: Int32) { self.fd = fd }
 
-    /// One non-blocking read. A closed master reads as the end.
+    /// One non-blocking read, retried when a signal interrupts it, so a drain stops
+    /// only when the pty really holds nothing more. A closed master reads as the end.
     func read() -> Read {
         guard fd >= 0 else { return .end }
         var buffer = [UInt8](repeating: 0, count: 4096)
-        let n = Darwin.read(fd, &buffer, buffer.count)
+        var n: Int
+        repeat { n = Darwin.read(fd, &buffer, buffer.count) } while n < 0 && errno == EINTR
         if n > 0 { return .data(String(decoding: buffer[0..<n], as: UTF8.self)) }
-        if n < 0, errno == EAGAIN || errno == EINTR { return .wouldBlock }
+        if n < 0, errno == EAGAIN { return .wouldBlock }
         return .end // 0, or EIO once every slave descriptor is closed
     }
 

@@ -95,6 +95,7 @@ import WiettyShared
         store.addCheck(name: "composer", config: CheckConfig(command: "check", message: "run composer install"),
                        for: id)
         await store.refreshAllGitInfo()
+        await store.freshnessPass(for: id)?.value
         let stored = store.freshness(for: id)
         try #require(stored.needsAttention)
 
