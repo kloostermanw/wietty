@@ -28,9 +28,12 @@ packages:
   # 2.2.0 adds managing workspaces and groups over the control channel: the four
   # new `Workspace` fields, the `groups` part, the twelve `workspace.*`, `group.*`
   # and `fs.list` methods, `DirectoryListing` and `DirectoryBrowserModel`.
+  # 2.3.0-beta.1 adds carrying managed processes, tests and checks ("jobs") over the
+  # channel: the `jobs` part, the `job.*` and `log.*` methods, the `log` message and
+  # `LogFeed`.
   WiettyShared:
     url: https://github.com/kloostermanw/wietty-shared
-    exactVersion: "2.2.0"
+    exactVersion: "2.3.0-beta.1"
   # The libghostty embedding API is explicitly unstable: pin exactly, never a range.
   #
   # Unconditional on the app target on purpose, even though it is the largest

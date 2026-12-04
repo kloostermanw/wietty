@@ -243,7 +243,7 @@ package final class ControlSession {
             case .hello:
                 // A second one is ignored (spec section 14).
                 break
-            case .response, .state, .event:
+            case .response, .state, .event, .log:
                 ControlLog.session.info("a message only a server sends was ignored")
             }
         }

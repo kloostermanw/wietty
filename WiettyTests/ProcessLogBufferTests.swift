@@ -140,15 +140,79 @@ import WiettyCore
         #expect(after?.text == "partial")
     }
 
-    @Test func clearResetsIdentitiesToZero() {
-        // Trim first so `firstLineNumber` has advanced past zero (to 2) before the
-        // clear: otherwise a clear that only emptied `lines` without resetting
-        // `firstLineNumber` would still leave ids at zero and pass this test.
+    @Test func clearContinuesIdentitiesAfterTheLastLine() {
+        // Trim first so `firstLineNumber` has advanced (to 2) before the clear.
         var buffer = ProcessLogBuffer(limit: 3)
         buffer.append("1\n2\n3\n4\n5\n")
         buffer.clear()
         buffer.append("fresh\n")
-        #expect(buffer.identifiedLines.map(\.id) == [0])
+        #expect(buffer.identifiedLines.map(\.id) == [5])
+    }
+
+    @Test func clearWithAnOpenLineTakesItsNumberWithIt() {
+        var buffer = ProcessLogBuffer(limit: 100)
+        buffer.append("a\nb\nopen")
+        buffer.clear()
+        #expect(buffer.end == 3)
+        buffer.append("next\n")
+        #expect(buffer.identifiedLines.map(\.id) == [3])
+    }
+
+    @Test func endAndSettledEndOfAnEmptyBuffer() {
+        let buffer = ProcessLogBuffer()
+        #expect(buffer.end == 0)
+        #expect(buffer.settledEnd == 0)
+    }
+
+    @Test func endAndSettledEndWithAClosedLastLine() {
+        var buffer = ProcessLogBuffer()
+        buffer.append("a\nb\n")
+        #expect(buffer.end == 2)
+        #expect(buffer.settledEnd == 2)
+    }
+
+    @Test func settledEndLeavesOutAnOpenLastLine() {
+        var buffer = ProcessLogBuffer()
+        buffer.append("a\nb")
+        #expect(buffer.end == 2)
+        #expect(buffer.settledEnd == 1)
+    }
+
+    @Test func endAndSettledEndAfterATrim() {
+        var buffer = ProcessLogBuffer(limit: 3)
+        buffer.append("1\n2\n3\n4\n5\n")
+        #expect(buffer.end == 5)
+        #expect(buffer.settledEnd == 5)
+        buffer.append("six")
+        #expect(buffer.end == 6)
+        #expect(buffer.settledEnd == 5)
+    }
+
+    @Test func endAndSettledEndAfterAClear() {
+        var buffer = ProcessLogBuffer()
+        buffer.append("a\nb\nopen")
+        buffer.clear()
+        #expect(buffer.end == 3)
+        #expect(buffer.settledEnd == 3)
+        buffer.append("x\n")
+        buffer.clear()
+        #expect(buffer.end == 4)
+        #expect(buffer.settledEnd == 4)
+    }
+
+    @Test func lineByNumberInAndOutOfRange() {
+        var buffer = ProcessLogBuffer(limit: 3)
+        #expect(buffer.line(0) == nil)
+        buffer.append("1\n2\n3\n4\n5\n")
+        #expect(buffer.line(1) == nil)  // trimmed
+        #expect(buffer.line(2) == "3")
+        #expect(buffer.line(4) == "5")
+        #expect(buffer.line(5) == nil)  // not written yet
+        #expect(buffer.line(-1) == nil)
+        buffer.clear()
+        #expect(buffer.line(4) == nil)  // cleared
+        buffer.append("new\n")
+        #expect(buffer.line(5) == "new")
     }
 
     @Test func completingOpenLineAndStartingANewOneInOneChunkKeepsIds() {
