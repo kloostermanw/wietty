@@ -70,6 +70,11 @@ package final class ProjectStore: SettingsPairSource {
     private var freshnessCache: [UUID: FreshnessCache] = [:]
     /// The cache rule the scheduled pass applies before it runs a check.
     private let freshnessRule = FreshnessService()
+    /// Each workspace's scheduled pass of checks in flight. A pass runs in a task of
+    /// its own, so a check that does not end (a pager waiting on a terminal that never
+    /// gets input) holds up only the checks of its own workspace, never the scheduler.
+    /// The token tells a pass from the one after it.
+    @ObservationIgnored private var freshnessPasses: [UUID: (token: UUID, task: Task<Void, Never>)] = [:]
     package private(set) var attention: Set<UUID> = [] {
         didSet {
             // Every path that clears a flag, in one place. There are a dozen of them
@@ -865,6 +870,7 @@ package final class ProjectStore: SettingsPairSource {
         releaseOrphaned(rows.map(\.sessionId))
         projects.removeAll { $0.id == project.id }
         gitInfo[project.id] = nil
+        freshnessPasses.removeValue(forKey: project.id)?.task.cancel()
         freshnessCache[project.id] = nil
         for id in terminalIds {
             jobNames[id] = nil
@@ -1975,8 +1981,34 @@ package final class ProjectStore: SettingsPairSource {
                 gitInfo[key.projectId] = info
             }
         case .freshness:
-            await runFreshnessChecks(for: key.projectId, in: url)
+            startFreshnessPass(for: key.projectId, in: url)
         }
+    }
+
+    /// Starts the scheduled pass of a workspace's checks in a task of its own and
+    /// returns, so nothing the scheduler runs waits on a check. While a pass of the
+    /// workspace is in flight no second one starts, so its passes never overlap and a
+    /// check that does not end holds up only its own workspace's next passes. No checks
+    /// configured clears the cache at once, with no task. Only written on change, so a
+    /// workspace with no checks does not churn the store on every tick.
+    private func startFreshnessPass(for projectId: UUID, in url: URL) {
+        guard freshnessPasses[projectId] == nil else { return }
+        guard projects.first(where: { $0.id == projectId })?.configChecks?.isEmpty == false else {
+            if freshnessCache[projectId] != nil { freshnessCache[projectId] = nil }
+            return
+        }
+        let token = UUID()
+        let task = Task { [weak self] in
+            await self?.runFreshnessChecks(for: projectId, in: url)
+            if self?.freshnessPasses[projectId]?.token == token { self?.freshnessPasses[projectId] = nil }
+        }
+        freshnessPasses[projectId] = (token, task)
+    }
+
+    /// The scheduled pass of a workspace's checks in flight, if any. For tests, which
+    /// await it where they used to await the refresh.
+    package func freshnessPass(for projectId: UUID) -> Task<Void, Never>? {
+        freshnessPasses[projectId]?.task
     }
 
     /// The scheduled pass over a workspace's checks, sorted by name. The cache rule
@@ -1988,13 +2020,6 @@ package final class ProjectStore: SettingsPairSource {
     private func runFreshnessChecks(for projectId: UUID, in url: URL) async {
         let project = projects.first(where: { $0.id == projectId })
         let checks = project?.configChecks ?? [:]
-        // No checks configured means nothing to run and nothing to remember. Only
-        // write when there is something to clear, so a workspace with no checks does
-        // not churn the observable on every tick.
-        guard !checks.isEmpty else {
-            if freshnessCache[projectId] != nil { freshnessCache[projectId] = nil }
-            return
-        }
         let shellInit = project?.configShellInit ?? []
         // Entries of checks no longer defined go, so a check removed from the file and
         // added back is not reused with no result to show.
@@ -2002,7 +2027,7 @@ package final class ProjectStore: SettingsPairSource {
             freshnessCache[projectId] = cache.filter { checks[$0.key] != nil }
         }
         for name in checks.keys.sorted() {
-            guard let config = checks[name] else { continue }
+            guard !Task.isCancelled, let config = checks[name] else { return }
             func decide() -> FreshnessDecision {
                 freshnessRule.decision(for: config, name: name, in: url,
                                        cache: freshnessCache[projectId] ?? [:], shellInit: shellInit)
@@ -2015,6 +2040,8 @@ package final class ProjectStore: SettingsPairSource {
             }
             guard case .run(let script, let watchHash) = decision,
                   let result = await checkSupervisor.runAndWait(projectId: projectId, name: name) else { continue }
+            // The workspace may have gone while the check ran; write nothing for it.
+            guard !Task.isCancelled, projects.contains(where: { $0.id == projectId }) else { return }
             if !result.actionNeeded, let watchHash {
                 freshnessCache[projectId, default: [:]][name] =
                     FreshnessCacheEntry(watchHash: watchHash, command: script, result: result)

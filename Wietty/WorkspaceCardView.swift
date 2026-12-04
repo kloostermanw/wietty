@@ -523,7 +523,8 @@ struct WorkspaceCardView: View, Equatable {
     }
 
     /// The `Checks` submenu: one entry per configured check, each a submenu offering
-    /// "Run" and "Open log". Empty is drawn the same way an empty agent submenu is: a
+    /// "Run", "Stop" (enabled only while the check runs, so a check waiting on input
+    /// can be ended), "Open log" and "Clear log". Empty is drawn the same way an empty agent submenu is: a
     /// disabled row that says where checks come from, so it does not read as a menu
     /// that failed to build.
     @ViewBuilder private func checksSubmenu(_ item: WorkspaceMenuItem) -> some View {
@@ -534,6 +535,10 @@ struct WorkspaceCardView: View, Equatable {
                 ForEach(checks) { check in
                     Menu(check.name) {
                         Button("Run") { actions.runCheck?(check, workspace) }
+                        if let stopCheck = actions.stopCheck {
+                            Button("Stop") { stopCheck(check, workspace) }
+                                .disabled(!processIsRunning(for: check.state))
+                        }
                         Divider()
                         Button("Open log") { actions.openCheckLog?(check, workspace) }
                         Button("Clear log") { check.clearLog() }

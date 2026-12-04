@@ -25,6 +25,20 @@ import WiettyCore
                      checkSupervisor: CheckSupervisor(launcher: launcher))
     }
 
+    /// A refresh of every check, then the end of each workspace's pass of checks,
+    /// which runs in a task of its own.
+    private func refresh(_ store: ProjectStore) async {
+        await store.refreshAllGitInfo()
+        for project in store.projects { await store.freshnessPass(for: project.id)?.value }
+    }
+
+    /// Lets the main actor run the tasks queued on it until the launcher has seen
+    /// `count` launches, a bounded number of turns, for a pass whose check is left
+    /// running and so has no end to await.
+    private func untilLaunched(_ launcher: FakeProcessLauncher, _ count: Int) async {
+        for _ in 0..<1000 where launcher.launches.count < count { await Task.yield() }
+    }
+
     /// A store with one workspace holding one check, and its folder.
     private func storeWithCheck(_ launcher: FakeProcessLauncher, _ check: CheckConfig,
                                 name: String = "c") throws -> (ProjectStore, UUID, URL) {
@@ -42,11 +56,11 @@ import WiettyCore
         let (store, id, folder) = try storeWithCheck(launcher, CheckConfig(command: "check", watch: "composer.lock"))
         try "one".write(to: folder.appendingPathComponent("composer.lock"), atomically: true, encoding: .utf8)
 
-        await store.refreshAllGitInfo()
+        await refresh(store)
         #expect(launcher.launches.count == 1)
         #expect(store.freshness(for: id).map(\.actionNeeded) == [false])
 
-        await store.refreshAllGitInfo()
+        await refresh(store)
         #expect(launcher.launches.count == 1)
         #expect(store.freshness(for: id).map(\.actionNeeded) == [false])
     }
@@ -58,9 +72,9 @@ import WiettyCore
         let lock = folder.appendingPathComponent("composer.lock")
         try "one".write(to: lock, atomically: true, encoding: .utf8)
 
-        await store.refreshAllGitInfo()
+        await refresh(store)
         try "two".write(to: lock, atomically: true, encoding: .utf8)
-        await store.refreshAllGitInfo()
+        await refresh(store)
         #expect(launcher.launches.count == 2)
     }
 
@@ -72,8 +86,8 @@ import WiettyCore
             launcher, CheckConfig(command: "check", message: "run composer install", watch: "composer.lock"))
         try "one".write(to: folder.appendingPathComponent("composer.lock"), atomically: true, encoding: .utf8)
 
-        await store.refreshAllGitInfo()
-        await store.refreshAllGitInfo()
+        await refresh(store)
+        await refresh(store)
         #expect(launcher.launches.count == 2)
         #expect(store.freshness(for: id).needsAttention)
         #expect(store.freshness(for: id).first?.message == "run composer install")
@@ -87,13 +101,13 @@ import WiettyCore
         let (store, id, folder) = try storeWithCheck(launcher, CheckConfig(command: "check", watch: "composer.lock"))
         try "one".write(to: folder.appendingPathComponent("composer.lock"), atomically: true, encoding: .utf8)
 
-        await store.refreshAllGitInfo()
+        await refresh(store)
         #expect(launcher.launches.count == 1)
         #expect(store.runCheckNow(projectId: id, name: "c"))
         #expect(launcher.launches.count == 2)
-        await store.refreshAllGitInfo()
+        await refresh(store)
         #expect(launcher.launches.count == 3)
-        await store.refreshAllGitInfo()
+        await refresh(store)
         #expect(launcher.launches.count == 3)
         #expect(store.runCheckNow(projectId: id, name: "ghost") == false)
     }
@@ -104,13 +118,13 @@ import WiettyCore
         launcher.immediateExit["check"] = 0
         let (store, id, folder) = try storeWithCheck(launcher, CheckConfig(command: "check", watch: "composer.lock"))
         try "one".write(to: folder.appendingPathComponent("composer.lock"), atomically: true, encoding: .utf8)
-        await store.refreshAllGitInfo()
+        await refresh(store)
 
         launcher.immediateExit["check"] = 1
         store.runCheckNow(projectId: id, name: "c")
         // The run ended at launch; the pass after it runs the check again rather than
         // reusing the old pass, and records the failure.
-        await store.refreshAllGitInfo()
+        await refresh(store)
         #expect(launcher.launches.count == 3)
         #expect(store.freshness(for: id).needsAttention)
     }
@@ -122,7 +136,7 @@ import WiettyCore
         let (store, id, _) = try storeWithCheck(launcher, CheckConfig(command: "check"))
         #expect(store.runCheckNow(projectId: id, name: "c"))
 
-        await store.refreshAllGitInfo()
+        await refresh(store)
         #expect(launcher.launches.count == 1)
         #expect(store.checkSupervisor.check(projectId: id, name: "c")?.state == .running)
     }
@@ -135,7 +149,7 @@ import WiettyCore
         let (store, id, _) = try storeWithCheck(launcher, CheckConfig(command: "check"))
         #expect(store.freshness(for: id).isEmpty)
 
-        await store.refreshAllGitInfo()
+        await refresh(store)
         #expect(store.freshness(for: id) == store.checkSupervisor.results(for: id))
         #expect(store.freshness(for: id).needsAttention)
 
@@ -152,7 +166,7 @@ import WiettyCore
         store.setShellInit(["export PATH=/opt/bin:$PATH"], for: id)
         launcher.immediateExit["export PATH=/opt/bin:$PATH\ncheck"] = 0
 
-        await store.refreshAllGitInfo()
+        await refresh(store)
         #expect(launcher.last.command == "export PATH=/opt/bin:$PATH\ncheck")
     }
 
@@ -174,7 +188,7 @@ import WiettyCore
         try store.addProject(url: makeTempFolder(named: "proj"))
         let id = store.projects[0].id
 
-        await store.refreshAllGitInfo()
+        await refresh(store)
 
         #expect(launcher.launches.isEmpty)
         #expect(store.freshness(for: id).isEmpty)
@@ -184,7 +198,7 @@ import WiettyCore
         let launcher = FakeProcessLauncher()
         launcher.immediateExit["check"] = 1
         let (store, id, _) = try storeWithCheck(launcher, CheckConfig(command: "check"))
-        await store.refreshAllGitInfo()
+        await refresh(store)
         #expect(store.freshness(for: id).isEmpty == false)
 
         store.remove(store.projects[0])
@@ -197,12 +211,152 @@ import WiettyCore
         let launcher = FakeProcessLauncher()
         launcher.immediateExit["check"] = 1
         let (store, id, _) = try storeWithCheck(launcher, CheckConfig(command: "check"))
-        await store.refreshAllGitInfo()
+        await refresh(store)
         #expect(store.freshness(for: id).isEmpty == false)
 
         store.removeCheck(name: "c", for: id)
         #expect(store.freshness(for: id).contains { $0.name == "c" } == false)
         #expect(store.projects[0].configChecks == nil)
+    }
+
+    // MARK: A check that does not end
+
+    /// A scheduled pass of checks holds up nothing but its own workspace's checks: with
+    /// one workspace's check left running, a refresh of everything else completes and
+    /// another workspace's check runs.
+    @Test func aHungCheckHoldsUpNothingButItsOwnWorkspacesChecks() async throws {
+        let launcher = FakeProcessLauncher()
+        launcher.immediateExit["other"] = 1
+        let git = FakeGitInfoProvider()
+        let store = ProjectStore(defaults: makeDefaults(), service: FakeTerminalService(), gitProvider: git,
+                                 processSupervisor: ProcessSupervisor(launcher: FakeProcessLauncher()),
+                                 testSupervisor: TestSupervisor(launcher: FakeProcessLauncher()),
+                                 checkSupervisor: CheckSupervisor(launcher: launcher))
+        for name in ["stuck", "other"] {
+            let folder = makeTempFolder(named: name)
+            git.results[folder.standardizedFileURL.path] = GitInfo(
+                branch: "main", behind: 0, ahead: 0, hasUpstream: true,
+                issueNumber: nil, prNumber: nil, issueURL: nil, prURL: nil)
+            try store.addProject(url: folder)
+        }
+        let stuck = store.projects[0].id
+        let other = store.projects[1].id
+        store.addCheck(name: "hangs", config: CheckConfig(command: "pager"), for: stuck)
+        store.addCheck(name: "fails", config: CheckConfig(command: "other"), for: other)
+
+        // Returns although the stuck check never exits.
+        await store.refreshAllGitInfo()
+        #expect(store.gitInfo[stuck] != nil)
+        #expect(store.gitInfo[other] != nil)
+        await store.freshnessPass(for: other)?.value
+        #expect(store.freshness(for: other).needsAttention)
+        let hung = try #require(store.checkSupervisor.check(projectId: stuck, name: "hangs"))
+        #expect(hung.state == .running)
+        let pass = try #require(store.freshnessPass(for: stuck))
+
+        // Leave nothing waiting behind the test.
+        hung.stop()
+        launcher.launches.first { $0.command == "pager" }?.onExit(130)
+        await pass.value
+    }
+
+    /// A second due tick while a workspace's pass is in flight starts no second pass,
+    /// and once the stuck check is stopped the next tick runs the pass again.
+    @Test func aWorkspacesPassesNeverOverlapAndAStoppedCheckRunsOnTheNextTick() async throws {
+        let launcher = FakeProcessLauncher()
+        let (store, id, _) = try storeWithCheck(launcher, CheckConfig(command: "pager"))
+
+        await store.refreshAllGitInfo()
+        let pass = try #require(store.freshnessPass(for: id))
+        await untilLaunched(launcher, 1)
+        #expect(launcher.launches.count == 1)
+
+        // A second due tick: the pass in flight is still the one, and the turns the
+        // main actor is given cannot get a second launch out of it.
+        await store.refreshAllGitInfo()
+        #expect(store.freshnessPass(for: id) == pass)
+        await untilLaunched(launcher, 2)
+        #expect(launcher.launches.count == 1)
+        #expect(store.freshnessPass(for: id) == pass)
+
+        let check = try #require(store.checkSupervisor.check(projectId: id, name: "c"))
+        check.stop()
+        launcher.last.onExit(130)
+        await pass.value
+        #expect(store.freshnessPass(for: id) == nil)
+        #expect(store.freshness(for: id).isEmpty)
+
+        await store.refreshAllGitInfo()
+        await untilLaunched(launcher, 2)
+        #expect(launcher.launches.count == 2)
+        // Leave nothing waiting behind the test.
+        store.checkSupervisor.check(projectId: id, name: "c")?.stop()
+        launcher.last.onExit(130)
+        await store.freshnessPass(for: id)?.value
+    }
+
+    /// Removing a workspace while its pass waits on a check ends the pass, and leaves
+    /// nothing of the workspace behind.
+    @Test func removingAWorkspaceEndsItsPass() async throws {
+        let launcher = FakeProcessLauncher()
+        let (store, id, _) = try storeWithCheck(launcher, CheckConfig(command: "pager"))
+        await store.refreshAllGitInfo()
+        let pass = try #require(store.freshnessPass(for: id))
+        await untilLaunched(launcher, 1)
+        #expect(launcher.launches.count == 1)
+
+        store.remove(store.projects[0])
+        await pass.value
+        #expect(store.freshnessPass(for: id) == nil)
+        #expect(store.freshness(for: id).isEmpty)
+    }
+
+    // MARK: The cache and the results
+
+    /// Remembered, but with no result to let stand (the check left the workspace and
+    /// came back before a pass), the check runs rather than showing nothing.
+    @Test func aRememberedPassWithNoResultRunsAnyway() async throws {
+        let launcher = FakeProcessLauncher()
+        launcher.immediateExit["check"] = 0
+        let (store, id, folder) = try storeWithCheck(launcher, CheckConfig(command: "check", watch: "composer.lock"))
+        try "one".write(to: folder.appendingPathComponent("composer.lock"), atomically: true, encoding: .utf8)
+        await refresh(store)
+        #expect(launcher.launches.count == 1)
+
+        let config = CheckConfig(command: "check", watch: "composer.lock")
+        store.updateCheck(originalName: "c", name: "d", config: config, for: id)
+        store.updateCheck(originalName: "d", name: "c", config: config, for: id)
+        #expect(store.freshness(for: id).isEmpty)
+
+        await refresh(store)
+        #expect(launcher.launches.count == 2)
+        #expect(store.freshness(for: id).map(\.name) == ["c"])
+    }
+
+    /// A pass forgets what it remembered of a check that is no longer defined, so a
+    /// check added back under that name later is run, not let stand on a pass of
+    /// the check it replaced.
+    @Test func aPassForgetsTheCacheOfAnUndefinedCheck() async throws {
+        let launcher = FakeProcessLauncher()
+        launcher.immediateExit["check"] = 0
+        let (store, id, folder) = try storeWithCheck(launcher, CheckConfig(command: "check", watch: "composer.lock"))
+        try "one".write(to: folder.appendingPathComponent("composer.lock"), atomically: true, encoding: .utf8)
+        await refresh(store)
+
+        let config = CheckConfig(command: "check", watch: "composer.lock")
+        store.updateCheck(originalName: "c", name: "d", config: config, for: id)
+        await refresh(store)       // runs "d" and forgets "c"
+        #expect(launcher.launches.count == 2)
+        store.updateCheck(originalName: "d", name: "c", config: config, for: id)
+        // A failing result for the returned "c", from a run that went past the store.
+        launcher.immediateExit["check"] = 1
+        _ = await store.checkSupervisor.runAndWait(projectId: id, name: "c")
+        #expect(launcher.launches.count == 3)
+
+        launcher.immediateExit["check"] = 0
+        await refresh(store)
+        #expect(launcher.launches.count == 4)
+        #expect(store.freshness(for: id).needsAttention == false)
     }
 
     /// The mutators mirror the test mutators: add, rename-via-update, and refuse a

@@ -36,7 +36,7 @@ Three things differ from a command run outside a terminal, and are accepted:
 
   * **stdout and stderr together.** The pseudo terminal merges them, so the detail and the log hold both.
   * **A terminal is attached.** A program can colour its output or redraw a line with a carriage return; the log strips the colour codes and keeps the last state of a redrawn line, so the detail is plain text.
-  * **The terminal never gets input.** A command that opens a pager (for example `git log` with more than a screen of output) or asks a question waits for an answer that never comes. The check then shows as running on the card and can be stopped from its menu; until it is, the workspace's scheduled checks wait behind it, as every later pass does. There is no timeout.
+  * **The terminal never gets input.** A command that opens a pager (for example `git log` with more than a screen of output) or asks a question waits for an answer that never comes. The check then shows as running, and Stop in its Checks submenu ends it; until then that workspace's scheduled checks wait behind it, and nothing else does: each workspace's pass of checks runs in a task of its own, so git sync, the pull request and CI lookups, the process status probes, the working tree, the job name poll and the other workspaces' checks go on. A pass of a workspace never starts while its previous one is still in flight. There is no timeout.
 
 ## The App-Wide Job Name Poll
 

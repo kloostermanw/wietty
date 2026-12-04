@@ -47,6 +47,7 @@ extension SectionActions {
         actions.runAllTests = { _ in }
         actions.openTestLog = { _, _ in }
         actions.runCheck = { _, _ in }
+        actions.stopCheck = { _, _ in }
         actions.openCheckLog = { _, _ in }
         return actions
     }

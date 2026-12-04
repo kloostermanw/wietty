@@ -754,6 +754,7 @@ struct ContentView: View {
         actions.runCheck = { check, workspace in
             store.runCheckNow(projectId: workspace.id, name: check.name)
         }
+        actions.stopCheck = { check, _ in check.stop() }
         actions.openCheckLog = { check, workspace in openCheckLog(check, in: workspace.id) }
         return actions
     }

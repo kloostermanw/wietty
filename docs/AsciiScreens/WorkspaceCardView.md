@@ -276,9 +276,11 @@ one.
 │ Rename workspace...    │┌──────────────────┐
 │ Reset name             ││ lint           > │┌──────────────┐
 │ Group                > ││ deps           > ││ Run          │
-│ Enable config sync     │└──────────────────┘│ Open log     │
-│ Remove                 │                    │ Clear log    │
-└────────────────────────┘                    └──────────────┘
+│ Enable config sync     │└──────────────────┘│ Stop         │
+│ Remove                 │                    │ ──────────── │
+└────────────────────────┘                    │ Open log     │
+                                              │ Clear log    │
+                                              └──────────────┘
    (Checks: one entry per configured check)
 
   Group >  ┌────────────────────┐
@@ -307,7 +309,9 @@ one.
   `wietty.json`), one entry per check, each itself a submenu offering "Run"
   (`actions.runCheck`, `store.runCheckNow`, runs that check now, past the cache of the
   scheduled freshness tick, and its result drives the `!` marker as a scheduled run's
-  does), "Open log" (`actions.openCheckLog`, puts
+  does), "Stop" (`actions.stopCheck`, `stop()` on the check's process, enabled only
+  while the check runs, so a check waiting on input that never comes can be ended; a
+  stopped run records no result), "Open log" (`actions.openCheckLog`, puts
   that check's output in the pane, the same log view a test or process row uses),
   and "Clear log" (`check.clearLog()`, empties that check's output buffer). A
   check runs as a `short_running` `ManagedProcess` held by `CheckSupervisor`, on the
