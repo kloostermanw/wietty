@@ -21,13 +21,14 @@ private enum Did: Equatable {
 private final class Transport {
     /// Everything, in order, the `agents` part included.
     private(set) var everything: [Did] = []
-    /// What the tests of the `workspaces` part read: `everything` less the `agents`
-    /// and `groups` parts, which a session writes first (parts go in sorted name order)
+    /// What the tests of the `workspaces` part read: `everything` less the `agents`,
+    /// `groups` and `jobs` parts, which a session writes first (parts go in sorted name order)
     /// and which have tests of their own.
     var did: [Did] {
         everything.filter {
             if case .wrote(.state(ControlPart.agents, _)) = $0 { return false }
             if case .wrote(.state(ControlPart.groups, _)) = $0 { return false }
+            if case .wrote(.state(ControlPart.jobs, _)) = $0 { return false }
             return true
         }
     }
@@ -233,7 +234,7 @@ private func settle() async {
         #expect(transport.did == [.wrote(hello()), .wrote(try state(source))])
     }
 
-    @Test func theAgentsAndGroupsPartsComeBeforeTheWorkspacesPart() async throws {
+    @Test func theAgentsGroupsAndJobsPartsComeBeforeTheWorkspacesPart() async throws {
         let (store, _) = try makeStore()
         let source = ControlStateSource(store: store)
         let (session, transport) = makeSession(store, source)
@@ -244,7 +245,9 @@ private func settle() async {
                                           value: try #require(source.parts()[ControlPart.agents]))
         let groups = ControlMessage.state(part: ControlPart.groups,
                                           value: try #require(source.parts()[ControlPart.groups]))
-        #expect(transport.everything == [.wrote(hello()), .wrote(agents), .wrote(groups),
+        let jobs = ControlMessage.state(part: ControlPart.jobs,
+                                        value: try #require(source.parts()[ControlPart.jobs]))
+        #expect(transport.everything == [.wrote(hello()), .wrote(agents), .wrote(groups), .wrote(jobs),
                                          .wrote(try state(source))])
     }
 

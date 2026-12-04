@@ -563,7 +563,7 @@ treated as a frame that is no message.
 
 ### State
 
-State is divided into named parts: `agents`, `groups` and `workspaces`. A part is
+State is divided into named parts: `agents`, `groups`, `jobs` and `workspaces`. A part is
 always sent whole, and a client replaces what it holds. There are no diffs.
 
 - The server sends a part to a connection when its encoding differs from what that
@@ -741,7 +741,7 @@ false (`customName` in Swift). A 2.1.0 client ignores them in a 2.2.0 server's p
 **The `agents` part** is a JSON array of the agents of the Settings menu, in menu order. Each has
 `id` (UUID), `name` (the trimmed display name), `command` and `default_arguments` (a string, empty
 for none). A session writes its parts in alphabetical order of their names after `hello`:
-`agents`, `groups`, `workspaces` (`ControlSession` sorts the names, whatever order the
+`agents`, `groups`, `jobs`, `workspaces` (`ControlSession` sorts the names, whatever order the
 encoder offers them in, so a part added later is placed by its name). `groups` comes
 before `workspaces` so that a client that knows management is offered, by the part's arrival, has it by the
 time it holds the workspaces. A 2.0.0 client ignores the part.

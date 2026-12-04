@@ -44,6 +44,51 @@ package enum ControlStateEncoder {
                   selected: store.selectedGroupId)
     }
 
+    /// The `jobs` part: one entry per workspace of the store, in its order, with the
+    /// processes, tests and checks the supervisors hold for it (three empty lists for a
+    /// workspace with no approved `wietty.json`). Everything read is observable: the
+    /// supervisors' lists and a check's recorded result are stored properties of
+    /// `@Observable` objects, and so are a `ManagedProcess`'s `state` and `log`, so a
+    /// state change, a log line or a result alone is reported.
+    package static func jobs(from store: ProjectStore) -> [JobWorkspace] {
+        store.projects.map { project in
+            JobWorkspace(
+                workspace: project.id,
+                processes: store.processes.processes(for: project.id)
+                    .map { jobRow($0, kind: .process, result: nil) },
+                tests: store.testSupervisor.tests(for: project.id)
+                    .map { jobRow($0, kind: .test, result: nil) },
+                checks: store.checkSupervisor.checks(for: project.id).map {
+                    jobRow($0, kind: .check,
+                           result: store.checkSupervisor.result(projectId: project.id, name: $0.name))
+                })
+        }
+    }
+
+    /// One row of the `jobs` part. `kind` is set for a process only, and the check's
+    /// fields only for a check that has a result.
+    package static func jobRow(_ process: ManagedProcess, kind: JobKind, result: FreshnessResult?) -> JobRow {
+        let (state, exitCode) = jobState(process.state)
+        return JobRow(name: process.name, state: state, exitCode: exitCode,
+                      kind: kind == .process ? process.config.kind.rawValue : nil,
+                      logEnd: process.log.end,
+                      actionNeeded: result?.actionNeeded, message: result?.message,
+                      detail: result?.detail)
+    }
+
+    /// A process's state as the wire's, with the exit code of a failed one.
+    package static func jobState(_ state: ProcessState) -> (state: JobState, exitCode: Int?) {
+        switch state {
+        case .idle: return (.idle, nil)
+        case .starting: return (.starting, nil)
+        case .running: return (.running, nil)
+        case .stopping: return (.stopping, nil)
+        case .finished: return (.finished, nil)
+        case let .failed(code): return (.failed, Int(code))
+        case .orphaned: return (.orphaned, nil)
+        }
+    }
+
     /// One row. `running` and `exited` are two questions and not each other's
     /// opposite: a row no job is known for is neither.
     package static func row(_ ref: TerminalRef, in store: ProjectStore) -> TerminalRow {
@@ -209,6 +254,7 @@ package final class ControlStateSource {
         offer(ControlPart.workspaces, ControlStateEncoder.workspaces(from: store), in: &result)
         offer(ControlPart.agents, ControlStateEncoder.agents(from: store), in: &result)
         offer(ControlPart.groups, ControlStateEncoder.groups(from: store), in: &result)
+        offer(ControlPart.jobs, ControlStateEncoder.jobs(from: store), in: &result)
         return result
     }
 
