@@ -5,7 +5,8 @@ import Darwin
 /// child in its own process group so signals reach the whole tree. Output from
 /// the pty master is streamed to `onOutput`; termination is reaped on a
 /// background thread and reported via `onExit`. Callbacks are hopped to the main
-/// actor.
+/// actor, and every chunk the child wrote before it exited is delivered before
+/// `onExit`.
 package struct PTYProcessLauncher: ProcessLaunching {
     /// Opt out of the test-host refusal below. Only this type's own suite should set
     /// it, and only with commands it wrote itself: it is the one place that has to
@@ -97,27 +98,53 @@ package struct PTYProcessLauncher: ProcessLaunching {
 
         guard rc == 0 else { close(master); throw ProcessLaunchError.spawnFailed(rc) }
 
-        // 6. Stream the master fd.
-        let source = DispatchSource.makeReadSource(fileDescriptor: master, queue: .global(qos: .utility))
+        // 6. Stream the master fd. The reads and the exit go through one serial
+        // queue, and each hops to the main actor from it, so the main actor sees
+        // them in the order they were queued: every chunk read before the exit is
+        // delivered before it. The master is non-blocking so the drain at the exit
+        // below can take what is there without waiting for more.
+        let queue = DispatchQueue(label: "PTYProcessLauncher.output", qos: .utility)
+        let flags = fcntl(master, F_GETFL)
+        _ = fcntl(master, F_SETFL, flags | O_NONBLOCK)
+        let pty = PTYMaster(fd: master)
+        let source = DispatchSource.makeReadSource(fileDescriptor: master, queue: queue)
         source.setEventHandler {
-            var buffer = [UInt8](repeating: 0, count: 4096)
-            let n = read(master, &buffer, buffer.count)
-            if n > 0 {
-                let text = String(decoding: buffer[0..<n], as: UTF8.self)
+            switch pty.read() {
+            case .data(let text):
                 DispatchQueue.main.async { MainActor.assumeIsolated { onOutput(text) } }
-            } else {
+            case .wouldBlock:
+                break
+            case .end:
                 source.cancel()
             }
         }
-        source.setCancelHandler { close(master) }
+        source.setCancelHandler { pty.close() }
         source.resume()
 
-        // 7. Reap the child on a background thread and report exit.
+        // 7. Reap the child on a background thread and report exit, after the
+        // output. Once the child is gone, what it wrote is in the pty; the drain
+        // reads it until a read would block, rather than to end of file, because a
+        // grandchild that inherited the terminal (a daemon's start command that
+        // forks) can keep it open for as long as it lives, and the exit must not
+        // wait for that. Anything it writes later still streams through the source.
         Thread.detachNewThread {
             var status: Int32 = 0
             waitpid(pid, &status, 0)
             let code: Int32 = (status & 0x7f) == 0 ? (status >> 8) & 0xff : 128 + (status & 0x7f)
-            DispatchQueue.main.async { MainActor.assumeIsolated { onExit(code) } }
+            queue.async {
+                drain: while true {
+                    switch pty.read() {
+                    case .data(let text):
+                        DispatchQueue.main.async { MainActor.assumeIsolated { onOutput(text) } }
+                    case .wouldBlock:
+                        break drain
+                    case .end:
+                        source.cancel()
+                        break drain
+                    }
+                }
+                DispatchQueue.main.async { MainActor.assumeIsolated { onExit(code) } }
+            }
         }
 
         return PTYHandle(pid: pid)
@@ -125,6 +152,33 @@ package struct PTYProcessLauncher: ProcessLaunching {
 
     private func shellQuote(_ path: String) -> String {
         "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+}
+
+/// The master side of one launch's pty. Touched only on that launch's serial
+/// output queue, so the descriptor is never read after it is closed, nor closed
+/// twice.
+private final class PTYMaster: @unchecked Sendable {
+    enum Read { case data(String), wouldBlock, end }
+
+    private var fd: Int32
+
+    init(fd: Int32) { self.fd = fd }
+
+    /// One non-blocking read. A closed master reads as the end.
+    func read() -> Read {
+        guard fd >= 0 else { return .end }
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        let n = Darwin.read(fd, &buffer, buffer.count)
+        if n > 0 { return .data(String(decoding: buffer[0..<n], as: UTF8.self)) }
+        if n < 0, errno == EAGAIN || errno == EINTR { return .wouldBlock }
+        return .end // 0, or EIO once every slave descriptor is closed
+    }
+
+    func close() {
+        guard fd >= 0 else { return }
+        Darwin.close(fd)
+        fd = -1
     }
 }
 

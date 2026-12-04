@@ -254,11 +254,13 @@ package final class ManagedProcess: Identifiable {
     /// missing-variable set so a permanent fault is surfaced without flooding the
     /// buffer on every poll.
     ///
-    /// Deliberately not called from `onExit`: the launcher hops output and exit to
-    /// the main actor from two different threads, so trailing output can arrive
-    /// after the exit callback and flushing there would truncate it. Called
-    /// instead from the points that come after the stream has drained in practice
-    /// and before the diagnostic could be lost or misattributed: the next
+    /// Not called from `onExit`. `PTYProcessLauncher` delivers what a probe wrote
+    /// before it exited ahead of the exit, but output from a child the probe left
+    /// running can still follow it, and the flush was placed before that ordering
+    /// existed (when output and exit reached the main actor from two threads with no
+    /// order between them). It stays at the points that come after the stream has
+    /// drained in practice and before the diagnostic could be lost or
+    /// misattributed: the next
     /// `probeStatus` (ahead of its guard) and `updateDefinition`.
     private func flushFailedProbeOutput() {
         guard let code = failedProbeCode else { return }
