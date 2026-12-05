@@ -357,4 +357,114 @@ import WiettyShared
         #expect(await eventually(host) { drawn.last != nil })
         served.store.stop()
     }
+
+    // MARK: The jobs a card is handed
+
+    private func jobs(_ state: JobState, more: Bool = false) -> [JobWorkspace] {
+        var processes = [JobRow(name: "npm", state: state, kind: "long_running")]
+        if more { processes.append(JobRow(name: "queue", state: .idle)) }
+        return [JobWorkspace(workspace: workspaceId, processes: processes,
+                             tests: [JobRow(name: "unit", state: .idle)])]
+    }
+
+    /// What both card builders take of the jobs: the workspace's entry of the store's
+    /// `jobs` part, and the actions with `jobs` only where the store has the part.
+    @Test func aCardIsHandedItsEntryOfTheJobsPartAndJobsOnlyWhereThereIsOne() async {
+        let served = ServedStore(connection: connection)
+        await served.connect(workspaces())
+        var actions = SectionActions.requestsOnly()
+        actions.jobs = JobActions.noop
+        var handed = WorkspaceSectionView.cardJobs(of: served.store, workspace: workspaceId, actions: actions)
+        #expect(handed.jobs == nil)
+        #expect(handed.actions.jobs == nil)
+
+        await served.send(jobs: jobs(.running))
+        handed = WorkspaceSectionView.cardJobs(of: served.store, workspace: workspaceId, actions: actions)
+        #expect(handed.jobs == served.store.jobs(of: workspaceId))
+        #expect(handed.jobs?.processes.map(\.name) == ["npm"])
+        #expect(handed.actions.jobs != nil)
+        #expect(WorkspaceSectionView.cardJobs(of: served.store, workspace: UUID(), actions: actions).jobs == nil)
+        served.store.stop()
+    }
+
+    /// What a job's leaf was last drawn with: which build of its card made its reader,
+    /// and the state the reader answered.
+    private final class JobsDrawn {
+        var builds = 0
+        var last: (build: Int, name: String, state: JobState)?
+    }
+
+    private func jobReader(_ drawn: JobsDrawn)
+        -> @MainActor (WorkspaceStore, UUID) -> (JobKind, JobRow) -> JobRow {
+        { store, workspace in
+            drawn.builds += 1
+            let build = drawn.builds
+            let read = WorkspaceSectionView.liveJob(in: store, workspace: workspace)
+            return { kind, row in
+                let live = read(kind, row)
+                if kind == .process { drawn.last = (build, live.name, live.state) }
+                return live
+            }
+        }
+    }
+
+    private func host(_ section: WorkspaceSectionView) -> NSView {
+        let host = NSHostingView(rootView: VStack(spacing: 0) { section })
+        host.appearance = NSAppearance(named: .darkAqua)
+        host.frame = NSRect(x: 0, y: 0, width: 300, height: 300)
+        host.layoutSubtreeIfNeeded()
+        return host
+    }
+
+    /// A section of each kind, on a store with a `jobs` part, with a reader that says
+    /// which build of the card a process's leaf was drawn by.
+    private func hostedWithJobs(_ served: ServedStore, _ drawn: JobsDrawn, local: Bool) -> NSView {
+        let defaults = UserDefaults(suiteName: "test.\(UUID().uuidString)")!
+        let sections = SectionCollapseState(defaults: defaults)
+        var section: WorkspaceSectionView
+        if local {
+            let core = ProjectStore(defaults: defaults, service: FakeTerminalService(),
+                                    gitProvider: FakeGitInfoProvider())
+            let place = LocalSection(
+                header: .resolve(hasRemoteConnections: false, storedCollapsed: false),
+                extras: LocalWorkspaceExtras(store: core), selection: .none, syncEnabledAt: 0)
+            section = WorkspaceSectionView(store: served.store, local: place, sections: sections,
+                                           actions: .everything(), busy: SectionBusy(),
+                                           requests: SectionRequests(), groupActions: .none)
+        } else {
+            section = WorkspaceSectionView(store: served.store, connection: connection, sections: sections,
+                                           actions: .everything(), busy: SectionBusy(),
+                                           requests: SectionRequests(), groupActions: .none,
+                                           selectedRow: nil, onRemoveConnection: {})
+        }
+        section.jobReader = jobReader(drawn)
+        return host(section)
+    }
+
+    /// Each section hands its card the store's jobs and a reader: the process is
+    /// drawn (so the card got its entry), its change of state reaches its leaf from
+    /// the card that was there (issue #60: the card is not built again, so its open
+    /// menus stay), and a process added builds the card again, the control.
+    @Test(arguments: [false, true])
+    func aJobsChangeOfStateReachesItsLeafAndLeavesTheCardAlone(local: Bool) async throws {
+        let served = local ? ServedStore() : ServedStore(connection: connection)
+        await served.connect(workspaces())
+        await served.send(jobs: jobs(.running))
+        let drawn = JobsDrawn()
+        let host = hostedWithJobs(served, drawn, local: local)
+        #expect(await eventually(host) { drawn.last?.state == .running })
+
+        // One state first, as the title test above has one.
+        await served.send(jobs: jobs(.stopping))
+        #expect(await eventually(host) { drawn.last?.state == .stopping })
+
+        let build = try #require(drawn.last?.build)
+        await served.send(jobs: jobs(.failed))
+        #expect(await eventually(host) { drawn.last?.state == .failed })
+        #expect(drawn.last?.build == build)
+
+        await served.send(jobs: jobs(.failed, more: true))
+        #expect(await eventually(host) { drawn.last.map { $0.build > build } ?? false })
+        served.store.stop()
+    }
 }

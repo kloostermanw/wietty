@@ -126,9 +126,78 @@ import WiettyShared
         for state in [JobState.idle, .finished, .failed] {
             #expect(JobRowMenus.test(row(state), copiesId: false) == [.run, .separator, .openLog, .clearLog])
         }
-        for state in [JobState.running, .starting, .stopping] {
+        for state in [JobState.running, .starting, .stopping, .orphaned] {
             #expect(JobRowMenus.test(row(state), copiesId: false)
                 == [.run, .cancel, .separator, .openLog, .clearLog])
         }
+    }
+
+    // MARK: No start for a row that runs
+
+    /// Start in a process's menu, a click on a test's button and Run on a check send
+    /// nothing for a row that runs, as the old views did, rather than a request the
+    /// serving Mac refuses.
+    @Test(arguments: states)
+    func onlyARowAtRestIsStarted(_ state: JobState) {
+        var started = 0
+        row(state).whenStartable { started += 1 }
+        #expect(started == (row(state).canStart ? 1 : 0))
+        #expect((started == 1) == [.idle, .finished, .failed].contains(state))
+    }
+
+    // MARK: What a card compares with live rows
+
+    @Test func theShapeLeavesOutTheStateOfProcessesAndTestsButNotTheirListOrTheChecks() {
+        let base = JobWorkspace(workspace: UUID(),
+                                processes: [JobRow(name: "npm", state: .running, kind: "long_running", logEnd: 2),
+                                            JobRow(name: "queue", state: .idle, kind: "daemon")],
+                                tests: [JobRow(name: "unit", state: .idle), JobRow(name: "e2e", state: .idle)],
+                                checks: [JobRow(name: "lock", state: .finished, actionNeeded: false)])
+        var same = base
+        same.processes[0].state = .failed
+        same.processes[0].exitCode = 1
+        same.processes[0].logEnd = 90
+        same.processes[1].state = .orphaned
+        same.tests[0].state = .running
+        same.tests[1].state = .failed
+        same.tests[1].exitCode = 2
+        #expect(same.shape == base.shape)
+
+        var changes: [JobWorkspace] = []
+        var next = base
+        next.processes.append(JobRow(name: "vite", state: .idle))
+        changes.append(next)
+        next = base
+        next.processes.removeLast()
+        changes.append(next)
+        next = base
+        next.processes[1].name = "worker"
+        changes.append(next)
+        next = base
+        next.processes.reverse()
+        changes.append(next)
+        next = base
+        next.processes[1].kind = "long_running"
+        changes.append(next)
+        next = base
+        next.tests.reverse()
+        changes.append(next)
+        next = base
+        next.tests.removeLast()
+        changes.append(next)
+        next = base
+        next.checks[0].state = .running
+        changes.append(next)
+        next = base
+        next.checks[0].actionNeeded = true
+        next.checks[0].message = "run composer install"
+        changes.append(next)
+        for change in changes {
+            #expect(change.shape != base.shape)
+        }
+        // A check's log moving is not a change either.
+        next = base
+        next.checks[0].logEnd = 40
+        #expect(next.shape == base.shape)
     }
 }

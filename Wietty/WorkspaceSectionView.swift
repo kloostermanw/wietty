@@ -54,6 +54,9 @@ struct WorkspaceSectionView: View {
     /// property so that a test can tell which build of a card a row was drawn by,
     /// which is the only thing that shows whether the card was built again.
     var rowReader: @MainActor (WorkspaceStore, UUID) -> (TerminalRow) -> TerminalRow = WorkspaceSectionView.liveRow
+    /// Makes the `liveJob` of one card. Always `liveJob(in:workspace:)` in the app; a
+    /// property for the same reason as `rowReader`.
+    var jobReader: @MainActor (WorkspaceStore, UUID) -> (JobKind, JobRow) -> JobRow = WorkspaceSectionView.liveJob
     /// Where the insertion line sits while a card is dragged over the section. Moves
     /// on every frame of a drag and writes nothing: the move itself is one request,
     /// on the drop.
@@ -308,13 +311,15 @@ struct WorkspaceSectionView: View {
     private func card(_ workspace: Workspace, connection: UUID) -> some View {
         let id = workspace.id
         let toggle = actions.toggleWorkspaceCollapsed
+        let cardJobs = Self.cardJobs(of: store, workspace: id, actions: actions)
         return WorkspaceCardView(
             workspace: workspace,
             // The serving Mac's, as every viewer sees it (D1).
             collapsed: workspace.collapsed,
             // The jobs only where the store has a `jobs` part (D8).
-            actions: actions.withJobs(of: store),
-            jobs: store.jobs(of: id),
+            actions: cardJobs.actions,
+            jobs: cardJobs.jobs,
+            liveJob: jobReader(store, id),
             liveRow: rowReader(store, id),
             selectedRow: selectedRow,
             selectedProcess: ContentView.selectedProcess(selection, in: id, section: .connection(connection)),
@@ -339,13 +344,15 @@ struct WorkspaceSectionView: View {
     private func localCard(_ workspace: Workspace, _ local: LocalSection) -> some View {
         let id = workspace.id
         let toggle = actions.toggleWorkspaceCollapsed
+        let cardJobs = Self.cardJobs(of: store, workspace: id, actions: actions)
         return WorkspaceCardView(
             workspace: workspace,
             // The core's, as every viewer of this Mac sees it (D1).
             collapsed: workspace.collapsed,
-            actions: actions.withJobs(of: store),
+            actions: cardJobs.actions,
             extras: local.extras,
-            jobs: store.jobs(of: id),
+            jobs: cardJobs.jobs,
+            liveJob: jobReader(store, id),
             // What ticks for a row is read in the row's own leaf view, from the store.
             liveRow: rowReader(store, id),
             // The same selection the pane is drawn from, so the highlighted row and
@@ -365,6 +372,36 @@ struct WorkspaceSectionView: View {
         // not drawn again when this section is.
         .equatable()
         .disabled(busy.isBusy)
+    }
+
+    /// What a card of `store` is handed of the jobs: the workspace's entry of the
+    /// store's `jobs` part, and the section's actions with `jobs` only where the
+    /// store has that part (`withJobs(of:)`). Both card builders take it from here.
+    struct CardJobs {
+        let jobs: JobWorkspace?
+        let actions: SectionActions
+    }
+
+    static func cardJobs(of store: WorkspaceStore, workspace: UUID, actions: SectionActions) -> CardJobs {
+        CardJobs(jobs: store.jobs(of: workspace), actions: actions.withJobs(of: store))
+    }
+
+    /// A process's or a test's row as the store has it now, looked up by kind and
+    /// name in its workspace's entry of the `jobs` part. Called in the row's leaf
+    /// (`LiveJobLeaf`), which reads `store.jobs` by it and so runs for every `jobs`
+    /// part, where the card does not. A row that has gone since is answered as it was
+    /// handed in: its card is about to be drawn without it.
+    static func liveJob(in store: WorkspaceStore, workspace: UUID) -> (JobKind, JobRow) -> JobRow {
+        { [store] kind, row in
+            guard let entry = store.jobs(of: workspace) else { return row }
+            let rows: [JobRow]
+            switch kind {
+            case .process: rows = entry.processes
+            case .test: rows = entry.tests
+            case .check: rows = entry.checks
+            }
+            return rows.first { $0.name == row.name } ?? row
+        }
     }
 
     /// A row as the store has it now, looked up by its id in its workspace. Called in

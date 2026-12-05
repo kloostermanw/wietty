@@ -2,11 +2,42 @@ import SwiftUI
 import WiettyCore
 import WiettyShared
 
+/// A view of one job's row that a `LiveJobLeaf` hands the row as it is now, and that
+/// compares what it draws, so the leaf can read the store on every `jobs` part and
+/// this view (and its open context menu) is drawn again only when its row changed.
+protocol LiveJobView: View, Equatable {
+    var row: JobRow { get set }
+}
+
+/// The leaf that reads one process's or test's live row, and hosts nothing that a
+/// redraw could close. The store resends the `jobs` part whenever any log moves, so
+/// this body runs often; the view it builds is compared (`.equatable()`) and is drawn
+/// again only for a change it draws. The counterpart of `TerminalRowContent` for a
+/// job, issue #60.
+struct LiveJobLeaf<Content: LiveJobView>: View {
+    let content: Content
+    /// Nil draws the row as the card handed it.
+    let live: ((JobRow) -> JobRow)?
+
+    var body: some View {
+        var shown = content
+        if let live { shown.row = live(content.row) }
+        return shown.equatable()
+    }
+}
+
 /// One managed process of a workspace, drawn from its row in the section's `jobs`
 /// part, for this Mac and for another alike. Every action is the section's request
 /// (`JobActions`), handed in as a closure.
-struct ProcessRowView: View {
-    let row: JobRow
+///
+/// Compared on what it draws (the row without where its log ends, the mark and the
+/// object the actions act on), so a `LiveJobLeaf` builds it again for every `jobs`
+/// part and it is drawn again only when it changed.
+struct ProcessRowView: LiveJobView {
+    var row: JobRow
+    /// The object its actions act on (`WorkspaceCardView.owner`). Compared: a view
+    /// that compares equal keeps the closures it has.
+    var owner: ObjectIdentifier? = nil
     /// Whether this row's log is the one the pane is showing. A process row has no
     /// activate action, so this is the only thing that says a log came from here.
     var isSelected: Bool = false
@@ -24,6 +55,15 @@ struct ProcessRowView: View {
     var onCopyId: (() -> Void)?
 
     @State private var isHovered = false
+
+    nonisolated static func == (lhs: ProcessRowView, rhs: ProcessRowView) -> Bool {
+        lhs.row.drawn == rhs.row.drawn && lhs.isSelected == rhs.isSelected && lhs.owner == rhs.owner
+    }
+
+    /// Start sends nothing for a row that runs (`JobRow.whenStartable`).
+    private func start() {
+        row.whenStartable(onStart)
+    }
 
     var body: some View {
         HStack(spacing: 6) {
@@ -56,7 +96,7 @@ struct ProcessRowView: View {
 
     @ViewBuilder private func menuItem(_ item: ProcessRowMenuItem) -> some View {
         switch item {
-        case .start: Button("Start", action: onStart)
+        case .start: Button("Start", action: start)
         case .stop: Button("Stop", action: onStop)
         case .restart: Button("Restart", action: onRestart)
         case .kill: Button("Kill", action: onKill)
@@ -78,7 +118,7 @@ struct ProcessRowView: View {
                 case .stop: RowActionButton(systemName: "stop.fill", help: "Stop", action: onStop)
                 case .restart:
                     RowActionButton(systemName: "arrow.clockwise", help: "Restart", action: onRestart)
-                case .start: RowActionButton(systemName: "play.fill", help: "Start", action: onStart)
+                case .start: RowActionButton(systemName: "play.fill", help: "Start", action: start)
                 case .openLog:
                     RowActionButton(systemName: "doc.plaintext", help: "Open log", action: onOpenLog)
                 }
