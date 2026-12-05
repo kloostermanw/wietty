@@ -17,9 +17,12 @@ Which side of the remote protocol lives where decides which repo a bug belongs i
 
 - **Served side, only here.** `RemoteServer`, `LocalStreamServer`,
   `RemoteAccessToken`, the control channel (`ControlDispatcher`, which also manages the workspaces
-  and groups and answers `fs.list` through `DirectoryLister`, `ControlStateSource`,
+  and groups, answers `fs.list` through `DirectoryLister` and acts on processes, tests and checks
+  (the `job.*` methods), `ControlStateSource`, whose `jobs` part lists them,
   `ControlEventHub`, which hands the store's events to every session and `show_terminal` to those of
-  the local socket only, `ControlSession`, and its two transports, which share one source, one
+  the local socket only, `ControlSession`, which answers `log.subscribe` and `log.unsubscribe`
+  itself and streams each subscribed log through its `LogSubscriptions` (a `LogCursor` per
+  subscription), and its two transports, which share one source, one
   dispatcher and one hub:
   `LocalControlServer`, which serves it on a Unix socket of its own whether or not remote access
   is on, and `ControlWebSocket`, which serves it on `RemoteServer`'s `WS /control?protocol=1`,
@@ -49,14 +52,14 @@ Which side of the remote protocol lives where decides which repo a bug belongs i
   package's 1.x releases had a client of routes this app no longer serves (`GET /api/workspaces`,
   the `POST` routes, `WS /control` with no `protocol`): `RemoteWorkspaceStore`,
   `RemoteWorkspacesController` and `RemoteSnapshotDecoder`. They left the package in 2.0.0, so an
-  app built on them cannot list this Mac's workspaces. The version pinned here is 2.2.0.
+  app built on them cannot list this Mac's workspaces. The version pinned here is 2.3.0-beta.1.
   The package's `RemoteTerminalConnection` is the iPad's, and this app no longer uses it. The
   store is the control channel's client (`WorkspaceStore` over a `ControlLink`, with
   `WebSocketControlLink` for another Mac). Every section is on it. The local section's store is
   made by this app on its own link for the Unix socket, `LocalControlLink` (`WorkspaceStore.local`,
-  in the frontend), with no probe, and what the channel does not carry yet (processes, tests,
-  checks, freshness, the config flags, `isLocalOnly`) reaches that section through
-  `LocalWorkspaceExtras`. A row's status and each section's agents come from the channel's state.
+  in the frontend), with no probe, and what that section does not take from the channel yet (processes, tests,
+  checks and freshness, which the channel carries since 2.3.0 as its `jobs` part, and the config
+  flags and `isLocalOnly`, which it does not carry) reaches it through `LocalWorkspaceExtras`. A row's status and each section's agents come from the channel's state.
   A section's workspaces and groups are managed over its own store, the local one included, and
   only where `supportsManagement` (a Mac of 2.1.0 sends no `groups` part): a card's Rename,
   Group, Remove, drag and collapse (`WorkspaceCardActions`), the header's group picker and
@@ -311,6 +314,36 @@ busy line also reports the share of the run the main thread really spent spinnin
 fails when that is under half of the intended 50 out of 60. Run it three times. Now and then one
 run comes out shifted as a whole, more than about 20 % away from the other two on some number; when
 that happens, run a second set of three and keep both.
+
+### The log stream check
+
+`LogStreamMeasurementTests` measures what a busy managed process's log costs a terminal's keystroke
+echo. It measures the echo of one keystroke on a quiet terminal through `StreamBaselineTests`'s own
+`measureEcho()`, three times, and prints one line for each starting with `LOGSTREAM`: with no managed
+process writing (`quiet`), while a managed process of a workspace in the sandbox writes 100 MB through
+a real `PTYProcessLauncher` with nobody subscribed to its log (`output`), and the same with the
+package's `WorkspaceStore` on a real `LocalControlServer` subscribed to that log and reading it
+(`subscribed`). The client is connected in all three. One run of the writer is shorter than the echo,
+so it is started again through the client each time it finishes until the echo is done; each line says
+how many runs there were and the share of the echo they covered (`beside`). The `subscribed` line also
+gives how many `log` messages the client received and the largest one in bytes. The test fails when a
+`log` message is over `ControlProtocol.maxLogMessageSize`, when the client's lines differ from the
+buffer's once it has caught up, when a client that never subscribed is sent a `log` message, when a
+run of the writer does not finish or writes too little, or when `beside` is under 90. It never fails
+on the timings. `subscribed` more than 20 % worse than `output` at the median is a stop of the step 4
+design (section 12). Compare `output` only with `subscribed`: like the stream baseline's busy variant,
+`output` comes out far faster than `quiet`, most likely because the busy main actor keeps the CPU out
+of its idle states. The echo does not pass through the main actor, so this check says nothing about
+what a flood of output costs the main actor or the `jobs` part. Run it after changing how a job's log
+reaches the control channel (`LogSubscriptions`, `ControlSession`, the `jobs` part, `ProcessLogBuffer`,
+`PTYProcessLauncher`):
+
+```sh
+scripts/log-stream-check.sh
+```
+
+Quit Wietty first, because the test host is the app. A run takes a little over a minute. In an ordinary
+test run the suite is counted and reported as skipped.
 
 ## Documentation
 The `docs/` folder must stay in sync with the code it describes. Whenever you change
