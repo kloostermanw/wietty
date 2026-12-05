@@ -51,18 +51,22 @@ package enum ControlStateEncoder {
     /// `@Observable` objects, and so are a `ManagedProcess`'s `state` and `log`, so a
     /// state change, a log line or a result alone is reported.
     package static func jobs(from store: ProjectStore) -> [JobWorkspace] {
-        store.projects.map { project in
-            JobWorkspace(
-                workspace: project.id,
-                processes: store.processes.processes(for: project.id)
-                    .map { jobRow($0, kind: .process, result: nil) },
-                tests: store.testSupervisor.tests(for: project.id)
-                    .map { jobRow($0, kind: .test, result: nil) },
-                checks: store.checkSupervisor.checks(for: project.id).map {
-                    jobRow($0, kind: .check,
-                           result: store.checkSupervisor.result(projectId: project.id, name: $0.name))
-                })
-        }
+        store.projects.map { jobEntry($0.id, from: store) }
+    }
+
+    /// One workspace's entry of the `jobs` part. It reads the supervisors and not
+    /// `projects`, so `ControlStateSource` can watch each entry on its own.
+    package static func jobEntry(_ workspace: UUID, from store: ProjectStore) -> JobWorkspace {
+        JobWorkspace(
+            workspace: workspace,
+            processes: store.processes.processes(for: workspace)
+                .map { jobRow($0, kind: .process, result: nil) },
+            tests: store.testSupervisor.tests(for: workspace)
+                .map { jobRow($0, kind: .test, result: nil) },
+            checks: store.checkSupervisor.checks(for: workspace).map {
+                jobRow($0, kind: .check,
+                       result: store.checkSupervisor.result(projectId: workspace, name: $0.name))
+            })
     }
 
     /// One row of the `jobs` part. `kind` is set for a process only, and the check's
@@ -189,6 +193,9 @@ package final class ControlStateSource {
         /// The parts something read has changed for since their cached encoding was
         /// made, or that have none.
         var stale = Set(ControlStateSource.partNames)
+        /// The workspaces whose entry of the `jobs` part something read has changed for
+        /// since it was encoded.
+        var staleJobEntries: Set<UUID> = []
         /// A turn that tells the subscribers is already on its way.
         var turnScheduled = false
     }
@@ -197,6 +204,8 @@ package final class ControlStateSource {
     private let maxMessageSize: Int
     private let marks = OSAllocatedUnfairLock(initialState: Marks())
     private var cached: [String: Data] = [:]
+    /// Each workspace's entry of the `jobs` part, encoded, by workspace.
+    private var jobEntries: [UUID: Data] = [:]
     private var subscribers: [UUID: @MainActor () -> Void] = [:]
     /// The parts whose last encoding was too large, so that the fault is logged when
     /// it starts and not on every change while it lasts.
@@ -208,6 +217,9 @@ package final class ControlStateSource {
     package private(set) var encodeCount = 0
     /// How often each part was encoded, by part name. For tests and measurements.
     package private(set) var partEncodeCounts: [String: Int] = [:]
+    /// How many entries of the `jobs` part were encoded, one per workspace. For tests
+    /// and measurements.
+    package private(set) var jobEntryEncodeCount = 0
     /// The main actor time the encodes took, in all. For measurements.
     package private(set) var encodeTime: Duration = .zero
     /// How many subscriptions are live: one per session that is past its `hello`
@@ -243,6 +255,11 @@ package final class ControlStateSource {
         encodeCount += 1
         let started = ContinuousClock.now
         for part in Self.partNames where stale.contains(part) {
+            // The `jobs` part makes its scopes itself, one per entry.
+            guard part != ControlPart.jobs else {
+                cached[part] = encodeJobs()
+                continue
+            }
             cached[part] = withObservationTracking {
                 encode(part)
             } onChange: { [weak self] in
@@ -268,15 +285,68 @@ package final class ControlStateSource {
         subscribers[id] = nil
     }
 
-    /// One part's encoding, or nil when it is not offered.
+    /// One part's encoding, or nil when it is not offered. Not for `jobs`
+    /// (`encodeJobs()`).
     private func encode(_ part: String) -> Data? {
         switch part {
         case ControlPart.workspaces: offer(part, ControlStateEncoder.workspaces(from: store))
         case ControlPart.agents: offer(part, ControlStateEncoder.agents(from: store))
         case ControlPart.groups: offer(part, ControlStateEncoder.groups(from: store))
-        case ControlPart.jobs: offer(part, ControlStateEncoder.jobs(from: store))
         default: nil
         }
+    }
+
+    /// The `jobs` part, put together from one encoding per workspace, or nil when it
+    /// is not offered.
+    ///
+    /// The order of the workspaces is read in a tracking scope of its own, and each
+    /// entry is encoded in one of its own, so a change to what one entry reads (a log
+    /// line moving a row's `log_end`) encodes that entry again and no other. None of
+    /// the scopes is nested in another: Observation merges a nested scope's reads into
+    /// the one around it. The entries are joined as `ControlJSON` writes an array,
+    /// which puts no whitespace between its elements, so the part is the encoding of
+    /// the whole list byte for byte.
+    private func encodeJobs() -> Data? {
+        let part = ControlPart.jobs
+        partEncodeCounts[part, default: 0] += 1
+        let ids = withObservationTracking {
+            store.projects.map(\.id)
+        } onChange: { [weak self] in
+            self?.readValueWillChange(part)
+        }
+        let stale = marks.withLock { marks in
+            defer { marks.staleJobEntries = [] }
+            return marks.staleJobEntries
+        }
+        let present = Set(ids)
+        jobEntries = jobEntries.filter { present.contains($0.key) }
+        var joined = Data("[".utf8)
+        for (index, id) in ids.enumerated() {
+            if index > 0 { joined.append(contentsOf: ",".utf8) }
+            if !stale.contains(id), let entry = jobEntries[id] {
+                joined.append(entry)
+                continue
+            }
+            jobEntryEncodeCount += 1
+            let encoded = withObservationTracking {
+                Result { try ControlJSON.encode(ControlStateEncoder.jobEntry(id, from: store)) }
+            } onChange: { [weak self] in
+                self?.jobEntryWillChange(id)
+            }
+            switch encoded {
+            case let .success(entry):
+                jobEntries[id] = entry
+                joined.append(entry)
+            case let .failure(error):
+                // Not kept, so the next encode of the part tries it again.
+                jobEntries[id] = nil
+                noteUnencodable(part, error)
+                return nil
+            }
+        }
+        joined.append(contentsOf: "]".utf8)
+        unencodable.remove(part)
+        return accepted(part, joined)
     }
 
     private func offer<Value: Encodable>(_ part: String, _ value: Value) -> Data? {
@@ -285,16 +355,26 @@ package final class ControlStateSource {
         do {
             data = try ControlJSON.encode(value)
         } catch {
-            // The error's type and not its description, which may quote the value.
-            if unencodable.insert(part).inserted {
-                ControlLog.state.fault("""
-                    state part \(part, privacy: .public) could not be encoded \
-                    (\(String(describing: type(of: error)), privacy: .public)) and is not sent
-                    """)
-            }
+            noteUnencodable(part, error)
             return nil
         }
         unencodable.remove(part)
+        return accepted(part, data)
+    }
+
+    /// Logs a part that could not be encoded, when that starts.
+    private func noteUnencodable(_ part: String, _ error: any Error) {
+        // The error's type and not its description, which may quote the value.
+        if unencodable.insert(part).inserted {
+            ControlLog.state.fault("""
+                state part \(part, privacy: .public) could not be encoded \
+                (\(String(describing: type(of: error)), privacy: .public)) and is not sent
+                """)
+        }
+    }
+
+    /// The part's bytes, or nil when its message would be too large.
+    private func accepted(_ part: String, _ data: Data) -> Data? {
         let limit = Self.largestPart(named: part, inMessageOf: maxMessageSize)
         guard data.count <= limit else {
             if oversized.insert(part).inserted {
@@ -311,8 +391,21 @@ package final class ControlStateSource {
 
     /// Observation's `onChange`: on whatever thread the change is made, and before it.
     private nonisolated func readValueWillChange(_ part: String) {
+        markStale { $0.stale.insert(part) }
+    }
+
+    /// The same for one workspace's entry of the `jobs` part, which makes the part
+    /// stale too.
+    private nonisolated func jobEntryWillChange(_ workspace: UUID) {
+        markStale { marks in
+            marks.staleJobEntries.insert(workspace)
+            marks.stale.insert(ControlPart.jobs)
+        }
+    }
+
+    private nonisolated func markStale(_ mark: @Sendable (inout Marks) -> Void) {
         let schedule = marks.withLock { marks in
-            marks.stale.insert(part)
+            mark(&marks)
             defer { marks.turnScheduled = true }
             return !marks.turnScheduled
         }

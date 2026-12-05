@@ -576,7 +576,10 @@ always sent whole, and a client replaces what it holds. There are no diffs.
 - Each part is encoded inside observation tracking of its own on the main actor, so
   whatever its encoder reads is what is watched, a live title included, and a change
   encodes again only the parts that read it: a log line moves a row's `log_end`, which
-  only `jobs` reads, so a logging process costs the encode of `jobs` alone. However
+  only `jobs` reads, so a logging process costs the encode of `jobs` alone. Within
+  `jobs` each workspace's entry is watched and encoded on its own and the part is put
+  together from the entries, so that encode is of the one workspace whose process
+  logged. However
   many properties change in one turn of the main actor, a part is encoded once, on the
   next turn, and compared per connection. There is no fixed delay.
 - While a state message is still on its way to a client, no further state is written
