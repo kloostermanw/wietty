@@ -458,9 +458,10 @@ This app is a client of its own channel. Every section of its sidebar, the Local
 and one per connection, is drawn from a `WorkspaceStore` (`WorkspaceSectionView`): a
 connection's over the WebSocket, and the Local section's over the Unix socket of this
 Mac's own core (see "Transports"). The terminal requests and the refresh of git
-state of every section are requests on that section's store. What the channel does not
-carry (processes, tests, checks, config) the Local section still reads from, and does
-on, `ProjectStore` in process (`LocalWorkspaceExtras`). The channel carries rename, send,
+state of every section are requests on that section's store. The Local section still
+reads processes, tests, checks and config from, and acts on them through, `ProjectStore`
+in process (`LocalWorkspaceExtras`), although since 2.3.0 the channel carries the first
+three and their logs (see "Jobs and logs"). The channel carries rename, send,
 the agents and each row's status, and every section of the Mac frontend, the Local one
 included, uses them. So does a card's management of its workspace (rename, reset name,
 group, remove, move and collapse), on the section's store, where that store manages
@@ -479,6 +480,7 @@ Every message is one JSON object with a `type`. Keys are snake case.
 | `response` | server to client | `id`, and either `result` (object) or `error` (`code`, `message`) |
 | `state` | server to client | `part` (name), `value` (the whole part) |
 | `event` | server to client | `name`, `value` (object). See "Events". |
+| `log` | server to client | `subscription`, `first`, `from`, `lines` (strings), optional `gone` (bool). Only to a connection that subscribed. See "Jobs and logs". |
 
 On the wire:
 
@@ -489,6 +491,7 @@ On the wire:
 {"type":"response","id":7,"error":{"code":"not-found","message":"No terminal has that id."}}
 {"type":"state","part":"workspaces","value":[]}
 {"type":"event","name":"bell","value":{"terminal":"..."}}
+{"type":"log","subscription":1,"first":0,"from":0,"lines":["one","two"]}
 ```
 
 A receiver ignores a `type` it does not know and a member it does not know. A 2.0.0
@@ -701,6 +704,86 @@ actor, and the second may be answered `not-found` or `failed`.
 A stop is answered when the child has been told to end. The row's `exited` follows
 in a later `workspaces` part, once the serving Mac has seen the child go.
 
+### Jobs and logs
+
+The managed processes, tests and checks of a workspace's `wietty.json` (its jobs) are
+listed in the `jobs` part (see "The `workspaces` part") and acted on by the methods
+below (2.3.0). Every method names an existing definition, and none carries a command:
+what runs is the definition's command, so nothing runs that is not in `wietty.json`.
+The supervisors keep every rule they have locally (start only from idle, finished or
+failed, the restart window, the stop ladder). Each error message is the server's own
+sentence and never repeats a name the client sent.
+
+A job is named by `JobRef`: `{"workspace": id, "kind": "process" | "test" | "check",
+"name": the definition's key}`. A `kind` that is not one of the three does not decode,
+which is `invalid` "The parameters are missing or malformed." as for any params that do
+not decode. A ref is `not-found` "No such workspace." when the workspace does not exist,
+and "No such process.", "No such test." or "No such check." when it has no such
+definition (a name of one kind is never found under another).
+
+| Method | Params | Result | What it does, and its errors |
+|---|---|---|---|
+| `job.start` | `JobRef` | `{}` | A process starts, a test runs, a check runs now, past its cache. `invalid` "It is already running." for a job that is not idle, finished or failed. A process whose command names an unset `WIETTY_*` variable answers `{}` and ends `failed` with exit code `-1` and a line starting with "Blocked:" in its log. |
+| `job.stop` | `JobRef` | `{}` | A process stops (its stop command, or the signal ladder); a test or a check is cancelled. A job that is not running answers `{}` and changes nothing. |
+| `job.restart` | `JobRef` | `{}` | A process restarts. `invalid` "Only a process can be restarted." for a test or a check. |
+| `job.kill` | `JobRef` | `{}` | SIGKILL, for all three kinds. |
+| `job.clear_log` | `JobRef` | `{}` | Empties the job's log. Its numbering goes on (see below). |
+| `job.run_all_tests` | `workspace` | `started` (how many began) | Runs every test of the workspace that is not running. `not-found` "No such workspace." |
+| `log.subscribe` | `JobRef` | `subscription` (an integer, unique per connection) | Starts sending the job's log as `log` messages. `not-found` as any ref. `invalid` "Too many logs are open on this connection." for a ninth subscription. |
+| `log.unsubscribe` | `subscription` | `{}` | Stops it. `not-found` "No log subscription has that id." for an id the connection does not have. |
+
+The two `log.*` methods are answered by the connection's own `ControlSession`, because
+a subscription belongs to one connection (`LogSubscriptions`); every other method by the
+dispatcher. A change a job method makes reaches every client through the `jobs` part, and
+its response follows that state, as for any method.
+
+**Numbering.** Every line ever written to a job's log has one number for the life of
+that job on the serving Mac. The log keeps its last 5000 lines of at most 8192
+characters, so the oldest lines are trimmed away, and a clear empties it, but neither
+reuses a number: after a clear the next line gets the number after the last one. So
+`log_end` in the `jobs` part only grows, and a client sees that there is new output
+without subscribing.
+
+**The `log` message.** A client holds lines numbered from `first` on. On each `log`
+message it drops every line below `first`, then replaces every line from `from` on with
+`lines` (`lines[0]` is line `from`). That one rule covers the history, appended output,
+the overwritten open last line (a progress bar's `\r`), the trimming of the oldest lines
+and a clear. The first `log` message of a subscription follows its response and carries
+the history, with `from` equal to `first`; it is sent also for an empty log, so the
+client knows it has the whole history. After that a message carries what changed since
+the last one: the new lines, and the open last line again when its text changed. A
+settled line is never sent twice. A clear arrives as a `first` that jumps to the next
+number, with no lines.
+
+**Gone.** When the job itself goes (its definition removed while it is idle, its
+workspace removed, an orphan that stopped and was dropped), the subscriber is sent one
+`log` with `gone: true`, and the subscription ends. That message carries the `first` and
+`from` the subscription had reached and no lines, so it changes no line the client
+holds. It follows the `jobs` part that no longer lists the job. A restart or a new run
+of the same job keeps the subscription. `gone` is left out when it is false.
+
+**Pace and size.** Output is collected per subscription and sent on the main actor's
+next turn, as state is. The server writes a round of `log` messages, at most one per
+subscription, and the next round only when the transport has said the round went out
+(the same `writable()` as for state), with the state and any waiting response or event
+written first. So at most one `log` message per subscription waits in the transport's
+queue, newer output merges into the next one, and a slow reader holds state back behind
+one round at most. The JSON of one `log` message stays under 1 MiB
+(`ControlProtocol.maxLogMessageSize`): a long history or a burst of output goes out in as
+many messages as that takes, in order, and a message always holds at least one line (a
+line of 8192 characters JSON escapes is still under the bound). A connection whose write
+makes no progress for five seconds is closed, as for any message.
+
+**End.** A subscription also ends with its connection. A connection has at most 8 open
+(`ControlProtocol.maxLogSubscriptions`). Two subscriptions of one connection to the same
+job are two subscriptions, each with its own messages.
+
+**Versions.** The protocol stays 1. A client of 2.2.0 skips the `jobs` part as a part it
+does not know and never subscribes, so it is never sent a `log` message. A client of
+2.3.0 against a server of 2.2.0 gets no `jobs` part, and offers none of this
+(`WorkspaceStore.supportsJobs` false); such a server would answer `unknown-method` to
+every method here.
+
 ### The `workspaces` part
 
 A list of workspaces, in sidebar order. A field that is not marked optional is always
@@ -753,6 +836,24 @@ with no groups, and a client takes its arrival as "this server can be managed". 
 server sends none, so a client offers no management against it. A 2.1.0 client ignores
 the part.
 
+**The `jobs` part** (2.3.0) is a JSON array with one entry per workspace of the
+`workspaces` part, in its order: `{"workspace": id, "processes": [...], "tests": [...],
+"checks": [...]}`, each list a list of job rows sorted by name. A workspace whose
+`wietty.json` is not approved, or that has none, has three empty lists. A job row:
+
+| Field | Type | |
+|---|---|---|
+| `name` | string | the definition's key in `wietty.json` |
+| `state` | string | `idle`, `starting`, `running`, `stopping`, `finished`, `failed` or `orphaned` (its definition removed while it runs). A client reads a state it does not know as `idle`. |
+| `exit_code` | integer, optional | only with `failed`. `-1` for a launch that was blocked or refused. |
+| `kind` | string, optional | processes only: `long_running`, `daemon` or `short_running` |
+| `log_end` | integer | the number after the last line of the job's log (see "Jobs and logs") |
+| `action_needed` | bool, optional | checks only, left out before a first run |
+| `message` | string, optional | checks only, with `action_needed`: the definition's message |
+| `detail` | string, optional | checks only, with `action_needed`: the trimmed log of the last run |
+
+A 2.2.0 client ignores the part.
+
 **Git state**
 
 | Field | Type | |
@@ -778,8 +879,8 @@ and safe to show.
 
 | Code | From | Meaning |
 |---|---|---|
-| `not-found` | server | no workspace, group or row has that id |
-| `invalid` | server | params that are missing or malformed, a kind this Mac cannot open, a folder that cannot be added (missing, not a folder, already a workspace), a blank name, a path `fs.list` cannot list, or a message that could not be read (also one that is too large) |
+| `not-found` | server | no workspace, group or row has that id, no job has that name, or no log subscription has that id |
+| `invalid` | server | params that are missing or malformed, a kind this Mac cannot open, a folder that cannot be added (missing, not a folder, already a workspace), a blank name, a path `fs.list` cannot list, a job that is already running, a restart of a test or a check, a ninth log subscription, or a message that could not be read (also one that is too large) |
 | `failed` | server | the store refused. The message is the store's own, the words a local failure shows. |
 | `unknown-method` | server | |
 | `timeout` | client | no response within the request timeout |
@@ -829,6 +930,9 @@ A message above 4 MiB is no message:
 | Connections on the Unix socket | 256 | one more is closed at its accept |
 | Events waiting to be written | 256 per connection | An event waits behind state in flight, a held response, earlier events, or the 256 already handed to the transport and not yet drained. Beyond 256 waiting, the oldest waiting event is dropped and logged. Events are not coalesced and state stays complete, so a client loses an event and never a fact. A response is never dropped. |
 | An event | 4 MiB, as a message | not sent, with a fault logged (a notification's title and body are the program's) |
+| A `log` message | under 1 MiB (`ControlProtocol.maxLogMessageSize`) | never reached: the log goes out in as many messages as it takes |
+| `log` messages waiting to be written | one round, at most one per subscription | the next round waits for the transport to drain, newer output merging into it |
+| Log subscriptions | 8 per connection (`ControlProtocol.maxLogSubscriptions`) | a ninth `log.subscribe` answers `invalid` |
 
 "No progress" is measured where the transport can see it. On the Unix socket it is
 the socket's send timeout: no byte accepted for five seconds. On the WebSocket the

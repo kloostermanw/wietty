@@ -474,7 +474,8 @@ package final class ControlDispatcher {
 
     // MARK: - Params, results and errors
 
-    private func decode<T: Decodable>(_ type: T.Type, from params: Data) throws -> T {
+    /// Also how `ControlSession` decodes the params of the methods it answers itself.
+    package func decode<T: Decodable>(_ type: T.Type, from params: Data) throws -> T {
         do {
             return try ControlJSON.decode(type, from: params)
         } catch {
@@ -508,7 +509,8 @@ package final class ControlDispatcher {
     private static let noRow = ControlError(code: Code.notFound, message: "No terminal has that id.")
 
     private static let noWorkspaceNamed = ControlError(code: Code.notFound, message: "No such workspace.")
-    private static func noJobNamed(_ kind: JobKind) -> ControlError {
+    /// Also `LogSubscriptions`' answer to a ref that resolves to nothing.
+    package static func noJobNamed(_ kind: JobKind) -> ControlError {
         ControlError(code: Code.notFound, message: "No such \(kind.rawValue).")
     }
     private static let noGroupNamed = ControlError(code: Code.notFound, message: "No such group.")
