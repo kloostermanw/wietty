@@ -263,7 +263,8 @@ Legend:
   state. When every check is clean, or none are configured, no marker is shown. The
   marker sits in the header beside the name, so it stays visible whether the card
   is expanded or collapsed. The verdicts are the last run of each check, from the
-  `.freshness` periodic check or from Run in the Checks menu; see
+  `.freshness` periodic check or from Run in the Checks menu (a running check has Stop
+there, and Run on one that runs does nothing); see
   `docs/periodic-checks.md` and the `checks` key in `docs/wietty-json.md`. A card
   of another Mac shows it as a local one does; a Mac that sends no `jobs` part
   shows none.

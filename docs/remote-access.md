@@ -458,10 +458,12 @@ This app is a client of its own channel. Every section of its sidebar, the Local
 and one per connection, is drawn from a `WorkspaceStore` (`WorkspaceSectionView`): a
 connection's over the WebSocket, and the Local section's over the Unix socket of this
 Mac's own core (see "Transports"). The terminal requests and the refresh of git
-state of every section are requests on that section's store. The Local section still
-reads processes, tests, checks and config from, and acts on them through, `ProjectStore`
-in process (`LocalWorkspaceExtras`), although since 2.3.0 the channel carries the first
-three and their logs (see "Jobs and logs"). The channel carries rename, send,
+state of every section are requests on that section's store. Since 2.3.0 the channel
+carries processes, tests and checks and their logs (see "Jobs and logs"), and every
+section draws and acts on them over its store, the Local one included. Only what the
+channel does not carry reaches the Local section beside its store, through
+`LocalWorkspaceExtras`: whether a workspace writes a `wietty.json`, whether its file
+changed on disk, and whether a row is local only. The channel carries rename, send,
 the agents and each row's status, and every section of the Mac frontend, the Local one
 included, uses them. So does a card's management of its workspace (rename, reset name,
 group, remove, move and collapse), on the section's store, where that store manages
@@ -781,6 +783,21 @@ makes no progress for five seconds is closed, as for any message.
 **End.** A subscription also ends with its connection. A connection has at most 8 open
 (`ControlProtocol.maxLogSubscriptions`). Two subscriptions of one connection to the same
 job are two subscriptions, each with its own messages.
+
+**A client's side.** The package's `WorkspaceStore` keeps the `jobs` part
+(`store.jobs`, nil for a server that sends none, so `supportsJobs` is false) and sends
+each method above (`startJob`, `stopJob`, `restartJob`, `killJob`, `clearLog(of:)`,
+`runAllTests(in:)`). `store.log(of:)` makes a `LogFeed`, which holds the lines by the
+rule above and subscribes when started. The Mac app draws every section's processes,
+tests and checks from the rows (`JobRowRules`), runs the actions through each
+section's `SectionRequests` (`JobActions`, a refusal being the section's banner in
+the serving Mac's words), and shows one log in its pane through `LogPaneModel`, which
+holds one feed at a time so a connection stays within its 8 subscriptions. A card of
+a Mac that sends no `jobs` part shows no processes, tests or checks, and offers none
+of the actions. A row at rest can be started; Start on a row that runs sends nothing.
+An orphaned process offers neither Start nor Restart, and a running check offers Stop.
+The status bar counts this Mac's running processes and tests from the same part
+(`RunningProcessCounts.make`).
 
 **Versions.** The protocol stays 1. A client of 2.2.0 skips the `jobs` part as a part it
 does not know and never subscribes, so it is never sent a `log` message. A client of

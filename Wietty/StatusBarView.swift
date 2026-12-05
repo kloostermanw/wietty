@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import WiettyCore
+import WiettyShared
 
 /// Reads the store and the memory monitor itself and hands `StatusBarView` plain
 /// values. Observation tracks what a body reads, so reading them here rather than in
@@ -8,12 +9,15 @@ import WiettyCore
 /// not the whole window.
 struct StatusBarContainer: View {
     let store: ProjectStore
+    /// This Mac's section's store, whose channel state the counts are made from.
+    let local: WorkspaceStore
     let memory: AppMemoryMonitor
     let onRestartMCPServer: () -> Void
 
     var body: some View {
         StatusBarView(mcpStatus: store.mcpStatus,
-                      runningProcesses: store.runningProcessCounts,
+                      runningProcesses: RunningProcessCounts.make(workspaces: local.workspaces,
+                                                                 jobs: local.jobs ?? []),
                       memoryBytes: memory.footprintBytes,
                       onRestartMCPServer: onRestartMCPServer)
     }
