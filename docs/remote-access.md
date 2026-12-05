@@ -573,10 +573,12 @@ always sent whole, and a client replaces what it holds. There are no diffs.
 
 - The server sends a part to a connection when its encoding differs from what that
   connection was last sent. A client that connects again therefore gets everything.
-- The encoding runs inside observation tracking on the main actor, so whatever the
-  encoder reads is what is watched, a live title included. However many properties
-  change in one turn of the main actor, the part is encoded once, on the next turn,
-  and compared per connection. There is no fixed delay.
+- Each part is encoded inside observation tracking of its own on the main actor, so
+  whatever its encoder reads is what is watched, a live title included, and a change
+  encodes again only the parts that read it: a log line moves a row's `log_end`, which
+  only `jobs` reads, so a logging process costs the encode of `jobs` alone. However
+  many properties change in one turn of the main actor, a part is encoded once, on the
+  next turn, and compared per connection. There is no fixed delay.
 - While a state message is still on its way to a client, no further state is written
   for that client. When it has gone out, the client is sent the parts as they are
   then, so at most one value per part waits per connection and a newer value

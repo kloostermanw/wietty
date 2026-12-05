@@ -137,22 +137,27 @@ package enum ControlStateEncoder {
     }
 }
 
-/// Encodes every part inside observation tracking and says when one may have changed.
+/// Encodes each part inside observation tracking of its own and says when one may
+/// have changed.
 ///
 /// One per server, shared by every `ControlSession`: a part is encoded once per
 /// change and each session compares the bytes with what its connection was last sent.
 ///
-/// **What is watched is what was read.** An encode runs inside
-/// `withObservationTracking`, so the next change to any property the encoders read
-/// marks the encoding stale. A registration fires once, so every encode makes a new
-/// one. Between an encode and the first change after it there is exactly one live
-/// registration, and after that change there is none until the next encode.
+/// **What is watched is what was read, per part.** Each part is encoded inside a
+/// `withObservationTracking` of its own, so the next change to any property its
+/// encoder read marks that part stale, and only that part is encoded again. A log
+/// line moves a row's `log_end`, which only the `jobs` part reads, so a logging
+/// process costs the encode of `jobs` alone and not of all four. A registration
+/// fires once, so every encode of a part makes a new one for it. Between an encode
+/// and the first change after it there is exactly one live registration per part,
+/// and after that change there is none for that part until it is encoded again.
 ///
 /// **Stale at once, told a turn later.** The mark is set inside the registration's
-/// `onChange`, so a `parts()` later in the same main actor turn encodes again. That is
-/// what lets a session take the state an action produced before it writes the
-/// action's response. Subscribers are told on the next turn, once, however many
-/// properties changed and however often `parts()` encoded in between.
+/// `onChange`, so a `parts()` later in the same main actor turn encodes the part
+/// again. That is what lets a session take the state an action produced before it
+/// writes the action's response. Subscribers are told on the next turn, once,
+/// however many properties of however many parts changed and however often
+/// `parts()` encoded in between.
 ///
 /// **A subscriber is told that something read has changed, not that the bytes
 /// differ.** A change to `projects` that no field of a part carries (a card being
@@ -174,11 +179,16 @@ package enum ControlStateEncoder {
 /// part that cannot be encoded at all is treated the same way.
 @MainActor
 package final class ControlStateSource {
+    /// Every part, in the order they are encoded.
+    private nonisolated static let partNames = [ControlPart.workspaces, ControlPart.agents,
+                                    ControlPart.groups, ControlPart.jobs]
+
     /// What `onChange` writes, which Observation may call from any thread and calls
     /// before the property has its new value.
     private struct Marks {
-        /// Something read has changed since the cached encoding was made, or there is none.
-        var stale = true
+        /// The parts something read has changed for since their cached encoding was
+        /// made, or that have none.
+        var stale = Set(ControlStateSource.partNames)
         /// A turn that tells the subscribers is already on its way.
         var turnScheduled = false
     }
@@ -194,9 +204,9 @@ package final class ControlStateSource {
     /// The parts whose last encoding failed, for the same reason.
     private var unencodable: Set<String> = []
 
-    /// How often the parts were encoded. For tests and measurements.
+    /// How often `parts()` encoded something, one part or more. For tests and measurements.
     package private(set) var encodeCount = 0
-    /// How often each part was encoded, by part name. For measurements.
+    /// How often each part was encoded, by part name. For tests and measurements.
     package private(set) var partEncodeCounts: [String: Int] = [:]
     /// The main actor time the encodes took, in all. For measurements.
     package private(set) var encodeTime: Duration = .zero
@@ -221,21 +231,23 @@ package final class ControlStateSource {
         return messageSize - envelope
     }
 
-    /// The current encoding of every part, by part name. Encoded at most once per main
-    /// actor turn unless something read changed after the encode. A part that is too
-    /// large has no entry.
+    /// The current encoding of every part, by part name. A part is encoded at most
+    /// once per main actor turn unless something it read changed after its encode,
+    /// and only the parts that are stale are. A part that is too large has no entry.
     package func parts() -> [String: Data] {
         let stale = marks.withLock { marks in
-            defer { marks.stale = false }
+            defer { marks.stale = [] }
             return marks.stale
         }
-        guard stale else { return cached }
+        guard !stale.isEmpty else { return cached }
         encodeCount += 1
         let started = ContinuousClock.now
-        cached = withObservationTracking {
-            encodeAll()
-        } onChange: { [weak self] in
-            self?.readValueWillChange()
+        for part in Self.partNames where stale.contains(part) {
+            cached[part] = withObservationTracking {
+                encode(part)
+            } onChange: { [weak self] in
+                self?.readValueWillChange(part)
+            }
         }
         encodeTime += ContinuousClock.now - started
         return cached
@@ -256,16 +268,18 @@ package final class ControlStateSource {
         subscribers[id] = nil
     }
 
-    private func encodeAll() -> [String: Data] {
-        var result: [String: Data] = [:]
-        offer(ControlPart.workspaces, ControlStateEncoder.workspaces(from: store), in: &result)
-        offer(ControlPart.agents, ControlStateEncoder.agents(from: store), in: &result)
-        offer(ControlPart.groups, ControlStateEncoder.groups(from: store), in: &result)
-        offer(ControlPart.jobs, ControlStateEncoder.jobs(from: store), in: &result)
-        return result
+    /// One part's encoding, or nil when it is not offered.
+    private func encode(_ part: String) -> Data? {
+        switch part {
+        case ControlPart.workspaces: offer(part, ControlStateEncoder.workspaces(from: store))
+        case ControlPart.agents: offer(part, ControlStateEncoder.agents(from: store))
+        case ControlPart.groups: offer(part, ControlStateEncoder.groups(from: store))
+        case ControlPart.jobs: offer(part, ControlStateEncoder.jobs(from: store))
+        default: nil
+        }
     }
 
-    private func offer<Value: Encodable>(_ part: String, _ value: Value, in result: inout [String: Data]) {
+    private func offer<Value: Encodable>(_ part: String, _ value: Value) -> Data? {
         let data: Data
         partEncodeCounts[part, default: 0] += 1
         do {
@@ -278,7 +292,7 @@ package final class ControlStateSource {
                     (\(String(describing: type(of: error)), privacy: .public)) and is not sent
                     """)
             }
-            return
+            return nil
         }
         unencodable.remove(part)
         let limit = Self.largestPart(named: part, inMessageOf: maxMessageSize)
@@ -289,16 +303,16 @@ package final class ControlStateSource {
                     \(limit, privacy: .public) that fit in a message, and is not sent
                     """)
             }
-            return
+            return nil
         }
         oversized.remove(part)
-        result[part] = data
+        return data
     }
 
     /// Observation's `onChange`: on whatever thread the change is made, and before it.
-    private nonisolated func readValueWillChange() {
+    private nonisolated func readValueWillChange(_ part: String) {
         let schedule = marks.withLock { marks in
-            marks.stale = true
+            marks.stale.insert(part)
             defer { marks.turnScheduled = true }
             return !marks.turnScheduled
         }
