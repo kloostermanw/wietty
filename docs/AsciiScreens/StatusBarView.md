@@ -9,7 +9,7 @@ Under both halves of the window, the sidebar and the right column alike. It repo
 on the app rather than on whatever the pane shows, so it does not belong to the right
 column the way `NavBarView` does. `ContentView` attaches it as a bottom safe area
 inset of the whole row, with a `Divider` along its top edge. It attaches it through
-`StatusBarContainer`, which reads the store and the memory monitor in its own body,
+`StatusBarContainer`, which reads the stores and the memory monitor in its own body,
 so a memory sample or a process starting redraws the bar and not the whole window.
 
 ```
@@ -54,18 +54,23 @@ green. See `docs/mcp.md`.
 ⚙ 6 running        tooltip: "2 terminals, 1 agent, 2 processes and 1 test running"
 ```
 
-`RunningProcessCounts`, read from `ProjectStore.runningProcessCounts`, across every
-workspace. It counts four kinds:
+`RunningProcessCounts`, made by `RunningProcessCounts.make` (`RunningCounts.swift`)
+from the channel state of this Mac's own section store (`store.workspaces` and
+`store.jobs ?? []`), across every workspace. Other Macs' sections are not counted.
+It counts four kinds:
 
-- Terminals and agents, by `isSessionRunning`, the rule that tints a row's glyph
-  green in the sidebar. A terminal counts while its shell lives. An agent counts only
-  while the agent is the foreground job, so one that quit back to its shell does not.
-- The managed processes and tests that workspaces declare in `wietty.json`, by
-  `processIsRunning`, the rule the rows use for their stop button. A process that is
-  starting, stopping, or orphaned but still alive counts.
+- Terminals and agents, the rows the channel says are `running`, the rule that tints
+  a row's glyph green in the sidebar, split by the row's `kind` (`terminal` or
+  `claude`). A terminal counts while its shell lives. An agent counts only while the
+  agent is the foreground job, so one that quit back to its shell does not.
+- The managed processes and tests that workspaces declare in `wietty.json`, the
+  `jobs` rows that are `isRunning`, the rule the rows use for their stop button. A
+  process that is starting, stopping, or orphaned but still alive counts. Checks are
+  not counted.
 
-Everything it reads is `@Observable` (the store's job names and both supervisors), so
-the count redraws as soon as something starts or ends.
+A store with no `jobs` part counts no processes or tests. The store is `@Observable`,
+so the count redraws as soon as the channel sends a state in which something started
+or ended.
 
 ## Memory
 

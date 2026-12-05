@@ -5,6 +5,11 @@ import WiettyShared
 /// A view of one job's row that a `LiveJobLeaf` hands the row as it is now, and that
 /// compares what it draws, so the leaf can read the store on every `jobs` part and
 /// this view (and its open context menu) is drawn again only when its row changed.
+///
+/// The rule for every conformer: `==` ignores the view's closures, which is safe only
+/// while each closure captures nothing but what is fixed per store, workspace and job
+/// name (`ProcessRowView.==`, `TestJobButton.==`). A closure that captured anything
+/// else would go stale unseen.
 protocol LiveJobView: View, Equatable {
     var row: JobRow { get set }
 }

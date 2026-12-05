@@ -152,7 +152,7 @@ struct ContentView: View {
         // Under both halves rather than the right column, because what it reports
         // belongs to the app, not to whatever the pane shows.
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            StatusBarContainer(store: store, memory: memory,
+            StatusBarContainer(store: store, local: localWorkspaces, memory: memory,
                                onRestartMCPServer: { runtime.restartMCP() })
         }
         // Up under the hidden title bar, so the sidebar's buttons and the pane's bar
