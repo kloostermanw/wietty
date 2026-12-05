@@ -17,9 +17,15 @@ takes:
   makes a card of another Mac offer less than a local one.
 - `extras` (`LocalWorkspaceExtras`, absent on a card of another Mac): what a local
   card shows that the models do not carry, read from `ProjectStore` by workspace id
-  and by row id. That is the processes, the tests, the checks, the freshness
-  results, whether `wietty.json` changed and a row's `local` marker. The agent list and a
-  row's program status come from the section's state, not from `extras`.
+  and by row id. That is whether `wietty.json` changed and a row's `local` marker.
+  The agent list, a row's program status and the jobs come from the section's
+  state, not from `extras`. Its presence is also what offers Copy ID for agent,
+  which only this Mac's section has.
+- `jobs`: the workspace's entry of the section's `jobs` part (`store.jobs(of:)`),
+  its processes, tests and checks as `JobRow`s, for this Mac's card and another
+  Mac's alike. Nil where the section's store has no `jobs` part (a Mac of 2.2.0),
+  and the card then draws no process rows, no test line and no `!` marker, and its
+  menu has no Checks submenu (`actions.jobs` is nil there, `withJobs(of:)`).
 - `liveRow`: a row as it is now, with its live title, whether it runs or has
   exited, and its bell. Only the row's own leaf view calls it, so a title change
   draws that one row again and nothing above it. A section whose rows are complete as
@@ -36,14 +42,16 @@ takes:
 - `selectedRow` (the id of the row the pane shows,
   for the local section and for a section of another Mac alike: the row stays marked
   through a restart and while it has no session), `selectedProcess` (the process whose log the
-  pane shows) and
+  pane shows, of this card's section) and
   `syncEnabled`, which belong to the window the card is drawn in.
 
 The card is compared on what does not tick, and rows read their live values
 themselves. It is `Equatable`, and a section builds it with `.equatable()`, so a
 card whose compared content is the same is not drawn again when its section is.
 Compared are the workspace's id, name and git state, each row's id, session and
-kind, which rows and which process row are marked, `collapsed`, `syncEnabled`,
+kind, which rows and which process row are marked, the jobs without where each
+log ends (`JobWorkspace.drawn`, so a line written to a log draws nothing while a
+row that changes state draws the card again), `collapsed`, `syncEnabled`,
 `management`, which optional actions the section has, whether there are extras and a
 `liveRow`, and which store the card's actions act on (the extras' store, or
 `actingOn` for a remote section). Without a `liveRow` each row's label, run state and bell are compared
@@ -166,13 +174,18 @@ Legend:
   top right. Rendered only when the workspace defines at least one test
   (`!tests.isEmpty`); each button's border reflects the last outcome (green
   passed, red failed, neutral for never-run/stale) with a spinner while running.
-  Clicking a test button runs that test (`actions.runTest`); `All` runs every test
-  (`actions.runAllTests`) and never shows a spinner itself; a button's context menu
-  offers Run, Cancel (while running), Open log (`actions.openTestLog`, opens a
-  the pane with a `ProcessLogRef` whose job has the kind `.test`), Clear log, and Copy ID for agent.
+  The tests are the `jobs` part's. Clicking a test button runs that test
+  (`actions.jobs.start`); `All` runs every test (`actions.jobs.runAllTests`) and
+  never shows a spinner itself; a button's context menu offers Run, Cancel (while
+  running), Open log (`actions.jobs.openLog`, which puts in the pane a
+  `ProcessLogRef` of the card's section whose job has the kind `.test`), Clear log,
+  and, on this Mac's section only, Copy ID for agent.
   See `TestProcessesLineView.md`.
-- `●` / `○`: process status dot (`ProcessRowView`). Filled = running, open =
-  not running; green = success/healthy, red = failed, gray = neutral.
+- `●` / `○`: process status dot (`ProcessRowView`, from the process's row of the
+  `jobs` part). Filled = running, open = not running; green = success/healthy, red
+  = failed, gray = neutral. Every action of a process row, test button and check is
+  a request on the section's store through its `SectionRequests` (`JobActions`),
+  so a refusal is said in the section's banner in the serving Mac's words.
 - `>`: terminal row glyph. `✦`: Claude row glyph (`TerminalRowView`).
 - Each row's leading glyph sits in a fixed width slot the size of the header
   chevron's, so it lines up in the same left gutter as `▾` and the row's label
@@ -236,15 +249,18 @@ Legend:
 - `⟳`: appears only when `wietty.json` changed on disk. Clicking it applies
   the file to the rows (`WorkspaceCardView.header`, `actions.applyConfig`).
 - `!`: a red freshness marker (`exclamationmark.circle.fill`), shown only when one
-  or more of the workspace's configured `checks` reported that action is needed
-  (`freshness.needsAttention`). Clicking it opens a popover (`FreshnessDetailView`)
-  listing each check that tripped, with its message and any command output. When
-  every check is clean, or none are configured, no marker is shown. The marker sits
-  in the header beside the name, so it stays visible whether the card is expanded or
-  collapsed. The freshness results are the last run of each check, from the
+  or more of the workspace's checks in the `jobs` part says action is needed
+  (`actionNeeded`, `JobWorkspace.checksNeedingAction`). Clicking it opens a popover
+  (`FreshnessDetailView`) listing each check that tripped, with its `message` and
+  its `detail` (the command's output). Both are drawn as the row carries them: a
+  check's verdict arrives a turn after its run ends, so nothing is derived from its
+  state. When every check is clean, or none are configured, no marker is shown. The
+  marker sits in the header beside the name, so it stays visible whether the card
+  is expanded or collapsed. The verdicts are the last run of each check, from the
   `.freshness` periodic check or from Run in the Checks menu; see
-  `docs/periodic-checks.md` and the `checks` key in `docs/wietty-json.md`. A remote
-  card never shows it: freshness is local and the LAN protocol does not carry it.
+  `docs/periodic-checks.md` and the `checks` key in `docs/wietty-json.md`. A card
+  of another Mac shows it as a local one does; a Mac that sends no `jobs` part
+  shows none.
 - `(local)`: a row tracked locally but absent from `wietty.json`, kept alive
   after an external removal (`TerminalRowView`, `isLocalOnly`, from
   `LocalWorkspaceExtras.isLocalOnly(row:)`).
@@ -306,14 +322,16 @@ one.
   their place, and no submenu: a Mac of 2.0.0 sends no list, and a Mac with no agents
   sends an empty one.
 - "Checks" is a submenu over the workspace's configured `checks` (from
-  `wietty.json`), one entry per check, each itself a submenu offering "Run"
-  (`actions.runCheck`, `store.runCheckNow`, runs that check now, past the cache of the
-  scheduled freshness tick, and its result drives the `!` marker as a scheduled run's
-  does), "Stop" (`actions.stopCheck`, `stop()` on the check's process, enabled only
-  while the check runs, so a check waiting on input that never comes can be ended; a
-  stopped run records no result), "Open log" (`actions.openCheckLog`, puts
-  that check's output in the pane, the same log view a test or process row uses),
-  and "Clear log" (`check.clearLog()`, empties that check's output buffer). A
+  `wietty.json`, as the `jobs` part lists them), one entry per check, each itself a
+  submenu offering "Run" (`actions.jobs.start`, `job.start` with the check's
+  `JobRef`, runs that check now, past the cache of the scheduled freshness tick, and
+  its result drives the `!` marker as a scheduled run's does), "Stop"
+  (`actions.jobs.stop`, `job.stop`, enabled only while the check runs, so a check
+  waiting on input that never comes can be ended; a stopped run records no result),
+  "Open log" (`actions.jobs.openLog`, puts that check's log in the pane, the same log
+  view a test or process row uses), and "Clear log" (`actions.jobs.clearLog`,
+  `job.clear_log`, empties that check's log on the serving Mac). Offered in every
+  section whose store has a `jobs` part, this Mac's and another's. A
   check runs as a `short_running` `ManagedProcess` held by `CheckSupervisor`, on the
   menu and on the tick alike, and every run clears the log first, so the log is the
   last run's. With no checks configured the submenu
@@ -345,8 +363,9 @@ one.
   and its rows and closes their terminals too.
 
 A remote card offers "Add Terminal", the two agent submenus over that Mac's agents
-(or "Claude" by name when its list is empty), and below a separator the four
-management items when that Mac manages. Those are what the control channel carries.
+(or "Claude" by name when its list is empty), "Checks" when that Mac sends a `jobs`
+part, and below a separator the four management items when that Mac manages.
+Those are what the control channel carries.
 The agent list is the serving Mac's, from the channel's state. The workspace itself
 is not this app's to edit or to sync: those items are absent whenever their action
 is nil, which is every remote card. A card of a Mac of 2.1.0 has no item below the

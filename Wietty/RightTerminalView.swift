@@ -63,6 +63,10 @@ struct RightTerminalView: View {
     var onRemoteRowGone: (RowAddress, UUID?) -> Void = { _, _ in }
     /// Settings' MCP Restart, handed up to `ContentView`, which owns the server.
     var onRestartMCPServer: () -> Void = {}
+    /// How many times a log was opened (`PaneRouter.logOpens`). Part of what the log
+    /// pane follows, so Open log on the log already shown asks `logPane` again, which
+    /// tries a dead feed again and keeps a live one.
+    var logOpens: Int = 0
 
     /// The feed of the log on screen, if any. Held here rather than in the log's view,
     /// so the pane decides when it changes: with the selection, and with the section's
@@ -71,7 +75,8 @@ struct RightTerminalView: View {
 
     var body: some View {
         content
-            .onChange(of: LogPaneKey(log: shownLog, store: shownLogStore.map(ObjectIdentifier.init)),
+            .onChange(of: LogPaneKey(log: shownLog, store: shownLogStore.map(ObjectIdentifier.init),
+                                     opens: logOpens),
                       initial: true) {
                 logPane.show(shownLog, store: shownLogStore)
             }
@@ -83,6 +88,7 @@ struct RightTerminalView: View {
     private struct LogPaneKey: Equatable {
         let log: ProcessLogRef?
         let store: ObjectIdentifier?
+        let opens: Int
     }
 
     private var shownLog: ProcessLogRef? {

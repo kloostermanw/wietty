@@ -1,5 +1,5 @@
 import Foundation
-import WiettyCore
+import WiettyShared
 
 /// A test button's outcome color: neutral (never run / stale), passed, failed.
 enum TestButtonStyle { case neutral, passed, failed }
@@ -12,10 +12,10 @@ struct TestButtonAppearance: Equatable {
     let running: Bool
 }
 
-/// Maps a test runner's `ProcessState` to its button appearance. Passed =
+/// Maps the state of a test's row (the channel's `jobs` part) to its button appearance. Passed =
 /// `.finished` (green), failed = `.failed` (red), everything else neutral; the
 /// spinner shows while starting/running/stopping.
-func testButtonAppearance(for state: ProcessState) -> TestButtonAppearance {
+func testButtonAppearance(for state: JobState) -> TestButtonAppearance {
     switch state {
     case .finished:
         return TestButtonAppearance(style: .passed, running: false)

@@ -44,65 +44,7 @@ import WiettyShared
         return store
     }
 
-    // MARK: Processes, tests and checks
-
-    @Test func processesTestsAndChecksAreTheStoresOwn() throws {
-        let store = makeStore()
-        let folder = makeFolder()
-        try store.addProject(url: folder)
-        try store.addProject(url: makeFolder())
-        let id = store.projects[0].id
-        let config = WorkspaceConfig(
-            name: nil, agents: [], terminals: [],
-            processes: ["queue": ProcessConfig(command: "queue"), "npm": ProcessConfig(command: "npm")],
-            tests: ["phpunit": TestConfig(command: "phpunit")],
-            checks: ["lint": CheckConfig(command: "lint"), "deps": CheckConfig(command: "deps")])
-        store.processes.apply(config, projectId: id, directory: folder)
-        store.testSupervisor.apply(config, projectId: id, directory: folder)
-        store.checkSupervisor.apply(config, projectId: id, directory: folder)
-
-        let extras = LocalWorkspaceExtras(store: store)
-
-        // The same live objects, in the same order, as the card was handed before.
-        let processes = extras.processes(for: id)
-        #expect(processes.map(\.name) == ["npm", "queue"])
-        #expect(processes.map(ObjectIdentifier.init)
-            == store.processes.processes(for: id).map(ObjectIdentifier.init))
-        let tests = extras.tests(for: id)
-        #expect(tests.map(\.name) == ["phpunit"])
-        #expect(tests.map(ObjectIdentifier.init)
-            == store.testSupervisor.tests(for: id).map(ObjectIdentifier.init))
-        let checks = extras.checks(for: id)
-        #expect(checks.map(\.name).sorted() == ["deps", "lint"])
-        #expect(checks.map(ObjectIdentifier.init)
-            == store.checkSupervisor.checks(for: id).map(ObjectIdentifier.init))
-
-        // By workspace: the other one has none of them.
-        let other = store.projects[1].id
-        #expect(extras.processes(for: other).isEmpty)
-        #expect(extras.tests(for: other).isEmpty)
-        #expect(extras.checks(for: other).isEmpty)
-    }
-
-    // MARK: Freshness, the config flags, collapse
-
-    @Test func freshnessIsTheStoresOwnAndEmptyWithoutResults() async throws {
-        let checks = FakeProcessLauncher()
-        checks.immediateExit["check"] = 1
-        let store = makeStore(checks: checks)
-        try store.addProject(url: makeFolder())
-        let id = store.projects[0].id
-        store.addCheck(name: "composer", config: CheckConfig(command: "check", message: "run composer install"),
-                       for: id)
-        await store.refreshAllGitInfo()
-        await store.freshnessPass(for: id)?.value
-        let stored = store.freshness(for: id)
-        try #require(stored.needsAttention)
-
-        let extras = LocalWorkspaceExtras(store: store)
-        #expect(extras.freshness(for: id) == stored)
-        #expect(extras.freshness(for: UUID()).isEmpty)
-    }
+    // MARK: The config flags
 
     @Test func theConfigFlagsAreTheStoresOwn() throws {
         let store = makeStore()

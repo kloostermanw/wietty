@@ -186,8 +186,10 @@ covers the frame between the store changing and the override being cleared.
 A workspace removed while its own page is on screen is the same situation and gets
 the same treatment (`PaneRouter.workspacesChanged`, wired to the workspace ids
 rather than the workspaces, so a rename is not a removal). Only that page: a
-process log belongs to a workspace too and stays readable after it is gone, and the
-settings panel belongs to no workspace at all. See `WorkspaceSettingsView.md`.
+process log belongs to a workspace too and stays, saying "Process not found", and the
+settings panel belongs to no workspace at all. See `WorkspaceSettingsView.md`. A log
+of another Mac does go with its connection (`PaneRouter.connectionsChanged`), as its
+rows do: no store would serve its feed again.
 
 ## The local terminal in the pane
 
@@ -358,11 +360,15 @@ clicked, and its process row is marked while it is on screen.
 
 A `ProcessLogRef` names the section that serves the log (its store's key, so
 `SectionSource.local` for this Mac) and the job (`JobRef`: workspace, kind and name).
-Open log on this Mac's card makes one with `SectionSource.local`. The pane keeps one
+Open log on a card makes one with the card's own section (`JobActions.openLog`), on
+this Mac's card and on another Mac's alike. The pane keeps one
 `LogPaneModel`, and `RightTerminalView` calls its `show` whenever the selection or the
-section's store changes: it stops the feed it held and starts a `LogFeed` from the
+section's store changes, and on every Open log (`PaneRouter.logOpens`): it stops the
+feed it held and starts a `LogFeed` from the
 package for the new ref (`store.log(of:)`), which subscribes to the log on the control
-channel (`log.subscribe`). The same ref on the same store keeps its feed; a selection
+channel (`log.subscribe`). The same ref on the same store keeps its feed, unless that
+feed is dead (`gone`, or refused with an `error`): Open log on it again then tries a
+fresh feed; a selection
 that is no log shows none and so unsubscribes; a section whose store was replaced (an
 edited connection) gets a new feed. `ProcessLogView` draws that feed and reads no
 supervisor and no `ProjectStore`.
@@ -656,10 +662,14 @@ Legend:
   `TerminalRow`, `GitState`) as the other Mac sent them, with nothing mapped in
   between. Each remote card gets a `liveRow` that looks its row up by id in the
   store's current `workspaces` (`WorkspaceSectionView.liveRow`), and
-  `actingOn` the store. Actions that
-  have no remote equivalent (edit, enable sync, apply config, process
-  controls) do not exist in a remote section's `SectionActions`
-  (`SectionActions.requests`), so the card offers no item for them. Rename, an
+  `actingOn` the store, and its entry of the store's `jobs` part, which it draws
+  its processes, tests, checks and `!` marker from, as a local card does. Actions
+  that have no remote equivalent (edit, enable sync, apply config) do not exist in
+  a remote section's `SectionActions` (`SectionActions.requests`), so the card
+  offers no item for them. The processes, tests and checks do (`actions.jobs`, made
+  by `JobActions.make` on the section's store and its `SectionRequests`, for the
+  local section and every remote one), kept only where the store has a `jobs` part
+  (`withJobs(of:)`, asked by the section when it builds a card). Rename, an
   agent of the other Mac and a prompt template do exist, as requests like the rest.
   So does the management of the workspace (Rename workspace…, Reset name, Group,
   Remove, set on every section's actions by `withManagement`), offered by a card
@@ -667,8 +677,9 @@ Legend:
   on the section's store through `WorkspaceManagement`, and `ProjectStore` is not
   called for any of them, the Local section's included. Local cards get the same
   models the same way, from the local store's `workspaces`, with the same `liveRow`
-  and `actingOn`, and what the models do not
-  carry from the `LocalWorkspaceExtras`. Tapping a remote
+  and `actingOn`, their jobs from the local store's `jobs` part, and what the
+  models do not carry (the config flags and the local only marker) from the
+  `LocalWorkspaceExtras`. Tapping a remote
   terminal row (`actions.activate`, built by `remoteActions` with
   `SectionActions.selecting`) goes one of two ways (`RowTap.rule`). A row whose
   `running` is true and whose `session` is not empty is selected at once, through

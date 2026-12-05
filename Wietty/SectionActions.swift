@@ -16,9 +16,9 @@ import WiettyShared
 /// title and run state. The workspace it receives is the one the card was drawn
 /// with: it names the workspace and its rows, and its rows may lack what ticks.
 ///
-/// A member that takes a `ManagedProcess` belongs to rows only a section with
-/// `LocalWorkspaceExtras` draws (processes, tests, checks), so a section that has
-/// the rows has the actions.
+/// What a card draws of processes, tests and checks comes from its store's `jobs`
+/// part, and what it does with them is `jobs`, for this Mac's section and another's
+/// alike.
 @MainActor
 struct SectionActions {
     // MARK: The nine requests of the control channel
@@ -84,19 +84,14 @@ struct SectionActions {
     /// Applies a `wietty.json` that changed on disk.
     var applyConfig: ((Workspace) -> Void)?
 
-    // MARK: Processes, tests and checks, with no method yet
+    // MARK: Processes, tests and checks, on the section's store
 
-    var startProcess: ((ManagedProcess, Workspace) -> Void)?
-    var stopProcess: ((ManagedProcess, Workspace) -> Void)?
-    var restartProcess: ((ManagedProcess, Workspace) -> Void)?
-    var killProcess: ((ManagedProcess, Workspace) -> Void)?
-    var openProcessLog: ((ManagedProcess, Workspace) -> Void)?
-    var runTest: ((ManagedProcess, Workspace) -> Void)?
-    var runAllTests: ((Workspace) -> Void)?
-    var openTestLog: ((ManagedProcess, Workspace) -> Void)?
-    var runCheck: ((ManagedProcess, Workspace) -> Void)?
-    var stopCheck: ((ManagedProcess, Workspace) -> Void)?
-    var openCheckLog: ((ManagedProcess, Workspace) -> Void)?
+    /// What the card's process rows, test buttons, Checks submenu and `!` marker do:
+    /// requests on the section's store (`JobActions.make`). Set by the window for
+    /// every section, and kept by a section only where its store has a `jobs` part
+    /// (`withJobs(of:)`), so nil means the section offers none of it: a Mac of 2.2.0
+    /// sends no `jobs` part.
+    var jobs: JobActions?
 
     /// Which of the optional actions exist, in the order they are declared. This is
     /// the one thing about a section's actions that a card draws (its menus are built
@@ -108,9 +103,61 @@ struct SectionActions {
          askNewGroup != nil, removeWorkspace != nil, moveWorkspace != nil,
          toggleWorkspaceCollapsed != nil,
          applyConfig != nil,
-         startProcess != nil, stopProcess != nil, restartProcess != nil, killProcess != nil,
-         openProcessLog != nil, runTest != nil, runAllTests != nil, openTestLog != nil,
-         runCheck != nil, stopCheck != nil, openCheckLog != nil]
+         jobs != nil]
+    }
+}
+
+/// What a section does with its processes, tests and checks: each a request on its
+/// store, by the job's `JobRef`, never a call on a `ManagedProcess`.
+///
+/// Not awaited through `SectionBusy`, as the requests that manage workspaces are not
+/// (`SectionRequests`): a failure is said in the section, with the server's words, and
+/// a `not-found` is dropped, since the state already shows the change.
+@MainActor
+struct JobActions {
+    var start: (JobRef) -> Void
+    var stop: (JobRef) -> Void
+    var restart: (JobRef) -> Void
+    var kill: (JobRef) -> Void
+    var clearLog: (JobRef) -> Void
+    /// Starts every test of the workspace that is not running.
+    var runAllTests: (UUID) -> Void
+    /// Puts the job's log in the pane: no request, the pane's feed subscribes.
+    var openLog: (JobRef) -> Void
+
+    /// The actions of a section, on its store, reporting through its requests.
+    ///
+    /// - Parameter section: the section the store serves, which the log's ref names.
+    /// - Parameter reports: whether a failure is still this section's to show: false
+    ///   for a store that an edited connection has replaced since (`SectionRequests.run`).
+    /// - Parameter show: puts a log in the pane.
+    static func make(store: WorkspaceStore, requests: SectionRequests, section: SectionSource,
+                     reports: @escaping @MainActor () -> Bool = { true },
+                     show: @escaping (ProcessLogRef) -> Void) -> JobActions {
+        @MainActor func request(_ work: @escaping @MainActor () async throws -> Void) {
+            requests.run(reports: reports, work)
+        }
+        return JobActions(
+            start: { job in request { try await store.startJob(job) } },
+            stop: { job in request { try await store.stopJob(job) } },
+            restart: { job in request { try await store.restartJob(job) } },
+            kill: { job in request { try await store.killJob(job) } },
+            clearLog: { job in request { try await store.clearLog(of: job) } },
+            runAllTests: { workspace in request { _ = try await store.runAllTests(in: workspace) } },
+            openLog: { job in show(ProcessLogRef(section: section, job: job)) })
+    }
+}
+
+extension SectionActions {
+    /// These actions as a section of `store` offers them: `jobs` only where the store
+    /// has a `jobs` part. Asked by the section each time it is drawn, so a store that
+    /// gains its part offers the jobs from then on (`offered` changes, and its cards
+    /// are drawn again).
+    func withJobs(of store: WorkspaceStore) -> SectionActions {
+        guard !store.supportsJobs, jobs != nil else { return self }
+        var actions = self
+        actions.jobs = nil
+        return actions
     }
 }
 

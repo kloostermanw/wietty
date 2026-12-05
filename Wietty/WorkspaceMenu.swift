@@ -14,7 +14,9 @@ enum WorkspaceMenuItem: Equatable, Identifiable {
     /// The same list, each entry first asking what to run the agent with.
     case addAgentWithArgs
     /// A submenu over the workspace's configured `checks`, each a submenu of its own
-    /// offering "Run" (run that check now) and "Open log" (its output in the pane).
+    /// offering "Run" (run that check now), "Stop" (while it runs), "Open log" (its
+    /// output in the pane) and "Clear log". Offered where the section has jobs
+    /// (`SectionActions.jobs`): a store with a `jobs` part, this Mac's or another's.
     case checks
     /// Claude by name, offered exactly where there are no agent submenus: a section
     /// whose agent list is empty (a Mac of 2.0.0 sends none, a Mac with no agents
@@ -101,7 +103,7 @@ enum WorkspaceMenu {
             items.append(.addAgent)
             if actions.askAgentArguments != nil { items.append(.addAgentWithArgs) }
         }
-        if actions.runCheck != nil { items.append(.checks) }
+        if actions.jobs != nil { items.append(.checks) }
         if actions.addWorkspace != nil { items.append(.addWorkspace) }
 
         let manages = card.canManage

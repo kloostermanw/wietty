@@ -33,12 +33,13 @@ import WiettyShared
     private func card(_ workspace: Workspace, collapsed: Bool = false,
                       actions: SectionActions = .everything(),
                       extras: LocalWorkspaceExtras? = nil,
+                      jobs: JobWorkspace? = nil,
                       live: Bool = true,
                       selectedRow: UUID? = nil,
                       selectedProcess: String? = nil,
                       syncEnabled: Bool = true) -> WorkspaceCardView {
         WorkspaceCardView(workspace: workspace, collapsed: collapsed, actions: actions,
-                          extras: extras, liveRow: live ? { $0 } : nil,
+                          extras: extras, jobs: jobs, liveRow: live ? { $0 } : nil,
                           selectedRow: selectedRow,
                           selectedProcess: selectedProcess,
                           syncEnabled: syncEnabled, onToggleCollapsed: {})
@@ -191,7 +192,7 @@ import WiettyShared
         let base = card(workspace)
         #expect(card(workspace, actions: .requestsOnly()) != base)
         var oneLess = SectionActions.everything()
-        oneLess.openCheckLog = nil
+        oneLess.jobs = nil
         #expect(card(workspace, actions: oneLess) != base)
 
         let first = LocalWorkspaceExtras(store: store())
@@ -200,6 +201,45 @@ import WiettyShared
         #expect(card(workspace, extras: first) != card(workspace, extras: LocalWorkspaceExtras(store: store())))
 
         #expect(card(workspace, live: false) != base)
+    }
+
+    /// A card draws its processes, tests, checks and `!` marker from its entry of the
+    /// section's `jobs` part, so a change of one row is a change of the card, and so
+    /// is a section that gains the part. Where a log ends draws nothing, and is not.
+    @Test func theJobsAreComparedWithoutWhereTheirLogsEnd() {
+        let jobs = JobWorkspace(workspace: workspace.id,
+                                processes: [JobRow(name: "npm", state: .running, kind: "long_running", logEnd: 3)],
+                                tests: [JobRow(name: "unit", state: .idle)],
+                                checks: [JobRow(name: "lock", state: .finished, actionNeeded: false)])
+        let base = card(workspace, jobs: jobs)
+        #expect(base != card(workspace))
+        #expect(base == card(workspace, jobs: jobs))
+
+        var wrote = jobs
+        wrote.processes[0].logEnd = 900
+        #expect(card(workspace, jobs: wrote) == base)
+
+        var changes: [JobWorkspace] = []
+        var next = jobs
+        next.processes[0].state = .failed
+        next.processes[0].exitCode = 1
+        changes.append(next)
+        next = jobs
+        next.tests[0].state = .running
+        changes.append(next)
+        next = jobs
+        next.checks[0].actionNeeded = true
+        next.checks[0].message = "run composer install"
+        changes.append(next)
+        next = jobs
+        next.checks[0].detail = "composer.lock changed"
+        changes.append(next)
+        next = jobs
+        next.processes.append(JobRow(name: "queue", state: .idle))
+        changes.append(next)
+        for change in changes {
+            #expect(card(workspace, jobs: change) != base)
+        }
     }
 
     /// A card is drawn with closures that act on its section's store, so the card of
@@ -255,20 +295,15 @@ import WiettyShared
 
     /// Every optional action has its own place in what is compared.
     @Test func everyOptionalActionIsOneOfTheOffered() {
-        #expect(SectionActions.requestsOnly().offered == Array(repeating: false, count: 24))
-        #expect(SectionActions.everything().offered == Array(repeating: true, count: 24))
+        #expect(SectionActions.requestsOnly().offered == Array(repeating: false, count: 14))
+        #expect(SectionActions.everything().offered == Array(repeating: true, count: 14))
         var seen: Set<[Bool]> = []
         let setters: [(inout SectionActions) -> Void] = [
             { $0.askRename = { _, _ in } }, { $0.askAgentArguments = { _, _ in } },
             { $0.addWorkspace = {} }, { $0.editWorkspace = { _ in } },
             { $0.renameWorkspace = { _ in } }, { $0.enableConfigSync = { _ in } },
             { $0.removeWorkspace = { _ in } }, { $0.applyConfig = { _ in } },
-            { $0.startProcess = { _, _ in } }, { $0.stopProcess = { _, _ in } },
-            { $0.restartProcess = { _, _ in } }, { $0.killProcess = { _, _ in } },
-            { $0.openProcessLog = { _, _ in } }, { $0.runTest = { _, _ in } },
-            { $0.runAllTests = { _ in } }, { $0.openTestLog = { _, _ in } },
-            { $0.runCheck = { _, _ in } }, { $0.stopCheck = { _, _ in } },
-            { $0.openCheckLog = { _, _ in } },
+            { $0.jobs = JobActions.noop },
             { $0.resetWorkspaceName = { _ in } }, { $0.setWorkspaceGroup = { _, _ in } },
             { $0.askNewGroup = { _ in } }, { $0.moveWorkspace = { _, _ in } },
             { $0.toggleWorkspaceCollapsed = { _ in } },
@@ -279,7 +314,7 @@ import WiettyShared
             #expect(actions.offered.filter { $0 }.count == 1)
             seen.insert(actions.offered)
         }
-        #expect(seen.count == 24)
+        #expect(seen.count == 14)
     }
 
     /// A section that hands over complete rows has nothing else to draw them from, so
@@ -331,6 +366,12 @@ import WiettyShared
                     == selection.selects(processLog: ProcessLogRef(
                         section: .local, job: JobRef(workspace: workspace, kind: .process, name: name))),
                         "\(selection) \(name)")
+                // A card of another Mac marks a process row of its own section only.
+                let theirs = SectionSource.connection(connection)
+                #expect((name == ContentView.selectedProcess(selection, in: workspace, section: theirs))
+                    == selection.selects(processLog: ProcessLogRef(
+                        section: theirs, job: JobRef(workspace: workspace, kind: .process, name: name))),
+                        "\(selection) \(name) remote")
             }
         }
     }
@@ -495,6 +536,8 @@ import WiettyShared
     @Observable
     final class Model {
         var workspace: Workspace
+        /// The card's entry of a `jobs` part, as a section hands it over.
+        var jobs: JobWorkspace?
         /// Read by the section and by nothing else: a reason to draw the section again.
         var tick = 0
         /// Set on the card from outside it, through the environment.
@@ -521,6 +564,7 @@ import WiettyShared
             WorkspaceCardView(
                 workspace: model.workspace, collapsed: false, actions: .everything(),
                 extras: extras,
+                jobs: model.jobs,
                 liveRow: { row in
                     counts.rows += 1
                     return row
@@ -615,16 +659,16 @@ import WiettyShared
     }
 
     /// What the card reads from the store through its extras is not compared, and
-    /// does not have to be: the store and its supervisors are `@Observable`, so a
-    /// change in what the body read draws the card again by itself. Here a test
-    /// appears in the workspace, the section is not drawn again, and the card is.
+    /// does not have to be: the store is `@Observable`, so a change in what the body
+    /// read draws the card again by itself. Here the workspace's `wietty.json`
+    /// changes on disk, the section is not drawn again, and the card is.
     @Test func aChangeInTheStoreDrawsTheCardThoughNothingComparedChanged() async throws {
         let folder = TestScratch.root.appendingPathComponent(UUID().uuidString)
         try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let store = ProjectStore(defaults: UserDefaults(suiteName: "test.skip.\(UUID().uuidString)")!,
-                                 service: FakeTerminalService(),
-                                 testSupervisor: TestSupervisor(launcher: FakeProcessLauncher()))
+                                 service: FakeTerminalService())
         try store.addProject(url: folder)
+        store.enableConfigSync(for: store.projects[0])
         let id = store.projects[0].id
         let model = Model(workspace: workspace(id: id))
         let counts = Counts()
@@ -636,14 +680,35 @@ import WiettyShared
 
         let section = counts.section
         let rows = counts.rows
-        store.testSupervisor.apply(
-            WorkspaceConfig(name: nil, agents: [], terminals: [],
-                            tests: ["phpunit": TestConfig(command: "phpunit")]),
-            projectId: id, directory: folder)
-        try? #require(extras.tests(for: id).map(\.name) == ["phpunit"])
+        try ConfigFile.write(WorkspaceConfig(name: nil, agents: [], terminals: ["Terminal 1"]), in: folder)
+        store.configFileDidChange(id)
+        try? #require(extras.configChanged(id))
 
         #expect(await eventually(host) { counts.rows > rows })
         #expect(counts.section == section)
+    }
+
+    /// A job that changes state draws its card again; a line written to its log,
+    /// which moves only where the log ends, does not.
+    @Test func aJobThatChangesStateDrawsTheCardAndALogLineDoesNot() async {
+        let model = Model(workspace: workspace())
+        model.jobs = JobWorkspace(workspace: model.workspace.id,
+                                  processes: [JobRow(name: "npm", state: .running, logEnd: 1)])
+        let counts = Counts()
+        let host = hosted(Section(model: model, counts: counts))
+        model.tick += 1
+        #expect(await drawnAgain(host, counts, after: 1))
+
+        var section = counts.section
+        let rows = counts.rows
+        model.jobs?.processes[0].logEnd = 200
+        #expect(await drawnAgain(host, counts, after: section))
+        #expect(counts.rows == rows)
+
+        section = counts.section
+        model.jobs?.processes[0].state = .finished
+        #expect(await drawnAgain(host, counts, after: section))
+        #expect(counts.rows > rows)
     }
 
     /// The colour of the card at a point where only its background is drawn.

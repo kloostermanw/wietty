@@ -143,7 +143,8 @@ struct ContentView: View {
                                       onRestartRow: { restartRow($0) },
                                       remoteBusy: remoteBusy,
                                       onRemoteRowGone: { router.rowGone($0, replacement: $1) },
-                                      onRestartMCPServer: { runtime.restartMCP() })
+                                      onRestartMCPServer: { runtime.restartMCP() },
+                                      logOpens: router.logOpens)
                 }
                 .frame(maxWidth: .infinity)
             }
@@ -585,6 +586,7 @@ struct ContentView: View {
                             groupActions: groupActions(for: .connection(connection.id),
                                                        macName: connection.name),
                             selectedRow: paneSelection.row(in: .connection(connection.id)),
+                            selection: paneSelection,
                             onRemoveConnection: {
                                 remoteConnections.remove(id: connection.id)
                                 remoteWorkspaces.sync()
@@ -680,11 +682,12 @@ struct ContentView: View {
 
     // MARK: - What the cards mark
 
-    /// The name of the process of a workspace of this Mac whose log the pane is
+    /// The name of the process of a workspace of `section` whose log the pane is
     /// showing, or nil. A test's log and a check's are not a process row's, so they
-    /// mark none, and neither does a log of another Mac.
-    static func selectedProcess(_ selection: PaneSelection, in workspace: UUID) -> String? {
-        guard case let .processLog(log) = selection, log.section == .local,
+    /// mark none, and neither does a log of another section.
+    static func selectedProcess(_ selection: PaneSelection, in workspace: UUID,
+                                section: SectionSource = .local) -> String? {
+        guard case let .processLog(log) = selection, log.section == section,
               log.job.workspace == workspace, log.job.kind == .process else { return nil }
         return log.job.name
     }
@@ -714,6 +717,9 @@ struct ContentView: View {
     /// channel's too, as in every section (`withManagement`), and report in the
     /// section (`SectionRequests`).
     ///
+    /// Processes, tests and checks are the channel's too, as in every section
+    /// (`JobActions`), and report in the section (`SectionRequests`).
+    ///
     /// Every other action has no method yet and still calls `ProjectStore`, looking
     /// its workspace up there by id (`project(for:)`). Those report in
     /// `store.lastError`.
@@ -742,21 +748,8 @@ struct ContentView: View {
             guard let project = project(for: workspace) else { return }
             store.applyConfigChanges(for: project)
         }
-        actions.startProcess = { process, _ in process.start() }
-        actions.stopProcess = { process, _ in process.stop() }
-        actions.restartProcess = { process, _ in process.restart() }
-        actions.killProcess = { process, _ in process.kill() }
-        actions.openProcessLog = { process, workspace in openProcessLog(process, in: workspace.id) }
-        actions.runTest = { test, workspace in
-            store.testSupervisor.run(projectId: workspace.id, name: test.name)
-        }
-        actions.runAllTests = { store.testSupervisor.runAll(projectId: $0.id) }
-        actions.openTestLog = { test, workspace in openTestLog(test, in: workspace.id) }
-        actions.runCheck = { check, workspace in
-            store.runCheckNow(projectId: workspace.id, name: check.name)
-        }
-        actions.stopCheck = { check, _ in check.stop() }
-        actions.openCheckLog = { check, workspace in openCheckLog(check, in: workspace.id) }
+        actions.jobs = JobActions.make(store: localWorkspaces, requests: localRequests, section: .local,
+                                       show: { router.show(.log($0)) })
         return actions
     }
 
@@ -810,31 +803,14 @@ struct ContentView: View {
         Task { _ = try? await restart(found.row, found.workspace) }
     }
 
-    /// Puts a process's log in the pane. Deliberately reached only from "Open log"
-    /// and the context menu, never from a click on the row: a process row has no
-    /// activate action, so clicking one still does nothing.
-    private func openProcessLog(_ process: ManagedProcess, in workspace: UUID) {
-        router.show(.log(ProcessLogRef(section: .local,
-                                       job: JobRef(workspace: workspace, kind: .process, name: process.name))))
-    }
-
-    private func openTestLog(_ test: ManagedProcess, in workspace: UUID) {
-        router.show(.log(ProcessLogRef(section: .local,
-                                       job: JobRef(workspace: workspace, kind: .test, name: test.name))))
-    }
-
-    private func openCheckLog(_ check: ManagedProcess, in workspace: UUID) {
-        router.show(.log(ProcessLogRef(section: .local,
-                                       job: JobRef(workspace: workspace, kind: .check, name: check.name))))
-    }
-
     // MARK: - A remote section's actions
 
     /// What a section of another Mac can do: the nine requests of its `WorkspaceStore`,
     /// awaited one at a time per connection (`SectionBusy`), with what three of them
     /// mean for this window's pane. A thrown error is put in the window's alert. And
     /// the management of its workspaces, offered where that Mac manages
-    /// (`withManagement`), which reports in the section.
+    /// (`withManagement`), and its processes, tests and checks (`JobActions`), offered
+    /// where that Mac sends a `jobs` part, both of which report in the section.
     ///
     /// Nothing here holds a workspace or a row: the closures capture the store, the
     /// connection's id and this view's state, and are handed the row when the user
@@ -881,8 +857,17 @@ struct ContentView: View {
                                           selection: { paneSelection },
                                           storeIsCurrent: { storeIsCurrent() },
                                           show: { router.show($0, local: selection) })
-        return withManagement(withDialogs(selecting, in: .connection(connection)),
-                              in: .connection(connection))
+        var managed = withManagement(withDialogs(selecting, in: .connection(connection)),
+                                     in: .connection(connection))
+        if let requests = remoteRequests.state(for: connection) {
+            // An edited connection keeps its section's requests and gets a new store,
+            // so a failure of the old store's request is not the new section's.
+            managed.jobs = JobActions.make(store: remoteStore, requests: requests,
+                                           section: .connection(connection),
+                                           reports: { storeIsCurrent() },
+                                           show: { router.show(.log($0)) })
+        }
+        return managed
     }
 
     // MARK: - Events and bells

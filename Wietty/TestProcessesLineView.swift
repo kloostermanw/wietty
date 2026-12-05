@@ -1,21 +1,25 @@
 import SwiftUI
-import WiettyCore
+import WiettyShared
 
-/// A line of test-process buttons with an `All` button pinned to the top right.
+/// A line of test buttons with an `All` button pinned to the top right, drawn from
+/// the tests of the section's `jobs` part, for this Mac and for another alike.
 /// The per-test buttons flow (and wrap) on the left; each button's border color
 /// reflects the last outcome (green passed, red failed, neutral for
 /// never-run/stale) and shows a spinner while running. Clicking a button runs
 /// that test; `All` runs every test (and never shows a spinner itself). Rendered
 /// only when the workspace defines at least one test (the caller guards on
-/// `!tests.isEmpty`).
+/// `!tests.isEmpty`). Every action is the section's request (`JobActions`).
 struct TestProcessesLineView: View {
-    let tests: [ManagedProcess]
-    let onRun: (ManagedProcess) -> Void
+    let tests: [JobRow]
+    let onRun: (JobRow) -> Void
     let onRunAll: () -> Void
-    let onOpenLog: (ManagedProcess) -> Void
+    /// Ends a running test (SIGKILL on the serving Mac).
+    let onCancel: (JobRow) -> Void
+    let onOpenLog: (JobRow) -> Void
+    let onClearLog: (JobRow) -> Void
     /// Copies a test's `ManagedProcessID` so a prompt can point an agent at its output
-    /// through the MCP tools. Defaulted so a caller that never wires it can leave it out.
-    var onCopyId: (ManagedProcess) -> Void = { _ in }
+    /// through the MCP tools. Nil offers no item: only this Mac's section has it.
+    var onCopyId: ((JobRow) -> Void)?
 
     var body: some View {
         HStack(alignment: .top, spacing: 6) {
@@ -27,14 +31,10 @@ struct TestProcessesLineView: View {
                         action: { onRun(test) }
                     )
                     .contextMenu {
-                        Button("Run") { onRun(test) }
-                        if processIsRunning(for: test.state) {
-                            Button("Cancel") { test.kill() }
+                        ForEach(Array(JobRowMenus.test(test, copiesId: onCopyId != nil).enumerated()),
+                                id: \.offset) { _, item in
+                            menuItem(item, test)
                         }
-                        Divider()
-                        Button("Open log") { onOpenLog(test) }
-                        Button("Clear log") { test.clearLog() }
-                        Button("Copy ID for agent") { onCopyId(test) }
                     }
                 }
             }
@@ -45,6 +45,18 @@ struct TestProcessesLineView: View {
                 appearance: TestButtonAppearance(style: .neutral, running: false),
                 action: onRunAll
             )
+        }
+    }
+
+    @ViewBuilder private func menuItem(_ item: TestMenuItem, _ test: JobRow) -> some View {
+        switch item {
+        case .run: Button("Run") { onRun(test) }
+        case .cancel: Button("Cancel") { onCancel(test) }
+        case .separator: Divider()
+        case .openLog: Button("Open log") { onOpenLog(test) }
+        case .clearLog: Button("Clear log") { onClearLog(test) }
+        case .copyId:
+            if let onCopyId { Button("Copy ID for agent") { onCopyId(test) } }
         }
     }
 }

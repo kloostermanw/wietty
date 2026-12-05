@@ -18,10 +18,13 @@ final class PaneRouter {
     /// `private(set)` so the answer to "what can change what the pane shows" is the
     /// list of methods below rather than every file holding a reference.
     private(set) var override: PaneOverride?
+    /// How many times a log was put in the pane, the one already there included.
+    private(set) var logOpens = 0
 
     /// Puts something in front of the local terminal.
     func show(_ override: PaneOverride) {
         self.override = override
+        if case .log = override { logOpens += 1 }
     }
 
     /// Uncovers the local terminal, whatever was over it.
@@ -71,17 +74,23 @@ final class PaneRouter {
         }
     }
 
-    /// A connection removed while one of its rows was on screen takes the row with
-    /// it and puts the local terminal back, because the rows went with the connection
+    /// A connection removed while one of its rows, or one of its logs, was on screen
+    /// takes it along and puts the local terminal back, because the rows went with the connection
     /// and a placeholder would be a dead end with nothing left to click out of it.
     ///
     /// Deliberately only the remote case. The settings panel is where connections are
     /// deleted now, so clearing any override here would make the panel vanish under
     /// the cursor of the person using it.
     func connectionsChanged(to ids: [UUID]) {
-        if case let .remote(row) = override, let connection = row.connection,
-           !ids.contains(connection) {
-            override = nil
+        switch override {
+        case let .remote(row):
+            if let connection = row.connection, !ids.contains(connection) { override = nil }
+        case let .log(log):
+            // A log of another Mac goes with its connection too: no store would ever
+            // serve its feed again.
+            if case let .connection(connection) = log.section, !ids.contains(connection) { override = nil }
+        default:
+            break
         }
     }
 

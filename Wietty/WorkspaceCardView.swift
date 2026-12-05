@@ -37,15 +37,23 @@ struct WorkspaceCardView: View, Equatable {
     /// Which of the optional actions exist is compared (`SectionActions.offered`).
     /// The actions themselves only act.
     let actions: SectionActions
-    /// What a local card shows that the models do not carry: processes, tests, checks,
-    /// freshness, the config flags and a row's local only marker.
-    /// Nil for a card of another Mac, which shows none of it.
+    /// What a local card shows that the channel does not carry: the config flag and a
+    /// row's local only marker. Nil for a card of another Mac, which shows none of it.
+    /// Also what says the card is this Mac's, which is where Copy ID for agent is
+    /// offered: a `ManagedProcessID` means something only to the serving Mac's MCP.
     ///
     /// Whether there are extras, and of which store, is compared. What they answer is
-    /// read from the store and its supervisors, which are `@Observable`, where it is
-    /// drawn: the tests, processes, freshness and config flag in the body, the checks
-    /// when the header's menu is built, which the body does too.
+    /// read from the store, which is `@Observable`, where it is drawn: the config flag
+    /// in the body, the local only marker in the row's leaf.
     let extras: LocalWorkspaceExtras?
+    /// The workspace's processes, tests and checks: its entry of the section's `jobs`
+    /// part, for this Mac and for another alike. Nil where the section's store has no
+    /// `jobs` part (a Mac of 2.2.0), and for a workspace the part does not list. The
+    /// card then draws no process rows, no tests and no `!` marker.
+    ///
+    /// Compared without where each log ends (`JobWorkspace.drawn`): a row that changes
+    /// state draws the card again, a line written to a log does not.
+    let jobs: JobWorkspace?
     /// A row as it is now: its live title, whether it runs or has exited, its bell.
     /// Called in the row's leaf view and nowhere above it, so a change in what it
     /// answers draws that row again and nothing else. It has to read an `@Observable`
@@ -65,8 +73,7 @@ struct WorkspaceCardView: View, Equatable {
     /// Compared, as the rows it marks.
     let selectedRow: UUID?
     /// The name of the process whose log the pane is showing, when it is a process of
-    /// this workspace. Nil on a remote card, whose processes are not this app's to
-    /// show.
+    /// this workspace in this card's section.
     ///
     /// Compared.
     let selectedProcess: String?
@@ -121,6 +128,7 @@ struct WorkspaceCardView: View, Equatable {
         /// The rows that are marked, which is also whether the card is the active one.
         let selectedRows: [UUID]
         let selectedProcess: String?
+        let jobs: JobWorkspace?
         let syncEnabled: Bool
         let extrasStore: ObjectIdentifier?
         let actingOn: ObjectIdentifier?
@@ -136,6 +144,7 @@ struct WorkspaceCardView: View, Equatable {
 
     init(workspace: Workspace, collapsed: Bool, actions: SectionActions,
          extras: LocalWorkspaceExtras? = nil,
+         jobs: JobWorkspace? = nil,
          liveRow: ((TerminalRow) -> TerminalRow)? = nil,
          selectedRow: UUID? = nil,
          selectedProcess: String? = nil,
@@ -147,6 +156,7 @@ struct WorkspaceCardView: View, Equatable {
         self.collapsed = collapsed
         self.actions = actions
         self.extras = extras
+        self.jobs = jobs
         self.liveRow = liveRow
         self.selectedRow = selectedRow
         self.selectedProcess = selectedProcess
@@ -163,6 +173,7 @@ struct WorkspaceCardView: View, Equatable {
                 .filter { Self.marks($0, selectedRow: selectedRow) }
                 .map(\.id),
             selectedProcess: selectedProcess,
+            jobs: jobs?.drawn,
             syncEnabled: syncEnabled,
             extrasStore: extras.map { ObjectIdentifier($0.store) },
             actingOn: actingOn,
@@ -234,20 +245,28 @@ struct WorkspaceCardView: View, Equatable {
     /// The workspace's git state. Nil until the serving side knows it.
     private var git: GitState? { workspace.git }
 
-    // What only a local card has. Each is read here, in the card's body, so a change
-    // to one redraws this card.
-
-    /// The workspace's tests. Empty on a remote card and on a workspace with none.
-    private var tests: [ManagedProcess] { extras?.tests(for: workspace.id) ?? [] }
-    /// The workspace's managed processes. Empty on a remote card.
-    private var processes: [ManagedProcess] { extras?.processes(for: workspace.id) ?? [] }
+    /// The workspace's tests, in the order their buttons are drawn. Empty without a
+    /// `jobs` part and on a workspace with none.
+    private var tests: [JobRow] { jobs?.tests ?? [] }
+    /// The workspace's managed processes, in the order their rows are drawn.
+    private var processes: [JobRow] { jobs?.processes ?? [] }
     /// The workspace's configured checks, in menu order. Empty on any workspace with
     /// no `checks`, which draws the disabled empty-state row.
-    private var checks: [ManagedProcess] { extras?.checks(for: workspace.id) ?? [] }
-    /// This workspace's last freshness-check results. The red `!` marker appears
-    /// when any is asking for action. Empty on a remote card, which shows no marker.
-    private var freshness: [FreshnessResult] { extras?.freshness(for: workspace.id) ?? [] }
+    private var checks: [JobRow] { jobs?.checks ?? [] }
+    /// The checks asking for action, which the red `!` marker is drawn for. Drawn as
+    /// the rows carry them, never derived from a check's state.
+    private var checksNeedingAction: [JobRow] { jobs?.checksNeedingAction ?? [] }
+    /// Read here, in the card's body, so a change redraws this card. Only a local
+    /// card has it.
     private var configChanged: Bool { extras?.configChanged(workspace.id) ?? false }
+
+    /// Whether the card offers Copy ID for agent: on this Mac's section only.
+    private var copiesId: Bool { extras != nil }
+
+    /// Names one of the workspace's jobs for a request.
+    private func ref(_ kind: JobKind, _ row: JobRow) -> JobRef {
+        JobRef(workspace: workspace.id, kind: kind, name: row.name)
+    }
 
     /// Starts one of the requests the control channel has a method for.
     ///
@@ -292,10 +311,12 @@ struct WorkspaceCardView: View, Equatable {
                 if !tests.isEmpty {
                     TestProcessesLineView(
                         tests: tests,
-                        onRun: { actions.runTest?($0, workspace) },
-                        onRunAll: { actions.runAllTests?(workspace) },
-                        onOpenLog: { actions.openTestLog?($0, workspace) },
-                        onCopyId: { copyManagedProcessId($0, isTest: true) }
+                        onRun: { actions.jobs?.start(ref(.test, $0)) },
+                        onRunAll: { actions.jobs?.runAllTests(workspace.id) },
+                        onCancel: { actions.jobs?.kill(ref(.test, $0)) },
+                        onOpenLog: { actions.jobs?.openLog(ref(.test, $0)) },
+                        onClearLog: { actions.jobs?.clearLog(ref(.test, $0)) },
+                        onCopyId: copiesId ? { copyManagedProcessId($0, isTest: true) } : nil
                     )
                     .padding(.leading, 18)
                 }
@@ -402,7 +423,7 @@ struct WorkspaceCardView: View, Equatable {
                 }
                 .buttonStyle(.plain)
             }
-            if freshness.needsAttention {
+            if !checksNeedingAction.isEmpty {
                 Button { showingFreshness = true } label: {
                     Image(systemName: "exclamationmark.circle.fill")
                         .foregroundStyle(.red)
@@ -410,7 +431,7 @@ struct WorkspaceCardView: View, Equatable {
                 }
                 .buttonStyle(.plain)
                 .popover(isPresented: $showingFreshness, arrowEdge: .bottom) {
-                    FreshnessDetailView(results: freshness)
+                    FreshnessDetailView(checks: checksNeedingAction)
                 }
             }
             Spacer(minLength: 8)
@@ -523,8 +544,9 @@ struct WorkspaceCardView: View, Equatable {
     }
 
     /// The `Checks` submenu: one entry per configured check, each a submenu offering
-    /// "Run", "Stop" (enabled only while the check runs, so a check waiting on input
-    /// can be ended), "Open log" and "Clear log". Empty is drawn the same way an empty agent submenu is: a
+    /// "Run" (a run now, past the cache), "Stop" (enabled only while the check runs,
+    /// so a check waiting on input can be ended), "Open log" and "Clear log", each a
+    /// request on the section's store (`JobActions`). Empty is drawn the same way an empty agent submenu is: a
     /// disabled row that says where checks come from, so it does not read as a menu
     /// that failed to build.
     @ViewBuilder private func checksSubmenu(_ item: WorkspaceMenuItem) -> some View {
@@ -534,14 +556,12 @@ struct WorkspaceCardView: View, Equatable {
             } else {
                 ForEach(checks) { check in
                     Menu(check.name) {
-                        Button("Run") { actions.runCheck?(check, workspace) }
-                        if let stopCheck = actions.stopCheck {
-                            Button("Stop") { stopCheck(check, workspace) }
-                                .disabled(!processIsRunning(for: check.state))
-                        }
+                        Button("Run") { actions.jobs?.start(ref(.check, check)) }
+                        Button("Stop") { actions.jobs?.stop(ref(.check, check)) }
+                            .disabled(!check.isRunning)
                         Divider()
-                        Button("Open log") { actions.openCheckLog?(check, workspace) }
-                        Button("Clear log") { check.clearLog() }
+                        Button("Open log") { actions.jobs?.openLog(ref(.check, check)) }
+                        Button("Clear log") { actions.jobs?.clearLog(ref(.check, check)) }
                     }
                 }
             }
@@ -564,24 +584,25 @@ struct WorkspaceCardView: View, Equatable {
     /// The pasteboard handle for a process or test row: its `ManagedProcessID`, which
     /// the MCP `get_managed_process_*` tools resolve. A process and a test may share a
     /// name, so the handle carries which one this is.
-    private func copyManagedProcessId(_ process: ManagedProcess, isTest: Bool) {
-        Clipboard.copy(ManagedProcessID.string(projectId: workspace.id, name: process.name, isTest: isTest))
+    private func copyManagedProcessId(_ row: JobRow, isTest: Bool) {
+        Clipboard.copy(ManagedProcessID.string(projectId: workspace.id, name: row.name, isTest: isTest))
     }
 
     private var children: some View {
         VStack(alignment: .leading, spacing: 2) {
             if !processes.isEmpty {
                 ForEach(processes) { process in
+                    let job = ref(.process, process)
                     ProcessRowView(
-                        process: process,
+                        row: process,
                         isSelected: process.name == selectedProcess,
-                        onStart: { actions.startProcess?(process, workspace) },
-                        onStop: { actions.stopProcess?(process, workspace) },
-                        onRestart: { actions.restartProcess?(process, workspace) },
-                        onKill: { actions.killProcess?(process, workspace) },
-                        onOpenLog: { actions.openProcessLog?(process, workspace) },
-                        onClearLog: { process.clearLog() },
-                        onCopyId: { copyManagedProcessId(process, isTest: false) }
+                        onStart: { actions.jobs?.start(job) },
+                        onStop: { actions.jobs?.stop(job) },
+                        onRestart: { actions.jobs?.restart(job) },
+                        onKill: { actions.jobs?.kill(job) },
+                        onOpenLog: { actions.jobs?.openLog(job) },
+                        onClearLog: { actions.jobs?.clearLog(job) },
+                        onCopyId: copiesId ? { copyManagedProcessId(process, isTest: false) } : nil
                     )
                 }
             }

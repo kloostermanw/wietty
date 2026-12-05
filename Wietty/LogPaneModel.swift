@@ -15,9 +15,12 @@ import WiettyShared
     @ObservationIgnored private weak var store: WorkspaceStore?
 
     /// Stops the feed it held and starts one for `ref` on `store`. Nil shows none.
-    /// The same ref on the same store keeps the feed it has.
+    /// The same ref on the same store keeps the feed it has, unless that feed is dead
+    /// (the job was gone, or the subscription refused, as the ninth one is): asked
+    /// again for it, as Open log does (`PaneRouter.logOpens`), it tries a fresh feed.
     func show(_ ref: ProcessLogRef?, store: WorkspaceStore?) {
-        if feed != nil, let ref, let store, ref == self.ref, store === self.store { return }
+        if let feed, !feed.gone, feed.error == nil,
+           let ref, let store, ref == self.ref, store === self.store { return }
         feed?.stop()
         feed = nil
         self.ref = nil
