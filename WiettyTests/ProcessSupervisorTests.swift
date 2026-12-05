@@ -68,6 +68,71 @@ import WiettyCore
         #expect(sup.process(projectId: pid, name: "a")?.state == .orphaned)
     }
 
+    /// Main actor turns until the condition holds, failing after ten seconds. What it
+    /// waits for is a change the supervisor makes on its own, a turn or more after the
+    /// exit that causes it.
+    private func until(_ what: String, sourceLocation: SourceLocation = #_sourceLocation,
+                       _ condition: () -> Bool) async {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !condition() {
+            guard ContinuousClock.now < deadline else {
+                Issue.record("never came: \(what)", sourceLocation: sourceLocation)
+                return
+            }
+            await Task.yield()
+        }
+    }
+
+    @Test func anOrphanThatStopsLeavesTheSupervisorWithoutAnotherApply() async throws {
+        let launcher = FakeProcessLauncher()
+        let sup = ProcessSupervisor(launcher: launcher)
+        sup.apply(config(["a": ProcessConfig(command: "a", autoStart: true), "b": ProcessConfig(command: "b")]),
+                  projectId: pid, directory: dir)
+        sup.apply(config(["b": ProcessConfig(command: "b")]), projectId: pid, directory: dir)
+        let orphan = try #require(sup.process(projectId: pid, name: "a"))
+        #expect(orphan.state == .orphaned)
+        #expect(sup.isOrphan(orphan))
+
+        launcher.last.onExit(0)
+        await until("the orphan leaving") { sup.process(projectId: pid, name: "a") == nil }
+        #expect(sup.processes(for: pid).map(\.name) == ["b"])
+        #expect(!sup.isOrphan(orphan))
+    }
+
+    @Test func anOrphanWhoseDefinitionReturnsBeforeItStopsStaysAndIsNoOrphan() throws {
+        let launcher = FakeProcessLauncher()
+        let sup = ProcessSupervisor(launcher: launcher)
+        let a = config(["a": ProcessConfig(command: "a", autoStart: true)])
+        sup.apply(a, projectId: pid, directory: dir)
+        sup.apply(config([:]), projectId: pid, directory: dir)
+        let process = try #require(sup.process(projectId: pid, name: "a"))
+        #expect(sup.isOrphan(process))
+
+        sup.apply(a, projectId: pid, directory: dir)
+        #expect(sup.process(projectId: pid, name: "a") === process)
+        #expect(!sup.isOrphan(process))
+        #expect(process.state == .running)
+        #expect(launcher.launches.count == 1)
+
+        // The watch that would have dropped it is gone with the orphan's mark, and it
+        // is the only thing that drops a process between two applies, so the exit
+        // leaves the process where it is.
+        launcher.last.onExit(0)
+        #expect(process.state == .finished)
+        #expect(sup.process(projectId: pid, name: "a") === process)
+    }
+
+    @Test func anOrphanOfARemovedWorkspaceIsNoOrphanAnyMore() throws {
+        let launcher = FakeProcessLauncher()
+        let sup = ProcessSupervisor(launcher: launcher)
+        sup.apply(config(["a": ProcessConfig(command: "a", autoStart: true)]), projectId: pid, directory: dir)
+        sup.apply(config([:]), projectId: pid, directory: dir)
+        let orphan = try #require(sup.process(projectId: pid, name: "a"))
+        sup.removeWorkspace(pid)
+        #expect(!sup.isOrphan(orphan))
+        #expect(sup.processes(for: pid).isEmpty)
+    }
+
     @Test func daemonAlreadyUpSkipsAutoStart() {
         let launcher = FakeProcessLauncher()
         launcher.immediateExit["probe"] = 0 // status says up

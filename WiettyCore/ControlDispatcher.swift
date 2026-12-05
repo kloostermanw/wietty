@@ -427,8 +427,12 @@ package final class ControlDispatcher {
     /// supervisors start only what is idle, finished or failed, and answer false for
     /// the rest, which is `invalid`. The command is the definition's: nothing of the
     /// params is run.
+    ///
+    /// An orphan is refused before anything else: its command is no longer in
+    /// `wietty.json`, and nothing that is not in the file runs.
     private func startJob(_ ref: JobRef) throws -> Data {
         let target = try resolvedJob(ref)
+        try refuseOrphan(target, ref)
         let started: Bool
         switch ref.kind {
         case .process: started = target.start()
@@ -444,8 +448,18 @@ package final class ControlDispatcher {
         guard ref.kind == .process else {
             throw ControlError(code: Code.invalid, message: "Only a process can be restarted.")
         }
+        // A restart of an orphan would kill it and launch the removed command again,
+        // also once a stop it was given settles.
+        try refuseOrphan(target, ref)
         target.restart()
         return ControlJSON.emptyObject
+    }
+
+    /// `invalid` for a process whose definition left `wietty.json` while it ran. It can
+    /// still be stopped, killed and have its log cleared, and it goes once it stops.
+    private func refuseOrphan(_ target: ManagedProcess, _ ref: JobRef) throws {
+        guard ref.kind == .process, store.processes.isOrphan(target) else { return }
+        throw Self.orphaned
     }
 
     private func runAllTests(_ params: WorkspaceJobsParams) throws -> Data {
@@ -513,6 +527,7 @@ package final class ControlDispatcher {
     package static func noJobNamed(_ kind: JobKind) -> ControlError {
         ControlError(code: Code.notFound, message: "No such \(kind.rawValue).")
     }
+    private static let orphaned = ControlError(code: Code.invalid, message: "It is no longer in wietty.json.")
     private static let noGroupNamed = ControlError(code: Code.notFound, message: "No such group.")
     private static let emptyName = ControlError(code: Code.invalid, message: "A name cannot be empty.")
 

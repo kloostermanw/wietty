@@ -361,7 +361,9 @@ config while its log is on screen. `isTest` picks the namespace:
 `store.testSupervisor.test(projectId:name:)` when true, otherwise
 `store.processes.process(projectId:name:)`. A log whose process can no longer be
 found shows "Process not found", which is reachable by removing the workspace or
-editing the process out of `wietty.json` while its log is up.
+editing the process out of `wietty.json` while its log is up (at once for a process
+that is not running, and when it stops for one that was, which is kept as an orphan
+until then).
 
 ```
 ┌ ▸ genotool ───────────────────────────────────────────────────────┐
