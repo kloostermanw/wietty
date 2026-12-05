@@ -196,6 +196,10 @@ package final class ControlStateSource {
 
     /// How often the parts were encoded. For tests and measurements.
     package private(set) var encodeCount = 0
+    /// How often each part was encoded, by part name. For measurements.
+    package private(set) var partEncodeCounts: [String: Int] = [:]
+    /// The main actor time the encodes took, in all. For measurements.
+    package private(set) var encodeTime: Duration = .zero
     /// How many subscriptions are live: one per session that is past its `hello`
     /// and not over. For tests and logs.
     package var subscriberCount: Int { subscribers.count }
@@ -227,11 +231,13 @@ package final class ControlStateSource {
         }
         guard stale else { return cached }
         encodeCount += 1
+        let started = ContinuousClock.now
         cached = withObservationTracking {
             encodeAll()
         } onChange: { [weak self] in
             self?.readValueWillChange()
         }
+        encodeTime += ContinuousClock.now - started
         return cached
     }
 
@@ -261,6 +267,7 @@ package final class ControlStateSource {
 
     private func offer<Value: Encodable>(_ part: String, _ value: Value, in result: inout [String: Data]) {
         let data: Data
+        partEncodeCounts[part, default: 0] += 1
         do {
             data = try ControlJSON.encode(value)
         } catch {
