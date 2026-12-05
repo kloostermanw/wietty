@@ -493,7 +493,7 @@ private final class SentRows {
         let shown = try await app.openQuietly()
         app.selection.select(row: shown.id)
         let client = await app.otherClient()
-        let log = ProcessLogRef(projectId: app.workspace, name: "npm")
+        let log = ProcessLogRef(section: .local, job: JobRef(workspace: app.workspace, kind: .process, name: "npm"))
 
         for cover in [PaneOverride.settings, .log(log), .workspaceSettings(app.workspace),
                       .remote(RowAddress(source: .connection(UUID()), terminal: UUID()))] {

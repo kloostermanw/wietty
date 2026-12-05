@@ -129,7 +129,7 @@ main window. See `UpdateAlertModifier.md`.
 | xterm.js | `remote_index.html`, not a SwiftUI view | the browser client this app serves |
 
 `RightTerminalView` is the one place a libghostty surface (this Mac's terminal or
-another Mac's), a plain text log, the settings form and a workspace's own page can appear, because
+another Mac's), a job's log (drawn from its feed), the settings form and a workspace's own page can appear, because
 the pane holds one thing. It draws none of them itself: a local selection goes to
 `TerminalPaneView`, as a remote one does (which shows a pane for the row's session), a log to
 `ProcessLogView`, settings to `SettingsView`, a workspace page to

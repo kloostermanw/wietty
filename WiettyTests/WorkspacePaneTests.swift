@@ -76,10 +76,10 @@ import WiettyShared
     }
 
     /// A log belongs to a workspace too, and it is the pane's own rule that it
-    /// survives: the log is text the app already holds, so it stays readable after
-    /// the workspace is gone.
+    /// survives: the serving Mac says when the job is gone (the feed's `gone`), and
+    /// the pane shows that rather than vanishing.
     @Test func removingAWorkspaceLeavesALogUp() {
-        let log = PaneOverride.log(ProcessLogRef(projectId: workspace, name: "npm"))
+        let log = PaneOverride.log(ProcessLogRef(section: .local, job: JobRef(workspace: workspace, kind: .process, name: "npm")))
         let router = PaneRouter()
         router.show(log)
         router.workspacesChanged(to: [])
@@ -87,15 +87,17 @@ import WiettyShared
     }
 
     /// A process, a test and a check can share a name within one workspace, so the
-    /// namespace flags are part of a log's identity: a check log and a test log with
-    /// the same name are different refs, and neither is the process log. Without this,
-    /// "Open log" on a check would land on the process's output.
+    /// job's kind is part of a log's identity: a check log and a test log with the same
+    /// name are different refs, and neither is the process log. Without this, "Open
+    /// log" on a check would land on the process's output. The section is part of it
+    /// too: the same folder cloned onto two Macs gives both a workspace with one id.
     @Test func aCheckLogIsADistinctNamespaceFromTestAndProcess() {
-        let process = ProcessLogRef(projectId: workspace, name: "lint")
-        let test = ProcessLogRef(projectId: workspace, name: "lint", isTest: true)
-        let check = ProcessLogRef(projectId: workspace, name: "lint", isCheck: true)
+        let process = ProcessLogRef(section: .local, job: JobRef(workspace: workspace, kind: .process, name: "lint"))
+        let test = ProcessLogRef(section: .local, job: JobRef(workspace: workspace, kind: .test, name: "lint"))
+        let check = ProcessLogRef(section: .local, job: JobRef(workspace: workspace, kind: .check, name: "lint"))
         #expect(process != check)
         #expect(test != check)
+        #expect(process != ProcessLogRef(section: .connection(UUID()), job: process.job))
         #expect(PaneSelection.processLog(check).selects(processLog: check))
         #expect(!PaneSelection.processLog(check).selects(processLog: process))
     }

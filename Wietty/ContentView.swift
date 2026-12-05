@@ -680,12 +680,13 @@ struct ContentView: View {
 
     // MARK: - What the cards mark
 
-    /// The name of the process of a workspace whose log the pane is showing, or nil.
-    /// A test's log and a check's are not a process row's, so they mark none.
+    /// The name of the process of a workspace of this Mac whose log the pane is
+    /// showing, or nil. A test's log and a check's are not a process row's, so they
+    /// mark none, and neither does a log of another Mac.
     static func selectedProcess(_ selection: PaneSelection, in workspace: UUID) -> String? {
-        guard case let .processLog(log) = selection, log.projectId == workspace,
-              !log.isTest, !log.isCheck else { return nil }
-        return log.name
+        guard case let .processLog(log) = selection, log.section == .local,
+              log.job.workspace == workspace, log.job.kind == .process else { return nil }
+        return log.job.name
     }
 
     // MARK: - The local section's actions
@@ -813,15 +814,18 @@ struct ContentView: View {
     /// and the context menu, never from a click on the row: a process row has no
     /// activate action, so clicking one still does nothing.
     private func openProcessLog(_ process: ManagedProcess, in workspace: UUID) {
-        router.show(.log(ProcessLogRef(projectId: workspace, name: process.name)))
+        router.show(.log(ProcessLogRef(section: .local,
+                                       job: JobRef(workspace: workspace, kind: .process, name: process.name))))
     }
 
     private func openTestLog(_ test: ManagedProcess, in workspace: UUID) {
-        router.show(.log(ProcessLogRef(projectId: workspace, name: test.name, isTest: true)))
+        router.show(.log(ProcessLogRef(section: .local,
+                                       job: JobRef(workspace: workspace, kind: .test, name: test.name))))
     }
 
     private func openCheckLog(_ check: ManagedProcess, in workspace: UUID) {
-        router.show(.log(ProcessLogRef(projectId: workspace, name: check.name, isCheck: true)))
+        router.show(.log(ProcessLogRef(section: .local,
+                                       job: JobRef(workspace: workspace, kind: .check, name: check.name))))
     }
 
     // MARK: - A remote section's actions

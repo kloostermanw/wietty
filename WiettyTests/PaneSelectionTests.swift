@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import WiettyShared
 @testable import Wietty
 
 /// What the main window's pane shows, and therefore which sidebar row is marked.
@@ -25,7 +26,8 @@ import Foundation
     }
 
     private func log(_ name: String, isTest: Bool = false, in id: UUID? = nil) -> ProcessLogRef {
-        ProcessLogRef(projectId: id ?? project, name: name, isTest: isTest)
+        ProcessLogRef(section: .local,
+                      job: JobRef(workspace: id ?? project, kind: isTest ? .test : .process, name: name))
     }
 
     @Test func nothingSelectedIsNone() {

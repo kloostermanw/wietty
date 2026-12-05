@@ -75,7 +75,7 @@ selection, a remote one, or none at all goes to `TerminalPaneView`, which shows 
 session its row has in a libghostty surface fed from the serving Mac (every state it
 draws, for a row of either Mac, is in `TerminalPaneView.md`; what is particular to a row
 of this Mac is described next); a log
-to `ProcessLogView`, which is text this app already holds; settings to
+to `ProcessLogView`, which draws the feed of that log the pane holds (`LogPaneModel`); settings to
 `SettingsView` (see `SettingsView.md`); a workspace to `WorkspaceSettingsView`
 (see `WorkspaceSettingsView.md`).
 
@@ -340,9 +340,10 @@ marked, because the pane holds one thing.
 
 Each kind's match is on everything that makes it unique. A terminal row matches on
 its section as well as the row's id (`PaneSelection.selects(_:)`, with a
-`RowAddress`), since a row id is only unique on the Mac that owns it. A process row matches on the workspace as well as the name, since two
-workspaces routinely declare a process under the same name, and on `isTest`, since
-processes and tests are separate namespaces that may share one. No selection
+`RowAddress`), since a row id is only unique on the Mac that owns it. A process row matches on its section, on the workspace as well as the name, since two
+workspaces routinely declare a process under the same name, and on the job's kind
+(`JobRef.kind`), since processes, tests and checks are separate namespaces that may
+share one. No selection
 matches no row, which is what leaves every row unmarked before anything has been
 clicked. The fill itself is `SidebarRowBackground` and is described in
 `TerminalRowView.md`.
@@ -355,15 +356,24 @@ menu's "Open log", which is what `ProcessRowView.md` describes. Once it is there
 behaves exactly like a remote session: it stays until a terminal or remote row is
 clicked, and its process row is marked while it is on screen.
 
-`ProcessLogView` looks its process up by `ProcessLogRef` on every redraw rather
-than holding it, because a process can be stopped, restarted, or dropped from the
-config while its log is on screen. `isTest` picks the namespace:
-`store.testSupervisor.test(projectId:name:)` when true, otherwise
-`store.processes.process(projectId:name:)`. A log whose process can no longer be
-found shows "Process not found", which is reachable by removing the workspace or
-editing the process out of `wietty.json` while its log is up (at once for a process
-that is not running, and when it stops for one that was, which is kept as an orphan
-until then).
+A `ProcessLogRef` names the section that serves the log (its store's key, so
+`SectionSource.local` for this Mac) and the job (`JobRef`: workspace, kind and name).
+Open log on this Mac's card makes one with `SectionSource.local`. The pane keeps one
+`LogPaneModel`, and `RightTerminalView` calls its `show` whenever the selection or the
+section's store changes: it stops the feed it held and starts a `LogFeed` from the
+package for the new ref (`store.log(of:)`), which subscribes to the log on the control
+channel (`log.subscribe`). The same ref on the same store keeps its feed; a selection
+that is no log shows none and so unsubscribes; a section whose store was replaced (an
+edited connection) gets a new feed. `ProcessLogView` draws that feed and reads no
+supervisor and no `ProjectStore`.
+
+What it draws, in order: "Process not found" when the feed is `gone`, which is
+reachable by removing the workspace or editing the job out of `wietty.json` while its
+log is up (at once for a process that is not running, and when it stops for one that
+was, which is kept as an orphan until then); the serving Mac's own words when it
+refused the subscription (the feed's `error`, the ninth subscription of one
+connection); a small progress indicator while the feed is `loading` with no lines yet;
+and otherwise the lines.
 
 ```
 ┌ ▸ genotool ───────────────────────────────────────────────────────┐
@@ -378,21 +388,22 @@ until then).
 
 The body is a scrollable, monospaced, read-only view of the process log, one
 selectable `Text` per line inside a `LazyVStack`, with a `ScrollViewReader` jumping
-to a hidden bottom anchor whenever new output is appended (keyed on the total lines
-ever produced, not the current line count, so it keeps following the tail after the
-buffer hits its cap and the count stops climbing). It is one row per line,
+to a hidden bottom anchor whenever new output is appended (keyed on the number of the
+last line, not the current line count, so it keeps following the tail after the
+log hits its cap and the count stops climbing). It is one row per line,
 not a single `Text` of the whole joined buffer, because a lone selectable `Text`
 lays out in O(content size) synchronously on the main thread and froze the app on a
 large log. The lazy stack only lays out the rows on screen. The trade-off is that a
 text selection no longer spans lines, it is per row.
 
-Rows come from `ProcessLogBuffer.identifiedLines` and are keyed by each line's
-stable sequence number, not by its array index. Once the buffer reaches its line
+Rows come from the feed's `lines` and are keyed by each line's number (`LogFeedLine.id`),
+which the line keeps for the life of the job on the serving Mac and which goes on
+counting across a clear, not by its array index. Once the log reaches its line
 cap it trims the oldest lines from the front on every append, and an index-based key
 would then shift under every surviving row, so SwiftUI would re-diff and re-lay out
 the whole list on each append. That was a second freeze, in lazy-stack layout rather
 than in a single `Text`. The stable id lets it add and drop only the rows that
-changed. The backing `ProcessLogBuffer` also caps each line's length (not just the
+changed. The serving Mac's `ProcessLogBuffer` also caps each line's length (not just the
 line count) and treats a bare carriage return as an in-place overwrite, so
 progress-bar output cannot grow one line without bound.
 
