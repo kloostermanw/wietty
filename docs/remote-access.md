@@ -854,7 +854,7 @@ the part.
 | `log_end` | integer | the number after the last line of the job's log (see "Jobs and logs") |
 | `action_needed` | bool, optional | checks only, left out before a first run |
 | `message` | string, optional | checks only, with `action_needed`: the definition's message |
-| `detail` | string, optional | checks only, with `action_needed`: the trimmed log of the last run |
+| `detail` | string, optional | checks only, with `action_needed`: the end of the last run's log, its last 100 lines cut to at most 16 KiB of UTF-8, trimmed. Left out when it is empty (a check that printed nothing). |
 
 A 2.2.0 client ignores the part.
 

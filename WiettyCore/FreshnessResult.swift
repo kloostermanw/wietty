@@ -18,7 +18,8 @@ package struct FreshnessResult: Equatable, Sendable, Identifiable {
     /// What the user should do, already resolved: the check's `message`, or its
     /// `name` when the message is empty. Never blank.
     package var message: String
-    /// The run's log, trimmed (stdout and stderr together, as the pty merges them),
+    /// The end of the run's log, at most `CheckSupervisor.detailLineLimit` lines and
+    /// `detailByteLimit` bytes, trimmed (stdout and stderr together, as the pty merges them),
     /// shown as secondary text under the message. Empty when the command printed
     /// nothing.
     package var detail: String

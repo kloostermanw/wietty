@@ -28,6 +28,11 @@ package final class CheckSupervisor {
     @ObservationIgnored private var inFlight: [ObjectIdentifier: (token: UUID, watch: Task<FreshnessResult?, Never>)] = [:]
     private let launcher: ProcessLaunching
 
+    /// How many of the run's last lines a result's `detail` holds at most.
+    package static let detailLineLimit = 100
+    /// How many bytes of UTF-8 a result's `detail` holds at most, cut from the front.
+    package static let detailByteLimit = 16 * 1024
+
     package init(launcher: ProcessLaunching = PTYProcessLauncher()) {
         self.launcher = launcher
     }
@@ -174,9 +179,31 @@ package final class CheckSupervisor {
             name: name,
             actionNeeded: actionNeeded,
             message: messages[projectId]?[name] ?? name,
-            detail: check.log.lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            detail: Self.detail(of: check.log.lines)
         )
         recorded[projectId, default: [:]][name] = result
         return result
+    }
+
+    /// The end of a run's log, as a result's `detail`: its last `detailLineLimit`
+    /// lines, cut further from the front to at most `detailByteLimit` bytes of UTF-8
+    /// at a character's edge, then trimmed of whitespace. The `jobs` part carries
+    /// it to every client whenever any job's log moves, so it is kept small: the
+    /// whole output stays in the log.
+    package static func detail(of lines: [String]) -> String {
+        var text = lines.suffix(detailLineLimit).joined(separator: "\n")
+        if text.utf8.count > detailByteLimit {
+            var start = text.endIndex
+            var bytes = 0
+            while start > text.startIndex {
+                let before = text.index(before: start)
+                let size = text[before].utf8.count
+                if bytes + size > detailByteLimit { break }
+                bytes += size
+                start = before
+            }
+            text = String(text[start...])
+        }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

@@ -873,7 +873,10 @@ private func oneMoreTurn() async {
         row = ControlStateEncoder.jobRow(store.checkSupervisor.checks(for: id)[0], kind: .check, result: passing)
         #expect(row.actionNeeded == false)
         #expect(row.message == "lint")
-        #expect(row.detail == "")
+        // A passing check with no output sends no `detail` at all.
+        #expect(row.detail == nil)
+        let encoded = try #require(String(data: try JSONEncoder().encode(row), encoding: .utf8))
+        #expect(!encoded.contains("detail"))
     }
 
     @Test func workspacesComeInTheOrderOfTheStoreAndOneWithoutConfigIsEmpty() {

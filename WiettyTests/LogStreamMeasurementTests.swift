@@ -19,20 +19,23 @@ import WiettyShared
 ///   to that log and reading it. This line also gives how many `log` messages the
 ///   client received and the largest one in bytes.
 ///
-/// One run of the writer takes less time than the echo, so in `output` and
-/// `subscribed` it is started again each time it finishes until the echo is done.
-/// Those lines also say how long the echo took (`echo`), how many runs there were
-/// (`runs`), the mean time of a run until its exit reached the main actor, which is
-/// after the log took its last chunk (`run`), and the share of the echo's time a run
-/// was going (`beside`).
+/// Every line says how long the echo took (`echo`). One run of the writer takes less
+/// time than the echo, so in `output` and `subscribed` it is started again each time
+/// it finishes until the echo is done. Those two lines also say how many runs there
+/// were (`runs`), the mean time of a run until its exit reached the main actor, which
+/// is after the log took its last chunk (`run`), and the share of the echo's time a
+/// run was going (`beside`).
 ///
 /// The client (the package's `WorkspaceStore` on `LocalControlLink`, as the app's
 /// local section has it) is connected in all three, so it is sent the `jobs` part
 /// throughout and the subscription is the only thing `subscribed` adds to `output`.
 ///
 /// It fails when the largest `log` message is over `ControlProtocol.maxLogMessageSize`,
-/// or when the lines the client holds once the writer has exited and the client has
-/// caught up differ from the buffer's. Never on the timings: `subscribed` more than
+/// when the lines the client holds once the writer has exited and the client has
+/// caught up differ from the buffer's (each line's number as well as its text), and
+/// when `beside` is under `minimumBeside` in `output` or `subscribed`, because then
+/// part of the echo was measured beside no output and the comparison says little.
+/// Never on the timings: `subscribed` more than
 /// 20 % worse than `output` at the median is a stop of spec section 12, for a person
 /// to read off the numbers.
 ///
@@ -51,6 +54,9 @@ struct LogStreamMeasurementTests {
     private static let processName = "flood"
     /// Only ends a run in which the writer never finishes.
     private static let writerLimit: Duration = .seconds(900)
+    /// The least share of the echo, in percent, during which a run of the writer has
+    /// to be going for a phase to count.
+    private static let minimumBeside = 90
 
     @Test func echoBesideABusyLogWithAndWithoutASubscriber() async throws {
         let world = try LogStreamWorld(command: Self.writerCommand, name: Self.processName)
@@ -66,13 +72,17 @@ struct LogStreamMeasurementTests {
         }
 
         // quiet
+        let quietStart = ContinuousClock.now
         let quiet = try await StreamBaselineTests().measureEcho()
-        print("LOGSTREAM quiet \(Self.summary(quiet))")
+        let quietSeconds = (ContinuousClock.now - quietStart) / .seconds(1)
+        print("LOGSTREAM quiet \(Self.summary(quiet)) \(String(format: "echo=%.1fs", quietSeconds))")
 
         // output: nobody subscribed.
         let output = try await Self.echoWhileWriting(process: process, job: job, client: client)
         print("LOGSTREAM output \(Self.summary(output.samples)) \(output.writer)")
         #expect(world.tally.count == 0, "a log message reached a client that never subscribed")
+        #expect(output.beside >= Self.minimumBeside,
+                "output: a run of the writer went beside only \(output.beside)% of the echo")
 
         // subscribed: the same, with the client following the log.
         try await client.clearLog(of: job)
@@ -88,7 +98,7 @@ struct LogStreamMeasurementTests {
         // A wait for that condition on what the client received, which only a defect
         // keeps from coming.
         let caughtUp = await Self.wait(within: .seconds(60)) {
-            feed.lines.first?.id == process.log.firstLineNumber
+            feed.lines.map(\.id) == Self.numbers(of: process.log)
                 && feed.lines.map(\.text) == process.log.lines
         }
         let tally = world.tally.snapshot
@@ -97,6 +107,8 @@ struct LogStreamMeasurementTests {
             log-messages=\(tally.count) largest=\(tally.largest)
             """)
 
+        #expect(subscribed.beside >= Self.minimumBeside,
+                "subscribed: a run of the writer went beside only \(subscribed.beside)% of the echo")
         #expect(tally.largest <= ControlProtocol.maxLogMessageSize,
                 "a log message of \(tally.largest) bytes, over \(ControlProtocol.maxLogMessageSize)")
         #expect(tally.sizeMismatches == 0,
@@ -105,7 +117,10 @@ struct LogStreamMeasurementTests {
             the client's final lines differ from the buffer's: the client holds \(feed.lines.count) \
             from \(feed.lines.first?.id ?? -1), the buffer \(process.log.lines.count) from \
             \(process.log.firstLineNumber), first difference at index \
-            \(Self.firstDifference(feed.lines.map(\.text), process.log.lines).map(String.init) ?? "none")
+            \(Self.firstDifference(feed.lines.map(\.text), process.log.lines).map(String.init) ?? "none") \
+            in the texts and \
+            \(Self.firstDifference(feed.lines.map(\.id), Self.numbers(of: process.log)).map(String.init) ?? "none") \
+            in the numbers
             """)
     }
 
@@ -124,7 +139,7 @@ struct LogStreamMeasurementTests {
     /// one run's exit and the next one's start.
     private static func echoWhileWriting(process: ManagedProcess, job: JobRef,
                                          client: WorkspaceStore) async throws
-        -> (samples: [UInt64], writer: String) {
+        -> (samples: [UInt64], writer: String, beside: Int) {
         let echoing = Flag()
         let firstOutput = process.log.end
         let writer = Task { @MainActor () throws -> [Range<ContinuousClock.Instant>] in
@@ -163,8 +178,9 @@ struct LogStreamMeasurementTests {
         let beside = runs.reduce(0) { total, run in
             total + max(0, (min(run.upperBound, echoEnd) - max(run.lowerBound, echoStart)) / .seconds(1))
         } / echoSeconds
+        let besidePercent = Int((beside * 100).rounded())
         return (samples, String(format: "echo=%.1fs runs=%d run=%.1fs beside=%d%%",
-                                echoSeconds, runs.count, runSeconds, Int((beside * 100).rounded())))
+                                echoSeconds, runs.count, runSeconds, besidePercent), besidePercent)
     }
 
     // MARK: Helpers
@@ -185,7 +201,12 @@ struct LogStreamMeasurementTests {
         return true
     }
 
-    private static func firstDifference(_ left: [String], _ right: [String]) -> Int? {
+    /// The number of every line the buffer holds: contiguous, from its first.
+    private static func numbers(of log: ProcessLogBuffer) -> [Int] {
+        Array(log.firstLineNumber..<(log.firstLineNumber + log.lines.count))
+    }
+
+    private static func firstDifference<T: Equatable>(_ left: [T], _ right: [T]) -> Int? {
         if let index = zip(left, right).enumerated().first(where: { $0.element.0 != $0.element.1 })?.offset {
             return index
         }

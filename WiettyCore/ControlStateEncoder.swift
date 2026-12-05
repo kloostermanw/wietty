@@ -66,14 +66,15 @@ package enum ControlStateEncoder {
     }
 
     /// One row of the `jobs` part. `kind` is set for a process only, and the check's
-    /// fields only for a check that has a result.
+    /// fields only for a check that has a result; its `detail` is left out when it is
+    /// empty (a passing check that printed nothing).
     package static func jobRow(_ process: ManagedProcess, kind: JobKind, result: FreshnessResult?) -> JobRow {
         let (state, exitCode) = jobState(process.state)
         return JobRow(name: process.name, state: state, exitCode: exitCode,
                       kind: kind == .process ? process.config.kind.rawValue : nil,
                       logEnd: process.log.end,
                       actionNeeded: result?.actionNeeded, message: result?.message,
-                      detail: result?.detail)
+                      detail: result.flatMap { $0.detail.isEmpty ? nil : $0.detail })
     }
 
     /// A process's state as the wire's, with the exit code of a failed one.

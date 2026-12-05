@@ -152,6 +152,45 @@ import WiettyCore
         #expect(result.detail == "3 commits behind\nfrom stderr too")
     }
 
+    // MARK: The detail's bound
+
+    /// The run's output, one line per number, ended and exited with `code`, and the
+    /// result it recorded.
+    private func detail(after output: String, code: Int32 = 1) async throws -> String {
+        let launcher = FakeProcessLauncher()
+        let sup = CheckSupervisor(launcher: launcher)
+        sup.apply(config(["long": CheckConfig(command: "check")]), projectId: pid, directory: dir)
+        let task = await startWaiting(sup, launcher, name: "long")
+        launcher.last.onOutput(output)
+        launcher.last.onExit(code)
+        return try #require(await task.value).detail
+    }
+
+    @Test func theDetailIsTheLastHundredLinesOfTheRun() async throws {
+        #expect(CheckSupervisor.detailLineLimit == 100)
+        let output = (1...300).map { "line \($0)\n" }.joined()
+        let detail = try await detail(after: output)
+        #expect(detail == (201...300).map { "line \($0)" }.joined(separator: "\n"))
+    }
+
+    /// Lines of three byte characters, so a cut at a fixed number of bytes from the
+    /// end would land inside one unless it is kept to a character's edge.
+    @Test func theDetailIsAtMostSixteenKibibytesAndEndsWithTheLastLine() async throws {
+        #expect(CheckSupervisor.detailByteLimit == 16 * 1024)
+        let lines = (1...100).map { String(repeating: "€", count: 333) + " \($0)" }
+        let detail = try await detail(after: lines.joined(separator: "\n") + "\n")
+        #expect(detail.utf8.count <= CheckSupervisor.detailByteLimit)
+        #expect(detail.utf8.count > CheckSupervisor.detailByteLimit - 4)
+        #expect(detail.hasSuffix("\n" + lines[99]))
+        #expect(!detail.unicodeScalars.contains("\u{FFFD}"))
+        #expect(detail.unicodeScalars.first == "€")
+    }
+
+    @Test func aShortRunsDetailIsItsWholeTrimmedLog() async throws {
+        let detail = try await detail(after: "\n  one\ntwo  \n\n", code: 0)
+        #expect(detail == "one\ntwo")
+    }
+
     /// With no message set, the check's name stands in, so the popover never shows a
     /// blank instruction.
     @Test func anEmptyMessageFallsBackToTheName() async throws {
