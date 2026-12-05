@@ -142,6 +142,18 @@ package final class ControlDispatcher {
                 return .success(try moveGroup(try decode(GroupMoveParams.self, from: params)))
             case ControlMethod.groupSelect:
                 return .success(try selectGroup(try decode(GroupSelectParams.self, from: params)))
+            case ControlMethod.jobStart:
+                return .success(try startJob(try decode(JobRef.self, from: params)))
+            case ControlMethod.jobStop:
+                return .success(try resolve(try decode(JobRef.self, from: params)) { $0.stop() })
+            case ControlMethod.jobRestart:
+                return .success(try restartJob(try decode(JobRef.self, from: params)))
+            case ControlMethod.jobKill:
+                return .success(try resolve(try decode(JobRef.self, from: params)) { $0.kill() })
+            case ControlMethod.jobClearLog:
+                return .success(try resolve(try decode(JobRef.self, from: params)) { $0.clearLog() })
+            case ControlMethod.jobRunAllTests:
+                return .success(try runAllTests(try decode(WorkspaceJobsParams.self, from: params)))
             case ControlMethod.fsList:
                 return .success(try await listDirectory(try decode(DirectoryListParams.self, from: params)))
             default:
@@ -385,6 +397,62 @@ package final class ControlDispatcher {
         return try encode(try result.get())
     }
 
+    // MARK: - Jobs
+
+    /// The process, test or check a ref names, or nil. Also what a log subscription
+    /// resolves with. The three supervisors are keyed by workspace and name, so a name
+    /// of one kind is never found under another.
+    package func job(_ ref: JobRef) -> ManagedProcess? {
+        switch ref.kind {
+        case .process: return store.processes.process(projectId: ref.workspace, name: ref.name)
+        case .test: return store.testSupervisor.test(projectId: ref.workspace, name: ref.name)
+        case .check: return store.checkSupervisor.check(projectId: ref.workspace, name: ref.name)
+        }
+    }
+
+    /// The job a ref names, or the `not-found` that says which part is missing.
+    /// The sentences are the server's own and repeat nothing the client sent.
+    package func resolvedJob(_ ref: JobRef) throws -> ManagedProcess {
+        guard store.projects.contains(where: { $0.id == ref.workspace }) else { throw Self.noWorkspaceNamed }
+        guard let found = job(ref) else { throw Self.noJobNamed(ref.kind) }
+        return found
+    }
+
+    private func resolve(_ ref: JobRef, _ action: (ManagedProcess) -> Void) throws -> Data {
+        action(try resolvedJob(ref))
+        return ControlJSON.emptyObject
+    }
+
+    /// A process starts, a test runs, and a check runs now, past its cache. The
+    /// supervisors start only what is idle, finished or failed, and answer false for
+    /// the rest, which is `invalid`. The command is the definition's: nothing of the
+    /// params is run.
+    private func startJob(_ ref: JobRef) throws -> Data {
+        let target = try resolvedJob(ref)
+        let started: Bool
+        switch ref.kind {
+        case .process: started = target.start()
+        case .test: started = store.testSupervisor.run(projectId: ref.workspace, name: ref.name)
+        case .check: started = store.runCheckNow(projectId: ref.workspace, name: ref.name)
+        }
+        guard started else { throw ControlError(code: Code.invalid, message: "It is already running.") }
+        return ControlJSON.emptyObject
+    }
+
+    private func restartJob(_ ref: JobRef) throws -> Data {
+        let target = try resolvedJob(ref)
+        guard ref.kind == .process else {
+            throw ControlError(code: Code.invalid, message: "Only a process can be restarted.")
+        }
+        target.restart()
+        return ControlJSON.emptyObject
+    }
+
+    private func runAllTests(_ params: WorkspaceJobsParams) throws -> Data {
+        guard store.projects.contains(where: { $0.id == params.workspace }) else { throw Self.noWorkspaceNamed }
+        return try encode(RunAllTestsResult(started: store.testSupervisor.runAll(projectId: params.workspace).count))
+    }
+
     // MARK: - Rows
 
     private func row(_ id: UUID) throws -> (project: Project, ref: TerminalRef) {
@@ -440,6 +508,9 @@ package final class ControlDispatcher {
     private static let noRow = ControlError(code: Code.notFound, message: "No terminal has that id.")
 
     private static let noWorkspaceNamed = ControlError(code: Code.notFound, message: "No such workspace.")
+    private static func noJobNamed(_ kind: JobKind) -> ControlError {
+        ControlError(code: Code.notFound, message: "No such \(kind.rawValue).")
+    }
     private static let noGroupNamed = ControlError(code: Code.notFound, message: "No such group.")
     private static let emptyName = ControlError(code: Code.invalid, message: "A name cannot be empty.")
 

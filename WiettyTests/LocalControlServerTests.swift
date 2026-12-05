@@ -184,11 +184,20 @@ final class ControlServerFixture {
     init(writeDeadline: TimeInterval = 5, rows: Int = 0,
          maxConnections: Int = LocalControlServer.maxConnections,
          maxMessagesWaiting: Int = LocalControlServer.maxMessagesWaiting,
-         gitProvider: GitInfoProviding = FakeGitInfoProvider(), events withEvents: Bool = false) throws {
+         gitProvider: GitInfoProviding = FakeGitInfoProvider(), events withEvents: Bool = false,
+         launcher: FakeProcessLauncher? = nil) throws {
         let folder = TestScratch.root.appendingPathComponent(UUID().uuidString).appendingPathComponent("proj")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        store = ProjectStore(defaults: UserDefaults(suiteName: suite)!,
-                             service: fake, gitProvider: gitProvider)
+        if let launcher {
+            store = ProjectStore(defaults: UserDefaults(suiteName: suite)!,
+                                 service: fake, gitProvider: gitProvider,
+                                 processSupervisor: ProcessSupervisor(launcher: launcher),
+                                 testSupervisor: TestSupervisor(launcher: launcher),
+                                 checkSupervisor: CheckSupervisor(launcher: launcher))
+        } else {
+            store = ProjectStore(defaults: UserDefaults(suiteName: suite)!,
+                                 service: fake, gitProvider: gitProvider)
+        }
         try store.addProject(url: folder)
         for index in 0..<rows {
             store.addTerminalRow(slot: String(repeating: "r", count: 2000) + "\(index)", for: store.projects[0].id)

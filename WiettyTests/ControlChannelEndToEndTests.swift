@@ -508,6 +508,47 @@ private final class ChannelWorld {
         #expect(watching.workspaces == world.served)
     }
 
+    /// Client one starts a process, client two's store sees its row running; client
+    /// two stops it and client one sees it idle. Each wait is for the state.
+    @Test func aProcessStartedByOneClientIsSeenAndStoppedByAnother() async throws {
+        let launcher = FakeProcessLauncher()
+        let fixture = try ControlServerFixture(events: true, launcher: launcher)
+        defer { fixture.server.stop() }
+        let project = fixture.store.projects[0]
+        let config = WorkspaceConfig(name: nil, agents: [], terminals: [],
+                                     processes: ["web": ProcessConfig(command: "serve", kind: .longRunning)],
+                                     tests: [:], checks: [:])
+        fixture.store.processes.apply(config, projectId: project.id, directory: project.url)
+        let path = fixture.path
+        let make = { () -> WorkspaceStore in
+            let store = WorkspaceStore(makeLink: { LocalControlLink(path: path) },
+                                       requestTimeout: .seconds(10), retryDelay: .milliseconds(50))
+            store.start()
+            return store
+        }
+        let one = make(), two = make()
+        defer { one.stop(); two.stop() }
+        let job = JobRef(workspace: project.id, kind: .process, name: "web")
+        func state(_ store: WorkspaceStore) -> JobState? {
+            store.jobs(of: project.id)?.processes.first { $0.name == "web" }?.state
+        }
+        await controlUntil("both stores listing the idle process") {
+            state(one) == .idle && state(two) == .idle
+        }
+        #expect(one.supportsJobs)
+
+        try await one.startJob(job)
+        await controlUntil("the second store seeing it running") { state(two) == .running }
+        do { try await two.startJob(job); Issue.record("a second start was accepted") } catch {
+            #expect((error as? ControlError)?.code == ControlErrorCode.invalid)
+        }
+
+        try await two.stopJob(job)
+        #expect(launcher.last.handle.signals == [SIGINT])
+        launcher.last.onExit(130)
+        await controlUntil("the first store seeing it idle") { state(one) == .idle }
+    }
+
     // MARK: The WebSocket
 
     @Test func aWrongTokenIsUnauthorized() async throws {
