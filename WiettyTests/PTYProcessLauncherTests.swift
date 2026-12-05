@@ -244,6 +244,95 @@ import WiettyCore
         #expect(atExit.contains(marker))
     }
 
+    // MARK: How the command is wrapped
+
+    /// Runs one command through a real launcher and returns its exit code and what it
+    /// printed by then, without the PTY's carriage returns.
+    private func run(_ command: String) async throws -> (code: Int32, output: String) {
+        var output = ""
+        let code: Int32 = try await withCheckedThrowingContinuation { continuation in
+            do {
+                _ = try PTYProcessLauncher(spawnsFromTestHost: true).launch(
+                    command: command, directory: dir, environment: [:],
+                    onOutput: { output += $0 },
+                    onExit: { continuation.resume(returning: $0) }
+                )
+            } catch {
+                continuation.resume(throwing: error)
+            }
+        }
+        return (code, String(String.UnicodeScalarView(output.unicodeScalars.filter { $0 != "\r" })))
+    }
+
+    /// The launcher puts the command in parentheses after a `cd`. A command whose
+    /// last line ends in a `#` comment once swallowed the closing parenthesis, so the
+    /// shell failed to parse the whole line and nothing ran.
+    @Test func aCommandEndingInACommentRuns() async throws {
+        let (code, output) = try await run("echo wietty-comment # says hello")
+        #expect(code == 0)
+        #expect(output.contains("wietty-comment\n"))
+    }
+
+    @Test func aCommandEndingInANewlineRuns() async throws {
+        let (code, output) = try await run("echo wietty-newline\n")
+        #expect(code == 0)
+        #expect(output.contains("wietty-newline\n"))
+    }
+
+    @Test func aCommandOfSeveralLinesRunsEveryLineAndKeepsTheLastExitCode() async throws {
+        let (code, output) = try await run("echo wietty-one # first\n# a line of its own\necho wietty-two\nexit 4 # last")
+        #expect(code == 4)
+        #expect(output.contains("wietty-one\nwietty-two\n"))
+    }
+
+    /// The same, through a scheduled check's path: a check whose command ends in a
+    /// comment passed before the launcher wrapped it, and failed on every tick after.
+    @Test func aCheckWithATrailingCommentPassesThroughTheRealLauncher() async throws {
+        let sup = CheckSupervisor(launcher: PTYProcessLauncher(spawnsFromTestHost: true))
+        let workspace = UUID()
+        sup.apply(WorkspaceConfig(name: nil, agents: [], terminals: [],
+                                  checks: ["fresh": CheckConfig(command: "echo wietty-check # up to date")]),
+                  projectId: workspace, directory: dir)
+        let result = try #require(await sup.runAndWait(projectId: workspace, name: "fresh"))
+        #expect(!result.actionNeeded)
+        #expect(result.detail == "wietty-check")
+    }
+
+    // MARK: The drain at the exit
+
+    /// A writer that outlives the child and keeps the terminal full gives the drain
+    /// at the exit something to read on every read. The drain stops after
+    /// `exitDrainLimit` bytes, so the exit is reported; the rest keeps streaming
+    /// through the read source, as a grandchild's output does. A reader that never
+    /// runs dry stands in for that writer: whether a real one keeps the terminal full
+    /// on every read depends on how the two are scheduled.
+    @Test func theDrainAtTheExitStopsAfterItsLimitWhenTheTerminalNeverRunsDry() {
+        var delivered = 0
+        var reads = 0
+        let end = PTYExitDrain.drain(limit: 10_000, read: {
+            reads += 1
+            return .data(String(repeating: "y", count: 4096), bytes: 4096)
+        }, deliver: { delivered += $0.utf8.count })
+        #expect(end == .limit)
+        #expect(reads == 3)
+        #expect(delivered == 3 * 4096)
+        #expect(PTYExitDrain.exitDrainLimit == 1024 * 1024)
+    }
+
+    @Test func theDrainAtTheExitStopsWhenAReadWouldBlockOrAtTheEnd() {
+        var queue: [PTYExitDrain.Read] = [.data("a", bytes: 1), .data("b", bytes: 1), .wouldBlock, .data("c", bytes: 1)]
+        var delivered = ""
+        let empty = PTYExitDrain.drain(limit: 100, read: { queue.removeFirst() }, deliver: { delivered += $0 })
+        #expect(empty == .empty)
+        #expect(delivered == "ab")
+
+        queue = [.data("x", bytes: 1), .end]
+        delivered = ""
+        let end = PTYExitDrain.drain(limit: 100, read: { queue.removeFirst() }, deliver: { delivered += $0 })
+        #expect(end == .end)
+        #expect(delivered == "x")
+    }
+
     private func waitUntil(_ condition: @MainActor () -> Bool, timeout: Duration = .seconds(5)) async throws {
         let start = ContinuousClock.now
         while !condition() {

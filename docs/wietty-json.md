@@ -343,7 +343,9 @@ codes removed.
 
 The command runs in a login shell rooted at the workspace folder, the same way a
 process or test command does, with the workspace-wide `shell_init` prepended, so
-`PATH` and your tooling resolve. Unlike a process or test, a check carries no `env`
+`PATH` and your tooling resolve. Like theirs, it may end in a `#` comment: the launcher
+closes the parenthesis it wraps every command in on a line of its own, so a comment
+cannot swallow it. Unlike a process or test, a check carries no `env`
 or `allow_empty_vars` and has no per-check `shell_init` field of its own: it is a
 single line whose exit code is the whole signal. It gets none of the `WIETTY_*`
 variables either (see [Variables](#variables)): a reference expands to nothing, and
