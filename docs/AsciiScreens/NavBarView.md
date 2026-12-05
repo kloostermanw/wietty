@@ -94,8 +94,8 @@ without SwiftUI in `NavBarTitleTests`. The two steps can be wrong in different w
 - `NavBarTitle.origin(for:projects:remote:)` finds the workspace, returning a
   `PaneOrigin` (a workspace name, and a connection name for anything on another
   Mac). A terminal row of this Mac is found by the row's id, so the bar keeps its
-  line through a restart and while the row has no session, a log by its
-  `projectId`, and a row of another Mac through the `remote` closure, which is a
+  line through a restart and while the row has no session, a log of this
+  Mac by its job's workspace id (a log of another Mac gets no line yet), and a row of another Mac through the `remote` closure, which is a
   closure because that answer lives in a live state this function has no
   business knowing about.
 - `NavBarTitle.text(for:)` turns that into the line, which is where the

@@ -59,8 +59,7 @@ enum NavBarTitle {
             return nil
         case let .processLog(log):
             // Only this Mac's workspaces are known here, and a workspace id is unique
-            // only on the Mac that owns it. Open log puts only logs of this Mac in the
-            // pane so far.
+            // only on the Mac that owns it. A log of another Mac gets no line yet.
             guard log.section == .local else { return nil }
             return projects.first { $0.id == log.job.workspace }
                 .map { PaneOrigin(workspace: $0.name) }

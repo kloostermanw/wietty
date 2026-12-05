@@ -1569,8 +1569,9 @@ that client's connection, and never holds the main actor, which only queues what
 The app's own window is a client of that socket. Its Local section is drawn from a
 `WorkspaceStore` on `LocalControlLink` (`WorkspaceStore.local`), started by `ContentView` as soon as
 `ServerRuntime.start` has the server listening (`whenControlIsUp`), and the terminal actions that
-have a method go over it: open terminal, open Claude, activate, restart, stop, close and the refresh
-of git state. Their failures come back as a `ControlError` and are shown in the window's alert.
+have a method go over it: open terminal, open Claude, activate, restart, stop, close, the refresh
+of git state, and every action on a process, a test or a check (the `job.*` methods) with the
+log the pane shows (`log.subscribe`). Their failures come back as a `ControlError` and are shown in the window's alert.
 `ProjectStore.lastError` is left for the actions that have no method yet. The link reads on a thread
 of its own, so the server's 5 second rule never meets a main actor that is busy. The store has no
 probe: a link that closes (the server stopped, `ENOENT` or `ECONNREFUSED` on the connect, or a
