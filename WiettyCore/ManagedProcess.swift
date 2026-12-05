@@ -288,6 +288,13 @@ package final class ManagedProcess: Identifiable {
         if isAlive { state = .orphaned }
     }
 
+    /// The definition came back while the process still ran: it is an ordinary
+    /// running process again. A daemon whose start command was still in flight when
+    /// it was orphaned is settled by that command's exit, as any start is.
+    package func unmarkOrphaned() {
+        if state == .orphaned { state = .running }
+    }
+
     /// Marks a passed run stale: a `.finished` process returns to `.idle`. Any
     /// other state (running, failed, ...) is left unchanged. Used by the test
     /// supervisor when the working tree changes so a green test goes neutral,

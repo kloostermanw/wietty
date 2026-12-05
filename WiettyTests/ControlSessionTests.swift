@@ -1439,6 +1439,29 @@ private func settle() async {
         #expect(after.last == .wrote(.log(LogChunk(subscription: 1, first: 0, from: 0, lines: [], gone: true))))
     }
 
+    @Test func anOrphanIsGoneWhenItStopsAndNotWhenItIsOrphaned() async throws {
+        let world = try await makeLogWorld()
+        await send(world.session, try subscribe(id: 1, to: world.web))
+        world.session.writable()
+
+        let empty = WorkspaceConfig(name: nil, agents: [], terminals: [], processes: [:], tests: [:], checks: [:])
+        world.store.processes.apply(empty, projectId: world.web.workspace, directory: makeFolder())
+        let before = world.heard.count
+        await until("the source telling of the orphan") { world.heard.count > before }
+        world.session.writable()
+        #expect(!logs(world.transport).contains { $0.gone })
+        #expect(world.session.logSubscriptions == 1)
+
+        world.launcher.last.onExit(0)
+        await until("the orphan's gone") {
+            world.session.writable()
+            return logs(world.transport).contains { $0.gone }
+        }
+        #expect(logs(world.transport).last == LogChunk(subscription: 1, first: 0, from: 2, lines: [], gone: true))
+        #expect(world.session.logSubscriptions == 0)
+        #expect(ControlDispatcher(store: world.store).job(world.web) == nil)
+    }
+
     @Test func withStateInFlightAnAppendedLineWaitsForWritableAndFollowsTheState() async throws {
         let world = try await makeLogWorld()
         await send(world.session, try subscribe(id: 1, to: world.web))

@@ -27,7 +27,10 @@ Legend:
   `.orphaned`, `.stopping`, `.finished`), red for `.failed`, gray/secondary for
   neutral (`.idle`, `.starting`).
 - Process name: `process.name`, single line, middle-truncated.
-- `(orphan)`: shown only when `process.state == .orphaned`.
+- `(orphan)`: shown only when `process.state == .orphaned`. The row goes once the
+  orphan stops: `ProcessSupervisor` drops it then, without waiting for the next read
+  of `wietty.json`. An orphan cannot be started or restarted over the control
+  channel (`job.start` and `job.restart` answer `invalid`).
 - Click: no-op. Opening the log is `[▤]` and the context menu, and nothing else,
   so a click cannot take the pane from a terminal by accident.
 - Selected (`isSelected`): the row whose log the pane is showing, filled the same

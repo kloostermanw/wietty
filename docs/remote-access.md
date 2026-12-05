@@ -723,9 +723,9 @@ definition (a name of one kind is never found under another).
 
 | Method | Params | Result | What it does, and its errors |
 |---|---|---|---|
-| `job.start` | `JobRef` | `{}` | A process starts, a test runs, a check runs now, past its cache. `invalid` "It is already running." for a job that is not idle, finished or failed. A process whose command names an unset `WIETTY_*` variable answers `{}` and ends `failed` with exit code `-1` and a line starting with "Blocked:" in its log. |
+| `job.start` | `JobRef` | `{}` | A process starts, a test runs, a check runs now, past its cache. `invalid` "It is already running." for a job that is not idle, finished or failed, and `invalid` "It is no longer in wietty.json." for an orphaned process (see the `state` of a job row). A process whose command names an unset `WIETTY_*` variable answers `{}` and ends `failed` with exit code `-1` and a line starting with "Blocked:" in its log. |
 | `job.stop` | `JobRef` | `{}` | A process stops (its stop command, or the signal ladder); a test or a check is cancelled. A job that is not running answers `{}` and changes nothing. |
-| `job.restart` | `JobRef` | `{}` | A process restarts. `invalid` "Only a process can be restarted." for a test or a check. |
+| `job.restart` | `JobRef` | `{}` | A process restarts. `invalid` "Only a process can be restarted." for a test or a check, and "It is no longer in wietty.json." for an orphaned process, also while a stop it was given is still in progress. |
 | `job.kill` | `JobRef` | `{}` | SIGKILL, for all three kinds. |
 | `job.clear_log` | `JobRef` | `{}` | Empties the job's log. Its numbering goes on (see below). |
 | `job.run_all_tests` | `workspace` | `started` (how many began) | Runs every test of the workspace that is not running. `not-found` "No such workspace." |
@@ -756,7 +756,7 @@ settled line is never sent twice. A clear arrives as a `first` that jumps to the
 number, with no lines.
 
 **Gone.** When the job itself goes (its definition removed while it is idle, its
-workspace removed, an orphan that stopped and was dropped), the subscriber is sent one
+workspace removed, an orphan that stopped, which is dropped as it stops), the subscriber is sent one
 `log` with `gone: true`, and the subscription ends. That message carries the `first` and
 `from` the subscription had reached and no lines. A client ignores the lines and numbers
 of a `gone` message and keeps what it holds. It follows the `jobs` part that no longer
@@ -848,7 +848,7 @@ the part.
 | Field | Type | |
 |---|---|---|
 | `name` | string | the definition's key in `wietty.json` |
-| `state` | string | `idle`, `starting`, `running`, `stopping`, `finished`, `failed` or `orphaned` (its definition removed while it runs). A client reads a state it does not know as `idle`. |
+| `state` | string | `idle`, `starting`, `running`, `stopping`, `finished`, `failed` or `orphaned` (its definition removed while it runs). An orphan can be stopped, killed and have its log cleared, but not started or restarted, because its command is no longer in `wietty.json`. When it stops it leaves the list at once, without waiting for the file to be read again; a definition of the same name that comes back while it still runs makes it an ordinary running process again. A client reads a state it does not know as `idle`. |
 | `exit_code` | integer, optional | only with `failed`. `-1` for a launch that was blocked or refused. |
 | `kind` | string, optional | processes only: `long_running`, `daemon` or `short_running` |
 | `log_end` | integer | the number after the last line of the job's log (see "Jobs and logs") |

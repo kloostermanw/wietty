@@ -188,6 +188,67 @@ import WiettyShared
         #expect(job.state == .running)
     }
 
+    // MARK: An orphan
+
+    /// The process `web` started, then its definition removed while it runs, so it is
+    /// kept as an orphan.
+    private func makeOrphan() async throws -> World {
+        let world = try makeAll()
+        expectEmpty(try await call(world, ControlMethod.jobStart, ref(world, .process)))
+        let project = try #require(world.store.projects.first { $0.id == world.workspace })
+        let rest = WorkspaceConfig(name: nil, agents: [], terminals: [], processes: [:],
+                                   tests: ["unit": TestConfig(command: "run-unit")],
+                                   checks: ["lint": CheckConfig(command: "run-lint")])
+        world.store.processes.apply(rest, projectId: world.workspace, directory: project.url)
+        #expect(world.dispatcher.job(ref(world, .process))?.state == .orphaned)
+        return world
+    }
+
+    private func until(_ what: String, sourceLocation: SourceLocation = #_sourceLocation,
+                       _ condition: () -> Bool) async {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !condition() {
+            guard ContinuousClock.now < deadline else {
+                Issue.record("never came: \(what)", sourceLocation: sourceLocation)
+                return
+            }
+            await Task.yield()
+        }
+    }
+
+    @Test(arguments: [ControlMethod.jobStart, ControlMethod.jobRestart])
+    func startingOrRestartingARunningOrphanIsInvalidAndLaunchesNothing(method: String) async throws {
+        let world = try await makeOrphan()
+        expectError(try await call(world, method, ref(world, .process)),
+                    "invalid", "It is no longer in wietty.json.")
+        #expect(launches(world, of: .process).count == 1)
+        #expect(launches(world, of: .process)[0].handle.signals.isEmpty)
+        #expect(world.dispatcher.job(ref(world, .process))?.state == .orphaned)
+    }
+
+    @Test func stopOfAnOrphanStopsItAndThenItGoes() async throws {
+        let world = try await makeOrphan()
+        expectEmpty(try await call(world, ControlMethod.jobStop, ref(world, .process)))
+        #expect(launches(world, of: .process)[0].handle.signals == [SIGINT])
+        // A restart while it stops would relaunch it once the teardown settles.
+        expectError(try await call(world, ControlMethod.jobRestart, ref(world, .process)),
+                    "invalid", "It is no longer in wietty.json.")
+        launches(world, of: .process)[0].onExit(130)
+        await until("the orphan leaving") { world.dispatcher.job(ref(world, .process)) == nil }
+        #expect(launches(world, of: .process).count == 1)
+        expectError(try await call(world, ControlMethod.jobStart, ref(world, .process)),
+                    "not-found", "No such process.")
+    }
+
+    @Test func killAndClearLogStillReachAnOrphan() async throws {
+        let world = try await makeOrphan()
+        launches(world, of: .process)[0].onOutput("one\n")
+        expectEmpty(try await call(world, ControlMethod.jobClearLog, ref(world, .process)))
+        #expect(world.dispatcher.job(ref(world, .process))?.log.lines.isEmpty == true)
+        expectEmpty(try await call(world, ControlMethod.jobKill, ref(world, .process)))
+        #expect(launches(world, of: .process)[0].handle.signals == [SIGKILL])
+    }
+
     // MARK: job.run_all_tests
 
     @Test func runAllTestsCountsOnlyTheTestsThatStarted() async throws {

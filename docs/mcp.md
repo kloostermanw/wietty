@@ -212,7 +212,7 @@ instance and the id is stable across app restarts. A process and a test may shar
 name without colliding. It stops resolving when the workspace is removed, or when the
 definition is dropped from `wietty.json` and the process is not still alive (a
 running process whose definition is dropped is kept as `orphaned` and keeps resolving
-until it stops).
+until it stops; it is dropped as it stops, not at the next read of the file).
 
 ## `select_process` and the Mac's pane
 
