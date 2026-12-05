@@ -848,7 +848,7 @@ the part.
 | Field | Type | |
 |---|---|---|
 | `name` | string | the definition's key in `wietty.json` |
-| `state` | string | `idle`, `starting`, `running`, `stopping`, `finished`, `failed` or `orphaned` (its definition removed while it runs). An orphan can be stopped, killed and have its log cleared, but not started or restarted, because its command is no longer in `wietty.json`. When it stops it leaves the list at once, without waiting for the file to be read again; a definition of the same name that comes back while it still runs makes it an ordinary running process again. A client reads a state it does not know as `idle`. |
+| `state` | string | `idle`, `starting`, `running`, `stopping`, `finished`, `failed` or `orphaned` (its definition removed while it runs). An orphan can be stopped, killed and have its log cleared, but not started or restarted, because its command is no longer in `wietty.json`, and it never restarts itself (no `auto_restart`, no restart asked before it became an orphan). When it stops it leaves the list at once, without waiting for the file to be read again; a definition of the same name that comes back while it still runs makes it an ordinary running process again. A client reads a state it does not know as `idle`. |
 | `exit_code` | integer, optional | only with `failed`. `-1` for a launch that was blocked or refused. |
 | `kind` | string, optional | processes only: `long_running`, `daemon` or `short_running` |
 | `log_end` | integer | the number after the last line of the job's log (see "Jobs and logs") |

@@ -274,6 +274,12 @@ differently:
   resurrected, because stopping settles it to idle rather than leaving it running.
 - `short_running` processes are never restarted automatically; the flag is ignored.
 
+A process whose definition is removed from the file while it runs (an orphan) is
+never restarted automatically, of any kind: not on a non zero exit, not by a status
+probe, and not by a restart that was asked for before the definition went. It runs
+until it stops and then leaves. If a definition of the same name comes back while it
+still runs, it is an ordinary process again and `auto_restart` applies as before.
+
 See the README "Processes" section for how each kind runs, the status dot, the log
 window, and the shell environment.
 

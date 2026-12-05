@@ -122,6 +122,70 @@ import WiettyCore
         #expect(sup.process(projectId: pid, name: "a") === process)
     }
 
+    @Test func anOrphanThatCrashesIsNotRestartedAndLeaves() async throws {
+        let launcher = FakeProcessLauncher()
+        let sup = ProcessSupervisor(launcher: launcher)
+        sup.apply(config(["a": ProcessConfig(command: "a", kind: .longRunning, autoStart: true, autoRestart: true)]),
+                  projectId: pid, directory: dir)
+        sup.apply(config([:]), projectId: pid, directory: dir)
+        let orphan = try #require(sup.process(projectId: pid, name: "a"))
+        #expect(orphan.state == .orphaned)
+
+        launcher.last.onExit(1)
+        #expect(launcher.launches.count == 1)
+        #expect(orphan.state == .failed(1))
+        await until("the orphan leaving") { sup.process(projectId: pid, name: "a") == nil }
+    }
+
+    @Test func aRestartPendingWhenOrphanedDoesNotRelaunchIt() async throws {
+        let launcher = FakeProcessLauncher()
+        let sup = ProcessSupervisor(launcher: launcher, graceInterval: .zero)
+        sup.apply(config(["a": ProcessConfig(command: "a", kind: .longRunning, autoStart: true)]),
+                  projectId: pid, directory: dir)
+        let process = try #require(sup.process(projectId: pid, name: "a"))
+        process.restart() // waits for the exit to relaunch
+        sup.apply(config([:]), projectId: pid, directory: dir)
+        #expect(process.state == .orphaned)
+
+        launcher.last.onExit(0)
+        #expect(launcher.launches.count == 1)
+        #expect(process.state == .idle)
+        await until("the orphan leaving") { sup.process(projectId: pid, name: "a") == nil }
+    }
+
+    @Test func aDaemonRestartPendingWhenOrphanedDoesNotRelaunchIt() async throws {
+        let launcher = FakeProcessLauncher()
+        launcher.immediateExit["up"] = 0
+        let sup = ProcessSupervisor(launcher: launcher)
+        sup.apply(config(["d": ProcessConfig(command: "up", kind: .daemon, stop: "down", autoStart: true)]),
+                  projectId: pid, directory: dir)
+        let process = try #require(sup.process(projectId: pid, name: "d"))
+        #expect(process.state == .running)
+        process.restart() // runs "down", which has not exited yet
+        #expect(process.state == .stopping)
+        sup.apply(config([:]), projectId: pid, directory: dir)
+
+        launcher.last.onExit(0) // "down" exits
+        #expect(launcher.launches.filter { $0.command == "up" }.count == 1)
+        #expect(process.state == .idle)
+        await until("the orphan leaving") { sup.process(projectId: pid, name: "d") == nil }
+    }
+
+    @Test func aProcessWhoseDefinitionCameBackStillRestartsOnACrash() throws {
+        let launcher = FakeProcessLauncher()
+        let sup = ProcessSupervisor(launcher: launcher)
+        let a = config(["a": ProcessConfig(command: "a", kind: .longRunning, autoStart: true, autoRestart: true)])
+        sup.apply(a, projectId: pid, directory: dir)
+        sup.apply(config([:]), projectId: pid, directory: dir)
+        sup.apply(a, projectId: pid, directory: dir)
+        let process = try #require(sup.process(projectId: pid, name: "a"))
+        #expect(process.state == .running)
+
+        launcher.last.onExit(1)
+        #expect(launcher.launches.count == 2)
+        #expect(process.state == .running)
+    }
+
     @Test func anOrphanOfARemovedWorkspaceIsNoOrphanAnyMore() throws {
         let launcher = FakeProcessLauncher()
         let sup = ProcessSupervisor(launcher: launcher)
