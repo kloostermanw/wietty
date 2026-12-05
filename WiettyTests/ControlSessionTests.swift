@@ -1195,4 +1195,230 @@ private func settle() async {
         session.writable()
         #expect(transport.did == after)
     }
+
+    // MARK: - Logs
+
+    /// A store with one workspace whose `wietty.json` has a process `web`, on a fake launcher.
+    private func makeJobStore() throws -> (store: ProjectStore, launcher: FakeProcessLauncher, web: JobRef) {
+        let launcher = FakeProcessLauncher()
+        let store = ProjectStore(defaults: UserDefaults(suiteName: "test.\(UUID().uuidString)")!,
+                                 service: FakeTerminalService(), gitProvider: FakeGitInfoProvider(),
+                                 processSupervisor: ProcessSupervisor(launcher: launcher),
+                                 testSupervisor: TestSupervisor(launcher: launcher),
+                                 checkSupervisor: CheckSupervisor(launcher: launcher))
+        let folder = makeFolder()
+        let project = try store.addProject(url: folder)
+        let config = WorkspaceConfig(name: nil, agents: [], terminals: [],
+                                     processes: ["web": ProcessConfig(command: "serve", kind: .longRunning)],
+                                     tests: [:], checks: [:])
+        store.processes.apply(config, projectId: project.id, directory: folder)
+        return (store, launcher, JobRef(workspace: project.id, kind: .process, name: "web"))
+    }
+
+    private func subscribe(id: Int, to job: JobRef) throws -> ControlMessage {
+        .request(id: id, method: ControlMethod.logSubscribe, params: try ControlJSON.encode(job))
+    }
+
+    private func unsubscribe(id: Int, from subscription: Int) throws -> ControlMessage {
+        .request(id: id, method: ControlMethod.logUnsubscribe,
+                 params: try ControlJSON.encode(LogUnsubscribeParams(subscription: subscription)))
+    }
+
+    private func subscribed(id: Int, _ subscription: Int) throws -> Did {
+        .wrote(.response(id: id, outcome: .success(try ControlJSON.encode(LogSubscribeResult(subscription: subscription)))))
+    }
+
+    private func logs(_ transport: Transport) -> [LogChunk] {
+        transport.everything.compactMap {
+            if case let .wrote(.log(chunk)) = $0 { return chunk }
+            return nil
+        }
+    }
+
+    private func isLog(_ did: Did) -> Bool {
+        if case .wrote(.log) = did { return true }
+        return false
+    }
+
+    /// A session past its handshake with nothing in flight, the process started and
+    /// two lines in its log.
+    private func makeLogWorld() async throws
+        -> (store: ProjectStore, launcher: FakeProcessLauncher, web: JobRef, source: ControlStateSource,
+            session: ControlSession, transport: Transport, heard: Heard) {
+        let (store, launcher, web) = try makeJobStore()
+        let process = try #require(ControlDispatcher(store: store).job(web))
+        #expect(process.start())
+        launcher.last.onOutput("one\ntwo\n")
+        let source = ControlStateSource(store: store)
+        let heard = listen(to: source)
+        let (session, transport) = makeSession(store, source)
+        await send(session, hello())
+        session.writable()
+        return (store, launcher, web, source, session, transport, heard)
+    }
+
+    @Test func theResponseToSubscribeIsWrittenBeforeTheHistory() async throws {
+        let world = try await makeLogWorld()
+        let before = world.transport.everything.count
+
+        await send(world.session, try subscribe(id: 1, to: world.web))
+
+        #expect(Array(world.transport.everything.dropFirst(before)) == [
+            try subscribed(id: 1, 1),
+            .wrote(.log(LogChunk(subscription: 1, first: 0, from: 0, lines: ["one", "two"]))),
+        ])
+        #expect(world.session.logSubscriptions == 1)
+    }
+
+    @Test func subscribeAndUnsubscribeAnswerTheirErrors() async throws {
+        let world = try await makeLogWorld()
+        let otherWorkspace = JobRef(workspace: UUID(), kind: .process, name: "web")
+        let otherName = JobRef(workspace: world.web.workspace, kind: .process, name: "nope")
+        await send(world.session, try subscribe(id: 1, to: otherWorkspace))
+        await send(world.session, try subscribe(id: 2, to: otherName))
+        await send(world.session, .request(id: 3, method: ControlMethod.logSubscribe,
+                                           params: Data(#"{"workspace":7}"#.utf8)))
+        await send(world.session, try unsubscribe(id: 4, from: 1))
+        await send(world.session, .request(id: 5, method: ControlMethod.logUnsubscribe, params: Data("{}".utf8)))
+
+        let errors = world.transport.responses.compactMap { message -> ControlError? in
+            if case let .response(_, .failure(error)) = message { return error }
+            return nil
+        }
+        #expect(errors.map(\.code) == ["not-found", "not-found", "invalid", "not-found", "invalid"])
+        #expect(errors.map(\.message) == ["No such workspace.", "No such process.",
+                                          "The parameters are missing or malformed.",
+                                          "No log subscription has that id.",
+                                          "The parameters are missing or malformed."])
+        #expect(logs(world.transport).isEmpty)
+        #expect(world.session.logSubscriptions == 0)
+    }
+
+    @Test func unsubscribeAnswersEmptyAndNothingMoreIsSent() async throws {
+        let world = try await makeLogWorld()
+        await send(world.session, try subscribe(id: 1, to: world.web))
+        world.session.writable()
+        await send(world.session, try unsubscribe(id: 2, from: 1))
+        #expect(world.transport.everything.last == .wrote(.response(id: 2, outcome: .success(ControlJSON.emptyObject))))
+        #expect(world.session.logSubscriptions == 0)
+
+        world.launcher.last.onOutput("three\n")
+        let before = world.heard.count
+        await until("the source telling of the output") { world.heard.count > before }
+        world.session.writable()
+        #expect(logs(world.transport).count == 1)
+    }
+
+    @Test func noSecondRoundBeforeWritableAndOneAfterIt() async throws {
+        let world = try await makeLogWorld()
+        await send(world.session, try subscribe(id: 1, to: world.web))
+        #expect(logs(world.transport).count == 1)
+
+        // The output changes the `jobs` part too (its `log_end`), so the turn in which
+        // the source tells is the turn the session's logs were told in as well.
+        world.launcher.last.onOutput("three\n")
+        let before = world.heard.count
+        await until("the source telling of the output") { world.heard.count > before }
+        #expect(logs(world.transport).count == 1)
+
+        world.session.writable()
+        #expect(logs(world.transport) == [
+            LogChunk(subscription: 1, first: 0, from: 0, lines: ["one", "two"]),
+            LogChunk(subscription: 1, first: 0, from: 2, lines: ["three"]),
+        ])
+    }
+
+    @Test func aChangeWithNothingInFlightIsSentOnTheNextTurn() async throws {
+        let world = try await makeLogWorld()
+        await send(world.session, try subscribe(id: 1, to: world.web))
+        world.session.writable()
+
+        world.launcher.last.onOutput("three\n")
+        #expect(logs(world.transport).count == 1)
+        await until("the output being sent") { logs(world.transport).count == 2 }
+        #expect(logs(world.transport).last == LogChunk(subscription: 1, first: 0, from: 2, lines: ["three"]))
+    }
+
+    @Test func stateIsWrittenBeforeLogsInWritable() async throws {
+        let world = try await makeLogWorld()
+        await send(world.session, try subscribe(id: 1, to: world.web))
+        // State goes in flight with a change of its own.
+        await change(world.store, world.source, world.heard)
+        world.launcher.last.onOutput("three\n")
+        let before = world.heard.count
+        await until("the source telling of the output") { world.heard.count > before }
+        let mark = world.transport.everything.count
+
+        world.session.writable()
+        let after = Array(world.transport.everything.dropFirst(mark))
+        let firstLog = try #require(after.firstIndex(where: isLog))
+        #expect(firstLog > 0)
+        #expect(after[..<firstLog].allSatisfy(isState))
+        #expect(after[firstLog...].allSatisfy(isLog))
+        #expect(after.contains { if case .wrote(.state(ControlPart.jobs, _)) = $0 { return true }; return false })
+    }
+
+    @Test func aLongHistoryGoesOutInOneMessagePerWritable() async throws {
+        let world = try await makeLogWorld()
+        let line = String(repeating: "x", count: 8192)
+        for _ in 0..<500 { world.launcher.last.onOutput(line + "\n") }
+        await send(world.session, try subscribe(id: 1, to: world.web))
+        #expect(logs(world.transport).count == 1)
+
+        var client = LogLines()
+        client.apply(try #require(logs(world.transport).first))
+        var rounds = 1
+        while true {
+            let count = logs(world.transport).count
+            world.session.writable()
+            guard logs(world.transport).count > count else { break }
+            #expect(logs(world.transport).count == count + 1)
+            client.apply(try #require(logs(world.transport).last))
+            rounds += 1
+            guard rounds < 100 else { Issue.record("never caught up"); break }
+        }
+        #expect(rounds > 1)
+        let log = try #require(ControlDispatcher(store: world.store).job(world.web)?.log)
+        #expect(client.first == log.firstLineNumber && client.texts == log.lines)
+    }
+
+    @Test func aDefinitionRemovedWhileIdleIsGoneAfterTheStateThatRemovesIt() async throws {
+        let (store, _, web) = try makeJobStore()
+        let source = ControlStateSource(store: store)
+        let heard = listen(to: source)
+        let (session, transport) = makeSession(store, source)
+        await send(session, hello())
+        session.writable()
+        await send(session, try subscribe(id: 1, to: web))
+        session.writable()
+        let mark = transport.everything.count
+
+        let empty = WorkspaceConfig(name: nil, agents: [], terminals: [], processes: [:], tests: [:], checks: [:])
+        store.processes.apply(empty, projectId: web.workspace, directory: makeFolder())
+        let before = heard.count
+        await until("the source telling of the removal") { heard.count > before }
+
+        let after = Array(transport.everything.dropFirst(mark))
+        #expect(after.count == 2)
+        #expect(after.first.map { if case .wrote(.state(ControlPart.jobs, _)) = $0 { return true }; return false } == true)
+        #expect(after.last == .wrote(.log(LogChunk(subscription: 1, first: 0, from: 0, lines: [], gone: true))))
+        #expect(session.logSubscriptions == 0)
+    }
+
+    @Test func endLeavesNoSubscriptionAndNothingCallsIntoTheSession() async throws {
+        let world = try await makeLogWorld()
+        await send(world.session, try subscribe(id: 1, to: world.web))
+        await send(world.session, try subscribe(id: 2, to: world.web))
+        #expect(world.session.logSubscriptions == 2)
+        // A change the session's logs have seen, whose turn comes after the end.
+        world.launcher.last.onOutput("three\n")
+        world.session.end()
+        #expect(world.session.logSubscriptions == 0)
+        let after = world.transport.everything
+
+        let before = world.heard.count
+        await until("the source telling of the output") { world.heard.count > before }
+        world.session.writable()
+        #expect(world.transport.everything == after)
+    }
 }

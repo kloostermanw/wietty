@@ -93,9 +93,26 @@ package extension ControlLog {
 /// in the transport's queue. A client whose connection is closed sees every
 /// request it had out fail as a lost connection, which it has to handle anyway.
 ///
+/// **Logs.** The session answers `log.subscribe` and `log.unsubscribe` itself,
+/// because a subscription belongs to one connection and the dispatcher knows none;
+/// every other method goes to the dispatcher. Its `LogSubscriptions` says what each
+/// subscription is to be sent next. A round of `log` messages, at most one per
+/// subscription, is written only when the session is live, no round is in flight and
+/// the outbox is empty, and writing it puts logs in flight until `writable()`, which
+/// writes the state and the outbox first and then the next round. So at most one `log`
+/// message per subscription is in the transport's queue, a burst or a long history goes
+/// out in as many rounds as it takes, and state is never held behind more than one
+/// round. A round is tried after a response is written (so a subscription's history
+/// follows its response), when a watched log changed, when the source tells of a change
+/// (a removed definition makes a subscription `gone`, after the `jobs` part that shows
+/// it), and in `writable()`. A round writes the parts that changed before its logs. A
+/// connection that never subscribes is sent no `log` message, so a 2.2.0 client never
+/// meets one.
+///
 /// **Sizes.** The session checks no size of what it sends: the source offers no
-/// part whose message is over the limit, the hub hands over no such event, and a
-/// response is a few hundred bytes.
+/// part whose message is over the limit, the hub hands over no such event, a
+/// response is a few hundred bytes, and a `log` message is kept under
+/// `ControlProtocol.maxLogMessageSize` by `LogSubscriptions`.
 /// What arrives is sized by the transport, which hands a message that is too
 /// large to `receiveUnparsed`.
 ///
@@ -173,6 +190,13 @@ package final class ControlSession {
     private var droppedEvents = 0
     private var callers: [Int: CheckedContinuation<Void, Never>] = [:]
     private var nextCaller = 0
+    private lazy var logs = LogSubscriptions(resolve: { [dispatcher] in dispatcher.job($0) },
+                                             changed: { [weak self] in self?.writeLogs() })
+    /// A round of `log` messages was written and the transport has not said `writable()` since.
+    private var logsInFlight = false
+    /// What is left of the round being written. Taken off before each write, so a
+    /// `writable()` from inside `write` carries the round on in its order.
+    private var logRound: [LogChunk] = []
 
     /// How many requests are queued, the one being handled not counted. For tests and logs.
     package var waitingRequests: Int { waiting.count }
@@ -180,6 +204,8 @@ package final class ControlSession {
     package var holdsResponse: Bool { outbox.contains { !$0.isEvent } }
     /// How many events wait for `writable()`. For tests and logs.
     package var waitingEvents: Int { outbox.filter(\.isEvent).count }
+    /// How many log subscriptions this connection has. For tests and logs.
+    package var logSubscriptions: Int { logs.count }
 
     /// `write` hands one message to the transport, in order. It must not block the main actor.
     ///
@@ -227,7 +253,10 @@ package final class ControlSession {
             phase = .live
             writeChangedParts()
             guard phase == .live else { return }
-            subscription = source.subscribe { [weak self] in self?.writeChangedParts() }
+            subscription = source.subscribe { [weak self] in
+                self?.writeChangedParts()
+                self?.writeLogs()
+            }
             eventSubscription = events?.subscribe(showTerminal: showTerminal) { [weak self] message in
                 self?.deliver(message)
             }
@@ -275,8 +304,10 @@ package final class ControlSession {
     package func writable() {
         guard phase == .live else { return }
         stateInFlight = false
+        logsInFlight = false
         eventsInTransport = 0
         writeChangedParts()
+        defer { writeLogs() }
         // Taken off before it is written: a transport may call `writable()` or `end()`
         // from inside `write`, and a nested call carries on from the next one.
         while phase == .live, let next = outbox.first {
@@ -329,6 +360,58 @@ package final class ControlSession {
         !outbox.isEmpty || (stateInFlight && hasUnwrittenState)
     }
 
+    // MARK: - Logs
+
+    /// Writes the next round of `log` messages, or the rest of the one being written,
+    /// when it may: the session is live, no round is in flight and the outbox is empty.
+    /// The parts that changed go first.
+    private func writeLogs() {
+        guard phase == .live, outbox.isEmpty else { return }
+        if logRound.isEmpty {
+            guard !logsInFlight else { return }
+            logRound = logs.nextMessages()
+            guard !logRound.isEmpty else { return }
+            // Both before the parts are written: a transport may call `writable()` or
+            // `end()` from inside `write`, and a nested call carries this round on.
+            logsInFlight = true
+            writeChangedParts()
+        }
+        while phase == .live, !logRound.isEmpty {
+            write?(.log(logRound.removeFirst()))
+        }
+    }
+
+    /// The answer to a method the session answers itself, or nil for one it hands to
+    /// the dispatcher. The params are decoded as the dispatcher decodes them, and an
+    /// unknown job gets the dispatcher's own `not-found`.
+    private func answerLogMethod(_ method: String, params: Data) -> Result<Data, ControlError>? {
+        switch method {
+        case ControlMethod.logSubscribe:
+            return Self.result {
+                let job = try dispatcher.decode(JobRef.self, from: params)
+                _ = try dispatcher.resolvedJob(job)
+                return try ControlJSON.encode(LogSubscribeResult(subscription: try logs.subscribe(job)))
+            }
+        case ControlMethod.logUnsubscribe:
+            return Self.result {
+                try logs.unsubscribe(try dispatcher.decode(LogUnsubscribeParams.self, from: params).subscription)
+                return ControlJSON.emptyObject
+            }
+        default:
+            return nil
+        }
+    }
+
+    private static func result(_ body: () throws -> Data) -> Result<Data, ControlError> {
+        do {
+            return .success(try body())
+        } catch let error as ControlError {
+            return .failure(error)
+        } catch {
+            return .failure(ControlError(code: ControlErrorCode.failed, message: "The result could not be encoded."))
+        }
+    }
+
     // MARK: - Events
 
     /// One event from the hub: written behind the state that changed, or queued.
@@ -378,7 +461,11 @@ package final class ControlSession {
                 let outcome: Result<Data, ControlError>
                 switch work.kind {
                 case let .request(method, params):
-                    outcome = await dispatcher.handle(method: method, params: params)
+                    if let answered = self?.answerLogMethod(method, params: params) {
+                        outcome = answered
+                    } else {
+                        outcome = await dispatcher.handle(method: method, params: params)
+                    }
                 case .unparsed:
                     outcome = .failure(ControlError(code: ControlErrorCode.invalid,
                                                     message: "The message could not be read."))
@@ -408,6 +495,7 @@ package final class ControlSession {
         } else {
             writeChangedParts()
             write?(response)
+            writeLogs()
         }
         if let caller = work.caller { callers.removeValue(forKey: caller)?.resume() }
     }
@@ -428,6 +516,9 @@ package final class ControlSession {
         subscription = nil
         if let eventSubscription { events?.unsubscribe(eventSubscription) }
         eventSubscription = nil
+        logs.removeAll()
+        logRound = []
+        logsInFlight = false
         write = nil
         written = [:]
         waiting = []
