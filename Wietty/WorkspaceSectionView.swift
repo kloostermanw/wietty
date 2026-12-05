@@ -46,6 +46,10 @@ struct WorkspaceSectionView: View {
     /// the local section, which reads its row from the whole selection it is handed
     /// (`LocalSection.selection`), as it reads the marked process row.
     let selectedRow: UUID?
+    /// What the main window's pane shows, for the process row a card of another Mac
+    /// marks while its log is on screen. `.none` for the local section, which reads
+    /// it from `LocalSection.selection`.
+    var selection: PaneSelection = .none
     /// Makes the `liveRow` of one card. Always `liveRow(in:workspace:)` in the app. A
     /// property so that a test can tell which build of a card a row was drawn by,
     /// which is the only thing that shows whether the card was built again.
@@ -62,6 +66,7 @@ struct WorkspaceSectionView: View {
     init(store: WorkspaceStore, connection: RemoteConnection, sections: SectionCollapseState,
          actions: SectionActions, busy: SectionBusy, requests: SectionRequests,
          groupActions: SectionGroupActions, selectedRow: UUID?,
+         selection: PaneSelection = .none,
          onRemoveConnection: @escaping () -> Void) {
         self.store = store
         place = .connection(connection, onRemove: onRemoveConnection)
@@ -71,6 +76,7 @@ struct WorkspaceSectionView: View {
         self.requests = requests
         self.groupActions = groupActions
         self.selectedRow = selectedRow
+        self.selection = selection
     }
 
     /// This Mac's own section, on the store of its own core.
@@ -116,7 +122,9 @@ struct WorkspaceSectionView: View {
                 if let status = Self.statusText(store.state, name: connection.name) {
                     statusLine(status)
                 } else {
-                    cards(Self.shown(store.workspaces, groups: store.groups)) { card($0) }
+                    cards(Self.shown(store.workspaces, groups: store.groups)) {
+                        card($0, connection: connection.id)
+                    }
                 }
             }
         case let .local(local):
@@ -290,22 +298,26 @@ struct WorkspaceSectionView: View {
         return dragged
     }
 
-    /// No extras: processes, tests, checks, freshness and the config flags are the
-    /// serving Mac's own, and the channel does not carry them.
+    /// No extras: the config flags and the local only marker are the serving Mac's
+    /// own, and the channel does not carry them. Its processes, tests and checks it
+    /// does carry, in the `jobs` part, and they are drawn as a local card draws them.
     ///
     /// Every closure the card is handed captures the section's actions or an id, and
     /// never a workspace or a row: a card that compares equal is not built again, so
     /// what it holds has to be right for as long as its ids are.
-    private func card(_ workspace: Workspace) -> some View {
+    private func card(_ workspace: Workspace, connection: UUID) -> some View {
         let id = workspace.id
         let toggle = actions.toggleWorkspaceCollapsed
         return WorkspaceCardView(
             workspace: workspace,
             // The serving Mac's, as every viewer sees it (D1).
             collapsed: workspace.collapsed,
-            actions: actions,
+            // The jobs only where the store has a `jobs` part (D8).
+            actions: actions.withJobs(of: store),
+            jobs: store.jobs(of: id),
             liveRow: rowReader(store, id),
             selectedRow: selectedRow,
+            selectedProcess: ContentView.selectedProcess(selection, in: id, section: .connection(connection)),
             // The actions act on this store, so a card of another store is another card.
             actingOn: ObjectIdentifier(store),
             agents: store.agents,
@@ -318,8 +330,8 @@ struct WorkspaceSectionView: View {
 
     // MARK: The local section
 
-    /// A card of this Mac: the workspace and its rows from the store, as every
-    /// section has them, and beside them what the channel does not carry
+    /// A card of this Mac: the workspace, its rows and its jobs from the store, as
+    /// every section has them, and beside them what the channel does not carry
     /// (`LocalWorkspaceExtras`).
     ///
     /// The closure the card keeps captures the section's own action and an id, and
@@ -331,8 +343,9 @@ struct WorkspaceSectionView: View {
             workspace: workspace,
             // The core's, as every viewer of this Mac sees it (D1).
             collapsed: workspace.collapsed,
-            actions: actions,
+            actions: actions.withJobs(of: store),
             extras: local.extras,
+            jobs: store.jobs(of: id),
             // What ticks for a row is read in the row's own leaf view, from the store.
             liveRow: rowReader(store, id),
             // The same selection the pane is drawn from, so the highlighted row and
@@ -409,7 +422,8 @@ struct WorkspaceSectionView: View {
 }
 
 /// What only this Mac's own section has, beside its store: the things the control
-/// channel does not carry yet, and what the window keeps for the section.
+/// channel does not carry (the config flags and the local only marker), and what the
+/// window keeps for the section.
 ///
 /// Every member is a value the section is drawn from or an action it calls. Built by
 /// `ContentView` each time it is drawn, so a change in one of the values draws the

@@ -1,11 +1,11 @@
 import Foundation
 import SwiftUI
 import Testing
-import WiettyCore
+import WiettyShared
 @testable import Wietty
 
-/// The freshness detail popover renders its actionable results without a wiring
-/// crash, the same insurance `WorkspaceConfigEditorViewTests` gives the config rows.
+/// The freshness detail popover renders the checks of the `jobs` part that ask for
+/// action without a wiring crash, the same insurance `WorkspaceConfigEditorViewTests` gives the config rows.
 @MainActor
 @Suite struct FreshnessViewTests {
     private func render(_ view: some View) -> Bool {
@@ -13,15 +13,17 @@ import WiettyCore
     }
 
     @Test func detailViewRendersActionableResults() {
-        let results = [
-            FreshnessResult(name: "composer", actionNeeded: true, message: "run composer install",
-                            detail: "composer.lock changed"),
-            FreshnessResult(name: "clean", actionNeeded: false, message: "clean"),
+        let checks = [
+            JobRow(name: "composer", state: .finished, actionNeeded: true, message: "run composer install",
+                   detail: "composer.lock changed"),
+            JobRow(name: "clean", state: .finished, actionNeeded: false),
+            // No message from the server: the check's name stands in.
+            JobRow(name: "deps", state: .running, actionNeeded: true),
         ]
-        #expect(render(FreshnessDetailView(results: results)))
+        #expect(render(FreshnessDetailView(checks: checks)))
     }
 
     @Test func detailViewRendersWithNoActionableResults() {
-        #expect(render(FreshnessDetailView(results: [])))
+        #expect(render(FreshnessDetailView(checks: [])))
     }
 }

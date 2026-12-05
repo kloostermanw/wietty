@@ -7,9 +7,10 @@ import WiettyShared
 ///
 /// The card draws a workspace from the package's models, and those carry what the
 /// control channel carries: the local section gets them from its `WorkspaceStore`,
-/// as every section does. Everything else a local card shows has not moved onto the
-/// channel yet and comes through here. A remote section has no extras, and its
-/// cards show none of it.
+/// as every section does, its processes, tests and checks included (the `jobs`
+/// part). What a local card shows beyond that, the config flags and a row's local
+/// only marker, has not moved onto the channel yet and comes through here. A remote
+/// section has no extras, and its cards show none of it.
 ///
 /// Each member reads the store when it is called, so the view that calls it is the
 /// view that is redrawn when the value changes: the card for the members by
@@ -19,26 +20,6 @@ struct LocalWorkspaceExtras {
     let store: ProjectStore
 
     // MARK: By workspace
-
-    /// The managed processes of a workspace, in the order their rows are drawn.
-    func processes(for workspace: UUID) -> [ManagedProcess] {
-        store.processes.processes(for: workspace)
-    }
-
-    /// The tests of a workspace, in the order their buttons are drawn.
-    func tests(for workspace: UUID) -> [ManagedProcess] {
-        store.testSupervisor.tests(for: workspace)
-    }
-
-    /// The configured checks of a workspace, in menu order.
-    func checks(for workspace: UUID) -> [ManagedProcess] {
-        store.checkSupervisor.checks(for: workspace)
-    }
-
-    /// The last freshness results of a workspace, which the red `!` marker is drawn from.
-    func freshness(for workspace: UUID) -> [FreshnessResult] {
-        store.freshness(for: workspace)
-    }
 
     /// Whether the workspace writes a `wietty.json`. True for a workspace that is no
     /// longer in the store, so that nothing offers to turn sync on for it.

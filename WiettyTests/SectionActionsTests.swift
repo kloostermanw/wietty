@@ -38,18 +38,17 @@ extension SectionActions {
         actions.moveWorkspace = { _, _ in }
         actions.toggleWorkspaceCollapsed = { _ in }
         actions.applyConfig = { _ in }
-        actions.startProcess = { _, _ in }
-        actions.stopProcess = { _, _ in }
-        actions.restartProcess = { _, _ in }
-        actions.killProcess = { _, _ in }
-        actions.openProcessLog = { _, _ in }
-        actions.runTest = { _, _ in }
-        actions.runAllTests = { _ in }
-        actions.openTestLog = { _, _ in }
-        actions.runCheck = { _, _ in }
-        actions.stopCheck = { _, _ in }
-        actions.openCheckLog = { _, _ in }
+        actions.jobs = JobActions.noop
         return actions
+    }
+}
+
+extension JobActions {
+    /// Actions that do nothing, for a card that is only drawn.
+    @MainActor
+    static var noop: JobActions {
+        JobActions(start: { _ in }, stop: { _ in }, restart: { _ in }, kill: { _ in },
+                   clearLog: { _ in }, runAllTests: { _ in }, openLog: { _ in })
     }
 }
 
@@ -856,6 +855,118 @@ extension SectionActions {
         #expect(failures.all.first?.action == action)
         #expect(failures.all.first?.error == SectionActions.noSession)
         #expect(!busy.isBusy)
+        served.store.stop()
+    }
+}
+
+/// What a section does with its processes, tests and checks: requests on its store
+/// through its `SectionRequests`, over the package's real `WorkspaceStore`.
+@MainActor
+@Suite struct JobActionsTests {
+    private let workspace = UUID()
+
+    private func ref(_ kind: JobKind, _ name: String) -> JobRef {
+        JobRef(workspace: workspace, kind: kind, name: name)
+    }
+
+    /// A section of a Mac that carries jobs, with its requests and what it put in the pane.
+    private final class Shown {
+        var refs: [ProcessLogRef] = []
+    }
+
+    private func section(_ source: SectionSource = .local)
+        async -> (ServedStore, SectionRequests, Shown, JobActions) {
+        let served = ServedStore()
+        await served.connect()
+        await served.send(jobs: [JobWorkspace(workspace: workspace)])
+        let requests = SectionRequests()
+        let shown = Shown()
+        let actions = JobActions.make(store: served.store, requests: requests, section: source,
+                                      show: { shown.refs.append($0) })
+        return (served, requests, shown, actions)
+    }
+
+    private func job(of request: SentRequest?) -> JobRef? {
+        guard let request else { return nil }
+        return try? ControlJSON.decode(JobRef.self, from: Data(request.params.utf8))
+    }
+
+    /// Each action is one request on the section's store, naming its job by `JobRef`.
+    @Test func eachActionSendsItsMethodWithItsJob() async {
+        let (served, requests, _, actions) = await section()
+        let cases: [(String, (JobRef) -> Void, JobRef)] = [
+            (ControlMethod.jobStart, actions.start, ref(.process, "npm")),
+            (ControlMethod.jobStop, actions.stop, ref(.process, "npm")),
+            (ControlMethod.jobRestart, actions.restart, ref(.process, "queue")),
+            (ControlMethod.jobKill, actions.kill, ref(.test, "unit")),
+            (ControlMethod.jobClearLog, actions.clearLog, ref(.check, "lock")),
+            // A check's Run now and a test's Run are a start of their kind.
+            (ControlMethod.jobStart, actions.start, ref(.check, "lock")),
+            (ControlMethod.jobStart, actions.start, ref(.test, "unit")),
+        ]
+        for (index, (method, act, job)) in cases.enumerated() {
+            act(job)
+            let request = await served.request(index + 1)
+            #expect(request?.method == method)
+            #expect(self.job(of: request) == job)
+            served.answer(request)
+        }
+        actions.runAllTests(workspace)
+        let request = await served.request(cases.count + 1)
+        #expect(request?.method == ControlMethod.jobRunAllTests)
+        #expect(request?.params == #"{"workspace":"\#(workspace.uuidString)"}"#)
+        served.answer(request, #"{"started":2}"#)
+        #expect(requests.message == nil)
+        served.store.stop()
+    }
+
+    /// A refusal is said in the section, in the server's words.
+    @Test func aRefusalIsSaidInTheSection() async {
+        let (served, requests, _, actions) = await section()
+        actions.restart(ref(.process, "old"))
+        served.fail(await served.request(1),
+                    ControlError(code: ControlErrorCode.invalid, message: "It is no longer in wietty.json."))
+        await controlUntil("the message") { requests.message != nil }
+        #expect(requests.message == "It is no longer in wietty.json.")
+        served.store.stop()
+    }
+
+    /// A `not-found` is dropped: the state already shows the job is gone.
+    @Test func aNotFoundShowsNothing() async {
+        let (served, requests, _, actions) = await section()
+        actions.stop(ref(.process, "gone"))
+        served.fail(await served.request(1),
+                    ControlError(code: ControlErrorCode.notFound, message: "No such process."))
+        // A request of the test's own after it, through the same requests: once its
+        // failure is said, the first one's answer has been read.
+        actions.kill(ref(.process, "other"))
+        served.fail(await served.request(2), ControlError(code: ControlErrorCode.invalid, message: "second"))
+        await controlUntil("the second message") { requests.message != nil }
+        #expect(requests.message == "second")
+        served.store.stop()
+    }
+
+    /// Open log sends nothing: it puts the log of its own section in the pane.
+    @Test(arguments: [SectionSource.local, .connection(UUID())])
+    func openLogShowsTheLogOfItsSection(_ source: SectionSource) async {
+        let (served, _, shown, actions) = await section(source)
+        actions.openLog(ref(.test, "unit"))
+        #expect(shown.refs == [ProcessLogRef(section: source, job: ref(.test, "unit"))])
+        #expect(served.requests.isEmpty)
+        served.store.stop()
+    }
+
+    /// A section offers jobs only once its store has a `jobs` part.
+    @Test func aSectionWithoutAJobsPartHasNoJobs() async {
+        let served = ServedStore()
+        await served.connect()
+        var actions = SectionActions.requestsOnly()
+        actions.jobs = JobActions.noop
+        #expect(actions.withJobs(of: served.store).jobs == nil)
+        #expect(SectionActions.requestsOnly().withJobs(of: served.store).jobs == nil)
+        await served.send(jobs: [])
+        #expect(actions.withJobs(of: served.store).jobs != nil)
+        #expect(actions.withJobs(of: served.store).offered != SectionActions.requestsOnly().offered)
         served.store.stop()
     }
 }

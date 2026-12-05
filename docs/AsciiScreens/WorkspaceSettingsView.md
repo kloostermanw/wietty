@@ -146,8 +146,9 @@ One rule of its own, in `PaneRouter.workspacesChanged`: removing the workspace
 takes its page off the screen. The card and its rows went with the workspace, so
 the page would otherwise be a dead end with nothing in the sidebar left to click
 out of it, which is exactly what a removed connection used to leave behind. Only
-that page: a process log belongs to a workspace too and stays, because it is text
-this app already holds and is still readable afterwards, and the app's own settings
+that page: a process log belongs to a workspace too and stays, because its feed
+tells that the job is gone and the pane says so ("Process not found") rather than
+closing under the reader, and the app's own settings
 panel belongs to no workspace at all, so removing one must not close it under the
 cursor of whoever is using it.
 

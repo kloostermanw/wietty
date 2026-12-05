@@ -174,6 +174,32 @@ import WiettyShared
         #expect(router.override == .log(log("npm")))
     }
 
+    /// A log of another Mac goes with its connection, as its rows do: the pane would
+    /// otherwise wait for a feed no store will ever serve. A log of another
+    /// connection stays.
+    @Test func removingAConnectionTakesItsLogs() {
+        let router = PaneRouter()
+        let theirs = ProcessLogRef(section: .connection(connection), job: log("npm").job)
+        router.show(.log(theirs))
+        router.connectionsChanged(to: [otherConnection, connection])
+        #expect(router.override == .log(theirs))
+        router.connectionsChanged(to: [otherConnection])
+        #expect(router.override == nil)
+    }
+
+    /// Each Open log is counted, also of the log already shown, so the pane can try a
+    /// dead feed again (`LogPaneModel.show`). Nothing else counts.
+    @Test func everyOpenOfALogIsCounted() {
+        let router = PaneRouter()
+        router.show(.log(log("npm")))
+        router.show(.log(log("npm")))
+        #expect(router.override == .log(log("npm")))
+        #expect(router.logOpens == 2)
+        router.show(.settings)
+        router.clear()
+        #expect(router.logOpens == 2)
+    }
+
     // MARK: - The selected row left its section
 
     private func row(_ terminal: UUID, on connection: UUID) -> RowAddress {

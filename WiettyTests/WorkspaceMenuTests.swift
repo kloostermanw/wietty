@@ -115,7 +115,7 @@ import WiettyShared
         let cases: [(String, (inout SectionActions) -> Void, [WorkspaceMenuItem])] = [
             ("addAgentWithArgs", { $0.askAgentArguments = { _, _ in } },
              [.addTerminal, .addAgent, .addAgentWithArgs]),
-            ("runCheck", { $0.runCheck = { _, _ in } }, [.addTerminal, .addClaude, .checks]),
+            ("jobs", { $0.jobs = JobActions.noop }, [.addTerminal, .addClaude, .checks]),
             ("addWorkspace", { $0.addWorkspace = {} }, [.addTerminal, .addClaude, .addWorkspace]),
             ("editWorkspace", { $0.editWorkspace = { _ in } },
              [.addTerminal, .addClaude, .separator, .editWorkspace]),
@@ -139,15 +139,13 @@ import WiettyShared
         }
     }
 
-    /// An action the menu has no item for changes nothing in it: the rows' actions,
-    /// the header's marker and the process, test and check rows are not menu items.
+    /// An action the menu has no item for changes nothing in it: the rows' actions
+    /// and the header's marker are not menu items. (The jobs bring the Checks
+    /// submenu, `eachItemFollowsItsOwnAction`.)
     @Test func actionsWithNoItemLeaveTheMenuAlone() {
         var actions = SectionActions.requestsOnly()
         actions.askRename = { _, _ in }
         actions.applyConfig = { _ in }
-        actions.startProcess = { _, _ in }
-        actions.runTest = { _, _ in }
-        actions.openCheckLog = { _, _ in }
         #expect(WorkspaceMenu.items(actions: actions, agents: [], syncEnabled: false)
             == [.addTerminal, .addClaude])
     }
@@ -194,12 +192,14 @@ import WiettyShared
         return store
     }
 
-    /// A card of the local section: every action, and the store's extras.
+    /// A card of the local section: every action, the store's extras, and its jobs
+    /// as the channel's `jobs` part carries them.
     private func localCard(agents: [AgentDefinition], withCheck: Bool = false) throws -> WorkspaceCardView {
         let store = try store(agents: agents, withCheck: withCheck)
         let extras = LocalWorkspaceExtras(store: store)
         return WorkspaceCardView(workspace: ControlStateEncoder.workspaces(from: store)[0],
                                  collapsed: false, actions: .everything(), extras: extras,
+                                 jobs: ControlStateEncoder.jobs(from: store).first,
                                  agents: ControlStateEncoder.agents(from: store),
                                  onToggleCollapsed: {})
     }
@@ -215,7 +215,7 @@ import WiettyShared
     @Test func theCardRendersWithChecksAndWithout() throws {
         for withCheck in [true, false] {
             let view = try localCard(agents: [], withCheck: withCheck)
-            #expect(view.extras?.checks(for: view.workspace.id).map(\.name) == (withCheck ? ["lint"] : []))
+            #expect((view.jobs?.checks.map(\.name) ?? []) == (withCheck ? ["lint"] : []))
             #expect(ImageRenderer(content: view.frame(width: 300)).nsImage != nil)
         }
     }

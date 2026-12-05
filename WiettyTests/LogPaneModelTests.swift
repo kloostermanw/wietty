@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import WiettyCore
 import WiettyShared
 @testable import Wietty
 
@@ -95,5 +96,21 @@ import WiettyShared
         #expect(model.feed != nil)
         #expect(subscribes(await second.request(1), to: "npm"))
         #expect(unsubscribes(await first.request(2), 1))
+    }
+
+    /// Open log again on a job whose feed is dead (the job was gone, or the
+    /// subscription refused, as the ninth one is) tries again with a fresh feed.
+    @Test(arguments: [ControlErrorCode.notFound, ControlErrorCode.invalid])
+    func theSameRefWithADeadFeedMakesANewOne(_ code: String) async {
+        let served = await served()
+        let model = LogPaneModel()
+        model.show(ref("npm"), store: served.store)
+        served.fail(await served.request(1), ControlError(code: code, message: "Refused."))
+        await controlUntil("the feed dying") { model.feed?.gone == true || model.feed?.error != nil }
+        let dead = model.feed
+        model.show(ref("npm"), store: served.store)
+        #expect(model.feed !== dead)
+        #expect(model.feed?.job == ref("npm").job)
+        #expect(subscribes(await served.request(2), to: "npm"))
     }
 }
