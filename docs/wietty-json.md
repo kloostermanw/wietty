@@ -331,9 +331,10 @@ code 0 means the workspace is fine, so nothing is shown. A non-zero exit means t
 check needs attention: a red `!` marker appears next to the workspace name on its
 card, and clicking it opens a popover listing every check that tripped, each with
 its `message` (or its name when the message is empty) and, when the command printed
-anything, that output as a secondary line. The output is the check's log, trimmed:
-stdout and stderr together, because a check runs on a pseudo terminal, with colour
-codes removed.
+anything, that output as a secondary line. That line is the end of the check's log:
+its last 100 lines, at most 16 KiB, trimmed, with stdout and stderr together, because
+a check runs on a pseudo terminal, and colour codes removed. The check's full log
+(Open log in its Checks submenu) holds the whole output.
 
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |

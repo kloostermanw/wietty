@@ -11,8 +11,12 @@
 # prints one line starting with LOGSTREAM; the subscribed line also gives how many
 # log messages the client received and the largest one in bytes.
 #
-# The run fails when a log message is over ControlProtocol.maxLogMessageSize, or
-# when the client's lines differ from the buffer's once it has caught up. It
+# Every line gives how long the echo took (echo=); output and subscribed also give
+# the share of the echo during which the writer ran (beside=).
+#
+# The run fails when a log message is over ControlProtocol.maxLogMessageSize, when
+# the client's lines differ from the buffer's once it has caught up (in their
+# numbers or their texts), or when beside is under 90 % in output or subscribed. It
 # never fails on the timings: subscribed more than 20 % worse than output at the
 # median is a stop of the step 4 design (section 12), for a person to read.
 #
