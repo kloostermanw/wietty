@@ -355,7 +355,9 @@ struct StreamBaselineTests {
         print("BASELINE \(name) MiB/s=\(String(format: "%.1f", rate))")
     }
 
-    private func measureEcho() async throws -> [UInt64] {
+    /// Not private: `LogStreamMeasurementTests` measures the echo through this very
+    /// function, so its numbers are this suite's measurement and no copy of it.
+    func measureEcho() async throws -> [UInt64] {
         let token = Self.makeToken()
         let session = try Session(command: Self.echoCommand(token: token))
         defer { session.close() }
