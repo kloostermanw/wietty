@@ -21,7 +21,7 @@ import WiettyShared
     /// One workspace's id for the whole suite, so two calls with the same name are the
     /// same log. A fresh `UUID` per call would make every comparison fail.
     private func log(_ name: String) -> ProcessLogRef {
-        ProcessLogRef(projectId: project, name: name)
+        ProcessLogRef(section: .local, job: JobRef(workspace: project, kind: .process, name: name))
     }
 
     private let terminal = UUID()

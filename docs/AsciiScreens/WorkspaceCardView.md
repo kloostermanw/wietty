@@ -169,7 +169,7 @@ Legend:
   Clicking a test button runs that test (`actions.runTest`); `All` runs every test
   (`actions.runAllTests`) and never shows a spinner itself; a button's context menu
   offers Run, Cancel (while running), Open log (`actions.openTestLog`, opens a
-  the pane with a `ProcessLogRef` carrying `isTest: true`), Clear log, and Copy ID for agent.
+  the pane with a `ProcessLogRef` whose job has the kind `.test`), Clear log, and Copy ID for agent.
   See `TestProcessesLineView.md`.
 - `●` / `○`: process status dot (`ProcessRowView`). Filled = running, open =
   not running; green = success/healthy, red = failed, gray = neutral.

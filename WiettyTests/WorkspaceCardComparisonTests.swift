@@ -311,10 +311,12 @@ import WiettyShared
             .none, .settings, .workspaceSettings(workspace), .local(rowA), .local(UUID()),
             .row(RowAddress(source: .connection(connection), terminal: rowA)),
             .row(RowAddress(source: .connection(UUID()), terminal: rowA)),
-            .processLog(ProcessLogRef(projectId: workspace, name: "npm")),
-            .processLog(ProcessLogRef(projectId: UUID(), name: "npm")),
-            .processLog(ProcessLogRef(projectId: workspace, name: "npm", isTest: true)),
-            .processLog(ProcessLogRef(projectId: workspace, name: "npm", isCheck: true)),
+            .processLog(ProcessLogRef(section: .local, job: JobRef(workspace: workspace, kind: .process, name: "npm"))),
+            .processLog(ProcessLogRef(section: .connection(connection),
+                                      job: JobRef(workspace: workspace, kind: .process, name: "npm"))),
+            .processLog(ProcessLogRef(section: .local, job: JobRef(workspace: UUID(), kind: .process, name: "npm"))),
+            .processLog(ProcessLogRef(section: .local, job: JobRef(workspace: workspace, kind: .test, name: "npm"))),
+            .processLog(ProcessLogRef(section: .local, job: JobRef(workspace: workspace, kind: .check, name: "npm"))),
         ]
         for selection in selections {
             for row in [rowA, rowT] {
@@ -326,7 +328,8 @@ import WiettyShared
             }
             for name in ["npm", "queue"] {
                 #expect((name == ContentView.selectedProcess(selection, in: workspace))
-                    == selection.selects(processLog: ProcessLogRef(projectId: workspace, name: name)),
+                    == selection.selects(processLog: ProcessLogRef(
+                        section: .local, job: JobRef(workspace: workspace, kind: .process, name: name))),
                         "\(selection) \(name)")
             }
         }

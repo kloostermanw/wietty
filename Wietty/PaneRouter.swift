@@ -109,8 +109,8 @@ final class PaneRouter {
     /// the sidebar to click out of it.
     ///
     /// Only that page, deliberately. A process log belongs to a workspace too and
-    /// stays: it is text this app already holds, so it is still readable after the
-    /// workspace is gone. And the app's own settings panel belongs to no workspace at
+    /// stays: its feed tells that the job is gone, and the pane says so ("Process not
+    /// found") rather than closing under the reader. And the app's own settings panel belongs to no workspace at
     /// all, so removing one must not close it under the cursor of whoever is using it.
     func workspacesChanged(to ids: [UUID]) {
         if case let .workspaceSettings(project) = override, !ids.contains(project) {

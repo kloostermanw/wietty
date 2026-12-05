@@ -1,5 +1,6 @@
 import Foundation
 import WiettyCore
+import WiettyShared
 
 /// Where the thing in the pane comes from.
 ///
@@ -57,7 +58,11 @@ enum NavBarTitle {
         case .none, .settings:
             return nil
         case let .processLog(log):
-            return projects.first { $0.id == log.projectId }
+            // Only this Mac's workspaces are known here, and a workspace id is unique
+            // only on the Mac that owns it. Open log puts only logs of this Mac in the
+            // pane so far.
+            guard log.section == .local else { return nil }
+            return projects.first { $0.id == log.job.workspace }
                 .map { PaneOrigin(workspace: $0.name) }
         case let .workspaceSettings(project):
             return projects.first { $0.id == project }

@@ -1,4 +1,5 @@
 import Foundation
+import WiettyShared
 
 /// Which section a row belongs to.
 ///
@@ -46,18 +47,16 @@ struct PaneSessionRef: Equatable, Hashable {
     let session: String
 }
 
-/// One process's log, by the workspace it belongs to and its name there.
+/// One job's log, by the section that serves it and the job.
 ///
-/// The workspace is part of the identity because two workspaces routinely declare
-/// a process under the same name. `isTest` and `isCheck` are too: processes, tests
-/// and checks are separate namespaces that may share a name, so a test called `npm`
-/// is not the process called `npm`, nor the check. At most one of the two flags is
-/// set; both false is a process.
+/// The section is part of the identity because a workspace id is only unique on the
+/// Mac that owns it, and the job (`JobRef`) carries the workspace and the kind because
+/// two workspaces routinely declare a process under the same name, and processes,
+/// tests and checks are separate namespaces that may share one: a test called `npm` is
+/// not the process called `npm`, nor the check.
 struct ProcessLogRef: Equatable, Hashable {
-    let projectId: UUID
-    let name: String
-    var isTest: Bool = false
-    var isCheck: Bool = false
+    let section: SectionSource
+    let job: JobRef
 }
 
 /// What is covering the local terminal, if anything.
@@ -109,7 +108,7 @@ enum PaneSelection: Equatable {
     /// shows the session the row has at that moment, so a restart by anyone is
     /// followed with the selection unchanged.
     case row(RowAddress)
-    /// A supervised process's output.
+    /// A job's log, drawn from its feed (`LogPaneModel`).
     case processLog(ProcessLogRef)
     /// The app's own settings. The one thing here that belongs to no workspace, so
     /// it marks no row in the sidebar and the bar above the pane names it directly.

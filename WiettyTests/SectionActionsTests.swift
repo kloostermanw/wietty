@@ -874,7 +874,7 @@ extension SectionActions {
     }
 
     @Test func nothingElseIsATarget() {
-        #expect(TemplateTarget.row(in: .processLog(ProcessLogRef(projectId: UUID(), name: "dev"))) == nil)
+        #expect(TemplateTarget.row(in: .processLog(ProcessLogRef(section: .local, job: JobRef(workspace: UUID(), kind: .process, name: "dev")))) == nil)
         #expect(TemplateTarget.row(in: .settings) == nil)
         #expect(TemplateTarget.row(in: .workspaceSettings(UUID())) == nil)
         #expect(TemplateTarget.row(in: .none) == nil)

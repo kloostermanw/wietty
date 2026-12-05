@@ -103,6 +103,15 @@ final class ServedStore {
         }
     }
 
+    /// Serves a `jobs` part, which is what makes the store offer jobs and their logs,
+    /// and returns when the store holds it.
+    func send(jobs: [JobWorkspace], sourceLocation: SourceLocation = #_sourceLocation) async {
+        link.arrive(.state(part: ControlPart.jobs, value: try! ControlJSON.encode(jobs)))
+        await controlUntil("the jobs arriving", sourceLocation: sourceLocation) { [store] in
+            store.jobs == jobs
+        }
+    }
+
     /// The requests the store sent on its current link, in order.
     var requests: [SentRequest] {
         link.sent.compactMap { message in

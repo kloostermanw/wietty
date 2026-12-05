@@ -7,7 +7,8 @@ import WiettyShared
 /// Four things can be drawn here and they are not interchangeable. A terminal row, of
 /// this Mac or of another, is a libghostty surface fed from the serving Mac's stream
 /// (`TerminalPaneView`), which exists only while it is on screen (`TerminalPanes`). A
-/// process log is text this app already holds (`ProcessLogView`). Settings is a
+/// job's log is drawn from the feed the pane holds while it is on screen
+/// (`ProcessLogView`, `LogPaneModel`). Settings is a
 /// form (`SettingsView`), here rather than in a window of its own, and one
 /// workspace's own page (`WorkspaceSettingsView`) is there beside it. This view is
 /// the seam, and it holds nothing itself: for a terminal it chooses the row, and the
@@ -63,7 +64,43 @@ struct RightTerminalView: View {
     /// Settings' MCP Restart, handed up to `ContentView`, which owns the server.
     var onRestartMCPServer: () -> Void = {}
 
+    /// The feed of the log on screen, if any. Held here rather than in the log's view,
+    /// so the pane decides when it changes: with the selection, and with the section's
+    /// store, which an edited connection replaces.
+    @State private var logPane = LogPaneModel()
+
     var body: some View {
+        content
+            .onChange(of: LogPaneKey(log: shownLog, store: shownLogStore.map(ObjectIdentifier.init)),
+                      initial: true) {
+                logPane.show(shownLog, store: shownLogStore)
+            }
+            .onDisappear { logPane.show(nil, store: nil) }
+    }
+
+    /// What `logPane` is asked to show, as a value `onChange` can compare: the store by
+    /// identity, so a replaced store is a change even for the same log.
+    private struct LogPaneKey: Equatable {
+        let log: ProcessLogRef?
+        let store: ObjectIdentifier?
+    }
+
+    private var shownLog: ProcessLogRef? {
+        guard case let .processLog(log) = selection else { return nil }
+        return log
+    }
+
+    /// The store of the section serving the log on screen, or nil.
+    private var shownLogStore: WorkspaceStore? {
+        switch shownLog?.section {
+        case nil: return nil
+        case .local: return localWorkspaces
+        case let .connection(id): return remoteWorkspaces.stores[id]
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
         switch selection {
         case let .row(row) where !connectionExists(row):
             // The connection was removed while its terminal was on screen. Same
@@ -75,7 +112,9 @@ struct RightTerminalView: View {
                        minHeight: SidebarWidth.paneMinimumHeight,
                        maxHeight: .infinity)
         case let .processLog(log):
-            ProcessLogView(store: store, log: log)
+            // Until `onChange` has run for this selection the model may still hold the
+            // feed of the log shown before; that one is not drawn under this log's name.
+            ProcessLogView(feed: logPane.feed.flatMap { $0.job == log.job ? $0 : nil })
         case .settings:
             // The same floor the pane carries. The window's minimum size is built
             // from it, so a panel that asked for its own size would change how small

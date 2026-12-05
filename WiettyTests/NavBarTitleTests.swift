@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import WiettyCore
+import WiettyShared
 @testable import Wietty
 
 /// What the bar above the pane says.
@@ -64,15 +65,24 @@ import WiettyCore
 
     @Test func aProcessLogNamesItsOwnWorkspace() {
         let projects = [project("api"), project("web")]
-        let log = ProcessLogRef(projectId: projects[1].id, name: "npm")
+        let log = ProcessLogRef(section: .local, job: JobRef(workspace: projects[1].id, kind: .process, name: "npm"))
         #expect(NavBarTitle.origin(for: .processLog(log), projects: projects, remote: { _ in nil })
                 == PaneOrigin(workspace: "web"))
     }
 
     @Test func aProcessLogOfARemovedWorkspaceHasNoOrigin() {
-        let log = ProcessLogRef(projectId: UUID(), name: "npm")
+        let log = ProcessLogRef(section: .local, job: JobRef(workspace: UUID(), kind: .process, name: "npm"))
         #expect(NavBarTitle.origin(for: .processLog(log), projects: [project("api")],
                                    remote: { _ in nil }) == nil)
+    }
+
+    /// A log of another Mac's job is not named from this Mac's workspaces, even when a
+    /// workspace here has the same id (the same folder cloned onto both Macs).
+    @Test func aLogOfAnotherMacIsNotNamedFromThisMacsWorkspaces() {
+        let projects = [project("api")]
+        let log = ProcessLogRef(section: .connection(connection),
+                                job: JobRef(workspace: projects[0].id, kind: .process, name: "npm"))
+        #expect(NavBarTitle.origin(for: .processLog(log), projects: projects, remote: { _ in nil }) == nil)
     }
 
     /// A remote row's workspace lives on the other Mac, so it is looked up rather
