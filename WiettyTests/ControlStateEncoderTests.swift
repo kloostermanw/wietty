@@ -925,6 +925,67 @@ private func oneMoreTurn() async {
         #expect(try jobs(source)[0].processes[0].logEnd > before)
     }
 
+    /// What a logging process costs: a log line changes what the `jobs` part reads
+    /// and nothing the other three read, so only `jobs` is encoded again.
+    @Test func anAppendedLogLineEncodesTheJobsPartAlone() async throws {
+        let (store, launcher) = makeJobStore()
+        let id = store.projects[0].id
+        applyJobs(store, processes: ["web": ProcessConfig(command: "serve")])
+        _ = store.processes.process(projectId: id, name: "web")?.start()
+        let source = ControlStateSource(store: store)
+        let heard = Heard()
+        _ = source.subscribe { heard.call() }
+        let before = source.parts()
+        let counts = source.partEncodeCounts
+
+        launcher.last.onOutput("hello\n")
+        await heard.next()
+        let after = source.parts()
+
+        #expect(after[ControlPart.jobs] != before[ControlPart.jobs])
+        #expect(source.partEncodeCounts[ControlPart.jobs] == (counts[ControlPart.jobs] ?? 0) + 1)
+        for part in [ControlPart.workspaces, ControlPart.agents, ControlPart.groups] {
+            #expect(source.partEncodeCounts[part] == counts[part], "\(part) was encoded again")
+            #expect(after[part] == before[part])
+        }
+    }
+
+    /// The same for another part: an agent added encodes `agents` alone.
+    @Test func anAgentAddedEncodesTheAgentsPartAlone() async throws {
+        let (store, _) = makeSmallStore()
+        let source = ControlStateSource(store: store)
+        let heard = Heard()
+        _ = source.subscribe { heard.call() }
+        _ = source.parts()
+        let counts = source.partEncodeCounts
+
+        store.agents.append(AgentDefinition(name: "Aider", command: "aider"))
+        await heard.next()
+        let agents = try ControlJSON.decode([Agent].self, from: try #require(source.parts()[ControlPart.agents]))
+
+        #expect(agents.map(\.name).contains("Aider"))
+        #expect(source.partEncodeCounts[ControlPart.agents] == (counts[ControlPart.agents] ?? 0) + 1)
+        for part in [ControlPart.workspaces, ControlPart.groups, ControlPart.jobs] {
+            #expect(source.partEncodeCounts[part] == counts[part], "\(part) was encoded again")
+        }
+    }
+
+    /// A change read by two parts encodes both: a workspace removed is in the
+    /// `workspaces` part and in the `jobs` part.
+    @Test func aChangeReadByTwoPartsEncodesBoth() async throws {
+        let (store, _) = makeJobStore(["alpha", "beta"])
+        let source = ControlStateSource(store: store)
+        let heard = Heard()
+        _ = source.subscribe { heard.call() }
+        _ = source.parts()
+
+        store.remove(store.projects[1])
+        await heard.next()
+
+        #expect(try decoded(source).map(\.name) == ["alpha"])
+        #expect(try jobs(source).map(\.workspace) == [store.projects[0].id])
+    }
+
     @Test func aNewCheckResultAloneIsReported() async throws {
         let (store, launcher) = makeJobStore()
         let id = store.projects[0].id
