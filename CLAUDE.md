@@ -57,9 +57,12 @@ Which side of the remote protocol lives where decides which repo a bug belongs i
   store is the control channel's client (`WorkspaceStore` over a `ControlLink`, with
   `WebSocketControlLink` for another Mac). Every section is on it. The local section's store is
   made by this app on its own link for the Unix socket, `LocalControlLink` (`WorkspaceStore.local`,
-  in the frontend), with no probe, and what that section does not take from the channel yet (processes, tests,
-  checks and freshness, which the channel carries since 2.3.0 as its `jobs` part, and the config
-  flags and `isLocalOnly`, which it does not carry) reaches it through `LocalWorkspaceExtras`. A row's status and each section's agents come from the channel's state.
+  in the frontend), with no probe, and what that section does not take from the channel (the config flags and
+  `isLocalOnly`, which it does not carry) reaches it through `LocalWorkspaceExtras`. Every section
+  draws its processes, tests, checks and `!` marker from its store's `jobs` part, only where
+  `supportsJobs`, and acts on them with requests on that store through its `SectionRequests`
+  (`JobActions`, `SectionActions.jobs`); Open log puts a `ProcessLogRef` of the card's section in
+  the pane. A row's status and each section's agents come from the channel's state.
   A section's workspaces and groups are managed over its own store, the local one included, and
   only where `supportsManagement` (a Mac of 2.1.0 sends no `groups` part): a card's Rename,
   Group, Remove, drag and collapse (`WorkspaceCardActions`), the header's group picker and
@@ -116,7 +119,17 @@ The app is split in two, and the split is enforced by the compiler rather than b
   on another Mac (`RemoteSocketLink`), the filter that keeps its size queries' answers from the
   other Mac (`SizeAnswerFilter`), and the one view that shows a selected row's session, of either
   Mac (`TerminalPaneView`, drawing `TerminalPaneContent`, with `PaneSessionModel` for the
-  session's pane). A selection names a row (`RowAddress`), not a session, for a row of this Mac
+  session's pane). A job's log is drawn by `ProcessLogView` from the `LogFeed` the pane holds in
+  its one `LogPaneModel`, by a `ProcessLogRef` that names the section and the job; Open log on the
+  log already shown renews a feed that is gone or refused (`PaneRouter.logOpens`), and a log of
+  another Mac leaves the pane with its connection. What a job's row draws and when a start is sent
+  are in `JobRowRules.swift` (the `JobRow` extension with `isRunning`, `canStart` and
+  `whenStartable`, and `JobRowMenus` for the buttons and menu items). A card compares only its
+  jobs' shape (`JobWorkspace.shape`) and each process row and test button reads its own row in a
+  `LiveJobLeaf`, so a job changing state does not redraw the card and close an open menu; the `==`
+  of those row views ignores their closures, which may capture only what is fixed per store,
+  workspace and job name. The status bar's count of what runs on this Mac is
+  `RunningProcessCounts.make`, from the local store's channel state. A selection names a row (`RowAddress`), not a session, for a row of this Mac
   and for a row of another, so a restarted row needs nothing to follow it. The view reads the
   row's session from its section's state each time it is drawn, for a row of either Mac, and
   notices a selected row that left; for a row of another Mac `SelectionAfterRemoval` says which
