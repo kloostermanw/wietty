@@ -1215,6 +1215,14 @@ private func settle() async {
         return (store, launcher, JobRef(workspace: project.id, kind: .process, name: "web"))
     }
 
+    /// A change to the `groups` part only, and the turn in which the source tells of it.
+    /// Unlike `change`, it leaves `wietty.json` and so the jobs alone.
+    private func groupCreated(_ store: ProjectStore, _ heard: Heard) async {
+        let before = heard.count
+        _ = store.createGroup(named: "Group \(UUID().uuidString)")
+        await until("the source telling of the group") { heard.count > before }
+    }
+
     private func subscribe(id: Int, to job: JobRef) throws -> ControlMessage {
         .request(id: id, method: ControlMethod.logSubscribe, params: try ControlJSON.encode(job))
     }
@@ -1403,6 +1411,85 @@ private func settle() async {
         #expect(after.first.map { if case .wrote(.state(ControlPart.jobs, _)) = $0 { return true }; return false } == true)
         #expect(after.last == .wrote(.log(LogChunk(subscription: 1, first: 0, from: 0, lines: [], gone: true))))
         #expect(session.logSubscriptions == 0)
+    }
+
+    @Test func withStateInFlightGoneWaitsForWritableAndFollowsTheJobsPart() async throws {
+        let (store, _, web) = try makeJobStore()
+        let source = ControlStateSource(store: store)
+        let heard = listen(to: source)
+        let (session, transport) = makeSession(store, source)
+        await send(session, hello())
+        session.writable()
+        await send(session, try subscribe(id: 1, to: web))
+        session.writable()
+        // State goes in flight with a change of its own, one that leaves the jobs as they are.
+        await groupCreated(store, heard)
+        let mark = transport.everything.count
+
+        let empty = WorkspaceConfig(name: nil, agents: [], terminals: [], processes: [:], tests: [:], checks: [:])
+        store.processes.apply(empty, projectId: web.workspace, directory: makeFolder())
+        let before = heard.count
+        await until("the source telling of the removal") { heard.count > before }
+        #expect(transport.everything.count == mark)
+
+        session.writable()
+        let after = Array(transport.everything.dropFirst(mark))
+        #expect(after.count == 2)
+        #expect(after.first.map { if case .wrote(.state(ControlPart.jobs, _)) = $0 { return true }; return false } == true)
+        #expect(after.last == .wrote(.log(LogChunk(subscription: 1, first: 0, from: 0, lines: [], gone: true))))
+    }
+
+    @Test func withStateInFlightAnAppendedLineWaitsForWritableAndFollowsTheState() async throws {
+        let world = try await makeLogWorld()
+        await send(world.session, try subscribe(id: 1, to: world.web))
+        world.session.writable()
+        await groupCreated(world.store, world.heard)
+        let mark = world.transport.everything.count
+
+        world.launcher.last.onOutput("three\n")
+        let before = world.heard.count
+        await until("the source telling of the output") { world.heard.count > before }
+        #expect(world.transport.everything.count == mark)
+
+        world.session.writable()
+        let after = Array(world.transport.everything.dropFirst(mark))
+        #expect(after.count == 2)
+        #expect(after.first.map { if case .wrote(.state(ControlPart.jobs, _)) = $0 { return true }; return false } == true)
+        #expect(after.last == .wrote(.log(LogChunk(subscription: 1, first: 0, from: 2, lines: ["three"]))))
+    }
+
+    @Test func aWritableInsideTheWriteOfALogKeepsTheRestOfTheRoundInFlight() async throws {
+        let world = try await makeLogWorld()
+        // Two subscriptions whose histories wait behind the first one's.
+        await send(world.session, try subscribe(id: 1, to: world.web))
+        await send(world.session, try subscribe(id: 2, to: world.web))
+        // The next round holds the second history and the first one's new line. The
+        // transport says writable from inside the write of the first of them, once.
+        world.launcher.last.onOutput("three\n")
+        var nested = false
+        world.transport.onWrite = { [weak transport = world.transport, session = world.session] in
+            guard !nested, case .wrote(.log)? = transport?.everything.last else { return }
+            nested = true
+            session.writable()
+        }
+        let before = world.heard.count
+        await until("the source telling of the output") { world.heard.count > before }
+        world.session.writable()
+        #expect(nested)
+        world.transport.onWrite = nil
+        let written = logs(world.transport).count
+        #expect(written == 3)
+
+        // A later change starts no round before the next writable.
+        world.launcher.last.onOutput("four\n")
+        let again = world.heard.count
+        await until("the source telling of the next output") { world.heard.count > again }
+        #expect(logs(world.transport).count == written)
+        world.session.writable()
+        #expect(Array(logs(world.transport).dropFirst(written)) == [
+            LogChunk(subscription: 1, first: 0, from: 3, lines: ["four"]),
+            LogChunk(subscription: 2, first: 0, from: 3, lines: ["four"]),
+        ])
     }
 
     @Test func endLeavesNoSubscriptionAndNothingCallsIntoTheSession() async throws {

@@ -108,8 +108,10 @@ package final class LogSubscriptions {
     }
 
     private let marks = OSAllocatedUnfairLock(initialState: Marks())
-    /// The processes whose logs the live registration reads.
-    private var watched: [ObjectIdentifier] = []
+    /// The processes whose logs the live registration reads, held and compared as
+    /// objects, so a process freed and another made at its address are never taken for
+    /// one. Emptied when no subscription is left.
+    private var watched: [ManagedProcess] = []
 
     package init(resolve: @escaping @MainActor (JobRef) -> ManagedProcess?,
                  changed: @escaping @MainActor () -> Void) {
@@ -141,10 +143,13 @@ package final class LogSubscriptions {
 
     /// At most one `log` message per subscription, in the order of their ids. A subscription
     /// whose job no longer resolves to the process it subscribed to answers one `gone` and is dropped.
-    /// The `gone` message carries the cursor's `first` and `from` and no lines, so it
-    /// changes nothing the client holds.
+    /// The `gone` message carries the cursor's `first` and `from` and no lines; a client
+    /// ignores the lines and numbers of a `gone` message and keeps what it holds.
     package func nextMessages() -> [LogChunk] {
-        guard !subscriptions.isEmpty else { return [] }
+        guard !subscriptions.isEmpty else {
+            watched = []
+            return []
+        }
         // Resolved outside the tracking: a removal reaches the session through the state
         // source, which writes the `jobs` part that shows it before this round says gone.
         var messages: [LogChunk] = []
@@ -172,9 +177,13 @@ package final class LogSubscriptions {
     /// between the reading and the registration.
     private func watch() {
         let processes = subscriptions.map(\.process)
-        let ids = processes.map(ObjectIdentifier.init)
-        guard !ids.isEmpty, !(marks.withLock { $0.watching } && ids == watched) else { return }
-        watched = ids
+        guard !processes.isEmpty else {
+            watched = []
+            return
+        }
+        let same = processes.count == watched.count && zip(processes, watched).allSatisfy { $0 === $1 }
+        guard !(same && marks.withLock { $0.watching }) else { return }
+        watched = processes
         marks.withLock { $0.watching = true }
         withObservationTracking {
             for process in processes { _ = process.log }
@@ -187,6 +196,7 @@ package final class LogSubscriptions {
     /// calls nothing.
     package func removeAll() {
         subscriptions = []
+        watched = []
     }
 
     /// Observation's `onChange`: on whatever thread the change is made, and before it.

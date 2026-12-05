@@ -758,20 +758,24 @@ number, with no lines.
 **Gone.** When the job itself goes (its definition removed while it is idle, its
 workspace removed, an orphan that stopped and was dropped), the subscriber is sent one
 `log` with `gone: true`, and the subscription ends. That message carries the `first` and
-`from` the subscription had reached and no lines, so it changes no line the client
-holds. It follows the `jobs` part that no longer lists the job. A restart or a new run
+`from` the subscription had reached and no lines. A client ignores the lines and numbers
+of a `gone` message and keeps what it holds. It follows the `jobs` part that no longer
+lists the job. A restart or a new run
 of the same job keeps the subscription. `gone` is left out when it is false.
 
 **Pace and size.** Output is collected per subscription and sent on the main actor's
 next turn, as state is. The server writes a round of `log` messages, at most one per
 subscription, and the next round only when the transport has said the round went out
 (the same `writable()` as for state), with the state and any waiting response or event
-written first. So at most one `log` message per subscription waits in the transport's
-queue, newer output merges into the next one, and a slow reader holds state back behind
-one round at most. The JSON of one `log` message stays under 1 MiB
+written first. A round also waits while state that changed is held back because earlier
+state is still on its way, so a line or a `gone` never arrives ahead of the state it
+follows. So at most one `log` message per subscription waits in the transport's queue,
+newer output merges into the next one, and a slow reader holds state back behind one
+round at most. The JSON of one `log` message stays under 1 MiB
 (`ControlProtocol.maxLogMessageSize`): a long history or a burst of output goes out in as
-many messages as that takes, in order, and a message always holds at least one line (a
-line of 8192 characters JSON escapes is still under the bound). A connection whose write
+many messages as that takes, in order. A message holds as many lines as fit under
+1 MiB, and a single line larger than that (a line is capped at 8192 characters, but a
+character can take several bytes) is sent alone. A connection whose write
 makes no progress for five seconds is closed, as for any message.
 
 **End.** A subscription also ends with its connection. A connection has at most 8 open
@@ -930,7 +934,7 @@ A message above 4 MiB is no message:
 | Connections on the Unix socket | 256 | one more is closed at its accept |
 | Events waiting to be written | 256 per connection | An event waits behind state in flight, a held response, earlier events, or the 256 already handed to the transport and not yet drained. Beyond 256 waiting, the oldest waiting event is dropped and logged. Events are not coalesced and state stays complete, so a client loses an event and never a fact. A response is never dropped. |
 | An event | 4 MiB, as a message | not sent, with a fault logged (a notification's title and body are the program's) |
-| A `log` message | under 1 MiB (`ControlProtocol.maxLogMessageSize`) | never reached: the log goes out in as many messages as it takes |
+| A `log` message | under 1 MiB (`ControlProtocol.maxLogMessageSize`) | the log goes out in as many messages as it takes. A single line larger than that is sent alone. |
 | `log` messages waiting to be written | one round, at most one per subscription | the next round waits for the transport to drain, newer output merging into it |
 | Log subscriptions | 8 per connection (`ControlProtocol.maxLogSubscriptions`) | a ninth `log.subscribe` answers `invalid` |
 
