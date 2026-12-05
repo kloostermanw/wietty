@@ -284,14 +284,23 @@ package final class ManagedProcess: Identifiable {
         self.globalShellInit = globalShellInit
     }
 
+    /// Its definition left `wietty.json` while it runs. From here it never launches
+    /// its command again by itself: a restart asked before now is dropped, and neither
+    /// an exit nor a failing status probe brings it back. The state cannot say this,
+    /// because it leaves `orphaned` while the process still runs (a daemon's start
+    /// command settling it `running`, a probe in flight reporting).
     package func markOrphaned() {
-        if isAlive { state = .orphaned }
+        guard isAlive else { return }
+        state = .orphaned
+        isOrphaned = true
+        pendingRestart = false
     }
 
     /// The definition came back while the process still ran: it is an ordinary
     /// running process again. A daemon whose start command was still in flight when
     /// it was orphaned is settled by that command's exit, as any start is.
     package func unmarkOrphaned() {
+        isOrphaned = false
         if state == .orphaned { state = .running }
     }
 
@@ -335,6 +344,9 @@ package final class ManagedProcess: Identifiable {
     // MARK: Internals
 
     private var pendingRestart = false
+    /// Set by `markOrphaned()`, cleared by `unmarkOrphaned()`: the process may not
+    /// relaunch its command by itself. See `markOrphaned()`.
+    private var isOrphaned = false
 
     private var isAlive: Bool {
         switch state { case .starting, .running, .stopping, .orphaned: return true; default: return false }
@@ -412,7 +424,7 @@ package final class ManagedProcess: Identifiable {
                 return
             }
             if code == 0 { state = .finished } else { state = .failed(code) }
-            if config.autoRestart, config.kind == .longRunning, code != 0 {
+            if config.autoRestart, config.kind == .longRunning, code != 0, !isOrphaned {
                 autoRestart()
             }
         }
@@ -439,6 +451,7 @@ package final class ManagedProcess: Identifiable {
     /// already down, so this relaunches the start command directly rather than
     /// running the stop command first.
     private func autoRestartDaemon() {
+        guard !isOrphaned else { return }
         guard daemonRestartAttempts < maxRapidRestarts else { return } // crash-loop cap
         daemonRestartAttempts += 1
         launchMain()

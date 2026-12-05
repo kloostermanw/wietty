@@ -132,6 +132,9 @@ unexpected, and how a crash loop is bounded, depends on the kind:
   count. A daemon the user stopped is not resurrected, because stopping settles it to idle.
 - **short_running**: never auto restarted; the flag is ignored.
 
+A process whose definition is removed from `wietty.json` while it runs (an orphan) is never auto
+restarted, of any kind, until a definition of the same name comes back.
+
 ### Status dot
 
 Each process row shows a status dot with two independent parts. Fill encodes liveness (filled
