@@ -25,8 +25,9 @@ import WiettyShared
 /// - `lines`, `wall`: how many lines the writer's log took, and the time from its
 ///   start until its exit reached the main actor.
 /// - `rounds`: how often the state source encoded (`ControlStateSource.encodeCount`).
-/// - `encodes`: how often each part was encoded, and `encode` the main actor time all
-///   those encodes took (`partEncodeCounts`, `encodeTime`).
+/// - `encodes`: how often each part was encoded, `jobs-entries` how many workspace
+///   entries of the `jobs` part that took, and `encode` the main actor time all those
+///   encodes took (`partEncodeCounts`, `jobEntryEncodeCount`, `encodeTime`).
 /// - `jobs-msgs`, `jobs-kb`: per client, how many `jobs` messages it received and
 ///   their bytes in all. The session sends a part only when its bytes differ from what
 ///   the client last had, so each message is one change of the client's `store.jobs`.
@@ -276,6 +277,7 @@ private final class JobsLoadWorld {
         let job = JobRef(workspace: writerWorkspace, kind: .process, name: writer.name)
         let rounds = source.encodeCount
         let encodes = source.partEncodeCounts
+        let entries = source.jobEntryEncodeCount
         let encodeTime = source.encodeTime
         let tallied = tallies.map(\.snapshot)
         let observed = observers.map(\.count)
@@ -302,7 +304,7 @@ private final class JobsLoadWorld {
         let observedNow = zip(observers.map(\.count), observed).map { "\($0 - $1)" }
         return String(format: "lines=%d wall=%.1fs rounds=%d ", process.log.end - lines, wall,
                       source.encodeCount - rounds)
-            + "encodes=\(encodeList.joined(separator: ",")) "
+            + "encodes=\(encodeList.joined(separator: ",")) jobs-entries=\(source.jobEntryEncodeCount - entries) "
             + String(format: "encode=%.0fms ", (source.encodeTime - encodeTime) / .milliseconds(1))
             + "jobs-msgs=\(jobsMessages.joined(separator: "/")) jobs-kb=\(jobsKB.joined(separator: "/")) "
             + "other-msgs=\(other.joined(separator: "/")) observed=\(observedNow.joined(separator: "/")) "

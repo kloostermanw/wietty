@@ -986,6 +986,61 @@ private func oneMoreTurn() async {
         #expect(try jobs(source).map(\.workspace) == [store.projects[0].id])
     }
 
+    /// The `jobs` part is encoded one workspace at a time, and a log line changes what
+    /// one entry reads: only that workspace's entry is encoded again, and the part is
+    /// still the encoding of the whole list, byte for byte.
+    @Test func aLogLineEncodesOnlyItsWorkspacesEntryOfTheJobsPart() async throws {
+        let (store, launcher) = makeJobStore(["alpha", "beta", "gamma"])
+        applyJobs(store, project: 0, processes: ["web": ProcessConfig(command: "serve")])
+        applyJobs(store, project: 1, processes: ["db": ProcessConfig(command: "db")],
+                  tests: ["unit": TestConfig(command: "unit")])
+        _ = store.processes.process(projectId: store.projects[0].id, name: "web")?.start()
+        let source = ControlStateSource(store: store)
+        let heard = Heard()
+        _ = source.subscribe { heard.call() }
+        _ = source.parts()
+        let entries = source.jobEntryEncodeCount
+
+        launcher.last.onOutput("hello\n")
+        await heard.next()
+        let part = try #require(source.parts()[ControlPart.jobs])
+
+        #expect(source.jobEntryEncodeCount == entries + 1)
+        #expect(part == (try ControlJSON.encode(ControlStateEncoder.jobs(from: store))))
+    }
+
+    /// The part is the encoding of the whole list after every kind of change to the
+    /// list itself: a workspace added, moved, given jobs, and removed.
+    @Test func theJobsPartIsTheWholeListsEncodingAfterTheListChanges() async throws {
+        let (store, _) = makeJobStore(["alpha", "beta"])
+        applyJobs(store, project: 1, processes: ["db": ProcessConfig(command: "db")])
+        let source = ControlStateSource(store: store)
+        let heard = Heard()
+        _ = source.subscribe { heard.call() }
+        func expectWhole(_ step: String) throws {
+            let part = try #require(source.parts()[ControlPart.jobs])
+            #expect(part == (try ControlJSON.encode(ControlStateEncoder.jobs(from: store))), "after \(step)")
+        }
+        try expectWhole("the start")
+
+        _ = try store.addProject(url: makeFolder(named: "gamma"))
+        await heard.next()
+        try expectWhole("a workspace added")
+
+        store.moveToEnd(id: store.projects[0].id)
+        await heard.next()
+        try expectWhole("a workspace moved")
+
+        applyJobs(store, project: 2, checks: ["lint": CheckConfig(command: "lint")])
+        await heard.next()
+        try expectWhole("jobs given")
+
+        store.remove(store.projects[1])
+        await heard.next()
+        try expectWhole("a workspace removed")
+        #expect(try jobs(source).map(\.workspace) == store.projects.map(\.id))
+    }
+
     @Test func aNewCheckResultAloneIsReported() async throws {
         let (store, launcher) = makeJobStore()
         let id = store.projects[0].id
