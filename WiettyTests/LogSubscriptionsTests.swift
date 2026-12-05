@@ -250,6 +250,25 @@ import WiettyShared
         #expect(world.subscriptions.count == 1)
     }
 
+    @Test func aSubscriptionAfterOneWentGoneIsWatched() async throws {
+        let world = try make()
+        _ = try world.subscriptions.subscribe(world.web)
+        _ = world.subscriptions.nextMessages()
+        let empty = WorkspaceConfig(name: nil, agents: [], terminals: [], processes: [:], tests: [:], checks: [:])
+        world.store.processes.apply(empty, projectId: world.workspace, directory: world.folder)
+        #expect(world.subscriptions.nextMessages().map(\.gone) == [true])
+        #expect(world.subscriptions.count == 0)
+
+        // The definition comes back as a new process, which a new subscription watches.
+        world.store.processes.apply(Self.config, projectId: world.workspace, directory: world.folder)
+        let process = try #require(world.dispatcher.job(world.web))
+        _ = try world.subscriptions.subscribe(world.web)
+        _ = world.subscriptions.nextMessages()
+        #expect(process.start())
+        output(world, "new run\n")
+        await until("changed for the new process") { world.changed.count >= 1 }
+    }
+
     @Test func removeAllLeavesNothingAndNoCallToChanged() async throws {
         let world = try make()
         #expect(world.dispatcher.job(world.web)?.start() == true)

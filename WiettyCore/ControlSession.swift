@@ -98,7 +98,8 @@ package extension ControlLog {
 /// every other method goes to the dispatcher. Its `LogSubscriptions` says what each
 /// subscription is to be sent next. A round of `log` messages, at most one per
 /// subscription, is written only when the session is live, no round is in flight and
-/// the outbox is empty, and writing it puts logs in flight until `writable()`, which
+/// nothing waits that it may not pass (the outbox is empty, and no changed state is
+/// held back by state in flight), and writing it puts logs in flight until `writable()`, which
 /// writes the state and the outbox first and then the next round. So at most one `log`
 /// message per subscription is in the transport's queue, a burst or a long history goes
 /// out in as many rounds as it takes, and state is never held behind more than one
@@ -363,20 +364,26 @@ package final class ControlSession {
     // MARK: - Logs
 
     /// Writes the next round of `log` messages, or the rest of the one being written,
-    /// when it may: the session is live, no round is in flight and the outbox is empty.
-    /// The parts that changed go first.
+    /// when it may: the session is live, no round is in flight, and nothing waits that
+    /// it may not pass (a response or an event in the outbox, or changed state held back
+    /// by state in flight). So a line, or a `gone`, never goes out ahead of the state it
+    /// follows; `writable()` writes that state and then the round. The parts that
+    /// changed go first.
     private func writeLogs() {
-        guard phase == .live, outbox.isEmpty else { return }
+        guard phase == .live, !mustWait else { return }
         if logRound.isEmpty {
             guard !logsInFlight else { return }
             logRound = logs.nextMessages()
             guard !logRound.isEmpty else { return }
-            // Both before the parts are written: a transport may call `writable()` or
-            // `end()` from inside `write`, and a nested call carries this round on.
+            // Before the parts are written: a transport may call `writable()` or `end()`
+            // from inside `write`, and a nested call carries this round on.
             logsInFlight = true
             writeChangedParts()
         }
         while phase == .live, !logRound.isEmpty {
+            // Set again before each write: a `writable()` from inside an earlier write
+            // cleared it, and this message is in the transport's queue after that.
+            logsInFlight = true
             write?(.log(logRound.removeFirst()))
         }
     }

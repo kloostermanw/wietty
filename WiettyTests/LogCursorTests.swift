@@ -156,6 +156,40 @@ import WiettyShared
         #expect(client.lines.first == 3)
     }
 
+    @Test func aClearFollowedAtOnceByNewLinesIsOneMessage() throws {
+        var buffer = ProcessLogBuffer()
+        buffer.append("one\ntwo\nopen")
+        var client = Client()
+        client.catchUp(buffer)
+        buffer.clear()
+        buffer.append("three\nfour")
+        client.catchUp(buffer)
+        let message = try #require(client.messages.first)
+        #expect(client.messages.count == 1)
+        #expect(message.first == 3 && message.from == 3 && message.lines == ["three", "four"])
+        expectSame(client, buffer)
+    }
+
+    @Test func aTrimPastTheCursorInTheMiddleOfAHistoryIsCaughtUp() throws {
+        var buffer = ProcessLogBuffer(limit: 10)
+        buffer.append((0..<10).map { "line\($0 + 10)\n" }.joined())
+        // Three lines a message: each is 8 bytes of JSON and a separator.
+        let budget = 27
+        var client = Client()
+        let next = client.cursor.next(from: buffer, budget: budget)
+        let part = try #require(next)
+        #expect(part.lines == ["line10", "line11", "line12"])
+        client.lines.apply(LogChunk(subscription: 1, first: part.first, from: part.from, lines: part.lines))
+
+        // Fifteen more: the ten kept start past the three lines sent.
+        buffer.append((10..<25).map { "line\($0 + 10)\n" }.joined())
+        client.catchUp(buffer, budget: budget)
+        #expect(client.messages.first?.first == 15)
+        #expect(client.messages.first?.from == 15)
+        #expect(client.messages.allSatisfy { $0.lines.count <= 3 })
+        expectSame(client, buffer)
+    }
+
     @Test func aFullHistoryOfLongLinesComesInSeveralMessagesWithinTheBudget() {
         var buffer = ProcessLogBuffer()
         // A character JSON escapes, so a line's JSON is larger than its text.
