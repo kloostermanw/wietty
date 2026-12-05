@@ -39,7 +39,11 @@ Legend:
   when they would otherwise overflow, so a workspace with many tests doesn't
   clip. The `All` button stays in the top right regardless of how many rows the
   test buttons occupy (the enclosing `HStack` is top-aligned).
-- Click: runs that single test (`onRun`, `job.start` with the test's `JobRef`).
+- Click: runs that single test (`onRun`, `job.start` with the test's `JobRef`),
+  and does nothing while it runs (`JobRow.whenStartable`), as Run in its menu.
+- Each button (`TestJobButton`) reads its test's live row in its own leaf
+  (`LiveJobLeaf`) and compares what it draws, so a test that changes state draws
+  only its button, and neither the line nor the card.
 - Context menu per test button (`JobRowMenus.test`): Run (`onRun`); Cancel
   (`onCancel`, `job.kill`), shown only while that test is running; Open log
   (`onOpenLog`, which puts in the pane a `ProcessLogRef` of the card's section

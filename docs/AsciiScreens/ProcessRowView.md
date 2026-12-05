@@ -15,7 +15,15 @@ appended. A plain left click is a no-op; hovering lightens the row background
 and reveals action buttons on the trailing edge. Right clicking opens a context
 menu with Start, Stop, Restart, Kill, Open log, Clear log, and (in this Mac's
 section only) Copy ID for agent. An orphaned row offers neither Start nor
-Restart.
+Restart, and Start on a row that runs sends nothing (`JobRow.whenStartable`), as
+before this row was drawn from the channel.
+
+The row reads its own live row in a leaf (`LiveJobLeaf`, through the card's
+`liveJob`, from the section's store), and the view itself compares what it draws
+(the row without `logEnd`, the mark, the store its actions act on). So the leaf
+runs for every `jobs` part the store gets, a line written to a log draws nothing,
+and a change of state draws this row again and not its card, whose open menus
+stay open (issue #60).
 
 ```
 ● queue                        [◼] [⟳] [▤]    running (hovered)

@@ -21,6 +21,10 @@ takes:
   The agent list, a row's program status and the jobs come from the section's
   state, not from `extras`. Its presence is also what offers Copy ID for agent,
   which only this Mac's section has.
+- `liveJob`: a process's or a test's row as it is now, by kind and name, from the
+  section's store (`WorkspaceSectionView.liveJob`). Only the row's own leaf calls it
+  (`LiveJobLeaf`), so a process or test that changes state draws that one row or
+  button again and nothing above it, as `liveRow` does for a terminal row.
 - `jobs`: the workspace's entry of the section's `jobs` part (`store.jobs(of:)`),
   its processes, tests and checks as `JobRow`s, for this Mac's card and another
   Mac's alike. Nil where the section's store has no `jobs` part (a Mac of 2.2.0),
@@ -49,9 +53,11 @@ The card is compared on what does not tick, and rows read their live values
 themselves. It is `Equatable`, and a section builds it with `.equatable()`, so a
 card whose compared content is the same is not drawn again when its section is.
 Compared are the workspace's id, name and git state, each row's id, session and
-kind, which rows and which process row are marked, the jobs without where each
-log ends (`JobWorkspace.drawn`, so a line written to a log draws nothing while a
-row that changes state draws the card again), `collapsed`, `syncEnabled`,
+kind, which rows and which process row are marked, the shape of the jobs
+(`JobWorkspace.shape`: which processes and tests there are, in order, by name and
+kind, and all that is drawn of the checks, since the `!` marker and the Checks
+submenu are the card's own; without a `liveJob`, the jobs as drawn), never where a
+log ends, `collapsed`, `syncEnabled`,
 `management`, which optional actions the section has, whether there are extras and a
 `liveRow`, and which store the card's actions act on (the extras' store, or
 `actingOn` for a remote section). Without a `liveRow` each row's label, run state and bell are compared
@@ -325,7 +331,8 @@ one.
   `wietty.json`, as the `jobs` part lists them), one entry per check, each itself a
   submenu offering "Run" (`actions.jobs.start`, `job.start` with the check's
   `JobRef`, runs that check now, past the cache of the scheduled freshness tick, and
-  its result drives the `!` marker as a scheduled run's does), "Stop"
+  its result drives the `!` marker as a scheduled run's does; on a check that runs
+  it sends nothing), "Stop"
   (`actions.jobs.stop`, `job.stop`, enabled only while the check runs, so a check
   waiting on input that never comes can be ended; a stopped run records no result),
   "Open log" (`actions.jobs.openLog`, puts that check's log in the pane, the same log

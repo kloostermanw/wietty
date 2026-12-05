@@ -242,6 +242,50 @@ import WiettyShared
         }
     }
 
+    /// With a live job reader the rows read their own state, so a process's or a
+    /// test's change of state is no change of the card (it would close the card's
+    /// open menus, issue #60). Which rows there are still is, and so is all that the
+    /// card's own body draws of its checks.
+    @Test func withALiveJobReaderTheCardComparesOnlyTheShapeOfItsJobs() {
+        let jobs = JobWorkspace(workspace: workspace.id,
+                                processes: [JobRow(name: "npm", state: .running, kind: "long_running"),
+                                            JobRow(name: "queue", state: .idle, kind: "daemon")],
+                                tests: [JobRow(name: "unit", state: .idle), JobRow(name: "e2e", state: .idle)],
+                                checks: [JobRow(name: "lock", state: .finished, actionNeeded: false)])
+        func card(_ jobs: JobWorkspace) -> WorkspaceCardView {
+            WorkspaceCardView(workspace: workspace, collapsed: false, actions: .everything(), jobs: jobs,
+                              liveJob: { _, row in row }, liveRow: { $0 }, onToggleCollapsed: {})
+        }
+        let base = card(jobs)
+        #expect(base != self.card(workspace, jobs: jobs))
+
+        var same = jobs
+        same.processes[0].state = .failed
+        same.processes[0].exitCode = 1
+        same.tests[1].state = .running
+        same.processes[1].logEnd = 50
+        #expect(card(same) == base)
+
+        var next = jobs
+        next.processes.append(JobRow(name: "vite", state: .idle))
+        #expect(card(next) != base)
+        next = jobs
+        next.processes.removeFirst()
+        #expect(card(next) != base)
+        next = jobs
+        next.tests[0].name = "integration"
+        #expect(card(next) != base)
+        next = jobs
+        next.tests.reverse()
+        #expect(card(next) != base)
+        next = jobs
+        next.checks[0].state = .running
+        #expect(card(next) != base)
+        next = jobs
+        next.checks[0].actionNeeded = true
+        #expect(card(next) != base)
+    }
+
     /// A card is drawn with closures that act on its section's store, so the card of
     /// a store that took another's place is another card, whatever else is the same.
     @Test func theObjectTheActionsActOnIsCompared() {
@@ -557,6 +601,9 @@ import WiettyShared
         let counts: Counts
         var extras: LocalWorkspaceExtras?
         var selectedRow: UUID?
+        /// A reader for the jobs' rows, as a section on a store hands one over. It
+        /// reads the model, so the leaf that calls it is drawn again when they change.
+        var liveJob: ((JobKind, JobRow) -> JobRow)?
 
         var body: some View {
             let _ = model.tick
@@ -565,6 +612,7 @@ import WiettyShared
                 workspace: model.workspace, collapsed: false, actions: .everything(),
                 extras: extras,
                 jobs: model.jobs,
+                liveJob: liveJob,
                 liveRow: { row in
                     counts.rows += 1
                     return row
@@ -709,6 +757,40 @@ import WiettyShared
         model.jobs?.processes[0].state = .finished
         #expect(await drawnAgain(host, counts, after: section))
         #expect(counts.rows > rows)
+    }
+
+    /// With a live reader, the card hosted: a process's change of state reaches the
+    /// process's leaf and leaves the card alone (its rows are not drawn again); a
+    /// process added draws the card again, the control.
+    @Test func withALiveReaderAJobsStateReachesItsLeafAndLeavesTheCardAlone() async {
+        let model = Model(workspace: workspace())
+        model.jobs = JobWorkspace(workspace: model.workspace.id,
+                                  processes: [JobRow(name: "npm", state: .running)])
+        let counts = Counts()
+        final class Seen { var states: [JobState] = [] }
+        let seen = Seen()
+        var section = Section(model: model, counts: counts)
+        section.liveJob = { kind, row in
+            let live = model.jobs?.processes.first { $0.name == row.name } ?? row
+            if kind == .process { seen.states.append(live.state) }
+            return live
+        }
+        let host = hosted(section)
+        model.tick += 1
+        #expect(await drawnAgain(host, counts, after: 1))
+
+        let sectionRuns = counts.section
+        let rows = counts.rows
+        model.jobs?.processes[0].state = .failed
+        model.jobs?.processes[0].exitCode = 1
+        #expect(await drawnAgain(host, counts, after: sectionRuns))
+        #expect(await eventually(host) { seen.states.last == .failed })
+        #expect(counts.rows == rows)
+
+        let before = counts.section
+        model.jobs?.processes.append(JobRow(name: "queue", state: .idle))
+        #expect(await drawnAgain(host, counts, after: before))
+        #expect(await eventually(host) { counts.rows > rows })
     }
 
     /// The colour of the card at a point where only its background is drawn.

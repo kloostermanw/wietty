@@ -35,6 +35,22 @@ extension JobRow {
 
     /// Whether the row is at rest and can be started: idle, finished or failed.
     var canStart: Bool { !isRunning }
+
+    /// Calls `start` only for a row at rest (`canStart`). What a view does for Start
+    /// in a process's menu, a click on a test's button and Run on a check: on a row
+    /// that runs, nothing, as the old views did, rather than a request the serving
+    /// Mac refuses with "It is already running."
+    func whenStartable(_ start: () -> Void) {
+        if canStart { start() }
+    }
+
+    /// The row as it is drawn: everything but `logEnd`, which moves with every line
+    /// the job writes and draws nothing.
+    var drawn: JobRow {
+        var row = self
+        row.logEnd = 0
+        return row
+    }
 }
 
 extension JobWorkspace {
@@ -49,15 +65,21 @@ extension JobWorkspace {
     /// (`WorkspaceCardView.Compared`), so a busy process does not draw its card again
     /// for every line, and a row that changes state does.
     var drawn: JobWorkspace {
-        func drawn(_ rows: [JobRow]) -> [JobRow] {
-            rows.map { row in
-                var row = row
-                row.logEnd = 0
-                return row
-            }
+        JobWorkspace(workspace: workspace, processes: processes.map(\.drawn), tests: tests.map(\.drawn),
+                     checks: checks.map(\.drawn))
+    }
+
+    /// What a card compares when its process rows and test buttons read their own
+    /// live rows (`WorkspaceCardView.liveJob`): of the processes and tests only which
+    /// there are, in order, by name and kind, so a change of state redraws only that
+    /// row's leaf; of the checks all that is drawn, since the card's own body draws
+    /// them (the `!` marker and the Checks submenu).
+    var shape: JobWorkspace {
+        func named(_ rows: [JobRow]) -> [JobRow] {
+            rows.map { JobRow(name: $0.name, state: .idle, kind: $0.kind) }
         }
-        return JobWorkspace(workspace: workspace, processes: drawn(processes), tests: drawn(tests),
-                            checks: drawn(checks))
+        return JobWorkspace(workspace: workspace, processes: named(processes), tests: named(tests),
+                            checks: checks.map(\.drawn))
     }
 }
 

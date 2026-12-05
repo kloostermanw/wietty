@@ -51,9 +51,19 @@ struct WorkspaceCardView: View, Equatable {
     /// `jobs` part (a Mac of 2.2.0), and for a workspace the part does not list. The
     /// card then draws no process rows, no tests and no `!` marker.
     ///
-    /// Compared without where each log ends (`JobWorkspace.drawn`): a row that changes
-    /// state draws the card again, a line written to a log does not.
+    /// With a `liveJob`, compared only for its shape (`JobWorkspace.shape`): which
+    /// processes and tests there are, in order, and all that is drawn of the checks,
+    /// which the card's own body draws (the `!` marker, the Checks submenu). A process
+    /// or a test that changes state then draws only its own leaf. Without one, compared
+    /// as drawn (`JobWorkspace.drawn`). Where a log ends is compared in neither.
     let jobs: JobWorkspace?
+    /// A process's or a test's row as it is now, by kind, read in that row's leaf
+    /// (`LiveJobLeaf`) and nowhere above it, as `liveRow` is for a terminal row: a
+    /// change of state draws that leaf again and leaves the card, and its open menus,
+    /// alone. Nil for a card whose jobs are complete as handed over.
+    ///
+    /// Whether there is one is compared. What it answers is tracked in the leaf.
+    let liveJob: ((JobKind, JobRow) -> JobRow)?
     /// A row as it is now: its live title, whether it runs or has exited, its bell.
     /// Called in the row's leaf view and nowhere above it, so a change in what it
     /// answers draws that row again and nothing else. It has to read an `@Observable`
@@ -135,6 +145,7 @@ struct WorkspaceCardView: View, Equatable {
         let agents: [Agent]
         let management: WorkspaceCardActions
         let hasLiveRow: Bool
+        let hasLiveJob: Bool
         let offered: [Bool]
     }
 
@@ -145,6 +156,7 @@ struct WorkspaceCardView: View, Equatable {
     init(workspace: Workspace, collapsed: Bool, actions: SectionActions,
          extras: LocalWorkspaceExtras? = nil,
          jobs: JobWorkspace? = nil,
+         liveJob: ((JobKind, JobRow) -> JobRow)? = nil,
          liveRow: ((TerminalRow) -> TerminalRow)? = nil,
          selectedRow: UUID? = nil,
          selectedProcess: String? = nil,
@@ -157,6 +169,7 @@ struct WorkspaceCardView: View, Equatable {
         self.actions = actions
         self.extras = extras
         self.jobs = jobs
+        self.liveJob = liveJob
         self.liveRow = liveRow
         self.selectedRow = selectedRow
         self.selectedProcess = selectedProcess
@@ -173,13 +186,14 @@ struct WorkspaceCardView: View, Equatable {
                 .filter { Self.marks($0, selectedRow: selectedRow) }
                 .map(\.id),
             selectedProcess: selectedProcess,
-            jobs: jobs?.drawn,
+            jobs: liveJob == nil ? jobs?.drawn : jobs?.shape,
             syncEnabled: syncEnabled,
             extrasStore: extras.map { ObjectIdentifier($0.store) },
             actingOn: actingOn,
             agents: agents,
             management: management,
             hasLiveRow: liveRow != nil,
+            hasLiveJob: liveJob != nil,
             offered: actions.offered)
     }
 
@@ -260,6 +274,11 @@ struct WorkspaceCardView: View, Equatable {
     /// card has it.
     private var configChanged: Bool { extras?.configChanged(workspace.id) ?? false }
 
+    /// The object the card's actions act on, which a job's leaf compares: a leaf that
+    /// compares equal keeps the closures it has, so a leaf of a replaced store must
+    /// not pass for the same leaf.
+    private var owner: ObjectIdentifier? { compared.actingOn ?? compared.extrasStore }
+
     /// Whether the card offers Copy ID for agent: on this Mac's section only.
     private var copiesId: Bool { extras != nil }
 
@@ -311,6 +330,8 @@ struct WorkspaceCardView: View, Equatable {
                 if !tests.isEmpty {
                     TestProcessesLineView(
                         tests: tests,
+                        live: liveJob.map { read in { read(.test, $0) } },
+                        owner: owner,
                         onRun: { actions.jobs?.start(ref(.test, $0)) },
                         onRunAll: { actions.jobs?.runAllTests(workspace.id) },
                         onCancel: { actions.jobs?.kill(ref(.test, $0)) },
@@ -556,7 +577,7 @@ struct WorkspaceCardView: View, Equatable {
             } else {
                 ForEach(checks) { check in
                     Menu(check.name) {
-                        Button("Run") { actions.jobs?.start(ref(.check, check)) }
+                        Button("Run") { check.whenStartable { actions.jobs?.start(ref(.check, check)) } }
                         Button("Stop") { actions.jobs?.stop(ref(.check, check)) }
                             .disabled(!check.isRunning)
                         Divider()
@@ -593,8 +614,11 @@ struct WorkspaceCardView: View, Equatable {
             if !processes.isEmpty {
                 ForEach(processes) { process in
                     let job = ref(.process, process)
-                    ProcessRowView(
+                    // The row's state is read in the leaf, not here, so its change
+                    // leaves the card's body (and its open menus) alone.
+                    LiveJobLeaf(content: ProcessRowView(
                         row: process,
+                        owner: owner,
                         isSelected: process.name == selectedProcess,
                         onStart: { actions.jobs?.start(job) },
                         onStop: { actions.jobs?.stop(job) },
@@ -603,7 +627,7 @@ struct WorkspaceCardView: View, Equatable {
                         onOpenLog: { actions.jobs?.openLog(job) },
                         onClearLog: { actions.jobs?.clearLog(job) },
                         onCopyId: copiesId ? { copyManagedProcessId(process, isTest: false) } : nil
-                    )
+                    ), live: liveJob.map { read in { read(.process, $0) } })
                 }
             }
             ForEach(workspace.terminals) { row in

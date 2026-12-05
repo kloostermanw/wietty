@@ -931,6 +931,30 @@ extension JobActions {
         served.store.stop()
     }
 
+    /// A request on a store that is no longer the section's (an edited connection)
+    /// says nothing when it fails: `reports` is asked first.
+    @Test func aFailureThatIsNoLongerTheSectionsIsNotSaid() async {
+        let served = ServedStore()
+        await served.connect()
+        await served.send(jobs: [JobWorkspace(workspace: workspace)])
+        let requests = SectionRequests()
+        final class Current { var value = false; var asked = 0 }
+        let current = Current()
+        let actions = JobActions.make(store: served.store, requests: requests, section: .connection(UUID()),
+                                      reports: { current.asked += 1; return current.value }, show: { _ in })
+        actions.start(ref(.process, "npm"))
+        served.fail(await served.request(1), ControlError(code: ControlErrorCode.invalid, message: "first"))
+        await controlUntil("the first failure asked about") { current.asked == 1 }
+        #expect(requests.message == nil)
+        // The control: the same store while it is current, through the same requests.
+        current.value = true
+        actions.start(ref(.process, "npm"))
+        served.fail(await served.request(2), ControlError(code: ControlErrorCode.invalid, message: "second"))
+        await controlUntil("the second message") { requests.message != nil }
+        #expect(requests.message == "second")
+        served.store.stop()
+    }
+
     /// A `not-found` is dropped: the state already shows the job is gone.
     @Test func aNotFoundShowsNothing() async {
         let (served, requests, _, actions) = await section()
