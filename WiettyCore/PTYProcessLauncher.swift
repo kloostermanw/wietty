@@ -6,7 +6,9 @@ import Darwin
 /// the pty master is streamed to `onOutput`; termination is reaped on a
 /// background thread and reported via `onExit`. Callbacks are hopped to the main
 /// actor, and every chunk the child wrote before it exited is delivered before
-/// `onExit`.
+/// `onExit` (the pty's buffer holds far less than the drain's bound, so only a
+/// writer that outlives the child and keeps the terminal full is cut off there, and
+/// its later output still streams).
 package struct PTYProcessLauncher: ProcessLaunching {
     /// Opt out of the test-host refusal below. Only this type's own suite should set
     /// it, and only with commands it wrote itself: it is the one place that has to
@@ -76,8 +78,10 @@ package struct PTYProcessLauncher: ProcessLaunching {
         posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT))
         posix_spawnattr_setpgroup(&attr, 0)
 
-        // 4. Build argv: `<shell> -l -c "cd <dir> && (command)"`.
-        let fullCommand = "cd \(shellQuote(directory.path)) && (\(command))"
+        // 4. Build argv: `<shell> -l -c "cd <dir> && (command<newline>)"`. The
+        // closing parenthesis goes on a line of its own, so a command whose last
+        // line ends in a `#` comment (or in a here document) does not swallow it.
+        let fullCommand = "cd \(shellQuote(directory.path)) && (\(command)\n)"
         let argv = [shell, "-l", "-c", fullCommand]
         let cArgv: [UnsafeMutablePointer<CChar>?] = argv.map { strdup($0) } + [nil]
 
@@ -110,7 +114,7 @@ package struct PTYProcessLauncher: ProcessLaunching {
         let source = DispatchSource.makeReadSource(fileDescriptor: master, queue: queue)
         source.setEventHandler {
             switch pty.read() {
-            case .data(let text):
+            case .data(let text, _):
                 DispatchQueue.main.async { MainActor.assumeIsolated { onOutput(text) } }
             case .wouldBlock:
                 break
@@ -127,22 +131,18 @@ package struct PTYProcessLauncher: ProcessLaunching {
         // grandchild that inherited the terminal (a daemon's start command that
         // forks) can keep it open for as long as it lives, and the exit must not
         // wait for that. Anything it writes later still streams through the source.
+        // For the same reason the drain stops after `PTYExitDrain.exitDrainLimit`
+        // bytes: a writer that keeps the terminal full would otherwise give it
+        // something to read on every read, and the exit would never be reported.
         Thread.detachNewThread {
             var status: Int32 = 0
             waitpid(pid, &status, 0)
             let code: Int32 = (status & 0x7f) == 0 ? (status >> 8) & 0xff : 128 + (status & 0x7f)
             queue.async {
-                drain: while true {
-                    switch pty.read() {
-                    case .data(let text):
-                        DispatchQueue.main.async { MainActor.assumeIsolated { onOutput(text) } }
-                    case .wouldBlock:
-                        break drain
-                    case .end:
-                        source.cancel()
-                        break drain
-                    }
+                let end = PTYExitDrain.drain(read: pty.read) { text in
+                    DispatchQueue.main.async { MainActor.assumeIsolated { onOutput(text) } }
                 }
+                if end == .end { source.cancel() }
                 DispatchQueue.main.async { MainActor.assumeIsolated { onExit(code) } }
             }
         }
@@ -159,7 +159,7 @@ package struct PTYProcessLauncher: ProcessLaunching {
 /// output queue, so the descriptor is never read after it is closed, nor closed
 /// twice.
 private final class PTYMaster: @unchecked Sendable {
-    enum Read { case data(String), wouldBlock, end }
+    typealias Read = PTYExitDrain.Read
 
     private var fd: Int32
 
@@ -172,7 +172,7 @@ private final class PTYMaster: @unchecked Sendable {
         var buffer = [UInt8](repeating: 0, count: 4096)
         var n: Int
         repeat { n = Darwin.read(fd, &buffer, buffer.count) } while n < 0 && errno == EINTR
-        if n > 0 { return .data(String(decoding: buffer[0..<n], as: UTF8.self)) }
+        if n > 0 { return .data(String(decoding: buffer[0..<n], as: UTF8.self), bytes: n) }
         if n < 0, errno == EAGAIN { return .wouldBlock }
         return .end // 0, or EIO once every slave descriptor is closed
     }
@@ -181,6 +181,39 @@ private final class PTYMaster: @unchecked Sendable {
         guard fd >= 0 else { return }
         Darwin.close(fd)
         fd = -1
+    }
+}
+
+/// The read of what a child left in its pty when it exited, kept apart from the
+/// launcher so its bound can be tested without a writer that has to win a race.
+package enum PTYExitDrain {
+    /// One non-blocking read of the master: the text and how many bytes it took.
+    package enum Read: Equatable { case data(String, bytes: Int), wouldBlock, end }
+    /// Why the drain stopped: the pty held nothing more, every slave was closed, or
+    /// the limit was reached with output still coming.
+    package enum End: Equatable { case empty, end, limit }
+
+    /// How much the drain at an exit reads at most, in bytes. What a child wrote just
+    /// before it exited is in the pty's buffer, a few kilobytes, so the bound is far
+    /// above it and only stops a writer that keeps the terminal full.
+    package static let exitDrainLimit = 1024 * 1024
+
+    /// Reads and delivers until a read would block, the end, or `limit` bytes read.
+    package static func drain(limit: Int = exitDrainLimit, read: () -> Read,
+                              deliver: (String) -> Void) -> End {
+        var taken = 0
+        while taken < limit {
+            switch read() {
+            case let .data(text, bytes):
+                deliver(text)
+                taken += bytes
+            case .wouldBlock:
+                return .empty
+            case .end:
+                return .end
+            }
+        }
+        return .limit
     }
 }
 
