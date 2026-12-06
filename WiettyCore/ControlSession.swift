@@ -594,6 +594,7 @@ package final class ControlSession {
     private func finish() {
         guard phase != .over else { return }
         phase = .over
+        lastJobsWrite = nil
         if let subscription { source.unsubscribe(subscription) }
         subscription = nil
         if let eventSubscription { events?.unsubscribe(eventSubscription) }

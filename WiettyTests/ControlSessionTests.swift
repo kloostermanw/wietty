@@ -1754,4 +1754,126 @@ private func settle() async {
         #expect(try jobsMessages(lateTransport).last?[0].processes[0].logEnd == 1)
         #expect(try jobsMessages(earlyTransport).count == 2)
     }
+
+    /// A timed session past its handshake with a line of `web` held: the clock stands
+    /// still, so every later `jobs` message is one the hold let through as a real change.
+    private func makeHeldWorld() async throws
+        -> (store: ProjectStore, launcher: FakeProcessLauncher, web: JobRef, source: ControlStateSource,
+            session: ControlSession, transport: Transport, heard: Heard, time: ManualTime) {
+        let (store, launcher, web) = try makeJobStore()
+        let process = try #require(ControlDispatcher(store: store).job(web))
+        #expect(process.start())
+        let source = ControlStateSource(store: store)
+        let heard = listen(to: source)
+        let time = ManualTime()
+        let (session, transport) = makeTimedSession(store, source, time)
+        await send(session, hello())
+        session.writable()
+        await line("one", launcher, heard, session)
+        #expect(time.scheduled == 1)
+        return (store, launcher, web, source, session, transport, heard, time)
+    }
+
+    private func isJobs(_ did: Did?) -> Bool {
+        if case .wrote(.state(ControlPart.jobs, _))? = did { return true }
+        return false
+    }
+
+    /// A definition removed while a line is held: the `jobs` part that drops the row goes
+    /// at once, and the `gone` behind it, with no time passing.
+    @Test func withAPartHeldADefinitionRemovedIsTheJobsPartAndThenGone() async throws {
+        let (store, launcher, web) = try makeJobStore()
+        let folder = makeFolder()
+        let both = WorkspaceConfig(name: nil, agents: [], terminals: [],
+                                   processes: ["web": ProcessConfig(command: "serve", kind: .longRunning),
+                                               "idle": ProcessConfig(command: "idle", kind: .longRunning)],
+                                   tests: [:], checks: [:])
+        store.processes.apply(both, projectId: web.workspace, directory: folder)
+        let idle = JobRef(workspace: web.workspace, kind: .process, name: "idle")
+        let process = try #require(ControlDispatcher(store: store).job(web))
+        #expect(process.start())
+        let source = ControlStateSource(store: store)
+        let heard = listen(to: source)
+        let time = ManualTime()
+        let (session, transport) = makeTimedSession(store, source, time)
+        await send(session, hello())
+        session.writable()
+        await send(session, try subscribe(id: 1, to: idle))
+        session.writable()
+        await line("one", launcher, heard, session)
+        #expect(time.scheduled == 1)
+        let mark = transport.everything.count
+
+        let onlyWeb = WorkspaceConfig(name: nil, agents: [], terminals: [],
+                                      processes: ["web": ProcessConfig(command: "serve", kind: .longRunning)],
+                                      tests: [:], checks: [:])
+        store.processes.apply(onlyWeb, projectId: web.workspace, directory: folder)
+        let before = heard.count
+        await until("the source telling of the removal") { heard.count > before }
+
+        let after = Array(transport.everything.dropFirst(mark))
+        #expect(after.count == 2)
+        #expect(isJobs(after.first))
+        #expect(after.last == .wrote(.log(LogChunk(subscription: 1, first: 0, from: 0, lines: [], gone: true))))
+        #expect(try jobsMessages(transport).last?[0].processes.map(\.name) == ["web"])
+    }
+
+    /// A request while a line is held: the state its action produced goes before its
+    /// response, with no time passing.
+    @Test func withAPartHeldAStopsJobsPartComesBeforeItsResponse() async throws {
+        let world = try await makeHeldWorld()
+        let mark = world.transport.everything.count
+
+        await send(world.session, .request(id: 7, method: ControlMethod.jobStop,
+                                           params: try ControlJSON.encode(world.web)))
+
+        let after = Array(world.transport.everything.dropFirst(mark))
+        let response = try #require(after.firstIndex(where: isResponse))
+        #expect(after[..<response].contains(where: isJobs))
+        #expect(try jobsMessages(world.transport).last?[0].processes[0].state == .stopping)
+        #expect(try jobsMessages(world.transport).last?[0].processes[0].logEnd == 1)
+    }
+
+    /// The wake comes while other state is in flight: it writes nothing, and the next
+    /// `writable()` writes the part with the last `log_end`.
+    @Test func aWakeWhileStateIsInFlightLeavesThePartToWritable() async throws {
+        let world = try await makeHeldWorld()
+        await line("two", world.launcher, world.heard)
+        await groupCreated(world.store, world.heard)
+        let mark = world.transport.everything.count
+
+        world.time.advance(.milliseconds(250))
+        #expect(world.transport.everything.count == mark)
+        #expect(world.time.scheduled == 0)
+
+        world.session.writable()
+        let after = Array(world.transport.everything.dropFirst(mark))
+        #expect(after.count == 1)
+        #expect(isJobs(after.first))
+        #expect(try jobsMessages(world.transport).last?[0].processes[0].logEnd == 2)
+    }
+
+    /// A real change sent while a wake waits: the next held part is due later than that
+    /// wake, which finds it still held and makes a wake for the rest.
+    @Test func anOldWakeFindsThePartHeldAgainAndWaitsForTheRest() async throws {
+        let world = try await makeHeldWorld()
+        let process = try #require(ControlDispatcher(store: world.store).job(world.web))
+        world.time.advance(.milliseconds(100))
+        process.stop()
+        let before = world.heard.count
+        await until("the source telling of the stop") { world.heard.count > before }
+        world.session.writable()
+        #expect(try jobsMessages(world.transport).count == 2)
+        world.time.advance(.milliseconds(10))
+        await line("two", world.launcher, world.heard, world.session)
+
+        world.time.advance(.milliseconds(140))
+        #expect(try jobsMessages(world.transport).count == 2)
+        #expect(world.time.scheduled == 1)
+
+        world.time.advance(.milliseconds(100))
+        #expect(try jobsMessages(world.transport).count == 3)
+        #expect(try jobsMessages(world.transport).last?[0].processes[0].logEnd == 2)
+        #expect(world.time.scheduled == 0)
+    }
 }

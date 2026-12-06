@@ -358,13 +358,16 @@ package final class ControlStateSource {
             } onChange: { [weak self] in
                 self?.jobOrderWillChange()
             }
-            if order != jobOrder { jobsShapeVersion &+= 1 }
+            if order != jobOrder {
+                jobsShapeVersion &+= 1
+                // Only a new order can leave a workspace out.
+                let present = Set(order)
+                jobEntries = jobEntries.filter { present.contains($0.key) }
+                jobEntryShapes = jobEntryShapes.filter { present.contains($0.key) }
+            }
             jobOrder = order
         }
         let ids = jobOrder
-        let present = Set(ids)
-        jobEntries = jobEntries.filter { present.contains($0.key) }
-        jobEntryShapes = jobEntryShapes.filter { present.contains($0.key) }
         var joined = Data("[".utf8)
         var encodedAny = false
         var failure: (any Error)?
