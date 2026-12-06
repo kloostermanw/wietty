@@ -1962,8 +1962,11 @@ user cancelled (the C API has no cancel entry point), and `acceptsFirstMouse`.
 
 ## The dependency
 
-`GhosttyKit` comes from `Lakr233/libghostty-spm`, **pinned exactly** (`exactVersion: "1.3.2"`, never a
-range) because the libghostty embedding API is explicitly unstable. `GhosttySurfaceHost.swift` is the
+`GhosttyKit` comes from `Lakr233/libghostty-spm`, **pinned exactly**, by the revision of its `1.3.2`
+tag (`revision: 8176663…` in `project.yml`, never a range), because the libghostty embedding API is
+explicitly unstable. The pin names the revision and not the version because upstream moved that tag
+once, to a commit with the same tree under a rewritten history, and SwiftPM refuses a tag whose commit
+changed. `GhosttySurfaceHost.swift` is the
 only file in Wietty that imports it, and nothing above its protocols (`PaneSurfaceHosting`,
 `GhosttyConfiguring`) may, so a breaking release lands in one file and every test in this substrate
 runs against `FakeSurfaceHost` with no framework and no Metal device.

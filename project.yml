@@ -46,9 +46,13 @@ packages:
   # the default build from compiling GhosttySurfaceHost.swift, which is the one
   # adapter onto an unstable pinned C API and therefore the last thing that
   # should be allowed to drift uncompiled.
+  #
+  # Pinned by revision, not by version: upstream moved its 1.3.2 tag once
+  # (from b146b73 to this commit, the same tree under a rewritten history), and
+  # SwiftPM refuses a tag whose commit changed. A revision cannot move.
   GhosttyKit:
     url: https://github.com/Lakr233/libghostty-spm
-    exactVersion: "1.3.2"
+    revision: 817666339c968dbe0bf90205cdc10806de2cdf31  # tag 1.3.2
   # libghostty-vt: Ghostty's terminal emulation without a renderer or a window,
   # which is what lets the core hold a terminal's state with no surface behind it.
   #
