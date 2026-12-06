@@ -762,8 +762,9 @@ that job on the serving Mac. The log keeps its last 5000 lines of at most 8192
 characters, so the oldest lines are trimmed away, and a clear empties it, but neither
 reuses a number: after a clear the next line gets the number after the last one. So
 `log_end` in the `jobs` part only grows, and a client sees that there is new output
-without subscribing, within 250 ms of it (see "State": a change of `log_end` alone is
-sent at most four times a second).
+without subscribing, about 250 ms after the output at most on a connection that keeps up
+(see "State": a change of `log_end` alone is sent at most four times a second). With a
+state message still on its way, it waits for the transport as all state does.
 
 **The `log` message.** A client holds lines numbered from `first` on. On each `log`
 message it drops every line below `first`, then replaces every line from `from` on with
@@ -791,14 +792,15 @@ subscription, and the next round only when the transport has said the round went
 written first. A round also waits while state that changed is held back because earlier
 state is still on its way, so a line or a `gone` never arrives ahead of the state it
 follows. A `log_end` that only moved is not such state: it is sent at most four times a
-second (see "State"), and a line may arrive before the `log_end` that counts it. So at most one `log` message per subscription waits in the transport's queue,
-newer output merges into the next one, and a slow reader holds state back behind one
-round at most. The JSON of one `log` message stays under 1 MiB
-(`ControlProtocol.maxLogMessageSize`): a long history or a burst of output goes out in as
-many messages as that takes, in order. A message holds as many lines as fit under
-1 MiB, and a single line larger than that (a line is capped at 8192 characters, but a
-character can take several bytes) is sent alone. A connection whose write
-makes no progress for five seconds is closed, as for any message.
+second (see "State"), and a line may arrive before the `log_end` that counts it. So at
+most one `log` message per subscription waits in the transport's queue, newer output
+merges into the next one, and a slow reader holds state back behind one round at most.
+The JSON of one `log` message stays under 1 MiB (`ControlProtocol.maxLogMessageSize`): a
+long history or a burst of output goes out in as many messages as that takes, in order.
+A message holds as many lines as fit under 1 MiB, and a single line larger than that (a
+line is capped at 8192 characters, but a character can take several bytes) is sent
+alone. A connection whose write makes no progress for five seconds is closed, as for any
+message.
 
 **End.** A subscription also ends with its connection. A connection has at most 8 open
 (`ControlProtocol.maxLogSubscriptions`). Two subscriptions of one connection to the same

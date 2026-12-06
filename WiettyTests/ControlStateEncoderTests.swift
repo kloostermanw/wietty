@@ -1065,6 +1065,85 @@ private func oneMoreTurn() async {
         #expect(source.parts()[ControlPart.jobs] == part)
     }
 
+    /// `jobsShapeVersion` is what lets a session hold a `jobs` part: it must stay for a
+    /// change of `log_end` alone and for a change that leaves the part as it is, and move
+    /// for every other change of the part, or a real change is held behind a log line.
+    @Test func theShapeVersionMovesForEveryChangeButTheLogEnd() async throws {
+        let (store, launcher) = makeJobStore(["alpha", "beta"])
+        let alpha = store.projects[0].id
+        let beta = store.projects[1].id
+        let web = ProcessConfig(command: "serve", kind: .longRunning)
+        let once = ProcessConfig(command: "once", kind: .shortRunning)
+        let lint = CheckConfig(command: "lint", message: "Fix lint")
+        applyJobs(store, project: 0, processes: ["web": web, "once": once])
+        applyJobs(store, project: 1, checks: ["lint": lint])
+        let source = ControlStateSource(store: store)
+        let heard = Heard()
+        _ = source.subscribe { heard.call() }
+        func version() -> Int {
+            _ = source.parts()
+            return source.jobsShapeVersion
+        }
+        func launch(_ command: String) -> FakeLaunch { launcher.launches.last { $0.command == command }! }
+        let process = { (name: String) in store.processes.process(projectId: alpha, name: name)! }
+        #expect(process("web").start())
+        var last = version()
+        func expectStays(_ step: String, sourceLocation: SourceLocation = #_sourceLocation) {
+            let now = version()
+            #expect(now == last, "it moved for \(step)", sourceLocation: sourceLocation)
+            last = now
+        }
+        func expectMoves(_ step: String, sourceLocation: SourceLocation = #_sourceLocation) {
+            let now = version()
+            #expect(now != last, "it stayed for \(step)", sourceLocation: sourceLocation)
+            last = now
+        }
+
+        launch("serve").onOutput("one\ntwo\n")
+        expectStays("a log line")
+        process("web").clearLog()
+        expectStays("a clear")
+        store.toggleCollapsed(store.projects[1])
+        expectStays("a collapse")
+
+        #expect(process("once").start())
+        expectMoves("a state")
+        launch("once").onExit(3)
+        expectMoves("a failed exit")
+        #expect(process("once").start())
+        launch("once").onExit(4)
+        expectMoves("an exit code alone")
+
+        applyJobs(store, project: 0, processes: ["web": web, "once": once, "extra": web])
+        expectMoves("a row added")
+        applyJobs(store, project: 0, processes: ["web": web, "once": once])
+        expectMoves("a row removed")
+
+        #expect(store.checkSupervisor.run(projectId: beta, name: "lint"))
+        launch("lint").onOutput("3 problems\n")
+        launch("lint").onExit(1)
+        _ = version()
+        last = version()
+        while try jobs(source)[1].checks[0].actionNeeded == nil { await heard.next() }
+        expectMoves("a check's first verdict")
+        #expect(store.checkSupervisor.run(projectId: beta, name: "lint"))
+        launch("lint").onExit(0)
+        last = version()
+        while try jobs(source)[1].checks[0].actionNeeded != false { await heard.next() }
+        expectMoves("a check's changed verdict")
+
+        applyJobs(store, project: 0, processes: ["once": once])
+        #expect(process("web").state == .orphaned)
+        expectMoves("an orphan")
+
+        _ = try store.addProject(url: makeFolder(named: "gamma"))
+        expectMoves("a workspace added")
+        store.moveToEnd(id: alpha)
+        expectMoves("a workspace moved")
+        store.remove(store.projects.first { $0.id == beta }!)
+        expectMoves("a workspace removed")
+    }
+
     /// With no workspaces the part is an empty list, as the whole list encodes.
     @Test func theJobsPartOfAStoreWithNoWorkspacesIsAnEmptyList() throws {
         let (store, _) = makeJobStore([])
