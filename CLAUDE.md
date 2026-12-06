@@ -22,7 +22,8 @@ Which side of the remote protocol lives where decides which repo a bug belongs i
   `ControlEventHub`, which hands the store's events to every session and `show_terminal` to those of
   the local socket only, `ControlSession`, which answers `log.subscribe` and `log.unsubscribe`
   itself and streams each subscribed log through its `LogSubscriptions` (a `LogCursor` per
-  subscription), and its two transports, which share one source, one
+  subscription) and holds a `jobs` part in which only a `log_end` moved, so that one goes out at
+  most four times a second, and its two transports, which share one source, one
   dispatcher and one hub:
   `LocalControlServer`, which serves it on a Unix socket of its own whether or not remote access
   is on, and `ControlWebSocket`, which serves it on `RemoteServer`'s `WS /control?protocol=1`,
@@ -347,7 +348,7 @@ on the timings. `subscribed` more than 20 % worse than `output` at the median is
 design (section 12). Compare `output` only with `subscribed`: like the stream baseline's busy variant,
 `output` comes out far faster than `quiet`, most likely because the busy main actor keeps the CPU out
 of its idle states. The echo does not pass through the main actor, so this check says nothing about
-what a flood of output costs the main actor or the `jobs` part. Run it after changing how a job's log
+what a flood of output costs the main actor or the `jobs` part (the jobs load check, below, does). Run it after changing how a job's log
 reaches the control channel (`LogSubscriptions`, `ControlSession`, the `jobs` part, `ProcessLogBuffer`,
 `PTYProcessLauncher`):
 
@@ -356,6 +357,38 @@ scripts/log-stream-check.sh
 ```
 
 Quit Wietty first, because the test host is the app. A run takes a little over a minute. In an ordinary
+test run the suite is counted and reported as skipped.
+
+### The jobs load check
+
+`JobsLoadMeasurementTests` measures what a logging managed process costs the control channel's
+state. Every chunk a process writes moves its row's `log_end` and so changes the `jobs` part, which
+is encoded once per change and sent to each session at most four times a second when only
+`log_end` moved (`ControlSession.logEndInterval`). In a sandbox of 12 workspaces, each with two
+rows, git state, 3 processes, 4 tests and 2 checks, one process writes through a real
+`PTYProcessLauncher` while the package's `WorkspaceStore` on a real `LocalControlServer` is
+connected, once with 1 client and once with 3: 20 lines a second for 10 seconds (`steady-20`), 200
+lines a second for 10 seconds (`steady-200`), and 20 MB as fast as it comes (`flood`). Each prints
+one line starting with `JOBSLOAD`: how many state rounds ran, how often each part was encoded (for
+`jobs`, the rounds in which at least one workspace entry was) and how many entries of `jobs` that
+took, the main actor time of those encodes (`ControlStateSource.partEncodeCounts`,
+`jobEntryEncodeCount`, `encodeTime`), how many `jobs` messages each client received and their
+bytes, the messages of every other part, how often an observer of the client's `jobs` was told of
+a change, the main thread's CPU time over the wall time (`main-busy`) and how late a main actor
+task that sleeps 5 ms wakes. An `idle` line comes first, an `encode-cost` line gives one encode of
+each part and its size, and a `frontend` line last gives what a section's body and its job leaves
+do per `jobs` part. The clients run in the test host, so with 3 clients their decoding is in
+`main-busy` too, and no view is drawn. It fails when a writer does not finish, when the clients
+never connect, or when the run prints fewer than nine `JOBSLOAD` lines, never on the timings. A
+steady writer's `jobs-msgs` well above about 4 a second (41 in a run of 10 seconds) means the
+`log_end` hold no longer works. Run it after changing how the state source encodes its parts, how
+a session sends them, or how a section reads the `jobs` part:
+
+```sh
+scripts/jobs-load-check.sh
+```
+
+Quit Wietty first, because the test host is the app. A run takes about a minute. In an ordinary
 test run the suite is counted and reported as skipped.
 
 ## Documentation
