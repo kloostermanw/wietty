@@ -25,9 +25,11 @@ import WiettyShared
 /// - `lines`, `wall`: how many lines the writer's log took, and the time from its
 ///   start until its exit reached the main actor.
 /// - `rounds`: how often the state source encoded (`ControlStateSource.encodeCount`).
-/// - `encodes`: how often each part was encoded, `jobs-entries` how many workspace
-///   entries of the `jobs` part that took, and `encode` the main actor time all those
-///   encodes took (`partEncodeCounts`, `jobEntryEncodeCount`, `encodeTime`).
+/// - `encodes`: how often each part was encoded (for `jobs`, how often at least one
+///   of its entries was, a part only put together again from the entries it had not
+///   counted), `jobs-entries` how many workspace entries of the `jobs` part were
+///   encoded, and `encode` the main actor time all of it took (`partEncodeCounts`,
+///   `jobEntryEncodeCount`, `encodeTime`).
 /// - `jobs-msgs`, `jobs-kb`: per client, how many `jobs` messages it received and
 ///   their bytes in all. The session sends a part only when its bytes differ from what
 ///   the client last had, so each message is one change of the client's `store.jobs`.
@@ -144,12 +146,14 @@ private final class MainActorProbe {
     func start() {
         startedCPU = cpuSeconds()
         startedWall = .now
+        // Ends with the probe too, so a run that throws before `stop()` leaves no task behind.
         task = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 let before = ContinuousClock.now
                 try? await Task.sleep(for: Self.tick)
                 let late = ContinuousClock.now - before - Self.tick
-                self?.delays.append(max(late, .zero))
+                guard let self else { return }
+                self.delays.append(max(late, .zero))
             }
         }
     }

@@ -17,7 +17,8 @@
 # each part takes and its size, and a frontend line last what a section's body
 # does per jobs part.
 #
-# It never fails on the timings. It fails when a writer does not finish.
+# It never fails on the timings. It fails when a writer does not finish, when the
+# clients never connect, or when the run prints fewer than nine JOBSLOAD lines.
 #
 # The normal suite cannot do this, so the test this runs
 # (JobsLoadMeasurementTests) is skipped unless WIETTY_JOBS_LOAD_CHECK=1 is set. Run

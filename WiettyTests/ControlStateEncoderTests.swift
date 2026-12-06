@@ -1009,6 +1009,93 @@ private func oneMoreTurn() async {
         #expect(part == (try ControlJSON.encode(ControlStateEncoder.jobs(from: store))))
     }
 
+    /// The order of the workspaces is read, and watched, only when it may have changed.
+    /// Observation keeps a registration until one of its properties changes, so a read
+    /// of `projects` on every log line would leave one live registration per line until
+    /// the list next changed.
+    @Test func aLogLineDoesNotReadTheOrderOfTheWorkspacesAgain() async throws {
+        let (store, launcher) = makeJobStore(["alpha", "beta"])
+        applyJobs(store, processes: ["web": ProcessConfig(command: "serve")])
+        _ = store.processes.process(projectId: store.projects[0].id, name: "web")?.start()
+        let source = ControlStateSource(store: store)
+        let heard = Heard()
+        _ = source.subscribe { heard.call() }
+        _ = source.parts()
+        let reads = source.jobOrderReadCount
+        let entries = source.jobEntryEncodeCount
+
+        for line in 0..<100 {
+            launcher.last.onOutput("line \(line)\n")
+            await heard.next()
+        }
+        #expect(source.jobEntryEncodeCount == entries + 100)
+        #expect(source.jobOrderReadCount == reads)
+
+        let jobsEncodes = source.partEncodeCounts[ControlPart.jobs]
+        let entriesBefore = source.jobEntryEncodeCount
+        store.toggleCollapsed(store.projects[1])
+        await heard.next()
+        _ = source.parts()
+        #expect(source.jobOrderReadCount == reads + 1)
+        // Put together again from the entries it has: no entry, so no encode, counted.
+        #expect(source.jobEntryEncodeCount == entriesBefore)
+        #expect(source.partEncodeCounts[ControlPart.jobs] == jobsEncodes)
+        #expect(source.parts()[ControlPart.jobs] == (try ControlJSON.encode(ControlStateEncoder.jobs(from: store))))
+    }
+
+    /// The limit is measured on the part as it is put together: a `jobs` part over it is
+    /// not offered, and once it fits again the part offered is the whole list's encoding.
+    @Test func aJobsPartThatFitsAgainIsOfferedAgain() async throws {
+        let (store, _) = makeJobStore(["alpha", "beta"])
+        applyJobs(store, project: 1, processes: ["web": ProcessConfig(command: "serve")])
+        let part = try #require(ControlStateSource(store: store).parts()[ControlPart.jobs])
+        let size = ControlCodec.text(for: .state(part: ControlPart.jobs, value: part)).utf8.count
+        let source = ControlStateSource(store: store, maxMessageSize: size)
+        let heard = Heard()
+        _ = source.subscribe { heard.call() }
+        #expect(source.parts()[ControlPart.jobs] == part)
+
+        applyJobs(store, project: 0,
+                  processes: [String(repeating: "x", count: 200): ProcessConfig(command: "p")])
+        await heard.next()
+        #expect(source.parts()[ControlPart.jobs] == nil)
+
+        applyJobs(store, project: 0)
+        await heard.next()
+        #expect(source.parts()[ControlPart.jobs] == part)
+    }
+
+    /// With no workspaces the part is an empty list, as the whole list encodes.
+    @Test func theJobsPartOfAStoreWithNoWorkspacesIsAnEmptyList() throws {
+        let (store, _) = makeJobStore([])
+        let part = try #require(ControlStateSource(store: store).parts()[ControlPart.jobs])
+        #expect(part == (try ControlJSON.encode(ControlStateEncoder.jobs(from: store))))
+        #expect(String(decoding: part, as: UTF8.self) == "[]")
+    }
+
+    /// Names and a check's text with what JSON has to escape, a slash, and text that is
+    /// not ASCII are joined as the whole list writes them.
+    @Test func theJobsPartWithSpecialCharactersIsTheWholeListsEncoding() async throws {
+        let (store, launcher) = makeJobStore(["alpha", "beta"])
+        let id = store.projects[1].id
+        let odd = #"say "hi" \ to/ Zoë ünïcödé 日本 🚀"#
+        applyJobs(store, project: 0, processes: [odd: ProcessConfig(command: "serve")])
+        applyJobs(store, project: 1, tests: ["t\u{00E9}st \"1\"": TestConfig(command: "t")],
+                  checks: ["l\\int 🚀": CheckConfig(command: "lint", message: "Fix \"it\" / now ✓")])
+        #expect(store.checkSupervisor.run(projectId: id, name: "l\\int 🚀"))
+        launcher.last.onOutput("bad \"quote\" \\ back/slash\nnew line é 🚀\n")
+        launcher.last.onExit(1)
+        let source = ControlStateSource(store: store)
+        let heard = Heard()
+        _ = source.subscribe { heard.call() }
+        while try jobs(source)[1].checks[0].actionNeeded == nil {
+            await heard.next()
+        }
+        let part = try #require(source.parts()[ControlPart.jobs])
+        #expect(part == (try ControlJSON.encode(ControlStateEncoder.jobs(from: store))))
+        #expect(try jobs(source)[0].processes[0].name == odd)
+    }
+
     /// The part is the encoding of the whole list after every kind of change to the
     /// list itself: a workspace added, moved, given jobs, and removed.
     @Test func theJobsPartIsTheWholeListsEncodingAfterTheListChanges() async throws {

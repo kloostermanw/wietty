@@ -579,9 +579,10 @@ always sent whole, and a client replaces what it holds. There are no diffs.
   only `jobs` reads, so a logging process costs the encode of `jobs` alone. Within
   `jobs` each workspace's entry is watched and encoded on its own and the part is put
   together from the entries, so that encode is of the one workspace whose process
-  logged. However
-  many properties change in one turn of the main actor, a part is encoded once, on the
-  next turn, and compared per connection. There is no fixed delay.
+  logged. The order of the workspaces in `jobs` is watched on its own too, and read
+  again only when the list of workspaces changed. However many properties change in
+  one turn of the main actor, a part is encoded once, on the next turn, and compared
+  per connection. There is no fixed delay.
 - While a state message is still on its way to a client, no further state is written
   for that client. When it has gone out, the client is sent the parts as they are
   then, so at most one value per part waits per connection and a newer value
