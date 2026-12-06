@@ -52,6 +52,28 @@ private final class Transport {
     }
 }
 
+/// A clock and a timer the test moves by hand, for the hold of a `jobs` part that
+/// only moved its `log_end`.
+@MainActor
+private final class ManualTime {
+    private(set) var now = ContinuousClock.now
+    private var pending: [(due: ContinuousClock.Instant, work: @MainActor () -> Void)] = []
+
+    var scheduled: Int { pending.count }
+
+    func schedule(_ delay: Duration, _ work: @escaping @MainActor () -> Void) {
+        pending.append((now + delay, work))
+    }
+
+    /// Moves the clock on and runs, in order, what has come due.
+    func advance(_ step: Duration) {
+        now = now + step
+        let due = pending.filter { $0.due <= now }.sorted { $0.due < $1.due }
+        pending.removeAll { $0.due <= now }
+        due.forEach { $0.work() }
+    }
+}
+
 /// Holds whatever passes through it until the test lets go.
 @MainActor
 private final class Gate {
@@ -121,10 +143,14 @@ private func settle() async {
         return (store, fake)
     }
 
+    /// A session that holds no `jobs` part for its `log_end`, so the tests of the order
+    /// rules see every change of the part as it comes. The hold has tests of its own,
+    /// on a clock they drive (`makeTimedSession`).
     private func makeSession(_ store: ProjectStore, _ source: ControlStateSource)
         -> (session: ControlSession, transport: Transport) {
         let transport = Transport()
         let session = ControlSession(dispatcher: ControlDispatcher(store: store), source: source,
+                                     logEndInterval: .zero,
                                      write: { transport.write($0) }, close: { transport.close() })
         return (session, transport)
     }
@@ -134,7 +160,7 @@ private func settle() async {
                              showTerminal: Bool = false) -> (session: ControlSession, transport: Transport) {
         let transport = Transport()
         let session = ControlSession(dispatcher: ControlDispatcher(store: store), source: source,
-                                     events: hub, showTerminal: showTerminal,
+                                     events: hub, showTerminal: showTerminal, logEndInterval: .zero,
                                      write: { transport.write($0) }, close: { transport.close() })
         return (session, transport)
     }
@@ -1530,5 +1556,202 @@ private func settle() async {
         await until("the source telling of the output") { world.heard.count > before }
         world.session.writable()
         #expect(world.transport.everything == after)
+    }
+
+    // MARK: - A log_end that only moves
+
+    /// A session on a clock the test moves, holding a `jobs` part that only moved its
+    /// `log_end` for 250 ms after its last `jobs` message.
+    private func makeTimedSession(_ store: ProjectStore, _ source: ControlStateSource, _ time: ManualTime)
+        -> (session: ControlSession, transport: Transport) {
+        let transport = Transport()
+        let session = ControlSession(dispatcher: ControlDispatcher(store: store), source: source,
+                                     logEndInterval: .milliseconds(250),
+                                     now: { time.now }, schedule: { time.schedule($0, $1) },
+                                     write: { transport.write($0) }, close: { transport.close() })
+        return (session, transport)
+    }
+
+    /// Every `jobs` message a transport was handed, decoded.
+    private func jobsMessages(_ transport: Transport) throws -> [[JobWorkspace]] {
+        try transport.everything.compactMap {
+            guard case let .wrote(.state(ControlPart.jobs, value)) = $0 else { return nil }
+            return try ControlJSON.decode([JobWorkspace].self, from: value)
+        }
+    }
+
+    /// One line of output, the turn in which the source tells of it, and a transport
+    /// that has sent whatever was written.
+    private func line(_ text: String, _ launcher: FakeProcessLauncher, _ heard: Heard,
+                      _ sessions: ControlSession...) async {
+        let before = heard.count
+        launcher.last.onOutput(text + "\n")
+        await until("the source telling of the line") { heard.count > before }
+        sessions.forEach { $0.writable() }
+    }
+
+    /// A process that logs 100 lines over a second: its `jobs` part is sent at most
+    /// once per 250 ms, and the last one, sent when the time is up after the last line,
+    /// carries the last `log_end`.
+    @Test func aBurstOfLogEndChangesIsSentAtMostFourTimesASecondAndTheLastGoesOut() async throws {
+        let (store, launcher, web) = try makeJobStore()
+        let process = try #require(ControlDispatcher(store: store).job(web))
+        #expect(process.start())
+        let source = ControlStateSource(store: store)
+        let heard = listen(to: source)
+        let time = ManualTime()
+        let (session, transport) = makeTimedSession(store, source, time)
+        var sent: [ContinuousClock.Instant] = []
+        transport.onWrite = {
+            if case .wrote(.state(ControlPart.jobs, _))? = transport.everything.last { sent.append(time.now) }
+        }
+        await send(session, hello())
+        session.writable()
+        #expect(sent.count == 1)
+
+        for index in 0..<100 {
+            await line("line \(index)", launcher, heard, session)
+            time.advance(.milliseconds(10))
+            session.writable()
+        }
+        let duringBurst = sent.count - 1
+        time.advance(.milliseconds(250))
+
+        #expect(duringBurst <= 4, "\(duringBurst) jobs messages in one second")
+        #expect(sent.count - 1 <= 5)
+        for (earlier, later) in zip(sent, sent.dropFirst()) {
+            #expect(later - earlier >= .milliseconds(250))
+        }
+        let last = try #require(try jobsMessages(transport).last)
+        #expect(last[0].processes[0].logEnd == process.log.end)
+        #expect(process.log.end == 100)
+        #expect(time.scheduled == 0)
+    }
+
+    /// The same with the clock standing still: nothing during the burst, one message
+    /// when the time is up.
+    @Test func aBurstWithinTheIntervalIsOneMessageWhenItIsUp() async throws {
+        let (store, launcher, web) = try makeJobStore()
+        let process = try #require(ControlDispatcher(store: store).job(web))
+        #expect(process.start())
+        let source = ControlStateSource(store: store)
+        let heard = listen(to: source)
+        let time = ManualTime()
+        let (session, transport) = makeTimedSession(store, source, time)
+        await send(session, hello())
+        session.writable()
+
+        for index in 0..<100 { await line("line \(index)", launcher, heard, session) }
+        #expect(try jobsMessages(transport).count == 1)
+        #expect(time.scheduled == 1)
+
+        time.advance(.milliseconds(250))
+        #expect(try jobsMessages(transport).count == 2)
+        #expect(try jobsMessages(transport).last?[0].processes[0].logEnd == process.log.end)
+    }
+
+    /// A change of state in the middle of a burst is sent at once, held part or not,
+    /// and carries the `log_end` of the moment.
+    @Test func aStateChangeDuringABurstIsSentAtOnceWithTheCurrentLogEnd() async throws {
+        let (store, launcher, web) = try makeJobStore()
+        let process = try #require(ControlDispatcher(store: store).job(web))
+        #expect(process.start())
+        let source = ControlStateSource(store: store)
+        let heard = listen(to: source)
+        let time = ManualTime()
+        let (session, transport) = makeTimedSession(store, source, time)
+        await send(session, hello())
+        session.writable()
+        for index in 0..<5 { await line("line \(index)", launcher, heard, session) }
+        #expect(try jobsMessages(transport).count == 1)
+
+        launcher.last.onOutput("one more\n")
+        process.stop()
+        let before = heard.count
+        await until("the source telling of the stop") { heard.count > before }
+
+        let messages = try jobsMessages(transport)
+        #expect(messages.count == 2)
+        let row = try #require(messages.last?[0].processes.first)
+        #expect(row.state == .stopping)
+        #expect(row.logEnd == process.log.end)
+        #expect(row.logEnd == 6)
+    }
+
+    /// A line is not held behind a `jobs` part that only moved its `log_end`: the `log`
+    /// message goes out, and the part follows when its time is up.
+    @Test func aLineIsNotHeldBehindAJobsPartThatOnlyMovedItsLogEnd() async throws {
+        let (store, launcher, web) = try makeJobStore()
+        let process = try #require(ControlDispatcher(store: store).job(web))
+        #expect(process.start())
+        let source = ControlStateSource(store: store)
+        let heard = listen(to: source)
+        let time = ManualTime()
+        let (session, transport) = makeTimedSession(store, source, time)
+        await send(session, hello())
+        session.writable()
+        await send(session, try subscribe(id: 1, to: web))
+        session.writable()
+        let mark = transport.everything.count
+
+        await line("three", launcher, heard)
+        #expect(Array(transport.everything.dropFirst(mark))
+            == [.wrote(.log(LogChunk(subscription: 1, first: 0, from: 0, lines: ["three"])))])
+
+        session.writable()
+        time.advance(.milliseconds(250))
+        let after = Array(transport.everything.dropFirst(mark + 1))
+        #expect(after.count == 1)
+        #expect(try jobsMessages(transport).last?[0].processes[0].logEnd == 1)
+    }
+
+    /// A session that ends drops what it holds, and its wake writes nothing.
+    @Test func aHeldPartIsDroppedWhenTheSessionEnds() async throws {
+        let (store, launcher, web) = try makeJobStore()
+        let process = try #require(ControlDispatcher(store: store).job(web))
+        #expect(process.start())
+        let source = ControlStateSource(store: store)
+        let heard = listen(to: source)
+        let time = ManualTime()
+        let (session, transport) = makeTimedSession(store, source, time)
+        await send(session, hello())
+        session.writable()
+        await line("one", launcher, heard, session)
+        #expect(time.scheduled == 1)
+        let after = transport.everything
+
+        session.end()
+        time.advance(.seconds(1))
+
+        #expect(transport.everything == after)
+        #expect(time.scheduled == 0)
+    }
+
+    /// Each connection holds on its own: one whose last `jobs` message is old enough
+    /// is sent the line's `log_end` at once, one that was sent a part just now waits.
+    @Test func aSecondSessionHoldsOnItsOwn() async throws {
+        let (store, launcher, web) = try makeJobStore()
+        let process = try #require(ControlDispatcher(store: store).job(web))
+        #expect(process.start())
+        let source = ControlStateSource(store: store)
+        let heard = listen(to: source)
+        let time = ManualTime()
+        let (early, earlyTransport) = makeTimedSession(store, source, time)
+        await send(early, hello())
+        early.writable()
+        time.advance(.milliseconds(200))
+        let (late, lateTransport) = makeTimedSession(store, source, time)
+        await send(late, hello())
+        late.writable()
+        time.advance(.milliseconds(60))
+
+        await line("one", launcher, heard, early, late)
+        #expect(try jobsMessages(earlyTransport).count == 2)
+        #expect(try jobsMessages(lateTransport).count == 1)
+
+        time.advance(.milliseconds(190))
+        #expect(try jobsMessages(lateTransport).count == 2)
+        #expect(try jobsMessages(lateTransport).last?[0].processes[0].logEnd == 1)
+        #expect(try jobsMessages(earlyTransport).count == 2)
     }
 }

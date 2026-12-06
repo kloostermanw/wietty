@@ -3,7 +3,8 @@
 # jobs-load-check.sh
 #
 # Measures what a logging managed process costs the control channel's state. Every
-# chunk a process writes moves its row's log_end, so it changes the jobs part. In a
+# chunk a process writes moves its row's log_end, so it changes the jobs part (each
+# session sends a change of log_end alone at most four times a second). In a
 # sandbox of 12 workspaces (each with two rows, git state, 3 processes, 4 tests and
 # 2 checks) one process writes, with 1 and then 3 clients of a real
 # LocalControlServer connected: 20 lines a second for 10 seconds (steady-20), 200
