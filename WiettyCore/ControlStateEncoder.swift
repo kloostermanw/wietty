@@ -152,9 +152,16 @@ package enum ControlStateEncoder {
 /// encoder read marks that part stale, and only that part is encoded again. A log
 /// line moves a row's `log_end`, which only the `jobs` part reads, so a logging
 /// process costs the encode of `jobs` alone and not of all four. A registration
-/// fires once, so every encode of a part makes a new one for it. Between an encode
-/// and the first change after it there is exactly one live registration per part,
-/// and after that change there is none for that part until it is encoded again.
+/// fires once, so every encode of a part makes a new one for it. The `jobs` part has
+/// one scope for the order of the workspaces and one per workspace's entry, and each
+/// of them is read again only after its own registration fired (or when it has none
+/// yet: the first encode, a workspace added, an entry that failed). So between an
+/// encode and the first change after it there is exactly one live registration for
+/// each of `workspaces`, `agents` and `groups`, one for the order of the `jobs` part
+/// and one per entry of it, and once a registration fired there is none for what it
+/// watched until that is read again. Observation removes a registration only when it
+/// fires, so reading again on a mark some other scope raised would add one more each
+/// time.
 ///
 /// **Stale at once, told a turn later.** The mark is set inside the registration's
 /// `onChange`, so a `parts()` later in the same main actor turn encodes the part
@@ -196,6 +203,9 @@ package final class ControlStateSource {
         /// The workspaces whose entry of the `jobs` part something read has changed for
         /// since it was encoded.
         var staleJobEntries: Set<UUID> = []
+        /// The order of the workspaces may have changed since it was read for the
+        /// `jobs` part, or was never read.
+        var staleJobOrder = true
         /// A turn that tells the subscribers is already on its way.
         var turnScheduled = false
     }
@@ -204,8 +214,12 @@ package final class ControlStateSource {
     private let maxMessageSize: Int
     private let marks = OSAllocatedUnfairLock(initialState: Marks())
     private var cached: [String: Data] = [:]
-    /// Each workspace's entry of the `jobs` part, encoded, by workspace.
-    private var jobEntries: [UUID: Data] = [:]
+    /// Each workspace's entry of the `jobs` part, by workspace: its encoding, or nil
+    /// when it could not be encoded. A failed entry is kept as such, and encoded again
+    /// only when something it read changes, as any other entry is.
+    private var jobEntries: [UUID: Data?] = [:]
+    /// The order of the workspaces as last read for the `jobs` part.
+    private var jobOrder: [UUID] = []
     private var subscribers: [UUID: @MainActor () -> Void] = [:]
     /// The parts whose last encoding was too large, so that the fault is logged when
     /// it starts and not on every change while it lasts.
@@ -215,11 +229,18 @@ package final class ControlStateSource {
 
     /// How often `parts()` encoded something, one part or more. For tests and measurements.
     package private(set) var encodeCount = 0
-    /// How often each part was encoded, by part name. For tests and measurements.
+    /// How often each part was encoded, by part name. For `jobs`, how often at least
+    /// one of its entries was encoded: a part put together again from the entries it
+    /// has (the order changed, nothing in an entry did) is not counted. For tests and
+    /// measurements.
     package private(set) var partEncodeCounts: [String: Int] = [:]
     /// How many entries of the `jobs` part were encoded, one per workspace. For tests
     /// and measurements.
     package private(set) var jobEntryEncodeCount = 0
+    /// How often the order of the workspaces was read for the `jobs` part, each read
+    /// making a registration on `ProjectStore.projects`. For tests: it moves once per
+    /// change of `projects`, and not for a change of an entry alone.
+    package private(set) var jobOrderReadCount = 0
     /// The main actor time the encodes took, in all. For measurements.
     package private(set) var encodeTime: Duration = .zero
     /// How many subscriptions are live: one per session that is past its `hello`
@@ -301,32 +322,47 @@ package final class ControlStateSource {
     ///
     /// The order of the workspaces is read in a tracking scope of its own, and each
     /// entry is encoded in one of its own, so a change to what one entry reads (a log
-    /// line moving a row's `log_end`) encodes that entry again and no other. None of
-    /// the scopes is nested in another: Observation merges a nested scope's reads into
-    /// the one around it. The entries are joined as `ControlJSON` writes an array,
-    /// which puts no whitespace between its elements, so the part is the encoding of
-    /// the whole list byte for byte.
+    /// line moving a row's `log_end`) encodes that entry again and no other. Each scope
+    /// is read again only when its own registration marked it stale, so a log line
+    /// does not read the order again. None of the scopes is nested in another:
+    /// Observation merges a nested scope's reads into the one around it. The entries
+    /// are joined as `ControlJSON` writes an array, which puts no whitespace between its
+    /// elements, so the part is the encoding of the whole list byte for byte.
+    ///
+    /// An entry that cannot be encoded leaves the part not offered, and every other
+    /// stale entry is still encoded, so each keeps a registration of its own.
     private func encodeJobs() -> Data? {
         let part = ControlPart.jobs
-        partEncodeCounts[part, default: 0] += 1
-        let ids = withObservationTracking {
-            store.projects.map(\.id)
-        } onChange: { [weak self] in
-            self?.readValueWillChange(part)
+        let (stale, orderIsStale) = marks.withLock { marks in
+            defer {
+                marks.staleJobEntries = []
+                marks.staleJobOrder = false
+            }
+            return (marks.staleJobEntries, marks.staleJobOrder)
         }
-        let stale = marks.withLock { marks in
-            defer { marks.staleJobEntries = [] }
-            return marks.staleJobEntries
+        if orderIsStale {
+            jobOrderReadCount += 1
+            jobOrder = withObservationTracking {
+                store.projects.map(\.id)
+            } onChange: { [weak self] in
+                self?.jobOrderWillChange()
+            }
         }
+        let ids = jobOrder
         let present = Set(ids)
         jobEntries = jobEntries.filter { present.contains($0.key) }
         var joined = Data("[".utf8)
+        var encodedAny = false
+        var failure: (any Error)?
+        // An entry that failed before and has not changed since.
+        var stillFailing = false
         for (index, id) in ids.enumerated() {
             if index > 0 { joined.append(contentsOf: ",".utf8) }
-            if !stale.contains(id), let entry = jobEntries[id] {
-                joined.append(entry)
+            if !stale.contains(id), let cached = jobEntries[id] {
+                if let entry = cached { joined.append(entry) } else { stillFailing = true }
                 continue
             }
+            encodedAny = true
             jobEntryEncodeCount += 1
             let encoded = withObservationTracking {
                 Result { try ControlJSON.encode(ControlStateEncoder.jobEntry(id, from: store)) }
@@ -335,15 +371,21 @@ package final class ControlStateSource {
             }
             switch encoded {
             case let .success(entry):
-                jobEntries[id] = entry
+                jobEntries[id] = .some(entry)
                 joined.append(entry)
             case let .failure(error):
-                // Not kept, so the next encode of the part tries it again.
-                jobEntries[id] = nil
-                noteUnencodable(part, error)
-                return nil
+                // Kept as failed: it is encoded again when what it read changes.
+                jobEntries[id] = .some(nil)
+                failure = failure ?? error
             }
         }
+        if encodedAny { partEncodeCounts[part, default: 0] += 1 }
+        if let failure {
+            noteUnencodable(part, failure)
+            return nil
+        }
+        // Logged when it started.
+        guard !stillFailing else { return nil }
         joined.append(contentsOf: "]".utf8)
         unencodable.remove(part)
         return accepted(part, joined)
@@ -399,6 +441,14 @@ package final class ControlStateSource {
     private nonisolated func jobEntryWillChange(_ workspace: UUID) {
         markStale { marks in
             marks.staleJobEntries.insert(workspace)
+            marks.stale.insert(ControlPart.jobs)
+        }
+    }
+
+    /// The same for the order of the workspaces in the `jobs` part.
+    private nonisolated func jobOrderWillChange() {
+        markStale { marks in
+            marks.staleJobOrder = true
             marks.stale.insert(ControlPart.jobs)
         }
     }
