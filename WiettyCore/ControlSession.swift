@@ -26,6 +26,18 @@ package extension ControlLog {
 /// does not offer (too large, or not encodable) is not sent and what was last sent
 /// stays the baseline, so the client keeps what it has.
 ///
+/// **A `log_end` that only moves is sent at most four times a second.** A `jobs` part
+/// that differs from the one this connection was last sent only in rows' `log_end`
+/// (the source's `jobsShapeVersion` has not moved since) is held until
+/// `logEndInterval` (250 ms) after this connection's last `jobs` message, and then the
+/// part as it is by then is written. Nothing is copied: when the time is up the
+/// session asks the source again. Any other change of the part (a state, an exit
+/// code, a row added or removed, a check's result) is written at once, as every other
+/// part is, and carries the current `log_end` values. A held part is not state that
+/// waits: it holds back no response, event or `log` round, so a `log` message may
+/// arrive ahead of the `log_end` that counts its lines. A session that ends drops a
+/// held part unsent. Each connection holds on its own.
+///
 /// **A client that reads slowly.** After the session has written a state message,
 /// state is *in flight* until the transport calls `writable()`, and no further
 /// state message is written until then. That is one flag for the connection and
@@ -99,7 +111,8 @@ package extension ControlLog {
 /// subscription is to be sent next. A round of `log` messages, at most one per
 /// subscription, is written only when the session is live, no round is in flight and
 /// nothing waits that it may not pass (the outbox is empty, and no changed state is
-/// held back by state in flight), and writing it puts logs in flight until `writable()`, which
+/// held back by state in flight; a `jobs` part held for its `log_end` alone is not
+/// such state), and writing it puts logs in flight until `writable()`, which
 /// writes the state and the outbox first and then the next round. So at most one `log`
 /// message per subscription is in the transport's queue, a burst or a long history goes
 /// out in as many rounds as it takes, and state is never held behind more than one
@@ -137,6 +150,17 @@ package final class ControlSession {
     /// How many events may wait in the session, and how many may be handed to the
     /// transport between two calls of `writable()`.
     package static let maxWaitingEvents = 256
+    /// The least time between two `jobs` messages of a connection when the second one
+    /// differs from the first only in `log_end`.
+    package static let logEndInterval: Duration = .milliseconds(250)
+    /// Runs `work` on the main actor once, `delay` from now.
+    package typealias Scheduler = @MainActor (_ delay: Duration, _ work: @escaping @MainActor () -> Void) -> Void
+    package static let systemScheduler: Scheduler = { delay, work in
+        Task { @MainActor in
+            try? await Task.sleep(for: delay)
+            work()
+        }
+    }
 
     private enum Phase {
         case awaitingHello, live, over
@@ -171,6 +195,9 @@ package final class ControlSession {
     private let source: ControlStateSource
     private let events: ControlEventHub?
     private let showTerminal: Bool
+    private let logEndInterval: Duration
+    private let now: @MainActor () -> ContinuousClock.Instant
+    private let schedule: Scheduler
     private var write: (@MainActor (ControlMessage) -> Void)?
     private var close: (@MainActor () -> Void)?
 
@@ -181,6 +208,11 @@ package final class ControlSession {
     private var written: [String: Data] = [:]
     /// A state message was written and the transport has not said `writable()` since.
     private var stateInFlight = false
+    /// When the last `jobs` message was written, and the source's `jobsShapeVersion`
+    /// of the part it carried.
+    private var lastJobsWrite: (at: ContinuousClock.Instant, shape: Int)?
+    /// A wake for a held `jobs` part is scheduled.
+    private var jobsWakeScheduled = false
     private var waiting: [Work] = []
     private var draining = false
     /// Responses and events that wait for `writable()`. At most one response.
@@ -214,14 +246,23 @@ package final class ControlSession {
     ///   that is sent none.
     /// - Parameter showTerminal: whether this session is sent `show_terminal`. True
     ///   for a session of the local socket only.
+    /// - Parameters logEndInterval, now, schedule: how long a `jobs` part that only
+    ///   moved its `log_end` is held, and the clock and the timer that hold it. A test
+    ///   passes its own, or a zero interval for no hold.
     package init(dispatcher: ControlDispatcher, source: ControlStateSource,
                  events: ControlEventHub? = nil, showTerminal: Bool = false,
+                 logEndInterval: Duration = ControlSession.logEndInterval,
+                 now: @escaping @MainActor () -> ContinuousClock.Instant = { ContinuousClock.now },
+                 schedule: @escaping Scheduler = ControlSession.systemScheduler,
                  write: @escaping @MainActor (ControlMessage) -> Void,
                  close: @escaping @MainActor () -> Void) {
         self.dispatcher = dispatcher
         self.source = source
         self.events = events
         self.showTerminal = showTerminal
+        self.logEndInterval = logEndInterval
+        self.now = now
+        self.schedule = schedule
         self.write = write
         self.close = close
     }
@@ -336,23 +377,56 @@ package final class ControlSession {
     // MARK: - State
 
     /// Writes every part whose bytes differ from what this connection was last
-    /// sent, unless state is in flight.
+    /// sent, unless state is in flight. A `jobs` part that only moved its `log_end` is
+    /// held, with a wake for when it is due.
     private func writeChangedParts() {
         guard phase == .live, !stateInFlight else { return }
         let parts = source.parts()
+        let shape = source.jobsShapeVersion
         for name in parts.keys.sorted() {
             // Looked at per part and not once before the loop: a transport may call
             // `writable()` or `end()` from inside `write`.
             guard phase == .live, let value = parts[name], written[name] != value else { continue }
-            // Both before the write, for the same reason.
+            if name == ControlPart.jobs, let due = jobsHeld(shape: shape) {
+                wakeForHeldJobs(at: due)
+                continue
+            }
+            // Before the write, for the same reason.
             stateInFlight = true
             written[name] = value
+            if name == ControlPart.jobs { lastJobsWrite = (now(), shape) }
             write?(.state(part: name, value: value))
         }
     }
 
+    /// Whether a part differs from what this connection was last sent and is not held.
     private var hasUnwrittenState: Bool {
-        source.parts().contains { written[$0.key] != $0.value }
+        let parts = source.parts()
+        let shape = source.jobsShapeVersion
+        return parts.contains { name, value in
+            written[name] != value && (name != ControlPart.jobs || jobsHeld(shape: shape) == nil)
+        }
+    }
+
+    /// When a `jobs` part that differs from the last one written may be written, if
+    /// that is later than now: it differs only in `log_end` (the shape is the one
+    /// last written), and the last `jobs` message is less than `logEndInterval` ago.
+    private func jobsHeld(shape: Int) -> ContinuousClock.Instant? {
+        guard let last = lastJobsWrite, last.shape == shape else { return nil }
+        let due = last.at + logEndInterval
+        return now() < due ? due : nil
+    }
+
+    private func wakeForHeldJobs(at due: ContinuousClock.Instant) {
+        guard !jobsWakeScheduled else { return }
+        jobsWakeScheduled = true
+        schedule(due - now()) { [weak self] in
+            guard let self else { return }
+            jobsWakeScheduled = false
+            // Nothing is written for a session that is over, so a held part is dropped.
+            writeChangedParts()
+            writeLogs()
+        }
     }
 
     /// Whether what comes now has to wait for `writable()`: something already waits,
@@ -367,7 +441,8 @@ package final class ControlSession {
     /// when it may: the session is live, no round is in flight, and nothing waits that
     /// it may not pass (a response or an event in the outbox, or changed state held back
     /// by state in flight). So a line, or a `gone`, never goes out ahead of the state it
-    /// follows; `writable()` writes that state and then the round. The parts that
+    /// follows; `writable()` writes that state and then the round. A `log_end` that only
+    /// moved is not such state: a line may go out ahead of it. The parts that
     /// changed go first.
     private func writeLogs() {
         guard phase == .live, !mustWait else { return }

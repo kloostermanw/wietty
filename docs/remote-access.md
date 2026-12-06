@@ -582,14 +582,26 @@ always sent whole, and a client replaces what it holds. There are no diffs.
   logged. The order of the workspaces in `jobs` is watched on its own too, and read
   again only when the list of workspaces changed. However many properties change in
   one turn of the main actor, a part is encoded once, on the next turn, and compared
-  per connection. There is no fixed delay.
+  per connection. There is no fixed delay, with one exception, which follows.
+- **A `log_end` that only moves.** A `jobs` part that differs from the one a connection
+  was last sent only in rows' `log_end` is sent to that connection no sooner than 250 ms
+  after its last `jobs` message (`ControlSession.logEndInterval`), so at most four such
+  messages a second, and then as it is by that time. When the output stops, the last
+  value still goes out once its 250 ms are up. Any other change of the part (a state, an
+  exit code, a row or a workspace added or removed, a check's result) is sent at once,
+  as every other part is, and carries the `log_end` values of that moment. Each
+  connection is held on its own, and one that closes drops what it held. The server
+  knows such a change by a number the state source moves for every change of the part
+  but `log_end` (`ControlStateSource.jobsShapeVersion`), so nothing is encoded twice for
+  it. The part is still encoded once per change, also when no connection sends it yet.
 - While a state message is still on its way to a client, no further state is written
   for that client. When it has gone out, the client is sent the parts as they are
   then, so at most one value per part waits per connection and a newer value
   replaces an older one that waited.
 - **Order.** After a request's handler returns, the server writes the parts that
   changed and then the response. A client that has a response has already received
-  the state its action produced.
+  the state its action produced. A `jobs` part held for its `log_end` alone holds
+  nothing back: a response, an event or a `log` message may arrive ahead of it.
 - **Order of an event.** An event follows the state it was raised with. Before an event
   is written the server writes the parts that have changed, so a client that has read a
   bell holds the row with `needs_attention` already up, and one that has read
@@ -750,7 +762,8 @@ that job on the serving Mac. The log keeps its last 5000 lines of at most 8192
 characters, so the oldest lines are trimmed away, and a clear empties it, but neither
 reuses a number: after a clear the next line gets the number after the last one. So
 `log_end` in the `jobs` part only grows, and a client sees that there is new output
-without subscribing.
+without subscribing, within 250 ms of it (see "State": a change of `log_end` alone is
+sent at most four times a second).
 
 **The `log` message.** A client holds lines numbered from `first` on. On each `log`
 message it drops every line below `first`, then replaces every line from `from` on with
@@ -777,7 +790,8 @@ subscription, and the next round only when the transport has said the round went
 (the same `writable()` as for state), with the state and any waiting response or event
 written first. A round also waits while state that changed is held back because earlier
 state is still on its way, so a line or a `gone` never arrives ahead of the state it
-follows. So at most one `log` message per subscription waits in the transport's queue,
+follows. A `log_end` that only moved is not such state: it is sent at most four times a
+second (see "State"), and a line may arrive before the `log_end` that counts it. So at most one `log` message per subscription waits in the transport's queue,
 newer output merges into the next one, and a slow reader holds state back behind one
 round at most. The JSON of one `log` message stays under 1 MiB
 (`ControlProtocol.maxLogMessageSize`): a long history or a burst of output goes out in as
@@ -874,7 +888,7 @@ the part.
 | `state` | string | `idle`, `starting`, `running`, `stopping`, `finished`, `failed` or `orphaned` (its definition removed while it runs). An orphan can be stopped, killed and have its log cleared, but not started or restarted, because its command is no longer in `wietty.json`, and it never restarts itself (no `auto_restart`, no restart asked before it became an orphan). When it stops it leaves the list at once, without waiting for the file to be read again; a definition of the same name that comes back while it still runs makes it an ordinary running process again. A client reads a state it does not know as `idle`. |
 | `exit_code` | integer, optional | only with `failed`. `-1` for a launch that was blocked or refused. |
 | `kind` | string, optional | processes only: `long_running`, `daemon` or `short_running` |
-| `log_end` | integer | the number after the last line of the job's log (see "Jobs and logs") |
+| `log_end` | integer | the number after the last line of the job's log (see "Jobs and logs"). A change of it alone is sent at most four times a second, the last one included (see "State"). |
 | `action_needed` | bool, optional | checks only, left out before a first run |
 | `message` | string, optional | checks only, with `action_needed`: the definition's message |
 | `detail` | string, optional | checks only, with `action_needed`: the end of the last run's log, its last 100 lines cut to at most 16 KiB of UTF-8, trimmed. Left out when it is empty (a check that printed nothing). |

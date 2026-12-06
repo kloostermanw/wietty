@@ -8,7 +8,9 @@ import WiettyShared
 @testable import Wietty
 
 /// What a logging managed process costs the control channel's state: every chunk it
-/// writes moves its row's `log_end`, so it changes the `jobs` part.
+/// writes moves its row's `log_end`, so it changes the `jobs` part. Each session sends
+/// such a change at most four times a second (`ControlSession.logEndInterval`), so the
+/// part is encoded per chunk and sent far less often.
 ///
 /// A measurement, not a test of the timings. In a sandbox of 12 workspaces, each with
 /// two rows, git state, 3 processes, 4 tests and 2 checks, one process of the first

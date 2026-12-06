@@ -220,6 +220,9 @@ package final class ControlStateSource {
     private var jobEntries: [UUID: Data?] = [:]
     /// The order of the workspaces as last read for the `jobs` part.
     private var jobOrder: [UUID] = []
+    /// Each workspace's entry of the `jobs` part as last encoded, with every row's
+    /// `log_end` set to 0, by workspace.
+    private var jobEntryShapes: [UUID: JobWorkspace] = [:]
     private var subscribers: [UUID: @MainActor () -> Void] = [:]
     /// The parts whose last encoding was too large, so that the fault is logged when
     /// it starts and not on every change while it lasts.
@@ -241,6 +244,14 @@ package final class ControlStateSource {
     /// making a registration on `ProjectStore.projects`. For tests: it moves once per
     /// change of `projects`, and not for a change of an entry alone.
     package private(set) var jobOrderReadCount = 0
+    /// A number that moves whenever the `jobs` part changes in anything but a row's
+    /// `log_end`: a state, an exit code, a row or a workspace added, removed or moved,
+    /// a check's result, an entry that cannot be encoded. It is the number of the part
+    /// `parts()` last returned, so it is read after `parts()`. Two equal numbers mean
+    /// that the two parts differ, if at all, only in `log_end` values. It may also
+    /// move for a change that is undone before the next send, never the other way
+    /// round. `ControlSession` holds a `jobs` part that only moved its `log_end`.
+    package private(set) var jobsShapeVersion = 0
     /// The main actor time the encodes took, in all. For measurements.
     package private(set) var encodeTime: Duration = .zero
     /// How many subscriptions are live: one per session that is past its `hello`
@@ -342,15 +353,18 @@ package final class ControlStateSource {
         }
         if orderIsStale {
             jobOrderReadCount += 1
-            jobOrder = withObservationTracking {
+            let order = withObservationTracking {
                 store.projects.map(\.id)
             } onChange: { [weak self] in
                 self?.jobOrderWillChange()
             }
+            if order != jobOrder { jobsShapeVersion &+= 1 }
+            jobOrder = order
         }
         let ids = jobOrder
         let present = Set(ids)
         jobEntries = jobEntries.filter { present.contains($0.key) }
+        jobEntryShapes = jobEntryShapes.filter { present.contains($0.key) }
         var joined = Data("[".utf8)
         var encodedAny = false
         var failure: (any Error)?
@@ -364,8 +378,9 @@ package final class ControlStateSource {
             }
             encodedAny = true
             jobEntryEncodeCount += 1
-            let encoded = withObservationTracking {
-                Result { try ControlJSON.encode(ControlStateEncoder.jobEntry(id, from: store)) }
+            let (value, encoded) = withObservationTracking {
+                let value = ControlStateEncoder.jobEntry(id, from: store)
+                return (value, Result { try ControlJSON.encode(value) })
             } onChange: { [weak self] in
                 self?.jobEntryWillChange(id)
             }
@@ -373,9 +388,14 @@ package final class ControlStateSource {
             case let .success(entry):
                 jobEntries[id] = .some(entry)
                 joined.append(entry)
+                let shape = Self.withoutLogEnds(value)
+                if jobEntryShapes[id] != shape { jobsShapeVersion &+= 1 }
+                jobEntryShapes[id] = shape
             case let .failure(error):
                 // Kept as failed: it is encoded again when what it read changes.
                 jobEntries[id] = .some(nil)
+                jobEntryShapes[id] = nil
+                jobsShapeVersion &+= 1
                 failure = failure ?? error
             }
         }
@@ -389,6 +409,20 @@ package final class ControlStateSource {
         joined.append(contentsOf: "]".utf8)
         unencodable.remove(part)
         return accepted(part, joined)
+    }
+
+    /// An entry with every row's `log_end` set to 0, what is compared to tell a change
+    /// of `log_end` alone from any other.
+    private static func withoutLogEnds(_ entry: JobWorkspace) -> JobWorkspace {
+        func zeroed(_ rows: [JobRow]) -> [JobRow] {
+            rows.map { row in
+                var row = row
+                row.logEnd = 0
+                return row
+            }
+        }
+        return JobWorkspace(workspace: entry.workspace, processes: zeroed(entry.processes),
+                            tests: zeroed(entry.tests), checks: zeroed(entry.checks))
     }
 
     private func offer<Value: Encodable>(_ part: String, _ value: Value) -> Data? {
