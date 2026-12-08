@@ -34,9 +34,8 @@ struct WorkspaceSettingsView: View {
     /// removed" placeholder does.
     let project: Project?
 
-    /// Bumped after turning sync on so the body re-reads `isSyncEnabled`, which asks
-    /// the filesystem rather than an observed property and so does not re-render on
-    /// its own.
+    /// Bumped after turning sync on. `isSyncEnabled` reads an observed set now, so this
+    /// is only a belt for the page's own edits and goes with the page's rework.
     @State private var revision = 0
 
     var body: some View {
@@ -66,7 +65,7 @@ struct WorkspaceSettingsView: View {
                     + "current terminals and agents; then its shell init, agents, "
                     + "terminals, processes and tests can be edited here.")
             Button(Self.enableSyncTitle) {
-                try? store.enableConfigSync(for: project.id)
+                store.turnConfigSyncOn(for: project.id)
                 revision += 1
             }
         }

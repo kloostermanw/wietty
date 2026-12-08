@@ -20,7 +20,7 @@ import WiettyCore
 
     /// The command the hostile fixture carries. It has to read as something nobody
     /// would want run without being asked, because that is what these tests are
-    /// about, but it must stay inert: `approvePendingConfig` applies the file, and
+    /// about, but it must stay inert: approving applies the file, and
     /// applying a definition with `auto_start` is a launch. A fixture pointed at a
     /// real path would be run for real by any store built without a fake launcher.
     private static let destructiveCommand = "rm -rf /tmp/wietty-nonexistent-approval-fixture"
@@ -294,7 +294,7 @@ import WiettyCore
         #expect(store.configChangedOnDisk.contains(id))
     }
 
-    @Test func aRemovedFileDropsPendingLinesAndReadError() throws {
+    @Test func aRemovedFileDropsItsPendingLines() throws {
         let store = store(makeDefaults())
         let url = folder(withConfig: hostileConfig())
         try store.addProject(url: url)
@@ -360,8 +360,9 @@ import WiettyCore
         try store.addProject(url: url)
         let id = store.projects[0].id
         let changed = ChangeFlag()
+        let project = store.projects[0]
         withObservationTracking {
-            _ = store.isSyncEnabled(store.projects[0])
+            _ = store.isSyncEnabled(project)
         } onChange: { changed.set() }
 
         try store.enableConfigSync(for: id)
@@ -392,6 +393,29 @@ import WiettyCore
         #expect(!store.isSyncEnabled(store.projects[0]))
     }
 
+    /// The approval of the user's own rows is recorded only after the write succeeded.
+    /// Only a row with a line of its own gives something to record.
+    @Test func aFailedEnableRecordsNoApproval() async throws {
+        let fake = FakeTerminalService()
+        fake.handles = [TerminalHandle(sessionId: "s1", windowId: "w1")]
+        let store = store(makeDefaults(), service: fake)
+        let url = TestScratch.root.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        try store.addProject(url: url)
+        let id = store.projects[0].id
+        try? await store.openAgentThrowing(AgentDefinition(name: "Codex", command: "codex --model o3"),
+                                           for: store.projects[0])
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: url.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path) }
+
+        #expect(throws: ConfigEditError.self) { try store.enableConfigSync(for: id) }
+        #expect(store.approvedCommands[id] == nil)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+        try store.enableConfigSync(for: id)
+        #expect(store.approvedCommands[id]?.contains("codex --model o3") == true)
+    }
+
     @Test func removingAWorkspaceClearsItsHeldConfigState() throws {
         let store = store(makeDefaults())
         try store.addProject(url: folder(withConfig: hostileConfig()))
@@ -403,6 +427,166 @@ import WiettyCore
         #expect(store.configSyncEnabled.isEmpty)
         #expect(store.configReadErrors.isEmpty)
         #expect(store.pendingConfigApproval == nil)
+    }
+
+    // MARK: Fix round 1
+
+    private func emptyFolder() throws -> URL {
+        let url = TestScratch.root.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    private func malformedFolder() throws -> URL {
+        let url = try emptyFolder()
+        try Data("""
+        { "name": "x", "agents": [], "iterm": ["Terminal 1"] }
+        """.utf8).write(to: ConfigFile.url(in: url))
+        return url
+    }
+
+    @Test func enablingSyncAdoptsAFileMadeOutsideAndKeepsItsBytes() throws {
+        let store = store(makeDefaults())
+        let url = try emptyFolder()
+        try store.addProject(url: url)
+        let id = store.projects[0].id
+        #expect(!store.isSyncEnabled(store.projects[0]))
+        _ = try ConfigFile.write(hostileConfig(), in: url)
+        let bytes = try Data(contentsOf: ConfigFile.url(in: url))
+
+        #expect(throws: ConfigEditError.syncOn) { try store.enableConfigSync(for: id) }
+
+        #expect(try Data(contentsOf: ConfigFile.url(in: url)) == bytes)
+        #expect(store.configSyncEnabled.contains(id))
+        #expect(store.pendingConfigApprovals[id]?.contains(Self.destructiveCommand) == true)
+        #expect(store.projects[0].configProcesses == nil)
+        #expect(store.projects[0].terminals.isEmpty)
+    }
+
+    @Test func enablingSyncAdoptsAnApprovedFileAndAppliesIt() throws {
+        let store = store(makeDefaults())
+        let url = try emptyFolder()
+        try store.addProject(url: url)
+        let id = store.projects[0].id
+        _ = try ConfigFile.write(WorkspaceConfig(name: nil, agents: [], terminals: ["Terminal 1"]), in: url)
+        let bytes = try Data(contentsOf: ConfigFile.url(in: url))
+
+        #expect(throws: ConfigEditError.syncOn) { try store.enableConfigSync(for: id) }
+
+        #expect(try Data(contentsOf: ConfigFile.url(in: url)) == bytes)
+        #expect(store.configSyncEnabled.contains(id))
+        #expect(store.pendingConfigApprovals[id] == nil)
+        #expect(store.projects[0].terminals.map(\.slot) == ["Terminal 1"])
+    }
+
+    @Test func turningSyncOnReportsAWriteFailureInLastErrorAndNothingElse() throws {
+        let store = store(makeDefaults())
+        let url = try emptyFolder()
+        try store.addProject(url: url)
+        let id = store.projects[0].id
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: url.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path) }
+        store.turnConfigSyncOn(for: id)
+        #expect(store.lastError?.isEmpty == false)
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+        store.lastError = nil
+        store.turnConfigSyncOn(for: id)
+        #expect(store.lastError == nil)
+        #expect(store.isSyncEnabled(store.projects[0]))
+        store.turnConfigSyncOn(for: id)   // syncOn is no alert
+        #expect(store.lastError == nil)
+    }
+
+    @Test func aWatcherEventThatChangesNothingDoesNotNotifyTheSyncSet() throws {
+        let store = store(makeDefaults())
+        let synced = folder(withConfig: WorkspaceConfig(name: nil, agents: [], terminals: ["T"]))
+        try store.addProject(url: synced)
+        let plain = try emptyFolder()
+        try store.addProject(url: plain)
+        let ids = store.projects.map(\.id)
+
+        for id in ids {
+            let fired = ChangeFlag()
+            withObservationTracking { _ = store.configSyncEnabled } onChange: { fired.set() }
+            store.configFileDidChange(id)
+            #expect(!fired.value)
+        }
+    }
+
+    @Test func aLaunchKeepsSyncOnForAWorkspaceWithAFile() throws {
+        let defaults = makeDefaults()
+        let first = store(defaults)
+        try first.addProject(url: folder(withConfig: WorkspaceConfig(name: nil, agents: [], terminals: ["T"])))
+        let second = store(defaults)
+
+        #expect(second.isSyncEnabled(second.projects[0]))
+        #expect(second.configSyncEnabled == [second.projects[0].id])
+    }
+
+    @Test func aFileThatBecomesUnreadableTakesItsPendingLinesAway() throws {
+        let store = store(makeDefaults())
+        let url = folder(withConfig: hostileConfig())
+        try store.addProject(url: url)
+        let id = store.projects[0].id
+        #expect(store.pendingConfigApprovals[id] != nil)
+
+        try Data("{ not json".utf8).write(to: ConfigFile.url(in: url))
+        store.configFileDidChange(id)
+
+        #expect(store.pendingConfigApprovals[id] == nil)
+        #expect(store.pendingConfigApproval == nil)
+        #expect(store.configReadErrors[id] != nil)
+    }
+
+    @Test func aRemovedFileDropsItsReadError() throws {
+        let store = store(makeDefaults())
+        let url = try malformedFolder()
+        try store.addProject(url: url)
+        let id = store.projects[0].id
+        #expect(store.configReadErrors[id] != nil)
+
+        try FileManager.default.removeItem(at: ConfigFile.url(in: url))
+        store.configFileDidChange(id)
+
+        #expect(store.configReadErrors[id] == nil)
+        #expect(!store.isSyncEnabled(store.projects[0]))
+    }
+
+    @Test func removingAWorkspaceDropsItsReadError() throws {
+        let store = store(makeDefaults())
+        try store.addProject(url: try malformedFolder())
+        #expect(!store.configReadErrors.isEmpty)
+        store.remove(store.projects[0])
+        #expect(store.configReadErrors.isEmpty)
+    }
+
+    /// A re-read that applies nothing must not take the window's one sheet from the
+    /// workspace that has it, and must refresh the sheet of the workspace that does.
+    @Test func aWatcherReReadKeepsTheSheetOnItsOwnWorkspace() throws {
+        let store = store(makeDefaults())
+        let urlA = folder(withConfig: unapprovedConfig("a"))
+        let urlB = folder(withConfig: unapprovedConfig("b"))
+        try store.addProject(url: urlA)
+        try store.addProject(url: urlB)
+        let (a, b) = (store.projects[0].id, store.projects[1].id)
+        #expect(store.pendingConfigApproval?.projectId == b)
+
+        var grownA = unapprovedConfig("a")
+        grownA.processes?["more"] = ProcessConfig(command: "echo a-more-inert")
+        _ = try ConfigFile.write(grownA, in: urlA)
+        store.configFileDidChange(a)
+        #expect(store.pendingConfigApprovals[a]?.contains("echo a-more-inert") == true)
+        #expect(store.pendingConfigApproval?.projectId == b)
+        #expect(store.pendingConfigApproval?.commands == ["echo b-inert"])
+
+        var grownB = unapprovedConfig("b")
+        grownB.processes?["more"] = ProcessConfig(command: "echo b-more-inert")
+        _ = try ConfigFile.write(grownB, in: urlB)
+        store.configFileDidChange(b)
+        #expect(store.pendingConfigApproval?.projectId == b)
+        #expect(store.pendingConfigApproval?.commands == store.pendingConfigApprovals[b])
+        #expect(store.pendingConfigApproval?.commands.contains("echo b-more-inert") == true)
     }
 }
 
