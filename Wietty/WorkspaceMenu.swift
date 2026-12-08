@@ -83,14 +83,16 @@ enum WorkspaceMenu {
     /// (`askAgentArguments`).
     ///
     /// - Parameters:
-    ///   - actions: the section's. A workspace of another Mac is not this app's to
-    ///     edit or to sync, and its section has no action for either.
+    ///   - actions: the section's. Edit workspace… follows `config.edit`, and Enable
+    ///     config sync needs `config`.
     ///   - agents: the section store's `agents`.
-    ///   - syncEnabled: whether this workspace already writes a `wietty.json`. Sync
-    ///     can only be turned on, so the item is absent once it is.
+    ///   - config: what the card knows of the workspace's `config` entry. Enable
+    ///     config sync is offered only for an entry that says sync is off, so not
+    ///     where there is none (a Mac of 2.3.0) and not for a file that exists and
+    ///     cannot be read. Sync can only be turned on, so the item is absent once it is.
     ///   - card: what the section's store says of the workspace's management.
     @MainActor
-    static func items(actions: SectionActions, agents: [Agent], syncEnabled: Bool,
+    static func items(actions: SectionActions, agents: [Agent], config: CardConfig?,
                       card: WorkspaceCardActions = .unmanaged) -> [WorkspaceMenuItem] {
         // Everything that adds something first, then a separator, then everything
         // that acts on the workspace itself: "Remove" sitting among the four "add"
@@ -108,13 +110,13 @@ enum WorkspaceMenu {
 
         let manages = card.canManage
         var own: [WorkspaceMenuItem] = []
-        if actions.editWorkspace != nil { own.append(.editWorkspace) }
+        if actions.config?.edit != nil { own.append(.editWorkspace) }
         if manages && actions.renameWorkspace != nil { own.append(.renameWorkspace) }
         if manages && card.canResetName && actions.resetWorkspaceName != nil {
             own.append(.resetWorkspaceName)
         }
         if manages && actions.setWorkspaceGroup != nil { own.append(.workspaceGroup) }
-        if actions.enableConfigSync != nil && !syncEnabled { own.append(.enableConfigSync) }
+        if actions.config != nil && config?.sync == false { own.append(.enableConfigSync) }
         if manages && actions.removeWorkspace != nil { own.append(.removeWorkspace) }
         // No separator over nothing.
         if !own.isEmpty { items.append(.separator) }

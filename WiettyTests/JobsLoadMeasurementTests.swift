@@ -44,7 +44,7 @@ import WiettyShared
 /// An `idle` line first gives `main-busy` and `delay` with nothing writing, an
 /// `encode-cost` line the main actor time of one encode of each part and its size,
 /// and a `frontend` line last gives the main actor time of what a section's body and its
-/// job leaves do per `jobs` part for the 12 cards (`cardJobs`, the sync flag, a
+/// job leaves do per `jobs` part for the 12 cards (`cardJobs`, the card's `CardConfig`, a
 /// `liveJob` per process and test row), measured on the client's store.
 ///
 /// The clients run in the test host beside the server, so with 3 clients their
@@ -346,10 +346,9 @@ private final class JobsLoadWorld {
 
     /// The main actor time of what a local section's body and its leaves do with one
     /// `jobs` part, measured on the first client's store: per card the card's jobs and
-    /// actions and the sync flag, and per process and test row a `liveJob`.
+    /// actions and its `CardConfig`, and per process and test row a `liveJob`.
     func frontendCost() -> String {
         let client = clients[0]
-        let extras = LocalWorkspaceExtras(store: store)
         let actions = SectionActions.everything()
         let iterations = 200
         var sink = 0
@@ -363,8 +362,8 @@ private final class JobsLoadWorld {
             for id in ids { sink &+= WorkspaceSectionView.cardJobs(of: client, workspace: id, actions: actions)
                 .jobs?.processes.count ?? 0 }
         }
-        let sync = time {
-            for id in ids where extras.isSyncEnabled(id) { sink &+= 1 }
+        let config = time {
+            for id in ids where CardConfig.make(client.config(of: id))?.sync == true { sink &+= 1 }
         }
         let leaves = time {
             for id in ids {
@@ -374,8 +373,8 @@ private final class JobsLoadWorld {
                 for row in entry.tests { sink &+= live(.test, row).logEnd }
             }
         }
-        return String(format: "cards=%d card-jobs=%.1fus sync-flags=%.1fus leaves=%.1fus per-part=%.1fus (sink %d)",
-                      ids.count, cards, sync, leaves, cards + sync + leaves, sink % 10)
+        return String(format: "cards=%d card-jobs=%.1fus card-config=%.1fus leaves=%.1fus per-part=%.1fus (sink %d)",
+                      ids.count, cards, config, leaves, cards + config + leaves, sink % 10)
     }
 
     func shutDown() {

@@ -460,10 +460,11 @@ connection's over the WebSocket, and the Local section's over the Unix socket of
 Mac's own core (see "Transports"). The terminal requests and the refresh of git
 state of every section are requests on that section's store. Since 2.3.0 the channel
 carries processes, tests and checks and their logs (see "Jobs and logs"), and every
-section draws and acts on them over its store, the Local one included. Only what the
-channel does not carry reaches the Local section beside its store, through
-`LocalWorkspaceExtras`: whether a workspace writes a `wietty.json`, whether its file
-changed on disk, and whether a row is local only. The channel carries rename, send,
+section draws and acts on them over its store, the Local one included. Since 2.4.0 it carries a workspace's config flags
+too (the `config` part: whether it writes a `wietty.json`, whether the file changed on
+disk, which lines wait for approval and why it cannot be read) and whether a row is
+local only, and every section's cards draw them from its store, the Local one
+included. The channel carries rename, send,
 the agents and each row's status, and every section of the Mac frontend, the Local one
 included, uses them. So does a card's management of its workspace (rename, reset name,
 group, remove, move and collapse), on the section's store, where that store manages

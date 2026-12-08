@@ -191,15 +191,12 @@ import WiettyShared
     // MARK: The local section
 
     /// This Mac's own section as the sidebar hosts it: the same view on the local
-    /// store, with the extras of a core that has no such workspace, which answers
-    /// every question with nothing.
+    /// store.
     private func hostedLocal(_ served: ServedStore, _ drawn: Drawn) -> NSView {
         let defaults = UserDefaults(suiteName: "test.\(UUID().uuidString)")!
-        let core = ProjectStore(defaults: defaults, service: FakeTerminalService(),
-                                gitProvider: FakeGitInfoProvider())
         let local = LocalSection(
             header: .resolve(hasRemoteConnections: false, storedCollapsed: false),
-            extras: LocalWorkspaceExtras(store: core), selection: .none, syncEnabledAt: 0)
+            selection: .none)
         var section = WorkspaceSectionView(
             store: served.store, local: local, sections: SectionCollapseState(defaults: defaults),
             actions: .everything(), busy: SectionBusy(), requests: SectionRequests(),
@@ -423,11 +420,9 @@ import WiettyShared
         let sections = SectionCollapseState(defaults: defaults)
         var section: WorkspaceSectionView
         if local {
-            let core = ProjectStore(defaults: defaults, service: FakeTerminalService(),
-                                    gitProvider: FakeGitInfoProvider())
             let place = LocalSection(
                 header: .resolve(hasRemoteConnections: false, storedCollapsed: false),
-                extras: LocalWorkspaceExtras(store: core), selection: .none, syncEnabledAt: 0)
+                selection: .none)
             section = WorkspaceSectionView(store: served.store, local: place, sections: sections,
                                            actions: .everything(), busy: SectionBusy(),
                                            requests: SectionRequests(), groupActions: .none)

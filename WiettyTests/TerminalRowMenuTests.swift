@@ -55,7 +55,7 @@ import Foundation
 
         var other = SectionActions.requestsOnly()
         other.askAgentArguments = { _, _ in }
-        other.applyConfig = { _ in }
+        other.config = ConfigActions.noop
         #expect(TerminalRowMenu.items(kind: RowKind.terminal, actions: other) == [.copyId, .close])
     }
 
