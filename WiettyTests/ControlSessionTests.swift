@@ -682,6 +682,29 @@ private func settle() async {
         transport.onWrite = nil
     }
 
+    /// The first state write is the `config` part's: an end from inside it writes neither the
+    /// `workspaces` part nor the held response.
+    @Test func endFromInsideTheConfigWriteOfWritableStopsThere() async throws {
+        let (store, _) = try makeStore()
+        let source = ControlStateSource(store: store)
+        let (session, transport) = makeSession(store, source)
+        await send(session, hello())
+        let asked = ask(session, try openRequest(id: 1, in: store))
+        await until("the response being held") { session.holdsResponse }
+        let before = transport.everything.count
+        transport.onWrite = {
+            if case .wrote(.state(ControlPart.config, _))? = transport.everything.last { session.end() }
+        }
+        session.writable()
+        await until("the caller being let go") { asked.count == 1 }
+        let after = Array(transport.everything[before...])
+        #expect(after.count == 1)
+        #expect(after.first.map { if case .wrote(.state(ControlPart.config, _)) = $0 { return true }; return false } == true)
+        #expect(transport.responses.isEmpty)
+        #expect(!session.holdsResponse)
+        transport.onWrite = nil
+    }
+
     /// `writable()` writes the state and then the held response. An end from inside
     /// either write is the end: after the first the response is not written.
     @Test func endFromInsideAWriteOfWritableStopsThere() async throws {

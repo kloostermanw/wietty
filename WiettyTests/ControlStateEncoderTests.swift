@@ -1278,11 +1278,11 @@ private func oneMoreTurn() async {
                                              autoStart: false, autoRestart: true,
                                              restartWhenChanged: ["a.txt"], env: ["PORT": "80"],
                                              allowEmptyVars: true, shellInit: ["nvm use"]),
-                        "api": ProcessConfig(command: "api")],
+                        "api": ProcessConfig(command: "api"), "db": ProcessConfig(command: "db")],
             tests: ["unit": TestConfig(command: "t", env: ["K": "v"], allowEmptyVars: true, shellInit: ["x"]),
-                    "all": TestConfig(command: "a")],
+                    "all": TestConfig(command: "a"), "feature": TestConfig(command: "f")],
             checks: ["lint": CheckConfig(command: "l", message: "Fix lint", watch: "l.lock"),
-                     "bin": CheckConfig(command: "b", message: "")],
+                     "bin": CheckConfig(command: "b", message: ""), "fmt": CheckConfig(command: "f", message: "")],
             shellInit: ["export A=1"])
     }
 
@@ -1302,15 +1302,15 @@ private func oneMoreTurn() async {
         #expect(entry.workspace == project.id)
         #expect(entry.sync && !entry.changed && entry.pending.isEmpty && entry.error == nil)
         #expect(entry.shellInit == ["export A=1"])
-        #expect(entry.processes.map(\.name) == ["api", "web"])
-        #expect(entry.processes[1].value == ProcessValue(
+        #expect(entry.processes.map(\.name) == ["api", "db", "web"])
+        #expect(entry.processes[2].value == ProcessValue(
             command: "serve", kind: "daemon", stop: "stop", status: "status", autoStart: false, autoRestart: true,
             restartWhenChanged: ["a.txt"], env: ["PORT": "80"], allowEmptyVars: true, shellInit: ["nvm use"]))
         #expect(entry.processes[0].value == ProcessValue(command: "api"))
-        #expect(entry.tests.map(\.name) == ["all", "unit"])
-        #expect(entry.tests[1].value == TestValue(command: "t", env: ["K": "v"], allowEmptyVars: true, shellInit: ["x"]))
-        #expect(entry.checks.map(\.name) == ["bin", "lint"])
-        #expect(entry.checks[1].value == CheckValue(command: "l", message: "Fix lint", watch: "l.lock"))
+        #expect(entry.tests.map(\.name) == ["all", "feature", "unit"])
+        #expect(entry.tests[2].value == TestValue(command: "t", env: ["K": "v"], allowEmptyVars: true, shellInit: ["x"]))
+        #expect(entry.checks.map(\.name) == ["bin", "fmt", "lint"])
+        #expect(entry.checks[2].value == CheckValue(command: "l", message: "Fix lint", watch: "l.lock"))
         let agents = project.terminals.filter { $0.kind == .claude }
         #expect(entry.agents == [
             AgentRowDefinition(row: agents[0].id, slot: "agent", type: "claude"),
@@ -1371,7 +1371,7 @@ private func oneMoreTurn() async {
         await heard.next()
         let part = try #require(source.parts()[ControlPart.config])
         #expect(part == (try ControlJSON.encode(ControlStateEncoder.config(from: store))))
-        #expect(try configEntries(source)[0].processes.map(\.name) == ["api", "web", "worker"])
+        #expect(try configEntries(source)[0].processes.map(\.name) == ["api", "db", "web", "worker"])
 
         let (empty, _, _) = try makeConfigStore([])
         #expect(try text(of: ControlStateSource(store: empty), ControlPart.config) == "[]")

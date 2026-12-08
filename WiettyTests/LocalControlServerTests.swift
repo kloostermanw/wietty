@@ -200,14 +200,13 @@ final class ControlServerFixture {
                                  service: fake, gitProvider: gitProvider)
         }
         try store.addProject(url: folder)
-        // Long labels and short slots: a slot is in the `config` part too, a label only in the
-        // `workspaces` part, which is the one these rows are there to make large.
-        for index in 0..<rows {
-            store.declareTerminalRow(slot: "row-\(index)", for: store.projects[0].id)
-            store.rename(store.projects[0].terminals[index], in: store.projects[0],
-                         to: String(repeating: "r", count: 2000) + "\(index)")
+        // The workspace's own name carries the bytes: it is in the `workspaces` part and in no other,
+        // where a row's slot is in the `config` part too (and a terminal row's rename sets its slot).
+        if rows > 0 {
+            store.renameWorkspace(store.projects[0], to: String(repeating: "r", count: 2000 * rows))
         }
         source = ControlStateSource(store: store)
+        try PaddedStateCheck.verify(source, padded: rows > 0)
         dispatcher = ControlDispatcher(store: store)
         events = withEvents ? ControlEventHub(store: store) : nil
         // Short: `sun_path` is 104 bytes, and the temp directory spends about half.
@@ -754,5 +753,25 @@ func controlUntil(_ what: String, sourceLocation: SourceLocation = #_sourceLocat
         client.send(stopOfNothing(id: 1))
         #expect(client.next() == answerToNothing(id: 1))
         await fixture.server.stop()
+    }
+}
+
+/// What the padded fixtures of the control tests hold to: the padding is in the `workspaces` part
+/// alone, so the one large part is the one a test names, and the `config` part, which is written
+/// before it, stays small.
+enum PaddedStateCheck {
+    struct Violation: Error, CustomStringConvertible {
+        let description: String
+    }
+
+    @MainActor
+    static func verify(_ source: ControlStateSource, padded: Bool) throws {
+        let parts = source.parts()
+        let config = parts[ControlPart.config]?.count ?? 0
+        let workspaces = parts[ControlPart.workspaces]?.count ?? 0
+        guard config < 8 << 10 else { throw Violation(description: "the config part is \(config) bytes") }
+        if padded, workspaces < 64 << 10 {
+            throw Violation(description: "the workspaces part is only \(workspaces) bytes")
+        }
     }
 }
