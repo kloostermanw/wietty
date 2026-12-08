@@ -99,7 +99,7 @@ These edits are the reverse of the read path documented in wietty-json.md. Each 
 save calls a `ProjectStore` mutator (`setShellInit`, `addProcess`/`updateProcess`/
 `removeProcess`, the `Test` and `Check` equivalents, `addAgentRow`/`addTerminalRow`/
 `updateConfigRow`/`moveConfigRows`, and `removeConfigRow` for a row's trash icon), which
-changes the live `Project`, rebuilds the file through `ConfigReconcile.config`, and writes
+changes a copy of the `Project`, rebuilds the file through `ConfigReconcile.config`, and writes
 it. Each mutator throws a `ConfigEditError` when it cannot apply the edit (sync off, the
 file waiting for approval or unreadable, an empty or taken name or slot, an item that is
 gone, a file that cannot be written), and a refused edit changes nothing: the file is
@@ -118,7 +118,7 @@ them in and the card lays them out in. Processes, tests and checks are not dragg
 the file stores them as objects keyed by name and writes them with sorted keys, so
 their order is always alphabetical. Because a `wietty.json` runs
 shell lines, the store also agrees to the lines the config now runs on the user's
-behalf (`ConfigTrust`, via `commitConfigEdits`): typing a command on this page is the
+behalf (`ConfigTrust`, via `editConfig`): typing a command on this page is the
 consent the config-approval prompt would otherwise ask for, the same standing
 `enableConfigSync` already relies on (see ConfigApprovalView.md). So an edit made here
 never re-raises that prompt.

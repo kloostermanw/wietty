@@ -866,9 +866,10 @@ enum ConfigEditReport {
             try body()
             return true
         } catch {
-            // Only the store's own refusals come out of an edit.
-            if let refusal = error as? ConfigEditError, let words = words(for: refusal) {
-                store.lastError = words
+            if let refusal = error as? ConfigEditError {
+                if let words = words(for: refusal) { store.lastError = words }
+            } else {
+                store.lastError = error.localizedDescription
             }
             return false
         }
