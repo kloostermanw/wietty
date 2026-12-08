@@ -123,11 +123,20 @@ refused while sync is off (there is no file to keep in step), while the file's l
 wait for approval (an edit would approve them unseen) and while the file cannot be
 read (an edit would write over it). Each edit also refuses an empty or taken name or
 slot, an edit of an item or row that was renamed or removed meanwhile, and a position a
-kind has no row at, each with its own reason. A file that cannot be written is a refusal
-too, and no alert. Renaming or moving a row keeps the row, so a running session stays
-with it. A row opened, closed or renamed while the file waits for approval or cannot be
-read does not rewrite the file: it would destroy the lines nobody has decided on, or a
-file you are still fixing.
+kind has no row at, each with its own reason. An edit takes effect everywhere or
+nowhere: the file is written first, and only when that worked are the lines agreed to,
+the supervisors handed the definitions (an `auto_start` process starts), the workspace
+saved and, for a removed row, its terminal closed. A file that cannot be written is a
+refusal too, and then nothing has changed: the rows and definitions are as they were, so
+the same edit can be tried again. Renaming or moving a row keeps the row, so a running
+session stays with it. The old page puts the words of every refusal but a name or slot
+that is empty or taken (which the form shows by staying open) in the app's alert.
+
+A row opened, closed or renamed while the file waits for approval or cannot be read is
+not written to the file: that would destroy the lines nobody has decided on, or a file
+you are still fixing. After the file is approved or fixed it is applied as it stands, so
+such a row comes back as the file says (a row closed meanwhile returns as a declared
+row, a renamed terminal row has its slot from the file again).
 
 The app writes the file pretty printed, with sorted keys and a trailing newline, so
 it stays stable and diff friendly. Array order (agents, terminals) is preserved as

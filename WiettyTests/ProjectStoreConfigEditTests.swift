@@ -105,15 +105,6 @@ import WiettyCore
         }
     }
 
-    private func waitUntil(_ condition: @MainActor () -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(5)
-        while ContinuousClock.now < deadline {
-            if condition() { return }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        Issue.record("condition never became true")
-    }
-
     // MARK: the guard
 
     @Test func everyEditThrowsSyncOffOnAWorkspaceWithNoFile() throws {
@@ -150,16 +141,24 @@ import WiettyCore
     // MARK: refusals of names and slots
 
     @Test func emptyNamesAreRefused() throws {
-        let (store, id, _) = try makeStore()
+        let (store, id, folder) = try makeStore()
+        let empty = store.projects
+        let emptyBytes = ConfigFile.rawData(in: folder)
         expect(.emptyName, "addProcess") { try store.addProcess(name: "  ", config: ProcessConfig(command: "a"), for: id) }
         expect(.emptyName, "addTest") { try store.addTest(name: "", config: TestConfig(command: "a"), for: id) }
         expect(.emptyName, "addCheck") { try store.addCheck(name: " ", config: CheckConfig(command: "a"), for: id) }
+        #expect(store.projects == empty)
+        #expect(ConfigFile.rawData(in: folder) == emptyBytes)
         try store.addProcess(name: "p", config: ProcessConfig(command: "a"), for: id)
         try store.addTest(name: "t", config: TestConfig(command: "a"), for: id)
         try store.addCheck(name: "c", config: CheckConfig(command: "a"), for: id)
+        let before = store.projects
+        let bytes = ConfigFile.rawData(in: folder)
         expect(.emptyName, "updateProcess") { try store.updateProcess(originalName: "p", name: " ", config: ProcessConfig(command: "a"), for: id) }
         expect(.emptyName, "updateTest") { try store.updateTest(originalName: "t", name: "", config: TestConfig(command: "a"), for: id) }
         expect(.emptyName, "updateCheck") { try store.updateCheck(originalName: "c", name: " ", config: CheckConfig(command: "a"), for: id) }
+        #expect(store.projects == before)
+        #expect(ConfigFile.rawData(in: folder) == bytes)
     }
 
     @Test func takenNamesAreRefused() throws {
@@ -170,12 +169,16 @@ import WiettyCore
         try store.addTest(name: "u", config: TestConfig(command: "b"), for: id)
         try store.addCheck(name: "c", config: CheckConfig(command: "a"), for: id)
         try store.addCheck(name: "d", config: CheckConfig(command: "b"), for: id)
+        let before = store.projects
+        let bytes = ConfigFile.rawData(in: folder)
         expect(.nameTaken, "addProcess") { try store.addProcess(name: "p", config: ProcessConfig(command: "x"), for: id) }
         expect(.nameTaken, "addTest") { try store.addTest(name: "t", config: TestConfig(command: "x"), for: id) }
         expect(.nameTaken, "addCheck") { try store.addCheck(name: "c", config: CheckConfig(command: "x"), for: id) }
         expect(.nameTaken, "updateProcess") { try store.updateProcess(originalName: "q", name: "p", config: ProcessConfig(command: "x"), for: id) }
         expect(.nameTaken, "updateTest") { try store.updateTest(originalName: "u", name: "t", config: TestConfig(command: "x"), for: id) }
         expect(.nameTaken, "updateCheck") { try store.updateCheck(originalName: "d", name: "c", config: CheckConfig(command: "x"), for: id) }
+        #expect(store.projects == before)
+        #expect(ConfigFile.rawData(in: folder) == bytes)
         let reread = try #require(try ConfigFile.read(in: folder))
         #expect(reread.processes?["p"]?.command == "a")
         #expect(reread.processes?["q"]?.command == "b")
@@ -205,21 +208,41 @@ import WiettyCore
     }
 
     @Test func emptyAndTakenSlotsAreRefused() throws {
-        let (store, id, _) = try makeStore()
+        let (store, id, folder) = try makeStore()
         expect(.emptySlot, "addTerminalRow") { try store.addTerminalRow(slot: "  ", for: id) }
         expect(.emptySlot, "addAgentRow") { try store.addAgentRow(slot: "", type: "claude", for: id) }
         try store.addTerminalRow(slot: "t", for: id)
         try store.addTerminalRow(slot: "u", for: id)
         try store.addAgentRow(slot: "a", type: "claude", for: id)
+        try store.addAgentRow(slot: "b", type: "claude", for: id)
+        let before = store.projects
+        let bytes = ConfigFile.rawData(in: folder)
         expect(.slotTaken, "addTerminalRow") { try store.addTerminalRow(slot: "t", for: id) }
         expect(.slotTaken, "addAgentRow") { try store.addAgentRow(slot: "a", type: "claude", for: id) }
+        expect(.emptySlot, "addTerminalRow") { try store.addTerminalRow(slot: " ", for: id) }
         let u = try #require(store.projects.first?.terminals.first { $0.slot == "u" }).id
+        let agentB = try #require(store.projects.first?.terminals.first { $0.slot == "b" }).id
         expect(.emptySlot, "updateConfigRow") {
             try store.updateConfigRow(u, slot: " ", type: "", prefix: "", fixedNaming: false, for: id)
         }
-        expect(.slotTaken, "updateConfigRow") {
+        expect(.slotTaken, "updateConfigRow terminal") {
             try store.updateConfigRow(u, slot: "t", type: "", prefix: "", fixedNaming: false, for: id)
         }
+        expect(.slotTaken, "updateConfigRow agent") {
+            try store.updateConfigRow(agentB, slot: "a", type: "claude", prefix: "", fixedNaming: false, for: id)
+        }
+        #expect(store.projects == before)
+        #expect(ConfigFile.rawData(in: folder) == bytes)
+    }
+
+    /// The slot is unique per kind: an agent and a terminal may share one.
+    @Test func anAgentAndATerminalMayShareASlot() throws {
+        let (store, id, folder) = try makeStore()
+        try store.addAgentRow(slot: "shared", type: "claude", for: id)
+        try store.addTerminalRow(slot: "shared", for: id)
+        let reread = try #require(try ConfigFile.read(in: folder))
+        #expect(reread.agents.map(\.slot) == ["shared"])
+        #expect(reread.terminals == ["shared"])
     }
 
     @Test func aRowThatIsNotOfTheWorkspaceIsUnknownRow() throws {
@@ -506,9 +529,10 @@ import WiettyCore
         #expect(reread.terminals == ["second", "third", first.slot])
     }
 
-    /// A commit puts the kinds back in file order (agents, then terminals), so a move that
-    /// commits is seen by the order of a store that was not in that order to begin with.
-    @Test func movingARowToItsOwnIndexCommitsNothing() async throws {
+    /// An edit that commits puts the kinds back in file order (agents, then terminals), so one
+    /// that changes nothing is seen by the order of a store that was not in that order to begin
+    /// with, and by the lines agreed to.
+    @Test func movingARowToItsOwnIndexLeavesTheStoreAsItWas() async throws {
         let (store, id, _) = try makeStore()
         let project = try #require(store.projects.first)
         let terminal = try await store.openSessionThrowing(for: project, kind: .terminal)
@@ -516,9 +540,11 @@ import WiettyCore
         let agent = try #require(store.projects.first?.terminals.first { $0.kind == .claude })
         #expect(store.projects.first?.terminals.map(\.id) == [terminal.id, agent.id])
 
+        let approved = store.approvedCommands
         try store.moveConfigRow(terminal.id, to: 0, for: id)
 
         #expect(store.projects.first?.terminals.map(\.id) == [terminal.id, agent.id])
+        #expect(store.approvedCommands == approved)
     }
 
     @Test func removeConfigRowClosesItsSessionAndDropsItFromTheFile() async throws {
@@ -534,11 +560,21 @@ import WiettyCore
         #expect(ref.sessionId == "sess-A")
         #expect(try #require(try ConfigFile.read(in: folder)).terminals == [ref.slot])
 
-        try store.removeConfigRow(ref.id, for: id)
+        let closed = await closing(fake) { try store.removeConfigRow(ref.id, for: id) }
 
+        #expect(closed == "sess-A")
         #expect(store.projects.first?.terminals.isEmpty == true)
-        try await waitUntil { fake.closeCalls == ["sess-A"] }
         #expect(try #require(try ConfigFile.read(in: folder)).terminals.isEmpty)
+    }
+
+    /// Runs `body` and waits, with no timer, for the close it makes of a session.
+    private func closing(_ fake: FakeTerminalService, _ body: () throws -> Void) async -> String? {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            fake.onClose = { _ in continuation.resume() }
+            do { try body() } catch { Issue.record("threw \(error)"); continuation.resume() }
+        }
+        fake.onClose = nil
+        return fake.closeCalls.last
     }
 
     // MARK: emitConfig
@@ -561,6 +597,106 @@ import WiettyCore
         let project = try #require(store.projects.first)
         _ = try await store.openSessionThrowing(for: project, kind: .terminal)
         #expect(ConfigFile.rawData(in: folder) == bytes)
+    }
+
+    // MARK: a write that fails takes effect nowhere
+
+    private struct FailWorld {
+        let store: ProjectStore
+        let id: UUID
+        let folder: URL
+        let launcher: FakeProcessLauncher
+        let fake: FakeTerminalService
+        /// A terminal row with a session, after a declared one called "second".
+        let session: TerminalRef
+    }
+
+    private func makeFailWorld() async throws -> FailWorld {
+        let fake = FakeTerminalService()
+        fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
+        let launcher = FakeProcessLauncher()
+        let store = ProjectStore(defaults: makeDefaults(), service: fake,
+                                 processSupervisor: ProcessSupervisor(launcher: launcher))
+        let folder = makeTempFolder()
+        _ = try ConfigFile.write(WorkspaceConfig(name: nil, agents: [], terminals: ["second"]), in: folder)
+        try store.addProject(url: folder)
+        try store.approveAllPending()
+        let project = try #require(store.projects.first)
+        let session = try await store.openSessionThrowing(for: project, kind: .terminal)
+        #expect(store.projects.first?.terminals.map(\.slot) == ["second", session.slot])
+        return FailWorld(store: store, id: project.id, folder: folder, launcher: launcher, fake: fake, session: session)
+    }
+
+    /// Makes the folder unwritable, runs the edit, and says what a failed edit must have left
+    /// alone. The edit is run again with the folder writable, which must succeed.
+    private func assertFailedWriteChangesNothing(
+        _ world: FailWorld, _ name: String, _ edit: (ProjectStore, UUID) throws -> Void
+    ) async throws {
+        let store = world.store
+        let before = store.projects
+        let approved = store.approvedCommands
+        let bytes = ConfigFile.rawData(in: world.folder)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: world.folder.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: world.folder.path) }
+        do {
+            try edit(store, world.id)
+            Issue.record("\(name) did not throw")
+        } catch {
+            guard case ConfigEditError.writeFailed = error else { Issue.record("\(name) threw \(error)"); return }
+        }
+        #expect(store.projects == before, "\(name): the workspace is as it was")
+        #expect(store.approvedCommands == approved, "\(name): nothing was approved")
+        #expect(world.launcher.launches.isEmpty, "\(name): nothing was started")
+        #expect(ConfigFile.rawData(in: world.folder) == bytes, "\(name): the file is as it was")
+        #expect(store.lastError == nil, "\(name): no alert")
+        // The session is not released: give a close every chance to run.
+        for _ in 0..<50 { await Task.yield() }
+        #expect(world.fake.closeCalls.isEmpty, "\(name): the session is still open")
+        #expect(store.projects.first?.terminals.contains { $0.sessionId == "sess-A" } == true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: world.folder.path)
+        try edit(store, world.id)
+    }
+
+    @Test func aFailedWriteOfAnAutoStartProcessChangesNothing() async throws {
+        let world = try await makeFailWorld()
+        try await assertFailedWriteChangesNothing(world, "addProcess") {
+            try $0.addProcess(name: "web", config: ProcessConfig(command: "serve", autoStart: true), for: $1)
+        }
+        #expect(try #require(try ConfigFile.read(in: world.folder)).processes?["web"]?.command == "serve")
+    }
+
+    @Test func aFailedWriteOfARenameChangesNothing() async throws {
+        let world = try await makeFailWorld()
+        let row = world.session.id
+        try await assertFailedWriteChangesNothing(world, "updateConfigRow") {
+            try $0.updateConfigRow(row, slot: "logs", type: "", prefix: "", fixedNaming: false, for: $1)
+        }
+        #expect(try #require(try ConfigFile.read(in: world.folder)).terminals == ["second", "logs"])
+        #expect(world.store.projects.first?.terminals.last?.sessionId == "sess-A")
+    }
+
+    @Test func aFailedWriteOfARowRemoveChangesNothing() async throws {
+        let world = try await makeFailWorld()
+        let row = world.session.id
+        let (closes, signal) = AsyncStream<String>.makeStream()
+        world.fake.onClose = { signal.yield($0) }
+        try await assertFailedWriteChangesNothing(world, "removeConfigRow") {
+            try $0.removeConfigRow(row, for: $1)
+        }
+        // The retry released the session, once the file had been written.
+        var closed: String?
+        for await session in closes { closed = session; break }
+        #expect(closed == "sess-A")
+        #expect(try #require(try ConfigFile.read(in: world.folder)).terminals == ["second"])
+    }
+
+    @Test func aFailedWriteOfAMoveChangesNothing() async throws {
+        let world = try await makeFailWorld()
+        let row = world.session.id
+        try await assertFailedWriteChangesNothing(world, "moveConfigRow") {
+            try $0.moveConfigRow(row, to: 0, for: $1)
+        }
+        #expect(try #require(try ConfigFile.read(in: world.folder)).terminals == [world.session.slot, "second"])
     }
 
     // MARK: a write that fails
