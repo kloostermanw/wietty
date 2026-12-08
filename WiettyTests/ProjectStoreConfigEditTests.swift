@@ -288,7 +288,7 @@ import WiettyCore
         try store.setShellInit(["export PATH=$HOME/bin:$PATH", "  ", "source ~/env.sh"], for: id)
         let reread = try #require(try ConfigFile.read(in: folder))
         #expect(reread.shellInit == ["export PATH=$HOME/bin:$PATH", "source ~/env.sh"])
-        #expect(store.pendingConfigApproval == nil)
+        #expect(store.pendingConfigApprovals.isEmpty)
     }
 
     @Test func setShellInitToEmptyRemovesTheKey() throws {
@@ -311,7 +311,7 @@ import WiettyCore
         #expect(reread.processes?["web"]?.command == "npm run dev")
         #expect(reread.processes?["web"]?.autoStart == true)
         // The command is a shell line; typing it on the page is agreeing to it.
-        #expect(store.pendingConfigApproval == nil)
+        #expect(store.pendingConfigApprovals.isEmpty)
         #expect(store.pendingConfigApprovals[id] == nil)
     }
 
@@ -368,7 +368,7 @@ import WiettyCore
         try store.addTest(name: "phpstan", config: TestConfig(command: "phpstan analyse"), for: id)
         let reread = try #require(try ConfigFile.read(in: folder))
         #expect(reread.tests?["phpstan"]?.command == "phpstan analyse")
-        #expect(store.pendingConfigApproval == nil)
+        #expect(store.pendingConfigApprovals.isEmpty)
     }
 
     @Test func updateAndRemoveTest() throws {
@@ -409,7 +409,7 @@ import WiettyCore
         #expect(agent.slot == "Opus")
         #expect(agent.type == "claude --model claude-opus-5")
         #expect(agent.prefix == "[default]")
-        #expect(store.pendingConfigApproval == nil)
+        #expect(store.pendingConfigApprovals.isEmpty)
     }
 
     @Test func addTerminalRowWritesLabel() throws {

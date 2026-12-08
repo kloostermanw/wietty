@@ -92,7 +92,6 @@ import WiettyCore
         let second = store(defaults)
 
         #expect(second.pendingConfigApprovals[second.projects[0].id] != nil)
-        #expect(second.pendingConfigApproval != nil)
     }
 
     /// Agreeing once is agreeing. A prompt on every launch is a prompt people learn
@@ -305,7 +304,6 @@ import WiettyCore
         store.configFileDidChange(id)
 
         #expect(store.pendingConfigApprovals[id] == nil)
-        #expect(store.pendingConfigApproval == nil)
     }
 
     @Test func aMalformedFileAtAddIsTheWorkspacesOwnReadError() throws {
@@ -420,13 +418,11 @@ import WiettyCore
         let store = store(makeDefaults())
         try store.addProject(url: folder(withConfig: hostileConfig()))
         let project = store.projects[0]
-        #expect(store.pendingConfigApproval != nil)
         store.remove(project)
 
         #expect(store.pendingConfigApprovals.isEmpty)
         #expect(store.configSyncEnabled.isEmpty)
         #expect(store.configReadErrors.isEmpty)
-        #expect(store.pendingConfigApproval == nil)
     }
 
     // MARK: Fix round 1
@@ -535,7 +531,6 @@ import WiettyCore
         store.configFileDidChange(id)
 
         #expect(store.pendingConfigApprovals[id] == nil)
-        #expect(store.pendingConfigApproval == nil)
         #expect(store.configReadErrors[id] != nil)
     }
 
@@ -561,32 +556,31 @@ import WiettyCore
         #expect(store.configReadErrors.isEmpty)
     }
 
-    /// A re-read that applies nothing must not take the window's one sheet from the
-    /// workspace that has it, and must refresh the sheet of the workspace that does.
-    @Test func aWatcherReReadKeepsTheSheetOnItsOwnWorkspace() throws {
+    /// A re-read refreshes the pending lines of the workspace whose file changed and
+    /// leaves those of the others as they were: the lines are per workspace, so
+    /// several can wait at once.
+    @Test func aWatcherReReadRefreshesOnlyItsOwnWorkspacesLines() throws {
         let store = store(makeDefaults())
         let urlA = folder(withConfig: unapprovedConfig("a"))
         let urlB = folder(withConfig: unapprovedConfig("b"))
         try store.addProject(url: urlA)
         try store.addProject(url: urlB)
         let (a, b) = (store.projects[0].id, store.projects[1].id)
-        #expect(store.pendingConfigApproval?.projectId == b)
+        #expect(store.pendingConfigApprovals[b] == ["echo b-inert"])
 
         var grownA = unapprovedConfig("a")
         grownA.processes?["more"] = ProcessConfig(command: "echo a-more-inert")
         _ = try ConfigFile.write(grownA, in: urlA)
         store.configFileDidChange(a)
         #expect(store.pendingConfigApprovals[a]?.contains("echo a-more-inert") == true)
-        #expect(store.pendingConfigApproval?.projectId == b)
-        #expect(store.pendingConfigApproval?.commands == ["echo b-inert"])
+        #expect(store.pendingConfigApprovals[b] == ["echo b-inert"])
 
         var grownB = unapprovedConfig("b")
         grownB.processes?["more"] = ProcessConfig(command: "echo b-more-inert")
         _ = try ConfigFile.write(grownB, in: urlB)
         store.configFileDidChange(b)
-        #expect(store.pendingConfigApproval?.projectId == b)
-        #expect(store.pendingConfigApproval?.commands == store.pendingConfigApprovals[b])
-        #expect(store.pendingConfigApproval?.commands.contains("echo b-more-inert") == true)
+        #expect(store.pendingConfigApprovals[b]?.contains("echo b-more-inert") == true)
+        #expect(store.pendingConfigApprovals[a]?.contains("echo a-more-inert") == true)
     }
 }
 

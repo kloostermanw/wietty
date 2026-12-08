@@ -36,5 +36,7 @@ already a workspace). Add makes a workspace of the selected folder, or of the li
 one when nothing is selected (`DirectoryBrowserModel.target`). It is disabled while
 a listing or an add is under way, with no listing, and for a folder that is already a
 workspace. On success the sheet closes and the workspace appears through the
-section's state. On failure the sheet stays up and shows the server's words. Up is
+section's state. The view reports the server's answer (`onAdded`), and when it says
+`needs_approval` the window opens the approval sheet for the new workspace once this
+sheet is gone (`ConfigApprovalView.md`). On failure the sheet stays up and shows the server's words. Up is
 disabled at the root. A listing the server cut short says so under the toggle.

@@ -29,6 +29,9 @@ struct DirectoryBrowserView: View {
     let macName: String
     /// Closes the sheet: Cancel, or Add once it succeeded.
     let onClose: () -> Void
+    /// Told the server's answer when Add succeeded, just before the sheet closes: the
+    /// window opens the approval sheet from it (`needsApproval`).
+    var onAdded: (WorkspaceCreateResult) -> Void = { _ in }
 
     /// The folders of a listing, in the server's order.
     static func rows(of listing: DirectoryListing?) -> [DirectoryRow] {
@@ -37,10 +40,11 @@ struct DirectoryBrowserView: View {
         }
     }
 
-    /// Adds the target. True when the workspace was made, so the sheet closes; false
-    /// leaves the sheet up with the model's `error`.
-    static func submit(_ model: DirectoryBrowserModel) async -> Bool {
-        await model.add() != nil
+    /// Adds the target. The server's answer when the workspace was made, so the sheet
+    /// closes; nil leaves the sheet up with the model's `error`.
+    static func submit(_ model: DirectoryBrowserModel) async -> WorkspaceCreateResult? {
+        guard await model.add() != nil else { return nil }
+        return model.lastAdded
     }
 
     var body: some View {
@@ -79,7 +83,12 @@ struct DirectoryBrowserView: View {
                 Spacer()
                 Button("Cancel", action: onClose).keyboardShortcut(.cancelAction)
                 Button("Add") {
-                    Task { if await Self.submit(model) { onClose() } }
+                    Task {
+                        if let result = await Self.submit(model) {
+                            onAdded(result)
+                            onClose()
+                        }
+                    }
                 }
                 .keyboardShortcut(.defaultAction)
                 .disabled(!model.canAdd)
@@ -119,5 +128,7 @@ struct DirectoryBrowserView: View {
 struct DirectoryBrowserPresentation: Identifiable {
     let model: DirectoryBrowserModel
     let macName: String
+    /// The section that opened it: where a workspace it adds is asked about.
+    let section: SectionSource
     var id: ObjectIdentifier { ObjectIdentifier(model) }
 }

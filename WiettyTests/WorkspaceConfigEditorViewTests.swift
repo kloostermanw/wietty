@@ -53,7 +53,7 @@ import WiettyCore
             shellInit: ["export PATH=$HOME/bin:$PATH"]
         ), in: folder)
         try store.addProject(url: folder)
-        store.approvePendingConfig()
+        try store.approveAllPending()
         let project = try #require(store.projects.first)
         let view = WorkspaceSettingsView(store: store, project: project)
         #expect(ImageRenderer(content: view.frame(width: 600, height: 1400)).nsImage != nil)
@@ -67,7 +67,7 @@ import WiettyCore
         let folder = makeTempFolder()
         _ = try ConfigFile.write(WorkspaceConfig(name: nil, agents: [], terminals: []), in: folder)
         try store.addProject(url: folder)
-        store.approvePendingConfig()
+        try store.approveAllPending()
         let project = try #require(store.projects.first)
         let view = WorkspaceSettingsView(store: store, project: project)
         #expect(ImageRenderer(content: view.frame(width: 600, height: 1200)).nsImage != nil)

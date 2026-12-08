@@ -153,23 +153,9 @@ package final class ProjectStore: SettingsPairSource {
         }
     }
 
-    /// The file waiting to be agreed to, and what it wants to run. Nil when there is
-    /// nothing to ask. Shown by `ContentView`.
-    ///
-    /// The window's sheet is still wired to this one slot. It stays in step with
-    /// `pendingConfigApprovals`: it is cleared whenever its workspace leaves that
-    /// dictionary or the store.
-    package var pendingConfigApproval: ConfigApprovalRequest?
-
     /// The lines of each workspace's `wietty.json` that wait to be agreed to. A
     /// workspace with nothing pending has no key, and several can wait at once.
-    package private(set) var pendingConfigApprovals: [UUID: [String]] = [:] {
-        didSet {
-            if let request = pendingConfigApproval, pendingConfigApprovals[request.projectId] == nil {
-                pendingConfigApproval = nil
-            }
-        }
-    }
+    package private(set) var pendingConfigApprovals: [UUID: [String]] = [:]
 
     /// The workspaces that have a `wietty.json`, kept here so that it is observable
     /// and answering costs no disk read.
@@ -2303,12 +2289,6 @@ package final class ProjectStore: SettingsPairSource {
             for: config, approved: approvedCommands[projectId] ?? []
         ) {
             setPendingConfigApproval(commands, for: projectId)
-            // A read that applies nothing must not take the sheet from another workspace.
-            if applying || pendingConfigApproval?.projectId == projectId {
-                pendingConfigApproval = ConfigApprovalRequest(
-                    projectId: projectId, workspaceName: projects[index].name, commands: commands
-                )
-            }
             return false
         }
         setPendingConfigApproval(nil, for: projectId)
@@ -2738,20 +2718,6 @@ package final class ProjectStore: SettingsPairSource {
             // then terminals, so the rebuilt config reads in the order the page shows.
             p.terminals = kind == .claude ? ofKind + others : others + ofKind
         }
-    }
-
-    /// The user agreed to what the pending file wants to run, so it is applied now.
-    package func approvePendingConfig() {
-        guard let request = pendingConfigApproval else { return }
-        pendingConfigApproval = nil
-        try? approveConfig(commands: request.commands, for: request.projectId)
-    }
-
-    /// The user did not. Nothing is applied and nothing is recorded, so the question
-    /// is asked again the next time the file is reached for, rather than the folder
-    /// becoming one this app quietly ignores.
-    package func declinePendingConfig() {
-        pendingConfigApproval = nil
     }
 
     private func load(cfg: [String: String], migrating: Bool) {
