@@ -190,10 +190,6 @@ private final class MainActorProbe {
     }
 }
 
-/// The sandbox: 12 workspaces in the test's scratch folder, each with an agent row
-/// and a terminal row, git state, 3 processes, 4 tests and 2 checks. The processes
-/// of the first are the writers, launched by a real `PTYProcessLauncher`; every other
-/// job is defined and never run. A `LocalControlServer` on a socket of its own.
 /// What a workspace of the load world declares: the agent `agent`, the terminal `shell`, and
 /// the processes, tests and checks it runs. The first workspace's processes are the writers.
 enum JobsLoadSandbox {
@@ -222,6 +218,10 @@ enum JobsLoadSandbox {
     }
 }
 
+/// The sandbox: 12 workspaces in the test's scratch folder, each with an agent row
+/// and a terminal row, git state, 3 processes, 4 tests and 2 checks. The processes
+/// of the first are the writers, launched by a real `PTYProcessLauncher`; every other
+/// job is defined and never run. A `LocalControlServer` on a socket of its own.
 @MainActor
 private final class JobsLoadWorld {
     static let workspaceCount = 12

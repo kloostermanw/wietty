@@ -20,6 +20,8 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
     var openCalls: [(folder: URL, existingWindowId: String?, command: String?)] = []
     var focusCalls: [String] = []
     var closeCalls: [String] = []
+    /// Called once a close has been recorded, so a test can await a fire and forget close.
+    var onClose: (@Sendable (String) -> Void)?
     var discardCalls: [String] = []
     /// Which of the two calls whose ORDER is a claim happened, in order: a row
     /// being reopened has to give up what the old session still held before its
@@ -81,6 +83,7 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
     func close(sessionId: String) async throws {
         if let error = errorToThrow ?? closeErrorToThrow { throw error }
         closeCalls.append(sessionId)
+        onClose?(sessionId)
     }
 
     func readOutput(sessionId: String, maxLines: Int) async throws -> String {

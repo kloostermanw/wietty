@@ -102,8 +102,11 @@ save calls a `ProjectStore` mutator (`setShellInit`, `addProcess`/`updateProcess
 changes the live `Project`, rebuilds the file through `ConfigReconcile.config`, and writes
 it. Each mutator throws a `ConfigEditError` when it cannot apply the edit (sync off, the
 file waiting for approval or unreadable, an empty or taken name or slot, an item that is
-gone, a file that cannot be written), and a refused edit changes nothing; the page reads
-a refusal as the form staying in edit mode. A check carries only a command,
+gone, a file that cannot be written), and a refused edit changes nothing: the file is
+written first, and the definitions, approval, saving and the close of a removed row's
+terminal follow only when that worked. The page reads an empty or taken name or slot as
+the form staying in edit mode, and puts the words of every other refusal in the app's
+alert (`ConfigEditReport`). A check carries only a command,
 a message, and an optional watch file (the row is `CheckConfigRow`/`AddCheckForm`), so
 it has none of the env, shell-init or empty-variable fields a process or test row
 shows. The watch file, when filled, is the file whose change re-runs the check;

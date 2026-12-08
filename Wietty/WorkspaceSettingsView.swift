@@ -28,6 +28,12 @@ struct WorkspaceSettingsView: View {
     /// opened elsewhere without being rebuilt.
     let store: ProjectStore
 
+    /// Runs one edit and says whether it was applied; see `ConfigEditReport`.
+    @discardableResult
+    private func edit(_ body: () throws -> Void) -> Bool {
+        ConfigEditReport.run(on: store, body)
+    }
+
     /// The workspace this page is about, or nil when it has been removed while the
     /// page was up. `PaneRouter.workspacesChanged` takes the page off the screen a
     /// moment later; this covers the frame in between, the way the pane's "Connection
@@ -89,7 +95,7 @@ struct WorkspaceSettingsView: View {
         let checkNames = (current.configChecks ?? [:]).keys.sorted()
 
         Section(Self.shellInitSectionTitle) {
-            ShellInitEditor(lines: current.configShellInit ?? []) { try? store.setShellInit($0, for: id) }
+            ShellInitEditor(lines: current.configShellInit ?? []) { lines in edit { try store.setShellInit(lines, for: id) } }
             caption("Shell lines run before every process and test command, in the same "
                     + "shell as the command. One line each. Use it for setup the "
                     + "environment map cannot express, such as sourcing a script.")
@@ -97,15 +103,15 @@ struct WorkspaceSettingsView: View {
 
         ListSettingsSection(title: Self.agentsSectionTitle, isEmpty: agents.isEmpty) {
             ReorderableForEach(items: agents,
-                               onMove: { try? store.moveConfigRows(kind: .claude, fromOffsets: $0,
-                                                              toOffset: $1, for: id) }) { ref in
+                               onMove: { a0, a1 in edit { try store.moveConfigRows(kind: .claude, fromOffsets: a0,
+                                                              toOffset: a1, for: id) } }) { ref in
                 AgentConfigRow(ref: ref,
-                               onSave: { (try? store.updateConfigRow(ref.id, slot: $0, type: $1, prefix: $2,
-                                                               fixedNaming: $3, for: id)) != nil },
-                               onDelete: { try? store.removeConfigRow(ref.id, for: id) })
+                               onSave: { a0, a1, a2, a3 in edit { try store.updateConfigRow(ref.id, slot: a0, type: a1, prefix: a2,
+                                                               fixedNaming: a3, for: id) } },
+                               onDelete: { edit { try store.removeConfigRow(ref.id, for: id) } })
             }
         } addForm: { collapse in
-            AddAgentForm(onAdd: { (try? store.addAgentRow(slot: $0, type: $1, prefix: $2, fixedNaming: $3, for: id)) != nil },
+            AddAgentForm(onAdd: { a0, a1, a2, a3 in edit { try store.addAgentRow(slot: a0, type: a1, prefix: a2, fixedNaming: a3, for: id) } },
                          onAdded: collapse)
         } footer: {
             caption("Agent rows to lay out, in order. Type is the line the row runs "
@@ -115,15 +121,15 @@ struct WorkspaceSettingsView: View {
 
         ListSettingsSection(title: Self.terminalsSectionTitle, isEmpty: terminals.isEmpty) {
             ReorderableForEach(items: terminals,
-                               onMove: { try? store.moveConfigRows(kind: .terminal, fromOffsets: $0,
-                                                              toOffset: $1, for: id) }) { ref in
+                               onMove: { a0, a1 in edit { try store.moveConfigRows(kind: .terminal, fromOffsets: a0,
+                                                              toOffset: a1, for: id) } }) { ref in
                 TerminalConfigRow(ref: ref,
-                                  onSave: { (try? store.updateConfigRow(ref.id, slot: $0, type: "", prefix: "",
-                                                                  fixedNaming: false, for: id)) != nil },
-                                  onDelete: { try? store.removeConfigRow(ref.id, for: id) })
+                                  onSave: { a0 in edit { try store.updateConfigRow(ref.id, slot: a0, type: "", prefix: "",
+                                                                  fixedNaming: false, for: id) } },
+                                  onDelete: { edit { try store.removeConfigRow(ref.id, for: id) } })
             }
         } addForm: { collapse in
-            AddTerminalForm(onAdd: { (try? store.addTerminalRow(slot: $0, for: id)) != nil }, onAdded: collapse)
+            AddTerminalForm(onAdd: { a0 in edit { try store.addTerminalRow(slot: a0, for: id) } }, onAdded: collapse)
         } footer: {
             caption("Terminal rows to open, in order. Each is just a label.")
         }
@@ -131,11 +137,11 @@ struct WorkspaceSettingsView: View {
         ListSettingsSection(title: Self.processesSectionTitle, isEmpty: processNames.isEmpty) {
             ForEach(processNames, id: \.self) { name in
                 ProcessConfigRow(name: name, config: current.configProcesses?[name] ?? ProcessConfig(command: ""),
-                                 onSave: { (try? store.updateProcess(originalName: $0, name: $1, config: $2, for: id)) != nil },
-                                 onDelete: { try? store.removeProcess(name: name, for: id) })
+                                 onSave: { a0, a1, a2 in edit { try store.updateProcess(originalName: a0, name: a1, config: a2, for: id) } },
+                                 onDelete: { edit { try store.removeProcess(name: name, for: id) } })
             }
         } addForm: { collapse in
-            AddProcessForm(onAdd: { (try? store.addProcess(name: $0, config: $1, for: id)) != nil }, onAdded: collapse)
+            AddProcessForm(onAdd: { a0, a1 in edit { try store.addProcess(name: a0, config: a1, for: id) } }, onAdded: collapse)
         } footer: {
             caption("Supervised processes, run by the app in the workspace folder. "
                     + "A long-running process is watched in the foreground; a daemon "
@@ -145,11 +151,11 @@ struct WorkspaceSettingsView: View {
         ListSettingsSection(title: Self.testsSectionTitle, isEmpty: testNames.isEmpty) {
             ForEach(testNames, id: \.self) { name in
                 TestConfigRow(name: name, config: current.configTests?[name] ?? TestConfig(command: ""),
-                              onSave: { (try? store.updateTest(originalName: $0, name: $1, config: $2, for: id)) != nil },
-                              onDelete: { try? store.removeTest(name: name, for: id) })
+                              onSave: { a0, a1, a2 in edit { try store.updateTest(originalName: a0, name: a1, config: a2, for: id) } },
+                              onDelete: { edit { try store.removeTest(name: name, for: id) } })
             }
         } addForm: { collapse in
-            AddTestForm(onAdd: { (try? store.addTest(name: $0, config: $1, for: id)) != nil }, onAdded: collapse)
+            AddTestForm(onAdd: { a0, a1 in edit { try store.addTest(name: a0, config: a1, for: id) } }, onAdded: collapse)
         } footer: {
             caption("Run-to-completion checks. Exit code 0 passes, anything else fails. "
                     + "They show as the row of buttons on the workspace card.")
@@ -158,11 +164,11 @@ struct WorkspaceSettingsView: View {
         ListSettingsSection(title: Self.checksSectionTitle, isEmpty: checkNames.isEmpty) {
             ForEach(checkNames, id: \.self) { name in
                 CheckConfigRow(name: name, config: current.configChecks?[name] ?? CheckConfig(command: ""),
-                               onSave: { (try? store.updateCheck(originalName: $0, name: $1, config: $2, for: id)) != nil },
-                               onDelete: { try? store.removeCheck(name: name, for: id) })
+                               onSave: { a0, a1, a2 in edit { try store.updateCheck(originalName: a0, name: a1, config: a2, for: id) } },
+                               onDelete: { edit { try store.removeCheck(name: name, for: id) } })
             }
         } addForm: { collapse in
-            AddCheckForm(onAdd: { (try? store.addCheck(name: $0, config: $1, for: id)) != nil }, onAdded: collapse)
+            AddCheckForm(onAdd: { a0, a1 in edit { try store.addCheck(name: a0, config: a1, for: id) } }, onAdded: collapse)
         } footer: {
             caption("Freshness checks, run on the poll tick in the workspace folder. A "
                     + "non-zero exit means the check needs attention and lights the red "
@@ -843,6 +849,45 @@ struct AddCheckForm: View {
                 .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty
                           || command.trimmingCharacters(in: .whitespaces).isEmpty)
             }
+        }
+    }
+}
+
+/// What the old Edit workspace page does with a refused edit, until the page is replaced.
+/// A refusal the form can show itself (a name or slot that is empty or taken) is only a
+/// `false`, so the form stays in edit mode. Every other refusal also puts its words in the
+/// store's `lastError`, so the page does not fail silently.
+@MainActor
+enum ConfigEditReport {
+    /// Runs the edit. True when it was applied.
+    @discardableResult
+    static func run(on store: ProjectStore, _ body: () throws -> Void) -> Bool {
+        do {
+            try body()
+            return true
+        } catch {
+            // Only the store's own refusals come out of an edit.
+            if let refusal = error as? ConfigEditError, let words = words(for: refusal) {
+                store.lastError = words
+            }
+            return false
+        }
+    }
+
+    /// The alert's words, or nil for a refusal the form shows by staying open.
+    static func words(for error: ConfigEditError) -> String? {
+        switch error {
+        case .emptyName, .nameTaken, .emptySlot, .slotTaken: return nil
+        case .syncOff: return "Config sync is off for this workspace."
+        case .syncOn: return "Config sync is already on."
+        case .approvalPending: return "The workspace's wietty.json waits for approval, so it cannot be edited."
+        case .unreadable: return "The workspace's wietty.json cannot be read, so it cannot be edited."
+        case .unknownWorkspace: return "No such workspace."
+        case .unknownRow: return "No such row."
+        case .unknownItem: return "No such item."
+        case .itemGone: return "It was renamed or removed meanwhile."
+        case .badPosition: return "That position does not exist."
+        case .writeFailed(let words): return words
         }
     }
 }

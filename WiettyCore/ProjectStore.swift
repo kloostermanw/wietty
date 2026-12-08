@@ -2456,52 +2456,66 @@ package final class ProjectStore: SettingsPairSource {
         return trimmed
     }
 
-    /// Rebuilds the config from the workspace's live state, agrees to every line it
-    /// now runs, applies the process and test definitions to their supervisors, and
-    /// rewrites the file. The one path every config edit ends in. Throws `writeFailed`
-    /// when the file cannot be written; the edit itself has been made by then.
-    private func commitConfigEdits(for projectId: UUID) throws(ConfigEditError) {
-        guard let index = projects.firstIndex(where: { $0.id == projectId }) else { return }
-        let project = projects[index]
+    /// The one path every config edit goes through, so that it takes effect everywhere
+    /// or nowhere. After the guard, `mutate` changes a copy of the workspace (and throws
+    /// its refusal before anything is touched); the copy is put in place, the file is
+    /// written from it, and only a write that succeeded goes on: the lines the config
+    /// now runs are agreed to, the three supervisors are handed the definitions, the
+    /// store is saved and `then` runs (a removed row releases its session). A write that
+    /// fails puts the workspace back exactly as it was, approves nothing, touches no
+    /// supervisor, saves nothing and throws `writeFailed`, so a retry is a first attempt.
+    /// A mutation that changes nothing commits nothing.
+    private func editConfig(_ projectId: UUID, then: () -> Void = {},
+                            _ mutate: (inout Project) throws(ConfigEditError) -> Void) throws(ConfigEditError) {
+        let index = try guardConfigEdit(projectId)
+        let snapshot = projects[index]
+        var edited = snapshot
+        try mutate(&edited)
+        guard edited != snapshot else { return }
+        projects[index] = edited
+        do {
+            try writeConfigFile(for: projectId)
+        } catch {
+            projects[index] = snapshot
+            throw error
+        }
         let config = ConfigReconcile.config(
-            from: project.terminals, name: project.configName, processes: project.configProcesses,
-            tests: project.configTests, checks: project.configChecks, shellInit: project.configShellInit
+            from: edited.terminals, name: edited.configName, processes: edited.configProcesses,
+            tests: edited.configTests, checks: edited.configChecks, shellInit: edited.configShellInit
         )
         // The edit is the user asking for it, so nothing here needs a second question.
         approve(ConfigTrust.commands(in: config), for: projectId)
-        processes.apply(config, projectId: projectId, directory: project.url) { [weak self] in
+        processes.apply(config, projectId: projectId, directory: edited.url) { [weak self] in
             self?.processVariables(for: projectId) ?? [:]
         }
-        testSupervisor.apply(config, projectId: projectId, directory: project.url) { [weak self] in
+        testSupervisor.apply(config, projectId: projectId, directory: edited.url) { [weak self] in
             self?.processVariables(for: projectId) ?? [:]
         }
-        checkSupervisor.apply(config, projectId: projectId, directory: project.url)
+        checkSupervisor.apply(config, projectId: projectId, directory: edited.url)
         save()
-        try writeConfigFile(for: projectId)
+        then()
     }
 
     /// Replaces the workspace-wide `shell_init` lines. Blank lines are dropped and
     /// an empty result is stored as absent, so the key leaves the file rather than
     /// lingering as `"shell_init": []`.
     package func setShellInit(_ lines: [String], for projectId: UUID) throws(ConfigEditError) {
-        let index = try guardConfigEdit(projectId)
         let kept = lines.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        let settled: [String]? = kept.isEmpty ? nil : kept
-        guard projects[index].configShellInit != settled else { return }
-        projects[index].configShellInit = settled
-        try commitConfigEdits(for: projectId)
+        try editConfig(projectId) { (p: inout Project) throws(ConfigEditError) in
+            p.configShellInit = kept.isEmpty ? nil : kept
+        }
     }
 
     /// Adds a process definition under a new name. An empty name is `emptyName` and a
     /// taken one `nameTaken`, so the add form can keep what the user typed.
     package func addProcess(name: String, config: ProcessConfig, for projectId: UUID) throws(ConfigEditError) {
-        let index = try guardConfigEdit(projectId)
-        let trimmed = try settledName(name)
-        var procs = projects[index].configProcesses ?? [:]
-        guard procs[trimmed] == nil else { throw .nameTaken }
-        procs[trimmed] = config
-        projects[index].configProcesses = procs
-        try commitConfigEdits(for: projectId)
+        try editConfig(projectId) { (p: inout Project) throws(ConfigEditError) in
+            let trimmed = try settledName(name)
+            var procs = p.configProcesses ?? [:]
+            guard procs[trimmed] == nil else { throw .nameTaken }
+            procs[trimmed] = config
+            p.configProcesses = procs
+        }
     }
 
     /// Applies an edit to an existing process row, renaming it when the name
@@ -2510,95 +2524,95 @@ package final class ProjectStore: SettingsPairSource {
     /// rename onto a different existing process.
     package func updateProcess(originalName: String, name: String, config: ProcessConfig,
                        for projectId: UUID) throws(ConfigEditError) {
-        let index = try guardConfigEdit(projectId)
-        guard var procs = projects[index].configProcesses, procs[originalName] != nil else { throw .itemGone }
-        let trimmed = try settledName(name)
-        guard trimmed == originalName || procs[trimmed] == nil else { throw .nameTaken }
-        procs[originalName] = nil
-        procs[trimmed] = config
-        projects[index].configProcesses = procs
-        try commitConfigEdits(for: projectId)
+        try editConfig(projectId) { (p: inout Project) throws(ConfigEditError) in
+            guard var procs = p.configProcesses, procs[originalName] != nil else { throw .itemGone }
+            let trimmed = try settledName(name)
+            guard trimmed == originalName || procs[trimmed] == nil else { throw .nameTaken }
+            procs[originalName] = nil
+            procs[trimmed] = config
+            p.configProcesses = procs
+        }
     }
 
     /// Removes a process definition. Clears the section to absent when it empties.
     package func removeProcess(name: String, for projectId: UUID) throws(ConfigEditError) {
-        let index = try guardConfigEdit(projectId)
-        guard var procs = projects[index].configProcesses, procs[name] != nil else { throw .unknownItem }
-        procs[name] = nil
-        projects[index].configProcesses = procs.isEmpty ? nil : procs
-        try commitConfigEdits(for: projectId)
+        try editConfig(projectId) { (p: inout Project) throws(ConfigEditError) in
+            guard var procs = p.configProcesses, procs[name] != nil else { throw .unknownItem }
+            procs[name] = nil
+            p.configProcesses = procs.isEmpty ? nil : procs
+        }
     }
 
     /// Adds a test definition under a new name. Same refusals as `addProcess`.
     package func addTest(name: String, config: TestConfig, for projectId: UUID) throws(ConfigEditError) {
-        let index = try guardConfigEdit(projectId)
-        let trimmed = try settledName(name)
-        var tests = projects[index].configTests ?? [:]
-        guard tests[trimmed] == nil else { throw .nameTaken }
-        tests[trimmed] = config
-        projects[index].configTests = tests
-        try commitConfigEdits(for: projectId)
+        try editConfig(projectId) { (p: inout Project) throws(ConfigEditError) in
+            let trimmed = try settledName(name)
+            var tests = p.configTests ?? [:]
+            guard tests[trimmed] == nil else { throw .nameTaken }
+            tests[trimmed] = config
+            p.configTests = tests
+        }
     }
 
     /// Applies an edit to an existing test row, renaming it when the name changed.
     /// Same refusals as `updateProcess`.
     package func updateTest(originalName: String, name: String, config: TestConfig,
                     for projectId: UUID) throws(ConfigEditError) {
-        let index = try guardConfigEdit(projectId)
-        guard var tests = projects[index].configTests, tests[originalName] != nil else { throw .itemGone }
-        let trimmed = try settledName(name)
-        guard trimmed == originalName || tests[trimmed] == nil else { throw .nameTaken }
-        tests[originalName] = nil
-        tests[trimmed] = config
-        projects[index].configTests = tests
-        try commitConfigEdits(for: projectId)
+        try editConfig(projectId) { (p: inout Project) throws(ConfigEditError) in
+            guard var tests = p.configTests, tests[originalName] != nil else { throw .itemGone }
+            let trimmed = try settledName(name)
+            guard trimmed == originalName || tests[trimmed] == nil else { throw .nameTaken }
+            tests[originalName] = nil
+            tests[trimmed] = config
+            p.configTests = tests
+        }
     }
 
     /// Removes a test definition. Clears the section to absent when it empties.
     package func removeTest(name: String, for projectId: UUID) throws(ConfigEditError) {
-        let index = try guardConfigEdit(projectId)
-        guard var tests = projects[index].configTests, tests[name] != nil else { throw .unknownItem }
-        tests[name] = nil
-        projects[index].configTests = tests.isEmpty ? nil : tests
-        try commitConfigEdits(for: projectId)
+        try editConfig(projectId) { (p: inout Project) throws(ConfigEditError) in
+            guard var tests = p.configTests, tests[name] != nil else { throw .unknownItem }
+            tests[name] = nil
+            p.configTests = tests.isEmpty ? nil : tests
+        }
     }
 
     /// Adds a freshness-check definition under a new name. Same refusals as
     /// `addTest`.
     package func addCheck(name: String, config: CheckConfig, for projectId: UUID) throws(ConfigEditError) {
-        let index = try guardConfigEdit(projectId)
-        let trimmed = try settledName(name)
-        var checks = projects[index].configChecks ?? [:]
-        guard checks[trimmed] == nil else { throw .nameTaken }
-        checks[trimmed] = config
-        projects[index].configChecks = checks
-        try commitConfigEdits(for: projectId)
+        try editConfig(projectId) { (p: inout Project) throws(ConfigEditError) in
+            let trimmed = try settledName(name)
+            var checks = p.configChecks ?? [:]
+            guard checks[trimmed] == nil else { throw .nameTaken }
+            checks[trimmed] = config
+            p.configChecks = checks
+        }
     }
 
     /// Applies an edit to an existing check row, renaming it when the name changed.
     /// Same refusals as `updateTest`.
     package func updateCheck(originalName: String, name: String, config: CheckConfig,
                      for projectId: UUID) throws(ConfigEditError) {
-        let index = try guardConfigEdit(projectId)
-        guard var checks = projects[index].configChecks, checks[originalName] != nil else { throw .itemGone }
-        let trimmed = try settledName(name)
-        guard trimmed == originalName || checks[trimmed] == nil else { throw .nameTaken }
-        checks[originalName] = nil
-        checks[trimmed] = config
-        projects[index].configChecks = checks
-        try commitConfigEdits(for: projectId)
+        try editConfig(projectId) { (p: inout Project) throws(ConfigEditError) in
+            guard var checks = p.configChecks, checks[originalName] != nil else { throw .itemGone }
+            let trimmed = try settledName(name)
+            guard trimmed == originalName || checks[trimmed] == nil else { throw .nameTaken }
+            checks[originalName] = nil
+            checks[trimmed] = config
+            p.configChecks = checks
+        }
     }
 
     /// Removes a check definition. Clears the section to absent when it empties, and
     /// drops any stored result for it so the marker does not keep asking for a check
     /// that no longer exists.
     package func removeCheck(name: String, for projectId: UUID) throws(ConfigEditError) {
-        let index = try guardConfigEdit(projectId)
-        guard var checks = projects[index].configChecks, checks[name] != nil else { throw .unknownItem }
-        checks[name] = nil
-        projects[index].configChecks = checks.isEmpty ? nil : checks
-        freshnessCache[projectId]?[name] = nil
-        try commitConfigEdits(for: projectId)
+        try editConfig(projectId, then: { [self] in freshnessCache[projectId]?[name] = nil }) {
+            (p: inout Project) throws(ConfigEditError) in
+            guard var checks = p.configChecks, checks[name] != nil else { throw .unknownItem }
+            checks[name] = nil
+            p.configChecks = checks.isEmpty ? nil : checks
+        }
     }
 
     /// Adds a declared agent row: a row with no session yet, exactly what a
@@ -2619,86 +2633,78 @@ package final class ProjectStore: SettingsPairSource {
 
     private func addConfigRow(kind: TerminalKind, slot: String, type: String, prefix: String,
                               fixedNaming: Bool, for projectId: UUID) throws(ConfigEditError) {
-        let index = try guardConfigEdit(projectId)
-        let trimmed = slot.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { throw .emptySlot }
-        guard !projects[index].terminals.contains(where: { $0.kind == kind && $0.slot == trimmed }) else {
-            throw .slotTaken
+        try editConfig(projectId) { (p: inout Project) throws(ConfigEditError) in
+            let trimmed = slot.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { throw .emptySlot }
+            guard !p.terminals.contains(where: { $0.kind == kind && $0.slot == trimmed }) else {
+                throw .slotTaken
+            }
+            // `claude` carries no line of its own, the way a hand written file means it.
+            let command = kind == .claude && type != ConfigReconcile.defaultAgentType ? type : nil
+            p.terminals.append(
+                TerminalRef(label: trimmed, sessionId: "", kind: kind, slot: trimmed, command: command,
+                            fixedNaming: fixedNaming, prefix: prefix)
+            )
         }
-        // `claude` carries no line of its own, the way a hand written file means it.
-        let command = kind == .claude && type != ConfigReconcile.defaultAgentType ? type : nil
-        projects[index].terminals.append(
-            TerminalRef(label: trimmed, sessionId: "", kind: kind, slot: trimmed, command: command,
-                        fixedNaming: fixedNaming, prefix: prefix)
-        )
-        try commitConfigEdits(for: projectId)
     }
 
     /// Edits a declared row in place: it keeps its id and its session. The slot must
     /// stay unique for its kind. For an agent row, `type` is the line it runs; it is
-    /// applied only while the row is idle, because a running session keeps the line it
-    /// was started with (the same rule `ConfigReconcile.apply` follows). `prefix` and
+    /// applied only while the row is idle, because a running session keeps the line it was
+    /// started with (the same rule `ConfigReconcile.apply` follows). `prefix` and
     /// `fixedNaming` are display and apply even to a running agent row; both are
     /// ignored for a terminal row. `unknownRow`, `emptySlot` or `slotTaken` when it
     /// cannot be applied.
     package func updateConfigRow(_ refId: UUID, slot: String, type: String, prefix: String,
                          fixedNaming: Bool, for projectId: UUID) throws(ConfigEditError) {
-        let pIndex = try guardConfigEdit(projectId)
-        guard let tIndex = projects[pIndex].terminals.firstIndex(where: { $0.id == refId }) else {
-            throw .unknownRow
-        }
-        let kind = projects[pIndex].terminals[tIndex].kind
-        let trimmed = slot.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { throw .emptySlot }
-        let collides = projects[pIndex].terminals.contains {
-            $0.id != refId && $0.kind == kind && $0.slot == trimmed
-        }
-        guard !collides else { throw .slotTaken }
-        projects[pIndex].terminals[tIndex].slot = trimmed
-        projects[pIndex].terminals[tIndex].label = trimmed
-        if kind == .claude {
-            let hasSession = !projects[pIndex].terminals[tIndex].sessionId.isEmpty
-            if !hasSession {
-                projects[pIndex].terminals[tIndex].command =
-                    type == ConfigReconcile.defaultAgentType ? nil : type
+        try editConfig(projectId) { (p: inout Project) throws(ConfigEditError) in
+            guard let tIndex = p.terminals.firstIndex(where: { $0.id == refId }) else { throw .unknownRow }
+            let kind = p.terminals[tIndex].kind
+            let trimmed = slot.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { throw .emptySlot }
+            let collides = p.terminals.contains { $0.id != refId && $0.kind == kind && $0.slot == trimmed }
+            guard !collides else { throw .slotTaken }
+            p.terminals[tIndex].slot = trimmed
+            p.terminals[tIndex].label = trimmed
+            if kind == .claude {
+                if p.terminals[tIndex].sessionId.isEmpty {
+                    p.terminals[tIndex].command = type == ConfigReconcile.defaultAgentType ? nil : type
+                }
+                p.terminals[tIndex].prefix = prefix
+                p.terminals[tIndex].fixedNaming = fixedNaming
             }
-            projects[pIndex].terminals[tIndex].prefix = prefix
-            projects[pIndex].terminals[tIndex].fixedNaming = fixedNaming
         }
-        try commitConfigEdits(for: projectId)
     }
 
     /// Removes a declared row and closes the terminal it named, as `removeTerminal`
     /// does for the window: the row was the only way to reach the session. The file
-    /// is rewritten without it.
+    /// is rewritten without it first; the session is released only once that worked.
     package func removeConfigRow(_ refId: UUID, for projectId: UUID) throws(ConfigEditError) {
-        let pIndex = try guardConfigEdit(projectId)
-        guard let tIndex = projects[pIndex].terminals.firstIndex(where: { $0.id == refId }) else {
-            throw .unknownRow
+        var sessionId = ""
+        try editConfig(projectId, then: { [self] in
+            forgetTerminal(refId)
+            releaseOrphaned([sessionId])
+        }) { (p: inout Project) throws(ConfigEditError) in
+            guard let tIndex = p.terminals.firstIndex(where: { $0.id == refId }) else { throw .unknownRow }
+            sessionId = p.terminals[tIndex].sessionId
+            p.terminals.remove(at: tIndex)
         }
-        let sessionId = projects[pIndex].terminals[tIndex].sessionId
-        projects[pIndex].terminals.remove(at: tIndex)
-        forgetTerminal(refId)
-        releaseOrphaned([sessionId])
-        save()
-        try writeConfigFile(for: projectId)
     }
 
     /// Gives a row index `to` among the rows of its kind. The two kinds stay
     /// contiguous the way the file writes them, agents then terminals; every row
     /// keeps its id and its session. `badPosition` for an index the kind has no row
-    /// at, and a move to the row's own index commits nothing.
+    /// at, and a move to the row's own index changes nothing and commits nothing.
     package func moveConfigRow(_ refId: UUID, to index: Int, for projectId: UUID) throws(ConfigEditError) {
-        let pIndex = try guardConfigEdit(projectId)
-        guard let row = projects[pIndex].terminals.first(where: { $0.id == refId }) else { throw .unknownRow }
-        var ofKind = projects[pIndex].terminals.filter { $0.kind == row.kind }
-        let others = projects[pIndex].terminals.filter { $0.kind != row.kind }
-        guard index >= 0, index < ofKind.count else { throw .badPosition }
-        let from = ofKind.firstIndex { $0.id == refId }!
-        guard from != index else { return }
-        ofKind.insert(ofKind.remove(at: from), at: index)
-        projects[pIndex].terminals = row.kind == .claude ? ofKind + others : others + ofKind
-        try commitConfigEdits(for: projectId)
+        try editConfig(projectId) { (p: inout Project) throws(ConfigEditError) in
+            guard let row = p.terminals.first(where: { $0.id == refId }) else { throw .unknownRow }
+            var ofKind = p.terminals.filter { $0.kind == row.kind }
+            let others = p.terminals.filter { $0.kind != row.kind }
+            guard index >= 0, index < ofKind.count else { throw .badPosition }
+            guard let from = ofKind.firstIndex(where: { $0.id == refId }), from != index else { return }
+            ofKind.insert(ofKind.remove(at: from), at: index)
+            p.terminals = row.kind == .claude ? ofKind + others : others + ofKind
+        }
     }
 
     /// Reorders the rows of one kind, the way the old page's list asks for it:
@@ -2706,14 +2712,14 @@ package final class ProjectStore: SettingsPairSource {
     /// Stays until the page moves to `moveConfigRow`.
     package func moveConfigRows(kind: TerminalKind, fromOffsets offsets: IndexSet, toOffset destination: Int,
                         for projectId: UUID) throws(ConfigEditError) {
-        let index = try guardConfigEdit(projectId)
-        var ofKind = projects[index].terminals.filter { $0.kind == kind }
-        let others = projects[index].terminals.filter { $0.kind != kind }
-        ofKind.move(fromOffsets: offsets, toOffset: destination)
-        // Keep the two kinds contiguous the way the file writes them: agents first,
-        // then terminals, so the rebuilt config reads in the order the page shows.
-        projects[index].terminals = kind == .claude ? ofKind + others : others + ofKind
-        try commitConfigEdits(for: projectId)
+        try editConfig(projectId) { (p: inout Project) throws(ConfigEditError) in
+            var ofKind = p.terminals.filter { $0.kind == kind }
+            let others = p.terminals.filter { $0.kind != kind }
+            ofKind.move(fromOffsets: offsets, toOffset: destination)
+            // Keep the two kinds contiguous the way the file writes them: agents first,
+            // then terminals, so the rebuilt config reads in the order the page shows.
+            p.terminals = kind == .claude ? ofKind + others : others + ofKind
+        }
     }
 
     /// The user agreed to what the pending file wants to run, so it is applied now.
