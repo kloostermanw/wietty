@@ -121,6 +121,35 @@ import WiettyShared
         #expect(ConfigApproval.asking(nil, workspaces: workspaces, config: state(["a"])) == nil)
     }
 
+    // MARK: an ask that comes late
+
+    /// An ask that arrives while nothing is up is taken.
+    @Test func aLateAskIsTakenWhenNothingIsUp() {
+        #expect(ConfigApproval.asked(after: address(), asked: nil, otherSheetUp: false) == address())
+    }
+
+    /// Another workspace's sheet is open: it stays as it is, the late ask is dropped.
+    @Test func aLateAskLeavesAnOpenSheetAsItIs() {
+        let open = address(other)
+        #expect(ConfigApproval.asked(after: address(), asked: open, otherSheetUp: false) == open)
+        // Also from another section.
+        #expect(ConfigApproval.asked(after: address(in: .connection(UUID())), asked: open,
+                                     otherSheetUp: false) == open)
+    }
+
+    /// The folder browser, Manage groups or another sheet or alert of the window is up:
+    /// no second sheet is asked for over it.
+    @Test func aLateAskIsDroppedWhileAnotherSheetIsUp() {
+        #expect(ConfigApproval.asked(after: address(), asked: nil, otherSheetUp: true) == nil)
+    }
+
+    /// An ask with nothing to ask (no lines wait) never clears a sheet that is open.
+    @Test func anAskWithoutContentNeverClearsAnOpenSheet() {
+        let open = address(other)
+        #expect(ConfigApproval.asked(after: nil, asked: open, otherSheetUp: false) == open)
+        #expect(ConfigApproval.asked(after: nil, asked: nil, otherSheetUp: false) == nil)
+    }
+
     // MARK: the buttons
 
     private func served(pending: [String]) async throws -> (ServedStore, SectionRequests, ConfigApprovalContent) {
