@@ -27,12 +27,14 @@ package extension ControlLog {
 ///
 /// A failure goes back to the client that asked and nowhere else: this type never
 /// writes `store.lastError`, which is the alert of the Mac that serves, and calls
-/// only the store's throwing variants. One exception comes from the store, not from
-/// here: `workspace.create` on a folder that holds a `wietty.json` reconciles with
-/// it, as adding the folder in the window does, so a file that cannot be read sets
-/// `lastError` and one nobody approved raises the approval sheet, both on the Mac
-/// that serves. The rows of that workspace wait for someone at that Mac. The client
-/// is answered success, as it was for the workspace.
+/// only the store's throwing variants. What the store itself leaves as state is
+/// every client's to read, not a failure of the one that asked: `workspace.create`
+/// on a folder that holds a `wietty.json` reconciles with it, as adding the folder in
+/// the window does, so a file that cannot be read is that workspace's `error` and
+/// lines nobody approved are its `pending` in the `config` part, and the result says
+/// `needs_approval`. Any client can then approve them (`config.approve`). The old
+/// window's approval sheet still exists on the Mac that serves, kept in step with
+/// that state, until the window draws it from the channel too.
 @MainActor
 package final class ControlDispatcher {
     private let store: ProjectStore
@@ -154,6 +156,26 @@ package final class ControlDispatcher {
                 return .success(try resolve(try decode(JobRef.self, from: params)) { $0.clearLog() })
             case ControlMethod.jobRunAllTests:
                 return .success(try runAllTests(try decode(WorkspaceJobsParams.self, from: params)))
+            case ControlMethod.configApprove:
+                return .success(try approveConfig(try decode(ConfigApproveParams.self, from: params)))
+            case ControlMethod.configEnableSync:
+                return .success(try enableConfigSync(try decode(WorkspaceParams.self, from: params)))
+            case ControlMethod.configApply:
+                return .success(try applyConfig(try decode(WorkspaceParams.self, from: params)))
+            case ControlMethod.configItemSet:
+                return .success(try setConfigItem(try decode(ConfigItemSetParams.self, from: params)))
+            case ControlMethod.configItemRemove:
+                return .success(try removeConfigItem(try decode(JobRef.self, from: params)))
+            case ControlMethod.configRowAdd:
+                return .success(try addConfigRow(try decode(ConfigRowAddParams.self, from: params)))
+            case ControlMethod.configRowUpdate:
+                return .success(try updateConfigRow(try decode(ConfigRowUpdateParams.self, from: params)))
+            case ControlMethod.configRowRemove:
+                return .success(try removeConfigRow(try decode(ConfigRowParams.self, from: params)))
+            case ControlMethod.configRowMove:
+                return .success(try moveConfigRow(try decode(ConfigRowMoveParams.self, from: params)))
+            case ControlMethod.configSetShellInit:
+                return .success(try setShellInit(try decode(ConfigShellInitParams.self, from: params)))
             case ControlMethod.fsList:
                 return .success(try await listDirectory(try decode(DirectoryListParams.self, from: params)))
             default:
@@ -295,7 +317,10 @@ package final class ControlDispatcher {
         }
         do {
             let project = try store.addProject(url: URL(fileURLWithPath: expanded))
-            return try encode(WorkspaceCreateResult(workspace: project.id))
+            // Lines nobody approved are state every client sees, and any client can
+            // approve them, so the client that added the folder is told.
+            return try encode(WorkspaceCreateResult(
+                workspace: project.id, needsApproval: store.pendingConfigApprovals[project.id] != nil))
         } catch let error as AddWorkspaceError {
             let code: String
             switch error {
@@ -465,6 +490,141 @@ package final class ControlDispatcher {
     private func runAllTests(_ params: WorkspaceJobsParams) throws -> Data {
         guard store.projects.contains(where: { $0.id == params.workspace }) else { throw Self.noWorkspaceNamed }
         return try encode(RunAllTestsResult(started: store.testSupervisor.runAll(projectId: params.workspace).count))
+    }
+
+    // MARK: - Config
+
+    /// Every edit is guarded and written by the store, which throws before anything
+    /// takes effect. `kind` names the item for an `unknownItem`.
+    private static func refusal(_ error: ConfigEditError, kind: JobKind?) -> ControlError {
+        switch error {
+        case .unknownWorkspace: return noWorkspaceNamed
+        case .unknownRow: return ControlError(code: Code.notFound, message: "No such row.")
+        case .unknownItem: return noJobNamed(kind ?? .process)
+        case .itemGone: return ControlError(code: Code.invalid, message: "It was renamed or removed meanwhile.")
+        case .syncOff: return ControlError(code: Code.invalid, message: "Config sync is off for this workspace.")
+        case .syncOn: return ControlError(code: Code.invalid, message: "Config sync is already on.")
+        case .approvalPending:
+            return ControlError(code: Code.invalid, message: "The workspace's wietty.json waits for approval.")
+        case .unreadable:
+            return ControlError(code: Code.invalid, message: "The workspace's wietty.json cannot be read.")
+        case .emptyName: return emptyName
+        case .nameTaken: return ControlError(code: Code.invalid, message: "That name is already in use.")
+        case .emptySlot: return ControlError(code: Code.invalid, message: "A slot cannot be empty.")
+        case .slotTaken: return ControlError(code: Code.invalid, message: "That slot is already in use.")
+        case .badPosition: return ControlError(code: Code.invalid, message: "That position does not exist.")
+        case .writeFailed(let words): return ControlError(code: Code.failed, message: words)
+        }
+    }
+
+    private func approveConfig(_ params: ConfigApproveParams) throws -> Data {
+        do throws(ConfigEditError) { try store.approveConfig(commands: params.commands, for: params.workspace) }
+        catch { throw Self.refusal(error, kind: nil) }
+        return ControlJSON.emptyObject
+    }
+
+    private func enableConfigSync(_ params: WorkspaceParams) throws -> Data {
+        do throws(ConfigEditError) { try store.enableConfigSync(for: params.workspace) }
+        catch { throw Self.refusal(error, kind: nil) }
+        return ControlJSON.emptyObject
+    }
+
+    private func applyConfig(_ params: WorkspaceParams) throws -> Data {
+        do throws(ConfigEditError) { try store.applyConfigChanges(for: params.workspace) }
+        catch { throw Self.refusal(error, kind: nil) }
+        return ControlJSON.emptyObject
+    }
+
+    /// Without an `original_name` the item is added, with one it replaces that item
+    /// (a rename when `name` differs).
+    private func setConfigItem(_ params: ConfigItemSetParams) throws -> Data {
+        let id = params.workspace, name = params.name, original = params.originalName
+        do {
+            switch params.value {
+            case .process(let value):
+                guard let kind = ProcessKind(rawValue: value.kind) else {
+                    throw ControlError(code: Code.invalid,
+                                       message: "kind must be 'long_running', 'daemon' or 'short_running'.")
+                }
+                let config = ProcessConfig(
+                    command: value.command, kind: kind, stop: value.stop, status: value.status,
+                    autoStart: value.autoStart, autoRestart: value.autoRestart,
+                    restartWhenChanged: value.restartWhenChanged, env: value.env,
+                    allowEmptyVars: value.allowEmptyVars, shellInit: value.shellInit)
+                if let original { try store.updateProcess(originalName: original, name: name, config: config, for: id) }
+                else { try store.addProcess(name: name, config: config, for: id) }
+            case .test(let value):
+                let config = TestConfig(command: value.command, env: value.env,
+                                        allowEmptyVars: value.allowEmptyVars, shellInit: value.shellInit)
+                if let original { try store.updateTest(originalName: original, name: name, config: config, for: id) }
+                else { try store.addTest(name: name, config: config, for: id) }
+            case .check(let value):
+                let config = CheckConfig(command: value.command, message: value.message, watch: value.watch)
+                if let original { try store.updateCheck(originalName: original, name: name, config: config, for: id) }
+                else { try store.addCheck(name: name, config: config, for: id) }
+            }
+        } catch let error as ConfigEditError {
+            throw Self.refusal(error, kind: params.value.kind)
+        }
+        return ControlJSON.emptyObject
+    }
+
+    private func removeConfigItem(_ ref: JobRef) throws -> Data {
+        do throws(ConfigEditError) {
+            switch ref.kind {
+            case .process: try store.removeProcess(name: ref.name, for: ref.workspace)
+            case .test: try store.removeTest(name: ref.name, for: ref.workspace)
+            case .check: try store.removeCheck(name: ref.name, for: ref.workspace)
+            }
+        } catch let error as ConfigEditError {
+            throw Self.refusal(error, kind: ref.kind)
+        }
+        return ControlJSON.emptyObject
+    }
+
+    /// A terminal row has no type, prefix or naming: they are ignored for it.
+    private func addConfigRow(_ params: ConfigRowAddParams) throws -> Data {
+        do throws(ConfigEditError) {
+            switch params.kind {
+            case .agent:
+                try store.addAgentRow(slot: params.slot, type: params.type ?? ConfigReconcile.defaultAgentType,
+                                      prefix: params.prefix ?? "", fixedNaming: params.fixedNaming ?? false,
+                                      for: params.workspace)
+            case .terminal:
+                try store.addTerminalRow(slot: params.slot, for: params.workspace)
+            }
+        } catch { throw Self.refusal(error, kind: nil) }
+        return ControlJSON.emptyObject
+    }
+
+    private func updateConfigRow(_ params: ConfigRowUpdateParams) throws -> Data {
+        do throws(ConfigEditError) {
+            try store.updateConfigRow(params.row, slot: params.slot,
+                                      type: params.type ?? ConfigReconcile.defaultAgentType,
+                                      prefix: params.prefix ?? "", fixedNaming: params.fixedNaming ?? false,
+                                      for: params.workspace)
+        } catch { throw Self.refusal(error, kind: nil) }
+        return ControlJSON.emptyObject
+    }
+
+    /// Not `terminal.close`: that closes the session and leaves the definition, this
+    /// removes the definition from `wietty.json` and releases the session after the write.
+    private func removeConfigRow(_ params: ConfigRowParams) throws -> Data {
+        do throws(ConfigEditError) { try store.removeConfigRow(params.row, for: params.workspace) }
+        catch { throw Self.refusal(error, kind: nil) }
+        return ControlJSON.emptyObject
+    }
+
+    private func moveConfigRow(_ params: ConfigRowMoveParams) throws -> Data {
+        do throws(ConfigEditError) { try store.moveConfigRow(params.row, to: params.to, for: params.workspace) }
+        catch { throw Self.refusal(error, kind: nil) }
+        return ControlJSON.emptyObject
+    }
+
+    private func setShellInit(_ params: ConfigShellInitParams) throws -> Data {
+        do throws(ConfigEditError) { try store.setShellInit(params.lines, for: params.workspace) }
+        catch { throw Self.refusal(error, kind: nil) }
+        return ControlJSON.emptyObject
     }
 
     // MARK: - Rows
