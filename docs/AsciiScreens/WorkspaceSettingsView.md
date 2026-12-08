@@ -98,8 +98,12 @@ are edited as text through `ConfigTextEditor`, parsed by `ConfigFieldText`.
 These edits are the reverse of the read path documented in wietty-json.md. Each row's
 save calls a `ProjectStore` mutator (`setShellInit`, `addProcess`/`updateProcess`/
 `removeProcess`, the `Test` and `Check` equivalents, `addAgentRow`/`addTerminalRow`/
-`updateConfigRow`/`moveConfigRows`), which changes the live `Project`, rebuilds the
-file through `ConfigReconcile.config`, and writes it. A check carries only a command,
+`updateConfigRow`/`moveConfigRows`, and `removeConfigRow` for a row's trash icon), which
+changes the live `Project`, rebuilds the file through `ConfigReconcile.config`, and writes
+it. Each mutator throws a `ConfigEditError` when it cannot apply the edit (sync off, the
+file waiting for approval or unreadable, an empty or taken name or slot, an item that is
+gone, a file that cannot be written), and a refused edit changes nothing; the page reads
+a refusal as the form staying in edit mode. A check carries only a command,
 a message, and an optional watch file (the row is `CheckConfigRow`/`AddCheckForm`), so
 it has none of the env, shell-init or empty-variable fields a process or test row
 shows. The watch file, when filled, is the file whose change re-runs the check;

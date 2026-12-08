@@ -102,7 +102,7 @@ private final class ChannelWorld {
     func theStoreConnectsWithTheServersWorkspaces(transport: ControlTransport) async throws {
         let world = try await ChannelWorld(transport)
         defer { world.shutDown() }
-        world.projects.addTerminalRow(slot: "declared", for: world.projects.projects[0].id)
+        world.projects.declareTerminalRow(slot: "declared", for: world.projects.projects[0].id)
         _ = try await world.projects.openSessionThrowing(for: world.projects.projects[0], kind: .terminal)
 
         let store = world.makeStore()
@@ -135,7 +135,7 @@ private final class ChannelWorld {
         }
 
         // Activate, of a row that has no session yet.
-        world.projects.addTerminalRow(slot: "spare", for: workspace)
+        world.projects.declareTerminalRow(slot: "spare", for: workspace)
         let idle = try #require(world.projects.projects[0].terminals.last?.id)
         await controlUntil("both stores seeing the declared row") {
             row(idle, in: acting)?.session == "" && row(idle, in: watching)?.session == ""
@@ -237,7 +237,7 @@ private final class ChannelWorld {
             #expect(error.code == "connection-lost")
         }
 
-        world.projects.addTerminalRow(slot: "while-away", for: world.projects.projects[0].id)
+        world.projects.declareTerminalRow(slot: "while-away", for: world.projects.projects[0].id)
         try await world.startServerAgain()
         await controlUntil("the store connecting again") { store.state == .connected }
         #expect(store.workspaces == world.served)

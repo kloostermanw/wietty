@@ -117,6 +117,18 @@ so it never raises the approval prompt: typing the command here is the consent. 
 page only appears once sync is on; a workspace with no `wietty.json` shows an "Enable
 config sync" button first.
 
+The store itself refuses an edit it cannot apply, whoever asks for it (the page, the
+control channel), and a refused edit changes nothing in memory or on disk. It is
+refused while sync is off (there is no file to keep in step), while the file's lines
+wait for approval (an edit would approve them unseen) and while the file cannot be
+read (an edit would write over it). Each edit also refuses an empty or taken name or
+slot, an edit of an item or row that was renamed or removed meanwhile, and a position a
+kind has no row at, each with its own reason. A file that cannot be written is a refusal
+too, and no alert. Renaming or moving a row keeps the row, so a running session stays
+with it. A row opened, closed or renamed while the file waits for approval or cannot be
+read does not rewrite the file: it would destroy the lines nobody has decided on, or a
+file you are still fixing.
+
 The app writes the file pretty printed, with sorted keys and a trailing newline, so
 it stays stable and diff friendly. Array order (agents, terminals) is preserved as
 written. Slashes are left unescaped, so a command path reads as

@@ -922,7 +922,7 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
         fake.handles = [TerminalHandle(sessionId: "sess-orphan", windowId: "win-1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
         try store.addProject(url: makeTempFolder(named: "proj"))
-        #expect(store.addTerminalRow(slot: "spare", for: store.projects[0].id))
+        #expect(store.declareTerminalRow(slot: "spare", for: store.projects[0].id))
         let row = store.projects[0].terminals[0]
         fake.openGate = { store.removeTerminal(row, in: store.projects[0]) }
 
@@ -939,7 +939,7 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
         let fake = FakeTerminalService()
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
         try store.addProject(url: makeTempFolder(named: "proj"))
-        #expect(store.addTerminalRow(slot: "spare", for: store.projects[0].id))
+        #expect(store.declareTerminalRow(slot: "spare", for: store.projects[0].id))
         let row = store.projects[0].terminals[0]
         var shown: [String] = []
         store.events.subscribe { event in

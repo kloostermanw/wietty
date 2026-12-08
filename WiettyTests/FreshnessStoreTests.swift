@@ -46,7 +46,8 @@ import WiettyCore
         let folder = makeTempFolder(named: "proj")
         try store.addProject(url: folder)
         let id = store.projects[0].id
-        store.addCheck(name: name, config: check, for: id)
+        store.syncForTest(id)
+        try store.addCheck(name: name, config: check, for: id)
         return (store, id, folder)
     }
 
@@ -163,7 +164,7 @@ import WiettyCore
     @Test func aCheckRunsWithTheWorkspaceShellInit() async throws {
         let launcher = FakeProcessLauncher()
         let (store, id, _) = try storeWithCheck(launcher, CheckConfig(command: "check"))
-        store.setShellInit(["export PATH=/opt/bin:$PATH"], for: id)
+        try store.setShellInit(["export PATH=/opt/bin:$PATH"], for: id)
         launcher.immediateExit["export PATH=/opt/bin:$PATH\ncheck"] = 0
 
         await refresh(store)
@@ -214,7 +215,7 @@ import WiettyCore
         await refresh(store)
         #expect(store.freshness(for: id).isEmpty == false)
 
-        store.removeCheck(name: "c", for: id)
+        try store.removeCheck(name: "c", for: id)
         #expect(store.freshness(for: id).contains { $0.name == "c" } == false)
         #expect(store.projects[0].configChecks == nil)
     }
@@ -241,8 +242,10 @@ import WiettyCore
         }
         let stuck = store.projects[0].id
         let other = store.projects[1].id
-        store.addCheck(name: "hangs", config: CheckConfig(command: "pager"), for: stuck)
-        store.addCheck(name: "fails", config: CheckConfig(command: "other"), for: other)
+        store.syncForTest(stuck)
+        store.syncForTest(other)
+        try store.addCheck(name: "hangs", config: CheckConfig(command: "pager"), for: stuck)
+        try store.addCheck(name: "fails", config: CheckConfig(command: "other"), for: other)
 
         // Returns although the stuck check never exits.
         await store.refreshAllGitInfo()
@@ -324,8 +327,8 @@ import WiettyCore
         #expect(launcher.launches.count == 1)
 
         let config = CheckConfig(command: "check", watch: "composer.lock")
-        store.updateCheck(originalName: "c", name: "d", config: config, for: id)
-        store.updateCheck(originalName: "d", name: "c", config: config, for: id)
+        try store.updateCheck(originalName: "c", name: "d", config: config, for: id)
+        try store.updateCheck(originalName: "d", name: "c", config: config, for: id)
         #expect(store.freshness(for: id).isEmpty)
 
         await refresh(store)
@@ -344,10 +347,10 @@ import WiettyCore
         await refresh(store)
 
         let config = CheckConfig(command: "check", watch: "composer.lock")
-        store.updateCheck(originalName: "c", name: "d", config: config, for: id)
+        try store.updateCheck(originalName: "c", name: "d", config: config, for: id)
         await refresh(store)       // runs "d" and forgets "c"
         #expect(launcher.launches.count == 2)
-        store.updateCheck(originalName: "d", name: "c", config: config, for: id)
+        try store.updateCheck(originalName: "d", name: "c", config: config, for: id)
         // A failing result for the returned "c", from a run that went past the store.
         launcher.immediateExit["check"] = 1
         _ = await store.checkSupervisor.runAndWait(projectId: id, name: "c")
@@ -365,11 +368,13 @@ import WiettyCore
         let store = store(FakeProcessLauncher())
         try store.addProject(url: makeTempFolder(named: "proj"))
         let id = store.projects[0].id
+        store.syncForTest(id)
 
-        #expect(store.addCheck(name: "composer", config: CheckConfig(command: "a"), for: id) == true)
-        #expect(store.addCheck(name: "composer", config: CheckConfig(command: "b"), for: id) == false)
-        #expect(store.updateCheck(originalName: "composer", name: "npm",
-                                  config: CheckConfig(command: "c"), for: id) == true)
+        try store.addCheck(name: "composer", config: CheckConfig(command: "a"), for: id)
+        #expect(throws: ConfigEditError.nameTaken) {
+            try store.addCheck(name: "composer", config: CheckConfig(command: "b"), for: id)
+        }
+        try store.updateCheck(originalName: "composer", name: "npm", config: CheckConfig(command: "c"), for: id)
         #expect(store.projects[0].configChecks?["npm"]?.command == "c")
         #expect(store.projects[0].configChecks?["composer"] == nil)
     }

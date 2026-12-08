@@ -297,7 +297,7 @@ final class RemoteControlFixture {
         let store = ProjectStore(defaults: defaults, service: fake, gitProvider: git)
         try store.addProject(url: folder)
         for index in 0..<rows {
-            store.addTerminalRow(slot: String(repeating: "r", count: rowBytes) + "\(index)", for: store.projects[0].id)
+            store.declareTerminalRow(slot: String(repeating: "r", count: rowBytes) + "\(index)", for: store.projects[0].id)
         }
         let source = ControlStateSource(store: store)
         let dispatcher = ControlDispatcher(store: store)
@@ -535,7 +535,7 @@ final class RemoteControlFixture {
         defer { client.close() }
 
         for slot in ["one", "two", "three"] {
-            fixture.store.addTerminalRow(slot: slot, for: fixture.store.projects[0].id)
+            fixture.store.declareTerminalRow(slot: slot, for: fixture.store.projects[0].id)
             let state = fixture.workspaces
             #expect(try await client.nextWorkspaces() == state)
         }

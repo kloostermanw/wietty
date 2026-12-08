@@ -194,6 +194,34 @@ private final class MainActorProbe {
 /// and a terminal row, git state, 3 processes, 4 tests and 2 checks. The processes
 /// of the first are the writers, launched by a real `PTYProcessLauncher`; every other
 /// job is defined and never run. A `LocalControlServer` on a socket of its own.
+/// What a workspace of the load world declares: the agent `agent`, the terminal `shell`, and
+/// the processes, tests and checks it runs. The first workspace's processes are the writers.
+enum JobsLoadSandbox {
+    static func config(index: Int, writers: [(name: String, command: String)]) -> WorkspaceConfig {
+        let processes: [String: ProcessConfig]
+        if index == 0 {
+            processes = Dictionary(uniqueKeysWithValues: writers.map {
+                ($0.name, ProcessConfig(command: $0.command, kind: .shortRunning))
+            })
+        } else {
+            processes = ["web": ProcessConfig(command: "npm run dev"),
+                         "worker": ProcessConfig(command: "php artisan queue:work"),
+                         "build": ProcessConfig(command: "npm run build", kind: .shortRunning)]
+        }
+        return WorkspaceConfig(
+            name: nil, agents: [WorkspaceConfig.Agent(slot: "agent", type: "claude")], terminals: ["shell"],
+            processes: processes,
+            tests: ["unit": TestConfig(command: "vendor/bin/phpunit"),
+                    "feature": TestConfig(command: "vendor/bin/phpunit --testsuite feature"),
+                    "lint": TestConfig(command: "npm run lint"),
+                    "types": TestConfig(command: "npm run typecheck")],
+            checks: ["migrations": CheckConfig(command: "php artisan migrate:status",
+                                               message: "Run the migrations"),
+                     "composer": CheckConfig(command: "composer validate",
+                                             message: "Run composer install", watch: "composer.lock")])
+    }
+}
+
 @MainActor
 private final class JobsLoadWorld {
     static let workspaceCount = 12
@@ -220,33 +248,13 @@ private final class JobsLoadWorld {
         for index in 0..<Self.workspaceCount {
             let folder = root.appendingPathComponent("workspace-\(index)")
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            // The file is written first and approved after, the way a workspace that has one
+            // arrives: the agent row, the terminal row and every job come out of the file.
+            _ = try ConfigFile.write(JobsLoadSandbox.config(index: index, writers: writers.map { ($0.name, $0.command) }),
+                                     in: folder)
             let project = try store.addProject(url: folder)
             first = first ?? project.id
-            store.addAgentRow(slot: "agent", type: "claude", for: project.id)
-            store.addTerminalRow(slot: "shell", for: project.id)
-            let processes: [String: ProcessConfig]
-            if index == 0 {
-                processes = Dictionary(uniqueKeysWithValues: writers.map {
-                    ($0.name, ProcessConfig(command: $0.command, kind: .shortRunning))
-                })
-            } else {
-                processes = ["web": ProcessConfig(command: "npm run dev"),
-                             "worker": ProcessConfig(command: "php artisan queue:work"),
-                             "build": ProcessConfig(command: "npm run build", kind: .shortRunning)]
-            }
-            let config = WorkspaceConfig(
-                name: nil, agents: [], terminals: [], processes: processes,
-                tests: ["unit": TestConfig(command: "vendor/bin/phpunit"),
-                        "feature": TestConfig(command: "vendor/bin/phpunit --testsuite feature"),
-                        "lint": TestConfig(command: "npm run lint"),
-                        "types": TestConfig(command: "npm run typecheck")],
-                checks: ["migrations": CheckConfig(command: "php artisan migrate:status",
-                                                   message: "Run the migrations"),
-                         "composer": CheckConfig(command: "composer validate",
-                                                 message: "Run composer install", watch: "composer.lock")])
-            store.processes.apply(config, projectId: project.id, directory: folder)
-            store.testSupervisor.apply(config, projectId: project.id, directory: folder)
-            store.checkSupervisor.apply(config, projectId: project.id, directory: folder)
+            try store.approveConfig(commands: store.pendingConfigApprovals[project.id] ?? [], for: project.id)
             git.results[folder.standardizedFileURL.path] = GitInfo(
                 branch: "feature/issue-\(100 + index)-a-realistic-branch-name", behind: 1, ahead: 3,
                 hasUpstream: true, issueNumber: 100 + index, prNumber: 200 + index,

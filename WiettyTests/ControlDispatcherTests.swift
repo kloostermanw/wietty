@@ -126,7 +126,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
 
     /// A row with no session: what a `wietty.json` entry is before it is first opened.
     private func idleRow(in store: ProjectStore) throws -> TerminalRef {
-        #expect(store.addTerminalRow(slot: "spare", for: store.projects[0].id))
+        #expect(store.declareTerminalRow(slot: "spare", for: store.projects[0].id))
         return try #require(store.projects[0].terminals.last)
     }
 
@@ -942,7 +942,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         _ = try value(SessionResult.self, of: await dispatcher.handle(
             method: ControlMethod.terminalRestart, params: idle))
         #expect(fake.opens == 4)
-        #expect(store.addTerminalRow(slot: "second spare", for: workspace))
+        #expect(store.declareTerminalRow(slot: "second spare", for: workspace))
         let other = try params(TerminalParams(terminal: try #require(store.projects[0].terminals.last).id))
         _ = try value(SessionResult.self, of: await dispatcher.handle(
             method: ControlMethod.terminalActivate, params: other))
