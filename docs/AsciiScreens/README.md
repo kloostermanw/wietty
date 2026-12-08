@@ -183,7 +183,7 @@ Every view type, and where its layout is documented.
 | `SettingsView`, `AgentRow`, `PromptTemplateRow`, `RemoteConnectionRow` | `SettingsView.swift` | `SettingsView.md`. Drawn in the pane, and reached through `PaneRouter.swift` and `SettingsCommand` (in `WiettyApp.swift`), neither of which is a view |
 | `PromptTemplatePickerView` | `PromptTemplatePickerView.swift` | `PromptTemplatePickerView.md`. A sheet over the main window, opened by ⌘P and `PromptTemplatesCommand` (in `WiettyApp.swift`), whose flag is `PromptTemplatePresentation.swift`; neither is a view |
 | `WorkspaceSettingsView` | `WorkspaceSettingsView.swift` | `WorkspaceSettingsView.md`. Drawn in the same pane, reached from a card's "Edit workspace…" |
-| `ConfigApprovalView` | `ConfigApprovalView.swift` | `ConfigApprovalView.md`. A sheet over the main window, shown when a workspace's `wietty.json` asks to run a line nobody has agreed to. What counts as one is `ConfigTrust.swift`, which is not a view |
+| `ConfigApprovalView` | `ConfigApprovalView.swift` | `ConfigApprovalView.md`. A sheet over the main window, for a workspace of any section, asked for by its card's marker or by itself after an add, when its `wietty.json` asks to run a line nobody has agreed to. What counts as one is `ConfigTrust.swift`, which is not a view |
 | `UpdateAlertModifier` | `UpdateAlertModifier.swift` | `UpdateAlertModifier.md` |
 
 A view whose layout is already drawn inside a parent's file is documented there

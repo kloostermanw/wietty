@@ -7,8 +7,9 @@ import WiettyShared
 /// the room: a scrolling monospaced list rather than a sentence summarising them.
 /// A user who cannot read the line cannot answer the question.
 ///
-/// Not now is the default and the way out: closing the sheet any other way is Not
-/// now, so there is no way to dismiss it into allowing the file by accident.
+/// Not now is the cancel action (Escape) and closing the sheet any other way is Not
+/// now. Allow is deliberately not the default button: the sheet opens by itself right
+/// after an Add, often made with Return, so Return must not approve lines nobody read.
 struct ConfigApprovalView: View {
     let name: String
     let lines: [String]
@@ -46,7 +47,6 @@ struct ConfigApprovalView: View {
                 Button("Not now", role: .cancel, action: onNotNow)
                     .keyboardShortcut(.cancelAction)
                 Button("Allow", action: onAllow)
-                    .keyboardShortcut(.defaultAction)
             }
         }
         .padding(20)
@@ -74,5 +74,41 @@ struct ConfigApprovalSheet: View {
                 },
                 onNotNow: onNotNow)
         }
+    }
+}
+
+/// Presents the approval sheet for `asked` and keeps `asked` honest. The store is read
+/// here, in this modifier's own body, and not in the window's, so the window is not
+/// redrawn by a section's state changes (and only reads anything while `asked` is set).
+struct ConfigApprovalPresenter: ViewModifier {
+    @Binding var asked: WorkspaceAddress?
+    /// The section's management (store, requests, whether the store is current), or nil
+    /// for a section that is gone.
+    let management: (SectionSource) -> WorkspaceManagement?
+
+    private var content: ConfigApprovalContent? {
+        guard let asked, let store = management(asked.section)?.store else { return nil }
+        return ConfigApproval.content(for: asked, workspaces: store.workspaces, config: store.config)
+    }
+
+    func body(content shown: Content) -> some View {
+        let current = content
+        return shown
+            // A sheet rather than an alert: the commands are the whole question, an alert
+            // gives a list of shell lines no room. Closing it any way but Allow is Not now.
+            .sheet(isPresented: Binding(
+                get: { current != nil },
+                set: { if !$0 { asked = nil } }
+            )) {
+                if let address = asked, let management = management(address.section) {
+                    ConfigApprovalSheet(address: address, store: management.store,
+                                        requests: management.requests, reports: management.storeIsCurrent,
+                                        onNotNow: { ConfigApproval.notNow(&asked) })
+                }
+            }
+            // The lines were approved by anyone, the workspace left, or the connection went.
+            .onChange(of: current) { _, now in
+                if now == nil { asked = nil }
+            }
     }
 }

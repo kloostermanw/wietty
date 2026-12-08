@@ -32,9 +32,9 @@ package extension ControlLog {
 /// on a folder that holds a `wietty.json` reconciles with it, as adding the folder in
 /// the window does, so a file that cannot be read is that workspace's `error` and
 /// lines nobody approved are its `pending` in the `config` part, and the result says
-/// `needs_approval`. Any client can then approve them (`config.approve`). The old
-/// window's approval sheet still exists on the Mac that serves, kept in step with
-/// that state, until the window draws it from the channel too.
+/// `needs_approval`. Any client can then approve them (`config.approve`). The Mac
+/// that serves raises no sheet of its own for them: every client marks the card from
+/// `pending`, and the sheet opens by itself only on the client that added the workspace.
 @MainActor
 package final class ControlDispatcher {
     private let store: ProjectStore

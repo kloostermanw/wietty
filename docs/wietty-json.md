@@ -27,7 +27,7 @@ and above all not an `auto_start`.
 Who is asked, and when: the window asks, for a workspace of any section (this Mac's or
 another's), when the user presses the marker on the workspace's card (`!` with a shield),
 and by itself right after an add whose answer says the new workspace's file needs approval
-(`needs_approval`, once the folder browser has closed). It never opens unasked at launch,
+(`needs_approval`, once the folder browser has closed). Return does not allow: Allow is not the default button, and Escape is Not now. It never opens unasked at launch,
 and nothing else opens it. Allow sends the lines the sheet shows (`config.approve`), and
 the sheet closes when the workspace's state says nothing waits any more, or shows the lines
 that still do. Not now, or closing the sheet any other way, sends nothing and remembers

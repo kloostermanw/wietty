@@ -36,6 +36,24 @@ enum ConfigApproval {
         return WorkspaceAddress(section: section, workspace: result.workspace)
     }
 
+    /// `askedAfterAdd` for the add of one browser, counted only while that browser is
+    /// still the one that is up: an add that finishes after its browser was cancelled
+    /// (or after another was opened) asks nothing, so it cannot open the sheet later.
+    static func askedAfterAdd(_ result: WorkspaceCreateResult?, in section: SectionSource,
+                              by browser: ObjectIdentifier, current: ObjectIdentifier?) -> WorkspaceAddress? {
+        guard browser == current else { return nil }
+        return askedAfterAdd(result, in: section)
+    }
+
+    /// Whether `address` may be asked about now: only when there is something to ask,
+    /// and then the address itself, so `approvalAsked` is never set while its content
+    /// is nil. Used for a card's marker and for what is kept past the browser's
+    /// dismissal, read from the state at that moment.
+    static func asking(_ address: WorkspaceAddress?, workspaces: [Workspace],
+                       config: [WorkspaceConfigState]?) -> WorkspaceAddress? {
+        content(for: address, workspaces: workspaces, config: config) == nil ? nil : address
+    }
+
     /// Allow: `config.approve` with exactly the lines `content` shows, as they were
     /// drawn, through the section's requests. True when the server agreed. The sheet is
     /// left as it is: the state says what still waits.

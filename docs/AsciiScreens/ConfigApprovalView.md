@@ -49,7 +49,7 @@ for and `ConfigTrust` for what counts as a line worth asking about.
 - `[ Not now ]` is the cancel role and carries the escape shortcut. Closing the sheet
   any other way is Not now too. It clears `approvalAsked` and sends nothing, and
   nothing is remembered, so the marker on the card stays and brings the sheet back.
-- `[ Allow ]` is the default action. It sends `config.approve` on the section's store
+- `[ Allow ]` is not the default button: Return does not approve, because the sheet can open by itself right after an Add made with Return. Press it to send `config.approve` on the section's store
   (`ConfigApproval.allow`, through the section's `SectionRequests`, so a refusal is
   the section's banner) with exactly the lines the sheet shows at that moment, and
   leaves the sheet as it is. The server approves only those of them that still wait and
