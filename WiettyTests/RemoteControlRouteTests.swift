@@ -45,10 +45,11 @@ final class ControlWebSocketClient: @unchecked Sendable {
     }
 
     /// The next `workspaces` part: a session writes its parts in sorted name order,
-    /// so the `agents`, `groups` and `jobs` parts come first and are skipped here.
+    /// so the `agents`, `config`, `groups` and `jobs` parts come first and are skipped here.
     func nextWorkspaces() async throws -> ControlMessage? {
         let message = try await next()
         if case .state(ControlPart.agents, _)? = message { return try await nextWorkspaces() }
+        if case .state(ControlPart.config, _)? = message { return try await nextWorkspaces() }
         if case .state(ControlPart.groups, _)? = message { return try await nextWorkspaces() }
         if case .state(ControlPart.jobs, _)? = message { return try await nextWorkspaces() }
         return message
@@ -281,7 +282,7 @@ final class RemoteControlFixture {
     private let makeServer: @MainActor (Int) -> RemoteServer
 
     /// - Parameters:
-    ///   - rows: declared rows of `rowBytes` each, to make the `workspaces` part
+    ///   - rows: declared rows with a label of `rowBytes` each, to make the `workspaces` part
     ///     larger than the socket's buffers.
     ///   - served: false for a server made with no control channel.
     ///   - events: true for a channel that is handed a `ControlEventHub`, as the app's is.
@@ -296,8 +297,12 @@ final class RemoteControlFixture {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let store = ProjectStore(defaults: defaults, service: fake, gitProvider: git)
         try store.addProject(url: folder)
+        // Long labels and short slots: a slot is in the `config` part too, a label only in the
+        // `workspaces` part, which is the one these rows are there to make large.
         for index in 0..<rows {
-            store.declareTerminalRow(slot: String(repeating: "r", count: rowBytes) + "\(index)", for: store.projects[0].id)
+            store.declareTerminalRow(slot: "row-\(index)", for: store.projects[0].id)
+            store.rename(store.projects[0].terminals[index], in: store.projects[0],
+                         to: String(repeating: "r", count: rowBytes) + "\(index)")
         }
         let source = ControlStateSource(store: store)
         let dispatcher = ControlDispatcher(store: store)
@@ -370,6 +375,10 @@ final class RemoteControlFixture {
     /// `WS /control` with `query` after the token.
     func controlURL(_ query: String = "&protocol=1", token: String? = nil) -> URL {
         URL(string: "ws://127.0.0.1:\(port)/control?token=\(token ?? self.token.value)\(query)")!
+    }
+
+    var config: ControlMessage? {
+        source.parts()[ControlPart.config].map { .state(part: ControlPart.config, value: $0) }
     }
 
     var workspaces: ControlMessage? {
@@ -513,9 +522,12 @@ final class RemoteControlFixture {
         let before = fixture.workspaces
 
         try await client.send(.request(id: 7, method: ControlMethod.terminalOpen, params: fixture.openRequestParams))
+        // The row is in the `config` part too, which is written before the `workspaces` part.
+        let config = try await client.next()
         let first = try await client.next()
         let second = try await client.next()
         #expect(fixture.workspaces != before)
+        #expect(config == fixture.config)
         #expect(first == fixture.workspaces)
         guard case let .response(id, .success(result)) = second else {
             Issue.record("the second message was no successful response")

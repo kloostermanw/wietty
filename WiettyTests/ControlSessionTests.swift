@@ -22,11 +22,12 @@ private final class Transport {
     /// Everything, in order, the `agents` part included.
     private(set) var everything: [Did] = []
     /// What the tests of the `workspaces` part read: `everything` less the `agents`,
-    /// `groups` and `jobs` parts, which a session writes first (parts go in sorted name order)
+    /// `config`, `groups` and `jobs` parts, which a session writes first (parts go in sorted name order)
     /// and which have tests of their own.
     var did: [Did] {
         everything.filter {
             if case .wrote(.state(ControlPart.agents, _)) = $0 { return false }
+            if case .wrote(.state(ControlPart.config, _)) = $0 { return false }
             if case .wrote(.state(ControlPart.groups, _)) = $0 { return false }
             if case .wrote(.state(ControlPart.jobs, _)) = $0 { return false }
             return true
@@ -260,7 +261,7 @@ private func settle() async {
         #expect(transport.did == [.wrote(hello()), .wrote(try state(source))])
     }
 
-    @Test func theAgentsGroupsAndJobsPartsComeBeforeTheWorkspacesPart() async throws {
+    @Test func theAgentsConfigGroupsAndJobsPartsComeBeforeTheWorkspacesPart() async throws {
         let (store, _) = try makeStore()
         let source = ControlStateSource(store: store)
         let (session, transport) = makeSession(store, source)
@@ -269,12 +270,40 @@ private func settle() async {
 
         let agents = ControlMessage.state(part: ControlPart.agents,
                                           value: try #require(source.parts()[ControlPart.agents]))
+        let config = ControlMessage.state(part: ControlPart.config,
+                                          value: try #require(source.parts()[ControlPart.config]))
         let groups = ControlMessage.state(part: ControlPart.groups,
                                           value: try #require(source.parts()[ControlPart.groups]))
         let jobs = ControlMessage.state(part: ControlPart.jobs,
                                         value: try #require(source.parts()[ControlPart.jobs]))
-        #expect(transport.everything == [.wrote(hello()), .wrote(agents), .wrote(groups), .wrote(jobs),
-                                         .wrote(try state(source))])
+        #expect(transport.everything == [.wrote(hello()), .wrote(agents), .wrote(config), .wrote(groups),
+                                         .wrote(jobs), .wrote(try state(source))])
+    }
+
+    /// A client that connects late gets the full state: the lines that wait for approval too.
+    @Test func aClientThatConnectsLateIsSentTheLinesThatWaitForApproval() async throws {
+        let store = ProjectStore(defaults: UserDefaults(suiteName: "test.\(UUID().uuidString)")!,
+                                 service: FakeTerminalService())
+        let folder = TestScratch.root.appendingPathComponent(UUID().uuidString).appendingPathComponent("waiting")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        _ = try ConfigFile.write(WorkspaceConfig(name: nil, agents: [], terminals: [],
+                                                 processes: ["web": ProcessConfig(command: "echo waiting")]), in: folder)
+        try store.addProject(url: folder)
+        let id = store.projects[0].id
+        let lines = try #require(store.pendingConfigApprovals[id])
+        let source = ControlStateSource(store: store)
+        let (session, transport) = makeSession(store, source)
+
+        await send(session, hello())
+
+        let sent = transport.everything.compactMap { did -> [WorkspaceConfigState]? in
+            guard case let .wrote(.state(ControlPart.config, value)) = did else { return nil }
+            return try? ControlJSON.decode([WorkspaceConfigState].self, from: value)
+        }
+        #expect(sent.count == 1)
+        #expect(sent.first?.first?.workspace == id)
+        #expect(sent.first?.first?.pending == lines)
+        #expect(lines.isEmpty == false)
     }
 
     @Test func anotherVersionIsAnsweredAndThenClosed() async throws {
@@ -663,7 +692,10 @@ private func settle() async {
         await send(session, hello())
         var asked = ask(session, try openRequest(id: 1, in: store))
         await until("the response being held") { session.holdsResponse }
-        transport.onWrite = { session.end() }
+        // The `config` part is written before the `workspaces` part, so the end is made by that one.
+        transport.onWrite = {
+            if case .wrote(.state(ControlPart.workspaces, _))? = transport.everything.last { session.end() }
+        }
         session.writable()
         await until("the caller being let go") { asked.count == 1 }
         #expect(transport.did.count == 3)

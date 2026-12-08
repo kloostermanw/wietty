@@ -568,7 +568,7 @@ treated as a frame that is no message.
 
 ### State
 
-State is divided into named parts: `agents`, `groups`, `jobs` and `workspaces`. A part is
+State is divided into named parts: `agents`, `config`, `groups`, `jobs` and `workspaces`. A part is
 always sent whole, and a client replaces what it holds. There are no diffs.
 
 - The server sends a part to a connection when its encoding differs from what that
@@ -580,7 +580,13 @@ always sent whole, and a client replaces what it holds. There are no diffs.
   `jobs` each workspace's entry is watched and encoded on its own and the part is put
   together from the entries, so that encode is of the one workspace whose process
   logged. The order of the workspaces in `jobs` is watched on its own too, and read
-  again only when the list of workspaces changed. However many properties change in
+  again only when the list of workspaces changed. The `config` part has one scope for
+  the whole part, because every input of an entry belongs to the store as a whole and a
+  scope per entry would fire for every workspace on every change of the list of
+  workspaces: it is read again only when its own registration fired, and tells its
+  entries apart by comparing the values they were encoded from, so an edit encodes the
+  entry of its workspace alone and a logging process reads and encodes nothing of it.
+  However many properties change in
   one turn of the main actor, a part is encoded once, on the next turn, and compared
   per connection. There is no fixed delay, with one exception, which follows.
 - **A `log_end` that only moves.** A `jobs` part that differs from the one a connection
@@ -862,12 +868,13 @@ false (`customName` in Swift). A 2.1.0 client ignores them in a 2.2.0 server's p
 | `exited` | bool | the row's program has ended. Drives the stopped look. Not the opposite of `running`: a row no job is known for is neither. |
 | `needs_attention` | bool | the row rang its bell and nobody has looked |
 | `job_name` | string, optional | absent when unknown |
+| `local_only` | bool, optional | the row runs but is no longer in the workspace's `wietty.json` (it was dropped from the file and kept because it was running). Written only when true, and a client reads an absent key as false. A 2.3.0 client ignores it. |
 | `status` | object, optional | the summary of the row's program status: `state` (`idle`, `working`, `done`, `blocked`, `error`), and optional `kind` (`permission`, `question`, `auth`, only for `blocked`), `progress`, `app`, `title`, `msg`. `idle` is sent; the client draws nothing for it. Absent for a row with no status, and after `done` or `error` is acknowledged. A 2.0.0 client ignores the field. |
 
 **The `agents` part** is a JSON array of the agents of the Settings menu, in menu order. Each has
 `id` (UUID), `name` (the trimmed display name), `command` and `default_arguments` (a string, empty
 for none). A session writes its parts in alphabetical order of their names after `hello`:
-`agents`, `groups`, `jobs`, `workspaces` (`ControlSession` sorts the names, whatever order the
+`agents`, `config`, `groups`, `jobs`, `workspaces` (`ControlSession` sorts the names, whatever order the
 encoder offers them in, so a part added later is placed by its name). `groups` comes
 before `workspaces` so that a client that knows management is offered, by the part's arrival, has it by the
 time it holds the workspaces. A 2.0.0 client ignores the part.
@@ -878,6 +885,32 @@ and when the stored id answers to no group. A server of 2.2.0 always sends the p
 with no groups, and a client takes its arrival as "this server can be managed". A 2.1.0
 server sends none, so a client offers no management against it. A 2.1.0 client ignores
 the part.
+
+**The `config` part** (2.4.0) is a JSON array with one entry per workspace of the `workspaces`
+part, in its order. It says what each workspace's `wietty.json` holds as the serving Mac applies it,
+never what the file says now, so the definitions are empty for a file that was never applied.
+Every field but `error` is always written:
+
+| Field | Type | |
+|---|---|---|
+| `workspace` | UUID | the workspace's id |
+| `sync` | bool | the file exists, so edits are written to it |
+| `changed` | bool | the file on disk differs from what was last applied or written |
+| `pending` | list of strings | the command lines that wait for approval, empty when none do |
+| `error` | string, optional | why the file could not be read, left out when it could |
+| `shell_init` | list of strings | the workspace wide lines, as in the file |
+| `processes` | list | sorted by name: `name` beside the fields of a process (`command`, `kind`, `stop`, `status`, `auto_start`, `auto_restart`, `restart_when_changed`, `env`, `allow_empty_vars`, `shell_init`), the defaults left out as in the file, `kind` always there |
+| `tests` | list | sorted by name: `name`, `command` and the optional `env`, `allow_empty_vars`, `shell_init` |
+| `checks` | list | sorted by name: `name`, `command` and the optional `message` and `watch` |
+| `agents` | list | the agent rows in row order: `row` (the row's id), `slot`, `type` (the line the row runs, `claude` for the default), `prefix`, `fixed_naming` |
+| `terminals` | list | the terminal rows in row order: `row` and `slot` |
+
+The `slot` of a row is what the file names it by, and differs from the `label` of the
+`workspaces` part, which is the display name with a live title or a rename. The part is as
+large as the slots, commands and environments of the workspaces: 12 workspaces of 3
+processes, 4 tests, 2 checks and 2 rows come to about 11 KB, and one workspace of 50
+processes with 4 KiB of environment each to about 225 KB. A 2.3.0 client ignores the part,
+and a 2.4.0 client of a server that sends none offers nothing of config.
 
 **The `jobs` part** (2.3.0) is a JSON array with one entry per workspace of the
 `workspaces` part, in its order: `{"workspace": id, "processes": [...], "tests": [...],
