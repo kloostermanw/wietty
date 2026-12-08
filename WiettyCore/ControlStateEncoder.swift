@@ -44,6 +44,58 @@ package enum ControlStateEncoder {
                   selected: store.selectedGroupId)
     }
 
+    /// The `config` part: one entry per workspace, in the order of the `workspaces` part. Every
+    /// input is a stored property of the `@Observable` store (`projects`,
+    /// `pendingConfigApprovals`, `configSyncEnabled`, `configChangedOnDisk`, `configReadErrors`),
+    /// and none belongs to a supervisor, a live title or a log, so a logging process is not read.
+    package static func config(from store: ProjectStore) -> [WorkspaceConfigState] {
+        store.projects.map { configEntry($0, in: store) }
+    }
+
+    /// One workspace's entry of the `config` part: what is applied, never what the file says.
+    package static func configEntry(_ project: Project, in store: ProjectStore) -> WorkspaceConfigState {
+        WorkspaceConfigState(
+            workspace: project.id,
+            sync: store.isSyncEnabled(project),
+            changed: store.configChangedOnDisk.contains(project.id),
+            pending: store.pendingConfigApprovals[project.id] ?? [],
+            error: store.configReadErrors[project.id],
+            shellInit: project.configShellInit ?? [],
+            processes: (project.configProcesses ?? [:]).sorted { $0.key < $1.key }
+                .map { definition($0.key, $0.value) },
+            tests: (project.configTests ?? [:]).sorted { $0.key < $1.key }
+                .map { definition($0.key, $0.value) },
+            checks: (project.configChecks ?? [:]).sorted { $0.key < $1.key }
+                .map { definition($0.key, $0.value) },
+            agents: project.terminals.filter { $0.kind == .claude }.map {
+                AgentRowDefinition(row: $0.id, slot: $0.slot, type: $0.command ?? ConfigReconcile.defaultAgentType,
+                                   prefix: $0.prefix, fixedNaming: $0.fixedNaming)
+            },
+            terminals: project.terminals.filter { $0.kind == .terminal }.map {
+                TerminalRowDefinition(row: $0.id, slot: $0.slot)
+            })
+    }
+
+    /// A process as the `config` part lists it.
+    package static func definition(_ name: String, _ config: ProcessConfig) -> ProcessDefinition {
+        ProcessDefinition(name: name, value: ProcessValue(
+            command: config.command, kind: config.kind.rawValue, stop: config.stop, status: config.status,
+            autoStart: config.autoStart, autoRestart: config.autoRestart,
+            restartWhenChanged: config.restartWhenChanged, env: config.env,
+            allowEmptyVars: config.allowEmptyVars, shellInit: config.shellInit))
+    }
+
+    package static func definition(_ name: String, _ config: TestConfig) -> TestDefinition {
+        TestDefinition(name: name, value: TestValue(
+            command: config.command, env: config.env, allowEmptyVars: config.allowEmptyVars,
+            shellInit: config.shellInit))
+    }
+
+    package static func definition(_ name: String, _ config: CheckConfig) -> CheckDefinition {
+        CheckDefinition(name: name, value: CheckValue(command: config.command, message: config.message,
+                                                      watch: config.watch))
+    }
+
     /// The `jobs` part: one entry per workspace of the store, in its order, with the
     /// processes, tests and checks the supervisors hold for it (three empty lists for a
     /// workspace with no approved `wietty.json`). Everything read is observable: the
@@ -102,7 +154,8 @@ package enum ControlStateEncoder {
                     exited: store.runState(for: ref) == .exited,
                     needsAttention: store.attention.contains(ref.id),
                     jobName: store.jobNames[ref.id],
-                    status: store.programStatusSummary(for: ref).map(status))
+                    status: store.programStatusSummary(for: ref).map(status),
+                    localOnly: store.localOnlyTerminals.contains(ref.id))
     }
 
     /// The `agents` part: the Settings menu in its order. `store.agents` is a stored
@@ -155,10 +208,12 @@ package enum ControlStateEncoder {
 /// fires once, so every encode of a part makes a new one for it. The `jobs` part has
 /// one scope for the order of the workspaces and one per workspace's entry, and each
 /// of them is read again only after its own registration fired (or when it has none
-/// yet: the first encode, a workspace added, an entry that failed). So between an
+/// yet: the first encode, a workspace added, an entry that failed). The `config` part
+/// has one scope for the whole part, read only when that registration fired, because
+/// every input of its entries is a property of the store as a whole. So between an
 /// encode and the first change after it there is exactly one live registration for
-/// each of `workspaces`, `agents` and `groups`, one for the order of the `jobs` part
-/// and one per entry of it, and once a registration fired there is none for what it
+/// each of `workspaces`, `agents`, `config` and `groups`, one for the order of the
+/// `jobs` part and one per entry of it, and once a registration fired there is none for what it
 /// watched until that is read again. Observation removes a registration only when it
 /// fires, so reading again on a mark some other scope raised would add one more each
 /// time.
@@ -192,7 +247,7 @@ package enum ControlStateEncoder {
 package final class ControlStateSource {
     /// Every part, in the order they are encoded.
     private nonisolated static let partNames = [ControlPart.workspaces, ControlPart.agents,
-                                    ControlPart.groups, ControlPart.jobs]
+                                    ControlPart.config, ControlPart.groups, ControlPart.jobs]
 
     /// What `onChange` writes, which Observation may call from any thread and calls
     /// before the property has its new value.
@@ -223,6 +278,10 @@ package final class ControlStateSource {
     /// Each workspace's entry of the `jobs` part as last encoded, with every row's
     /// `log_end` set to 0, by workspace.
     private var jobEntryShapes: [UUID: JobWorkspace] = [:]
+    /// Each workspace's entry of the `config` part as last encoded, with the value it was
+    /// encoded from, by workspace. The part has one tracking scope and tells its entries
+    /// apart by comparing these values.
+    private var configEntries: [UUID: (value: WorkspaceConfigState, data: Data)] = [:]
     private var subscribers: [UUID: @MainActor () -> Void] = [:]
     /// The parts whose last encoding was too large, so that the fault is logged when
     /// it starts and not on every change while it lasts.
@@ -252,6 +311,12 @@ package final class ControlStateSource {
     /// move for a change that is undone before the next send, never the other way
     /// round. `ControlSession` holds a `jobs` part that only moved its `log_end`.
     package private(set) var jobsShapeVersion = 0
+    /// How many entries of the `config` part were encoded, one per workspace. For tests and
+    /// measurements.
+    package private(set) var configEntryEncodeCount = 0
+    /// How often the `config` part's inputs were read, each read making one registration. For
+    /// tests and measurements: it moves once per change of an input, and never for a log line.
+    package private(set) var configReadCount = 0
     /// The main actor time the encodes took, in all. For measurements.
     package private(set) var encodeTime: Duration = .zero
     /// How many subscriptions are live: one per session that is past its `hello`
@@ -287,9 +352,13 @@ package final class ControlStateSource {
         encodeCount += 1
         let started = ContinuousClock.now
         for part in Self.partNames where stale.contains(part) {
-            // The `jobs` part makes its scopes itself, one per entry.
+            // The `jobs` part makes its scopes itself, one per entry, and the `config` part one.
             guard part != ControlPart.jobs else {
                 cached[part] = encodeJobs()
+                continue
+            }
+            guard part != ControlPart.config else {
+                cached[part] = encodeConfig()
                 continue
             }
             cached[part] = withObservationTracking {
@@ -318,7 +387,7 @@ package final class ControlStateSource {
     }
 
     /// One part's encoding, or nil when it is not offered. Not for `jobs`
-    /// (`encodeJobs()`).
+    /// (`encodeJobs()`) or `config` (`encodeConfig()`).
     private func encode(_ part: String) -> Data? {
         switch part {
         case ControlPart.workspaces: offer(part, ControlStateEncoder.workspaces(from: store))
@@ -409,6 +478,57 @@ package final class ControlStateSource {
         }
         // Logged when it started.
         guard !stillFailing else { return nil }
+        joined.append(contentsOf: "]".utf8)
+        unencodable.remove(part)
+        return accepted(part, joined)
+    }
+
+    /// The `config` part, put together from one encoding per workspace, or nil when it is not
+    /// offered.
+    ///
+    /// Every input of an entry is a property of the store as a whole, so a scope per entry would
+    /// fire for every workspace on every change of `projects`. The part has one scope instead,
+    /// read only when its own registration fired: `parts()` calls this only when the part is
+    /// stale, and only this scope's registration (or the first encode) marks it stale, so exactly
+    /// one registration is live between an encode and the next change. A logging process changes
+    /// nothing this scope read, so it never gets here. The entries are told apart by comparing
+    /// the values they were encoded from, and are joined as `ControlJSON` writes an array, so the
+    /// part is the encoding of the whole list byte for byte.
+    private func encodeConfig() -> Data? {
+        let part = ControlPart.config
+        configReadCount += 1
+        let entries = withObservationTracking {
+            ControlStateEncoder.config(from: store)
+        } onChange: { [weak self] in
+            self?.readValueWillChange(part)
+        }
+        let present = Set(entries.map(\.workspace))
+        configEntries = configEntries.filter { present.contains($0.key) }
+        var joined = Data("[".utf8)
+        var encodedAny = false
+        var failure: (any Error)?
+        for (index, entry) in entries.enumerated() {
+            if index > 0 { joined.append(contentsOf: ",".utf8) }
+            if let held = configEntries[entry.workspace], held.value == entry {
+                joined.append(held.data)
+                continue
+            }
+            encodedAny = true
+            configEntryEncodeCount += 1
+            do {
+                let data = try ControlJSON.encode(entry)
+                configEntries[entry.workspace] = (value: entry, data: data)
+                joined.append(data)
+            } catch {
+                configEntries[entry.workspace] = nil      // tried again at the next read
+                failure = failure ?? error
+            }
+        }
+        if encodedAny { partEncodeCounts[part, default: 0] += 1 }
+        if let failure {
+            noteUnencodable(part, failure)
+            return nil
+        }
         joined.append(contentsOf: "]".utf8)
         unencodable.remove(part)
         return accepted(part, joined)

@@ -375,7 +375,7 @@ private func oneMoreTurn() async {
     @Test func partsAreTheEncodedWorkspaces() throws {
         let (store, _) = makeSmallStore()
         let source = ControlStateSource(store: store)
-        #expect(Set(source.parts().keys) == [ControlPart.workspaces, ControlPart.agents, ControlPart.groups, ControlPart.jobs])
+        #expect(Set(source.parts().keys) == [ControlPart.workspaces, ControlPart.agents, ControlPart.config, ControlPart.groups, ControlPart.jobs])
         #expect(try decoded(source) == ControlStateEncoder.workspaces(from: store))
     }
 
@@ -1238,5 +1238,355 @@ private func oneMoreTurn() async {
         #expect(decoded[0].processes[0].kind == "daemon")
         let json = try text(of: source, ControlPart.jobs)
         #expect(json.contains(#""log_end""#))
+    }
+
+    // MARK: The config part
+
+    /// A store whose workspaces have the given `wietty.json` (nil for none), each file read and
+    /// approved, on fake launchers.
+    private func makeConfigStore(_ configs: [WorkspaceConfig?], approve: Bool = true,
+                                 service: FakeTerminalService = FakeTerminalService())
+        throws -> (store: ProjectStore, launcher: FakeProcessLauncher, folders: [URL]) {
+        let launcher = FakeProcessLauncher()
+        let store = ProjectStore(defaults: UserDefaults(suiteName: "test.controlstate.config.\(UUID().uuidString)")!,
+                                 service: service, gitProvider: FakeGitInfoProvider(),
+                                 processSupervisor: ProcessSupervisor(launcher: launcher),
+                                 testSupervisor: TestSupervisor(launcher: launcher),
+                                 checkSupervisor: CheckSupervisor(launcher: launcher))
+        var folders: [URL] = []
+        for (index, config) in configs.enumerated() {
+            let folder = makeFolder(named: "config-\(index)")
+            if let config { _ = try ConfigFile.write(config, in: folder) }
+            try store.addProject(url: folder)
+            folders.append(folder)
+        }
+        if approve { try store.approveAllPending() }
+        return (store, launcher, folders)
+    }
+
+    private func configEntries(_ source: ControlStateSource) throws -> [WorkspaceConfigState] {
+        try ControlJSON.decode([WorkspaceConfigState].self, from: try #require(source.parts()[ControlPart.config]))
+    }
+
+    private var fullConfig: WorkspaceConfig {
+        WorkspaceConfig(
+            name: nil,
+            agents: [WorkspaceConfig.Agent(slot: "agent", type: "claude"),
+                     WorkspaceConfig.Agent(slot: "coder", type: "aider", fixedNaming: true, prefix: "AI")],
+            terminals: ["shell", "logs"],
+            processes: ["web": ProcessConfig(command: "serve", kind: .daemon, stop: "stop", status: "status",
+                                             autoStart: false, autoRestart: true,
+                                             restartWhenChanged: ["a.txt"], env: ["PORT": "80"],
+                                             allowEmptyVars: true, shellInit: ["nvm use"]),
+                        "api": ProcessConfig(command: "api")],
+            tests: ["unit": TestConfig(command: "t", env: ["K": "v"], allowEmptyVars: true, shellInit: ["x"]),
+                    "all": TestConfig(command: "a")],
+            checks: ["lint": CheckConfig(command: "l", message: "Fix lint", watch: "l.lock"),
+                     "bin": CheckConfig(command: "b", message: "")],
+            shellInit: ["export A=1"])
+    }
+
+    @Test func theEntryOfAWorkspaceWithNoFileIsEmptyAndNotInSync() throws {
+        let (store, _, _) = try makeConfigStore([nil])
+        let source = ControlStateSource(store: store)
+        let id = store.projects[0].id
+        #expect(try configEntries(source) == [WorkspaceConfigState(workspace: id)])
+    }
+
+    @Test func theEntryOfAnApprovedFileCarriesEveryFieldAndSortsByName() throws {
+        let (store, _, _) = try makeConfigStore([fullConfig])
+        let source = ControlStateSource(store: store)
+        let entry = try #require(try configEntries(source).first)
+        let project = store.projects[0]
+
+        #expect(entry.workspace == project.id)
+        #expect(entry.sync && !entry.changed && entry.pending.isEmpty && entry.error == nil)
+        #expect(entry.shellInit == ["export A=1"])
+        #expect(entry.processes.map(\.name) == ["api", "web"])
+        #expect(entry.processes[1].value == ProcessValue(
+            command: "serve", kind: "daemon", stop: "stop", status: "status", autoStart: false, autoRestart: true,
+            restartWhenChanged: ["a.txt"], env: ["PORT": "80"], allowEmptyVars: true, shellInit: ["nvm use"]))
+        #expect(entry.processes[0].value == ProcessValue(command: "api"))
+        #expect(entry.tests.map(\.name) == ["all", "unit"])
+        #expect(entry.tests[1].value == TestValue(command: "t", env: ["K": "v"], allowEmptyVars: true, shellInit: ["x"]))
+        #expect(entry.checks.map(\.name) == ["bin", "lint"])
+        #expect(entry.checks[1].value == CheckValue(command: "l", message: "Fix lint", watch: "l.lock"))
+        let agents = project.terminals.filter { $0.kind == .claude }
+        #expect(entry.agents == [
+            AgentRowDefinition(row: agents[0].id, slot: "agent", type: "claude"),
+            AgentRowDefinition(row: agents[1].id, slot: "coder", type: "aider", prefix: "AI", fixedNaming: true)])
+        let terminals = project.terminals.filter { $0.kind == .terminal }
+        #expect(entry.terminals == [TerminalRowDefinition(row: terminals[0].id, slot: "shell"),
+                                    TerminalRowDefinition(row: terminals[1].id, slot: "logs")])
+    }
+
+    @Test func theEntryOfAFileThatWaitsHasItsLinesAndNoDefinitions() throws {
+        let (store, _, _) = try makeConfigStore([fullConfig], approve: false)
+        let source = ControlStateSource(store: store)
+        let id = store.projects[0].id
+        let entry = try #require(try configEntries(source).first)
+
+        #expect(!entry.pending.isEmpty)
+        #expect(entry.pending == store.pendingConfigApprovals[id])
+        #expect(entry.processes.isEmpty && entry.tests.isEmpty && entry.checks.isEmpty)
+    }
+
+    @Test func theEntryOfAnUnreadableFileHasItsErrorAndIsInSync() throws {
+        let store = ProjectStore(defaults: UserDefaults(suiteName: "test.controlstate.config.\(UUID().uuidString)")!,
+                                 service: FakeTerminalService())
+        let folder = makeFolder(named: "broken")
+        try Data("{ not json".utf8).write(to: ConfigFile.url(in: folder))
+        try store.addProject(url: folder)
+        let source = ControlStateSource(store: store)
+        let entry = try #require(try configEntries(source).first)
+
+        #expect(entry.error == store.configReadErrors[store.projects[0].id])
+        #expect(entry.error?.isEmpty == false)
+        #expect(entry.sync)
+    }
+
+    @Test func theEntryOfAChangeOnDiskIsChanged() throws {
+        let (store, _, folders) = try makeConfigStore([fullConfig])
+        let id = store.projects[0].id
+        var changed = fullConfig
+        changed.shellInit = ["export B=2"]
+        _ = try ConfigFile.write(changed, in: folders[0])
+        store.configFileDidChange(id)
+        let source = ControlStateSource(store: store)
+        let entry = try #require(try configEntries(source).first)
+
+        #expect(entry.changed)
+        #expect(entry.shellInit == ["export A=1"], "what is applied, never what the file says")
+    }
+
+    @Test func thePartIsTheWholeListsEncodingAlsoAfterAnEditAndWithNoWorkspaces() async throws {
+        let (store, _, _) = try makeConfigStore([fullConfig, nil])
+        let source = ControlStateSource(store: store)
+        let heard = Heard()
+        _ = source.subscribe { heard.call() }
+        #expect(try #require(source.parts()[ControlPart.config])
+            == (try ControlJSON.encode(ControlStateEncoder.config(from: store))))
+
+        try store.addProcess(name: "worker", config: ProcessConfig(command: "w"), for: store.projects[0].id)
+        await heard.next()
+        let part = try #require(source.parts()[ControlPart.config])
+        #expect(part == (try ControlJSON.encode(ControlStateEncoder.config(from: store))))
+        #expect(try configEntries(source)[0].processes.map(\.name) == ["api", "web", "worker"])
+
+        let (empty, _, _) = try makeConfigStore([])
+        #expect(try text(of: ControlStateSource(store: empty), ControlPart.config) == "[]")
+    }
+
+    @Test func anEditEncodesOnlyItsWorkspacesEntry() async throws {
+        let (store, _, _) = try makeConfigStore([fullConfig, fullConfig, fullConfig])
+        let source = ControlStateSource(store: store)
+        let heard = Heard()
+        _ = source.subscribe { heard.call() }
+        _ = source.parts()
+        let entries = source.configEntryEncodeCount
+        let encodes = source.partEncodeCounts[ControlPart.config]
+
+        try store.addProcess(name: "worker", config: ProcessConfig(command: "w"), for: store.projects[0].id)
+        await heard.next()
+        _ = source.parts()
+
+        #expect(source.configEntryEncodeCount == entries + 1)
+        #expect(source.partEncodeCounts[ControlPart.config] == (encodes ?? 0) + 1)
+    }
+
+    @Test func anInputThatChangesNoEntryReadsTheStoreOnceAndEncodesNothing() async throws {
+        let (store, _, _) = try makeConfigStore([fullConfig, fullConfig])
+        let source = ControlStateSource(store: store)
+        let heard = Heard()
+        _ = source.subscribe { heard.call() }
+        let before = try #require(source.parts()[ControlPart.config])
+        let reads = source.configReadCount
+        let entries = source.configEntryEncodeCount
+        let encodes = source.partEncodeCounts[ControlPart.config]
+
+        store.toggleCollapsed(store.projects[1])
+        await heard.next()
+
+        #expect(try #require(source.parts()[ControlPart.config]) == before)
+        #expect(source.configReadCount == reads + 1)
+        #expect(source.configEntryEncodeCount == entries)
+        #expect(source.partEncodeCounts[ControlPart.config] == encodes)
+    }
+
+    /// What a logging process costs: nothing of the `config` part. Reading it again would
+    /// leave one more registration per line.
+    @Test func aLoggingProcessAndALiveTitleDoNotReadOrEncodeTheConfigPart() async throws {
+        let service = FakeTerminalService()
+        service.handles = [TerminalHandle(sessionId: "sess-live", windowId: "w1")]
+        let (store, launcher, _) = try makeConfigStore([fullConfig, fullConfig], service: service)
+        let opened = try await store.openSessionThrowing(for: store.projects[0], kind: .claude)
+        #expect(opened.sessionId == "sess-live")
+        _ = store.processes.process(projectId: store.projects[0].id, name: "web")?.start()
+        let source = ControlStateSource(store: store)
+        let heard = Heard()
+        _ = source.subscribe { heard.call() }
+        _ = source.parts()
+        let reads = source.configReadCount
+        let entries = source.configEntryEncodeCount
+        let encodes = source.partEncodeCounts[ControlPart.config]
+
+        for line in 0..<100 {
+            launcher.last.onOutput("line \(line)\n")
+            await heard.next()
+        }
+        let labels = store.liveLabels
+        store.handle(.title(sessionId: "sess-live", name: "running tests"))
+        #expect(store.liveLabels != labels, "the title reached the store")
+        await oneMoreTurn()
+        _ = source.parts()
+
+        #expect(source.configReadCount == reads)
+        #expect(source.configEntryEncodeCount == entries)
+        #expect(source.partEncodeCounts[ControlPart.config] == encodes)
+    }
+
+    @Test func eachInputOfTheConfigPartAloneIsReported() async throws {
+        // An edit.
+        do {
+            let (store, _, _) = try makeConfigStore([fullConfig])
+            let source = ControlStateSource(store: store)
+            let heard = Heard()
+            _ = source.subscribe { heard.call() }
+            let before = try #require(source.parts()[ControlPart.config])
+            try store.addProcess(name: "worker", config: ProcessConfig(command: "w"), for: store.projects[0].id)
+            await heard.next()
+            #expect(source.parts()[ControlPart.config] != before, "an edit")
+        }
+        // A file that waits.
+        do {
+            let (store, _, folders) = try makeConfigStore([fullConfig])
+            let id = store.projects[0].id
+            var changed = fullConfig
+            changed.processes?["new"] = ProcessConfig(command: "brand-new-command")
+            _ = try ConfigFile.write(changed, in: folders[0])
+            let source = ControlStateSource(store: store)
+            let heard = Heard()
+            _ = source.subscribe { heard.call() }
+            let before = try #require(source.parts()[ControlPart.config])
+            try store.applyConfigChanges(for: id)
+            await heard.next()
+            #expect(try configEntries(source)[0].pending.isEmpty == false, "a pending approval")
+            #expect(source.parts()[ControlPart.config] != before)
+        }
+        // A change on disk.
+        do {
+            let (store, _, folders) = try makeConfigStore([fullConfig])
+            var changed = fullConfig
+            changed.shellInit = ["other"]
+            _ = try ConfigFile.write(changed, in: folders[0])
+            let source = ControlStateSource(store: store)
+            let heard = Heard()
+            _ = source.subscribe { heard.call() }
+            let before = try #require(source.parts()[ControlPart.config])
+            store.configFileDidChange(store.projects[0].id)
+            await heard.next()
+            #expect(try configEntries(source)[0].changed, "a change on disk")
+            #expect(source.parts()[ControlPart.config] != before)
+        }
+        // A read error.
+        do {
+            let (store, _, folders) = try makeConfigStore([fullConfig])
+            let source = ControlStateSource(store: store)
+            let heard = Heard()
+            _ = source.subscribe { heard.call() }
+            let before = try #require(source.parts()[ControlPart.config])
+            try Data("{ not json".utf8).write(to: ConfigFile.url(in: folders[0]))
+            try store.applyConfigChanges(for: store.projects[0].id)
+            await heard.next()
+            #expect(try configEntries(source)[0].error != nil, "a read error")
+            #expect(source.parts()[ControlPart.config] != before)
+        }
+        // Sync turned on.
+        do {
+            let (store, _, _) = try makeConfigStore([nil])
+            let source = ControlStateSource(store: store)
+            let heard = Heard()
+            _ = source.subscribe { heard.call() }
+            let before = try #require(source.parts()[ControlPart.config])
+            try store.enableConfigSync(for: store.projects[0].id)
+            await heard.next()
+            #expect(try configEntries(source)[0].sync, "sync on")
+            #expect(source.parts()[ControlPart.config] != before)
+        }
+    }
+
+    @Test func aWorkspaceRemovedLeavesThePartAndItsCache() async throws {
+        let (store, _, _) = try makeConfigStore([fullConfig, fullConfig])
+        let source = ControlStateSource(store: store)
+        let heard = Heard()
+        _ = source.subscribe { heard.call() }
+        _ = source.parts()
+        let removed = store.projects[1]
+
+        store.remove(removed)
+        await heard.next()
+        #expect(try configEntries(source).map(\.workspace) == [store.projects[0].id])
+
+        let entries = source.configEntryEncodeCount
+        let folder = makeFolder(named: "again")
+        _ = try ConfigFile.write(fullConfig, in: folder)
+        try store.addProject(url: folder)
+        try store.approveAllPending()
+        await heard.next()
+        #expect(try configEntries(source).count == 2)
+        #expect(source.configEntryEncodeCount == entries + 1, "the new workspace's entry is encoded, the first one's is held")
+    }
+
+    @Test func aRunningRowDroppedFromTheFileIsLocalOnlyInTheWorkspacesPart() async throws {
+        let service = FakeTerminalService()
+        service.handles = [TerminalHandle(sessionId: "s1", windowId: "w1"), TerminalHandle(sessionId: "s2", windowId: "w1")]
+        let store = ProjectStore(defaults: UserDefaults(suiteName: "test.controlstate.config.\(UUID().uuidString)")!,
+                                 service: service)
+        let folder = makeFolder(named: "local")
+        try store.addProject(url: folder)
+        try store.enableConfigSync(for: store.projects[0].id)
+        await store.openClaude(for: store.projects[0])
+        await store.openClaude(for: store.projects[0])
+        _ = try ConfigFile.write(
+            WorkspaceConfig(name: nil, agents: [WorkspaceConfig.Agent(slot: "Claude 1", type: "claude")], terminals: []),
+            in: folder)
+        let dropped = store.projects[0].terminals[1].id
+        store.reconcileWithFile(store.projects[0].id)
+        let source = ControlStateSource(store: store)
+
+        let rows = try decoded(source)[0].terminals
+        #expect(rows.map(\.localOnly) == [false, true])
+        #expect(rows[1].id == dropped)
+        let json = try text(of: source, ControlPart.workspaces)
+        #expect(json.components(separatedBy: #""local_only":true"#).count == 2)
+        #expect(json.components(separatedBy: "local_only").count == 2, "no other row has the key")
+    }
+
+    /// The `config` part of the load check's 12 workspaces, and of one workspace with 50
+    /// processes of 4 KiB of environment each, against a quarter of the message limit.
+    @Test func theConfigPartStaysWellUnderTheMessageLimit() throws {
+        let limit = ControlProtocol.maxMessageSize / 4
+        let sandbox = try makeConfigStore((0..<12).map {
+            JobsLoadSandbox.config(index: $0, writers: [("writer-a", "yes"), ("writer-b", "yes"), ("writer-c", "yes")])
+        })
+        let twelve = try #require(ControlStateSource(store: sandbox.store).parts()[ControlPart.config])
+        print("CONFIGSIZE 12 workspaces \(twelve.count) of \(ControlProtocol.maxMessageSize)")
+        #expect(twelve.count <= limit)
+
+        let env = Dictionary(uniqueKeysWithValues: (0..<64).map {
+            (String(format: "KEY_%012d", $0), String(repeating: "v", count: 48))
+        })
+        #expect(env.keys.allSatisfy { $0.count == 16 })
+        let heavy = WorkspaceConfig(
+            name: nil, agents: [], terminals: [],
+            processes: Dictionary(uniqueKeysWithValues: (0..<50).map {
+                (String(format: "process-%02d", $0), ProcessConfig(command: "serve", env: env))
+            }))
+        let one = try makeConfigStore([heavy])
+        let source = ControlStateSource(store: one.store)
+        let part = try #require(source.parts()[ControlPart.config])
+        print("CONFIGSIZE 50 processes of 4 KiB env \(part.count) of \(ControlProtocol.maxMessageSize)")
+        #expect(try configEntries(source)[0].processes.count == 50)
+        #expect(part.count <= limit)
     }
 }

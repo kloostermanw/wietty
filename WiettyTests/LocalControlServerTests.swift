@@ -114,10 +114,11 @@ final class ControlSocketClient: @unchecked Sendable {
     }
 
     /// The next `workspaces` part: a session writes its parts in sorted name order,
-    /// so the `agents`, `groups` and `jobs` parts come first and are skipped here.
+    /// so the `agents`, `config`, `groups` and `jobs` parts come first and are skipped here.
     func nextWorkspaces(within seconds: Double = 10) -> ControlMessage? {
         let message = next(within: seconds)
         if case .state(ControlPart.agents, _)? = message { return nextWorkspaces(within: seconds) }
+        if case .state(ControlPart.config, _)? = message { return nextWorkspaces(within: seconds) }
         if case .state(ControlPart.groups, _)? = message { return nextWorkspaces(within: seconds) }
         if case .state(ControlPart.jobs, _)? = message { return nextWorkspaces(within: seconds) }
         return message
@@ -179,7 +180,7 @@ final class ControlServerFixture {
         UserDefaults().removePersistentDomain(forName: suite)
     }
 
-    /// - Parameter rows: declared rows with long names, to make the `workspaces`
+    /// - Parameter rows: declared rows with long labels, to make the `workspaces`
     ///   part larger than a socket's buffers.
     init(writeDeadline: TimeInterval = 5, rows: Int = 0,
          maxConnections: Int = LocalControlServer.maxConnections,
@@ -199,8 +200,12 @@ final class ControlServerFixture {
                                  service: fake, gitProvider: gitProvider)
         }
         try store.addProject(url: folder)
+        // Long labels and short slots: a slot is in the `config` part too, a label only in the
+        // `workspaces` part, which is the one these rows are there to make large.
         for index in 0..<rows {
-            store.declareTerminalRow(slot: String(repeating: "r", count: 2000) + "\(index)", for: store.projects[0].id)
+            store.declareTerminalRow(slot: "row-\(index)", for: store.projects[0].id)
+            store.rename(store.projects[0].terminals[index], in: store.projects[0],
+                         to: String(repeating: "r", count: 2000) + "\(index)")
         }
         source = ControlStateSource(store: store)
         dispatcher = ControlDispatcher(store: store)
@@ -215,6 +220,10 @@ final class ControlServerFixture {
 
     var agents: ControlMessage? {
         source.parts()[ControlPart.agents].map { .state(part: ControlPart.agents, value: $0) }
+    }
+
+    var config: ControlMessage? {
+        source.parts()[ControlPart.config].map { .state(part: ControlPart.config, value: $0) }
     }
 
     var jobs: ControlMessage? {
@@ -362,10 +371,13 @@ func controlUntil(_ what: String, sourceLocation: SourceLocation = #_sourceLocat
         let before = await fixture.workspaces
         client.send(.request(id: 7, method: ControlMethod.terminalOpen, params: await fixture.openRequestParams))
 
+        // The row is in the `config` part too, which is written before the `workspaces` part.
+        let config = try #require(client.next())
         let first = try #require(client.next())
         let second = try #require(client.next())
         let after = await fixture.workspaces
         #expect(after != before)
+        #expect(config == (await fixture.config))
         #expect(first == after)
         guard case let .response(id, .success(result)) = second else {
             Issue.record("the second message was no successful response")
