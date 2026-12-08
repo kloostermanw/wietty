@@ -40,3 +40,8 @@ section's state. The view reports the server's answer (`onAdded`), and when it s
 `needs_approval` the window opens the approval sheet for the new workspace once this
 sheet is gone (`ConfigApprovalView.md`). On failure the sheet stays up and shows the server's words. Up is
 disabled at the root. A listing the server cut short says so under the toggle.
+
+An Add whose answer comes after the user cancelled, or after another browser was
+opened, closes nothing and asks nothing: the view asks the window whether it is still the
+presented browser (`isCurrent`, decided in `DirectoryBrowserView.finishAdd`), so the late
+answer cannot close the next browser.
