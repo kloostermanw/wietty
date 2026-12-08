@@ -716,7 +716,7 @@ import WiettyShared
         let store = ProjectStore(defaults: UserDefaults(suiteName: "test.skip.\(UUID().uuidString)")!,
                                  service: FakeTerminalService())
         try store.addProject(url: folder)
-        store.enableConfigSync(for: store.projects[0])
+        try store.enableConfigSync(for: store.projects[0].id)
         let id = store.projects[0].id
         let model = Model(workspace: workspace(id: id))
         let counts = Counts()

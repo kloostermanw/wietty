@@ -291,7 +291,7 @@ private func makeTempFolder(named name: String) -> URL {
         // the moment the config is applied, with nothing to click.
         store.approvePendingConfig()
         let project = try #require(store.projects.first)
-        store.applyConfigChanges(for: project)
+        try store.applyConfigChanges(for: project.id)
         #expect(supervisor.process(projectId: project.id, name: "npm") != nil)
     }
 }
