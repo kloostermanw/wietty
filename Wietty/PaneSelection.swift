@@ -59,6 +59,16 @@ struct ProcessLogRef: Equatable, Hashable {
     let job: JobRef
 }
 
+/// One workspace of one section: what the approval sheet and the Edit page are
+/// addressed by.
+///
+/// The section is part of it because a workspace id is only unique on the Mac that
+/// owns it, as for `ProcessLogRef`.
+struct WorkspaceAddress: Equatable, Hashable {
+    let section: SectionSource
+    let workspace: UUID
+}
+
 /// What is covering the local terminal, if anything.
 ///
 /// One value rather than three, because these are the things that can take the

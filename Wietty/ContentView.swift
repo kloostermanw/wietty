@@ -95,6 +95,13 @@ struct ContentView: View {
     @State private var manageGroups: ManageGroupsPresentation?
     /// The directory browser that is up, for the section that opened it.
     @State private var directoryBrowser: DirectoryBrowserPresentation?
+    /// The workspace whose `wietty.json` lines the approval sheet asks about, if it is
+    /// asked. Set by a card's Allow… marker, and by an add whose answer needs approval
+    /// (`approvalAfterBrowser`); nothing else sets it, not at launch either.
+    @State private var approvalAsked: WorkspaceAddress?
+    /// What the browser sheet's Add answered, kept until that sheet is gone so that the
+    /// two sheets never overlap (`ConfigApproval.askedAfterAdd`).
+    @State private var approvalAfterBrowser: WorkspaceAddress?
     /// The alert that is up, for a dismissal that names none. See `dismissAlert`.
     @State private var presentedAlert = PresentedAlert()
     /// One of the awaited requests threw, and this is what the alert says of it.
@@ -283,9 +290,16 @@ struct ContentView: View {
                               onDone: { manageGroups = nil })
         }
         // `+` in a section header: that section's server's folders, over the channel.
-        .sheet(item: $directoryBrowser) { presentation in
+        .sheet(item: $directoryBrowser, onDismiss: {
+            approvalAsked = approvalAfterBrowser
+            approvalAfterBrowser = nil
+        }) { presentation in
             DirectoryBrowserView(model: presentation.model, macName: presentation.macName,
-                                 onClose: { directoryBrowser = nil })
+                                 onClose: { directoryBrowser = nil },
+                                 onAdded: { result in
+                                     approvalAfterBrowser = ConfigApproval.askedAfterAdd(
+                                         result, in: presentation.section)
+                                 })
         }
         .alert("Arguments for \(agentArgumentsTarget?.agent.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")",
                isPresented: agentArgumentsIsPresented) {
@@ -323,16 +337,21 @@ struct ContentView: View {
         }
         // A sheet rather than an alert: the commands are the whole question, an alert
         // gives a list of shell lines no room, and this is the one prompt where
-        // reading before pressing is the point.
-        .sheet(item: Binding(
-            get: { store.pendingConfigApproval },
-            set: { if $0 == nil { store.declinePendingConfig() } }
-        )) { request in
-            ConfigApprovalView(
-                request: request,
-                onRun: { store.approvePendingConfig() },
-                onCancel: { store.declinePendingConfig() }
-            )
+        // reading before pressing is the point. For a workspace of any section, asked
+        // of that section's store; closing it any way but Allow is Not now.
+        .sheet(isPresented: Binding(
+            get: { approvalContent != nil },
+            set: { if !$0 { approvalAsked = nil } }
+        )) {
+            if let asked = approvalAsked, let management = management(for: asked.section) {
+                ConfigApprovalSheet(address: asked, store: management.store,
+                                    requests: management.requests, reports: management.storeIsCurrent,
+                                    onNotNow: { ConfigApproval.notNow(&approvalAsked) })
+            }
+        }
+        // The lines were approved by anyone, the workspace left, or the connection went.
+        .onChange(of: approvalContent) { _, content in
+            if content == nil { approvalAsked = nil }
         }
         // The prompt-template popup, opened by ⌘P and the app menu. Re-reads the
         // directory as it appears so a file added or edited outside the app is offered
@@ -429,7 +448,15 @@ struct ContentView: View {
     private func browseFolders(for source: SectionSource, macName: String) {
         guard let store = management(for: source)?.store else { return }
         directoryBrowser = DirectoryBrowserPresentation(model: DirectoryBrowserModel(store: store),
-                                                        macName: macName)
+                                                        macName: macName, section: source)
+    }
+
+    /// What the approval sheet shows now, read from the asked section's store: nil when
+    /// nothing is asked, or there is nothing to ask. Reads nothing while nothing is
+    /// asked, so the window is not redrawn by config changes then.
+    private var approvalContent: ConfigApprovalContent? {
+        guard let asked = approvalAsked, let store = management(for: asked.section)?.store else { return nil }
+        return ConfigApproval.content(for: asked, workspaces: store.workspaces, config: store.config)
     }
 
     /// Sets the management of a section's workspaces on its actions, with the
@@ -729,10 +756,15 @@ struct ContentView: View {
         actions.addWorkspace = { browseFolders(for: .local, macName: "This Mac") }
         actions.config = ConfigActions.make(store: localWorkspaces, requests: localRequests,
                                             edit: { router.show(.workspaceSettings($0)) },
-                                            askApproval: { _ in })
+                                            askApproval: { askApproval(for: $0, in: .local) })
         actions.jobs = JobActions.make(store: localWorkspaces, requests: localRequests, section: .local,
                                        show: { router.show(.log($0)) })
         return actions
+    }
+
+    /// A card's Allow…: asks about the workspace's pending lines, in its section.
+    private func askApproval(for workspace: UUID, in section: SectionSource) {
+        approvalAsked = WorkspaceAddress(section: section, workspace: workspace)
     }
 
     /// The stopped screen's Restart, for the row the pane shows: of this Mac or of
@@ -846,7 +878,8 @@ struct ContentView: View {
             // Mac's workspace.
             managed.config = ConfigActions.make(store: remoteStore, requests: requests,
                                                 reports: { storeIsCurrent() },
-                                                edit: nil, askApproval: { _ in })
+                                                edit: nil,
+                                                askApproval: { askApproval(for: $0, in: .connection(connection)) })
         }
         return managed
     }

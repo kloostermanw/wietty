@@ -1,0 +1,54 @@
+import Foundation
+import WiettyShared
+
+/// What the approval sheet shows: the workspace and the lines that wait for a yes.
+struct ConfigApprovalContent: Equatable {
+    let address: WorkspaceAddress
+    /// The workspace's name.
+    let name: String
+    let lines: [String]
+}
+
+/// The approval of a workspace's `wietty.json` lines, for every section: read from
+/// the section's state, answered with a request on its store.
+///
+/// Nothing here is remembered. Not now clears the window's ask and sends nothing, so
+/// the card's marker stays and brings the sheet back.
+@MainActor
+enum ConfigApproval {
+    /// What to ask, or nil when nothing is asked, the workspace left, or its entry has
+    /// nothing pending. Read again on every change of the state, so the sheet follows
+    /// the lines that still wait. A section with no `config` part (`config` nil) asks
+    /// nothing.
+    static func content(for asked: WorkspaceAddress?, workspaces: [Workspace],
+                        config: [WorkspaceConfigState]?) -> ConfigApprovalContent? {
+        guard let asked,
+              let workspace = workspaces.first(where: { $0.id == asked.workspace }),
+              let entry = config?.first(where: { $0.workspace == asked.workspace }),
+              !entry.pending.isEmpty else { return nil }
+        return ConfigApprovalContent(address: asked, name: workspace.name, lines: entry.pending)
+    }
+
+    /// What opens by itself after an add: the new workspace, when the answer says its
+    /// file needs approval. Nothing else is asked unasked.
+    static func askedAfterAdd(_ result: WorkspaceCreateResult?, in section: SectionSource) -> WorkspaceAddress? {
+        guard let result, result.needsApproval else { return nil }
+        return WorkspaceAddress(section: section, workspace: result.workspace)
+    }
+
+    /// Allow: `config.approve` with exactly the lines `content` shows, as they were
+    /// drawn, through the section's requests. True when the server agreed. The sheet is
+    /// left as it is: the state says what still waits.
+    @discardableResult
+    static func allow(_ content: ConfigApprovalContent, on store: WorkspaceStore, requests: SectionRequests,
+                      reports: @escaping @MainActor () -> Bool = { true }) async -> Bool {
+        await requests.perform(reports: reports) {
+            try await store.approveConfig(of: content.address.workspace, commands: content.lines)
+        }
+    }
+
+    /// Not now: asks no more, and sends nothing.
+    static func notNow(_ asked: inout WorkspaceAddress?) {
+        asked = nil
+    }
+}

@@ -20,10 +20,20 @@ the process, test, and check commands (not the typed `type`), and a process with
 
 A file the user wrote is not the only kind there is. A `wietty.json` arrives with a
 clone, and nothing in the file says which kind it is, so the first time a workspace's
-file asks to run a line nobody has agreed to, Wietty shows it and asks. Nothing from
-the file is applied until then: not the rows, not the process definitions, and above
-all not an `auto_start`. Declining leaves the workspace in the sidebar with its file
-unapplied, and asks again next time rather than marking the folder refused for good.
+file asks to run a line nobody has agreed to, Wietty shows it and waits to be asked.
+Nothing from the file is applied until then: not the rows, not the process definitions,
+and above all not an `auto_start`.
+
+Who is asked, and when: the window asks, for a workspace of any section (this Mac's or
+another's), when the user presses the marker on the workspace's card (`!` with a shield),
+and by itself right after an add whose answer says the new workspace's file needs approval
+(`needs_approval`, once the folder browser has closed). It never opens unasked at launch,
+and nothing else opens it. Allow sends the lines the sheet shows (`config.approve`), and
+the sheet closes when the workspace's state says nothing waits any more, or shows the lines
+that still do. Not now, or closing the sheet any other way, sends nothing and remembers
+nothing: the workspace stays in the sidebar with its file unapplied, the marker stays on
+its card, and pressing it asks again. A Mac that sends no `config` part (before 2.4.0) is
+never asked about.
 
 The answer is remembered per workspace as the set of lines agreed to, so removing a
 row, renaming the workspace or reordering entries never asks again, and a line nobody
@@ -34,8 +44,8 @@ chose, so it is never asked about.
 
 Approval is held per workspace, so several workspaces can wait at the same time (after
 a launch, each one that was never agreed to waits with its own lines), and each of
-them stays on the workspace's state, though until the window shows that state its one
-sheet is the last of them. While a workspace waits, a change of its file on disk
+them stays on the workspace's state, and the window's one sheet asks about the workspace
+whose marker was pressed. While a workspace waits, a change of its file on disk
 does not apply anything: the lines that wait become the new list, so a line added meanwhile
 is on it. A file changed to hold only lines already agreed to leaves nothing waiting, but
 the change still waits for an apply, like any change on disk. Approving a list that is

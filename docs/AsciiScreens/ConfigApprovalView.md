@@ -3,9 +3,12 @@
 ASCII reference layout for `ConfigApprovalView`, kept in sync with the SwiftUI view
 so the intended structure stays readable without running the app.
 
-A sheet over the main window, shown by `ContentView` whenever
-`ProjectStore.pendingConfigApproval` is not nil. It asks whether the shell lines in a
-workspace's `wietty.json` may run. See `../wietty-json.md` for what the file can ask
+A sheet over the main window, for a workspace of any section, this Mac's or another's.
+`ContentView` shows it while `ConfigApproval.content` is not nil for the workspace it
+asked about (`approvalAsked`, a `WorkspaceAddress`), read from that section's `config`
+part and workspaces. It asks whether the shell lines in a workspace's `wietty.json` may
+run. `ConfigApprovalSheet` hosts the view and reads the section's store in its own body,
+so the lines follow what still waits while the sheet is open. See `../wietty-json.md` for what the file can ask
 for and `ConfigTrust` for what counts as a line worth asking about.
 
 ```
@@ -14,8 +17,8 @@ for and `ConfigTrust` for what counts as a line worth asking about.
 │                                                  │
 │  This folder's wietty.json asks to run the lines │
 │  below. They run in the folder, as you, and some │
-│  can start without being clicked. Run them only  │
-│  if you trust this folder.                       │
+│  can start without being clicked. Allow them     │
+│  only if you trust this folder.                  │
 │                                                  │
 │  ┌────────────────────────────────────────────┐  │
 │  │ codex --model o3                           │  │
@@ -24,29 +27,42 @@ for and `ConfigTrust` for what counts as a line worth asking about.
 │  │ export PATH=$HOME/bin:$PATH                │  │
 │  └────────────────────────────────────────────┘  │
 │                                                  │
-│  Nothing from the file is applied until you do,  │
-│  and declining leaves the workspace as it is     │
-│  rather than hiding it.                          │
+│  Nothing from the file is applied until you      │
+│  allow it. Not now leaves the workspace as it    │
+│  is, and the marker on its card brings this      │
+│  back.                                           │
 │                                                  │
-│                    [ Don't run ]      [ Run ]    │
+│                  [ Not now ]      [ Allow ]      │
 └──────────────────────────────────────────────────┘
 ```
 
 ## What each part is
 
-- The title names the workspace (`ConfigApprovalRequest.workspaceName`), because
+- The title names the workspace (`ConfigApprovalContent.name`), because
   "this folder wants to run these commands" is not a question anyone can answer
   without knowing which folder.
-- The command list is `ConfigApprovalRequest.commands`: exactly the lines not agreed
-  to before, so a file that mostly repeats an approved one asks only about what is
-  new. Monospaced, selectable, and scrolling between 80 and 200 points high. The
-  lines are the whole question, so they get the room rather than a sentence
-  summarising them: a user who cannot read the line cannot answer.
-- `[ Don't run ]` is the cancel role and carries the escape shortcut, so dismissing
-  the sheet any way at all declines. There is no path that runs the file by accident.
-- `[ Run ]` is the default action. It calls `ProjectStore.approvePendingConfig()`,
-  which records the lines against that workspace and then reconciles, so the rows and
-  the process definitions arrive together with the approval.
+- The command list is `ConfigApprovalContent.lines`, the entry's `pending` of the
+  section's `config` part: exactly the lines not agreed to before, so a file that
+  mostly repeats an approved one asks only about what is new. Monospaced, selectable,
+  and scrolling between 80 and 200 points high. The lines are the whole question, so
+  they get the room rather than a sentence summarising them.
+- `[ Not now ]` is the cancel role and carries the escape shortcut. Closing the sheet
+  any other way is Not now too. It clears `approvalAsked` and sends nothing, and
+  nothing is remembered, so the marker on the card stays and brings the sheet back.
+- `[ Allow ]` is the default action. It sends `config.approve` on the section's store
+  (`ConfigApproval.allow`, through the section's `SectionRequests`, so a refusal is
+  the section's banner) with exactly the lines the sheet shows at that moment, and
+  leaves the sheet as it is. The server approves only those of them that still wait and
+  reconciles, and the sheet closes when the state says nothing waits, or shows the
+  lines that still do. The window also closes it when the workspace left or the
+  connection went.
+
+## When it opens
+
+Only when asked: by a card's marker (`ConfigActions.askApproval`, for every section that
+has a `config` part), and by itself right after an add whose `workspace.create` answer
+says `needs_approval` (`ConfigApproval.askedAfterAdd`), once the folder browser has
+closed, so the two sheets never overlap. Never at launch.
 
 ## Why a sheet and not an alert
 
@@ -55,11 +71,10 @@ where reading before pressing is the point.
 
 ## What the answer is remembered as
 
-Per workspace, as the set of lines agreed to (`ProjectStore.approvedCommands`,
-persisted under `wietty.approvedCommands`), not as a flag on the folder and not as a
-hash of the file. So removing a row, renaming the workspace or reordering entries
-never asks again, and a line nobody has seen always does, including one added to a
-file that was approved a year ago.
+Per workspace, on the serving Mac, as the set of lines agreed to
+(`ProjectStore.approvedCommands`, persisted under `wietty.approvedCommands`), not as a
+flag on the folder and not as a hash of the file. So removing a row, renaming the
+workspace or reordering entries never asks again, and a line nobody has seen always does,
+including one added to a file that was approved a year ago.
 
-Declining records nothing, so the question comes back the next time the file is
-reached for. A decline is not a decision about the folder for good.
+Not now records nothing, so the workspace keeps waiting and its marker stays.

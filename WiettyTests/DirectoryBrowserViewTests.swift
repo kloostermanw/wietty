@@ -64,14 +64,26 @@ import WiettyShared
     @Test func aSuccessfulAddClosesTheSheet() async {
         let model = await model()
         model.selection = "repo"
-        #expect(await DirectoryBrowserView.submit(model))
+        #expect(await DirectoryBrowserView.submit(model) != nil)
         #expect(model.error == nil)
+    }
+
+    /// What the window needs to open the approval sheet by itself: the answer of the add,
+    /// with its `needs_approval`.
+    @Test func aSuccessfulAddHandsBackTheServersAnswer() async {
+        let id = UUID()
+        let listed = listing()
+        let model = DirectoryBrowserModel(list: { _, _ in listed },
+                                          add: { _ in WorkspaceCreateResult(workspace: id, needsApproval: true) })
+        await model.start()
+        model.selection = "repo"
+        #expect(await DirectoryBrowserView.submit(model) == WorkspaceCreateResult(workspace: id, needsApproval: true))
     }
 
     @Test func aFailingCreateKeepsTheSheetOpenWithTheError() async {
         let model = await model(create: { _ in throw ControlError(code: "failed", message: "Cannot add it") })
         model.selection = "repo"
-        #expect(await !DirectoryBrowserView.submit(model))
+        #expect(await DirectoryBrowserView.submit(model) == nil)
         #expect(model.error == "Cannot add it")
     }
 

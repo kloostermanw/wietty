@@ -38,7 +38,7 @@ private func makeTempFolder(named name: String) -> URL {
         _ = try ConfigFile.write(onDisk, in: folder)
         try store.addProject(url: folder)
         // The file carries shell lines, so nothing in it runs until it is agreed to.
-        store.approvePendingConfig()
+        try store.approveAllPending()
         store.reconcileWithFile(try #require(store.projects.first).id)
 
         let project = try #require(store.projects.first)
@@ -64,7 +64,7 @@ private func makeTempFolder(named name: String) -> URL {
         _ = try ConfigFile.write(onDisk, in: folder)
         try store.addProject(url: folder)
         // The file carries shell lines, so nothing in it runs until it is agreed to.
-        store.approvePendingConfig()
+        try store.approveAllPending()
         store.reconcileWithFile(try #require(store.projects.first).id)
 
         let project = try #require(store.projects.first)
@@ -91,7 +91,7 @@ private func makeTempFolder(named name: String) -> URL {
         _ = try ConfigFile.write(onDisk, in: folder)
         try store.addProject(url: folder)
         // The file carries shell lines, so nothing in it runs until it is agreed to.
-        store.approvePendingConfig()
+        try store.approveAllPending()
         store.reconcileWithFile(try #require(store.projects.first).id)
 
         let project = try #require(store.projects.first)
@@ -289,7 +289,7 @@ private func makeTempFolder(named name: String) -> URL {
         try store.addProject(url: dir)
         // `auto_start` is the case the approval exists for: the supervisor runs this
         // the moment the config is applied, with nothing to click.
-        store.approvePendingConfig()
+        try store.approveAllPending()
         let project = try #require(store.projects.first)
         try store.applyConfigChanges(for: project.id)
         #expect(supervisor.process(projectId: project.id, name: "npm") != nil)

@@ -927,12 +927,17 @@ to, so that message is all the user gets and it has to say what they can do abou
 it.
 
 Alongside the six alerts, `ContentView` hosts four sheets. Two are the section's management: Manage groups… (`ManageGroupsSheet`, see `ManageGroupsSheet.md`) and the `+`'s folder browser (`DirectoryBrowserView`, see `DirectoryBrowserView.md`). The other two follow. `ConfigApprovalView`, on
-`store.pendingConfigApproval`, asks whether the shell lines in a workspace's
-`wietty.json` may run, and it can also appear on launch, since `load()` reconciles
-every workspace that has a file. A sheet rather than an alert because the commands
-are the whole question and an alert gives a list of shell lines no room. Its binding
-treats any dismissal as declining, so there is no way to run the file by accident.
-See `ConfigApprovalView.md`.
+`approvalAsked` (a `WorkspaceAddress`: the section and the workspace), asks whether the
+shell lines in a workspace's `wietty.json` may run, for a workspace of any section. It
+is up while `ConfigApproval.content` of the asked address is not nil, read from that
+section's store (its `config` part and workspaces), and its host (`ConfigApprovalSheet`)
+reads the store in its own body, so the lines follow what still waits. It opens when a
+card's marker is pressed, and by itself after the folder browser has closed on an add
+whose answer says `needs_approval` (`approvalAfterBrowser`, assigned in the browser
+sheet's `onDismiss`); never at launch. A sheet rather than an alert because the commands
+are the whole question and an alert gives a list of shell lines no room. Allow sends
+`config.approve` with the lines shown; Not now, and closing the sheet any other way,
+sends nothing and remembers nothing. See `ConfigApprovalView.md`.
 
 The fourth sheet is `PromptTemplatePickerView`, on
 `promptTemplatePresentation.isPresented` (opened by ⌘P and the app menu item above).

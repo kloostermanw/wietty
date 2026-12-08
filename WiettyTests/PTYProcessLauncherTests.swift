@@ -137,7 +137,7 @@ import WiettyCore
         let store = ProjectStore(defaults: UserDefaults(suiteName: "test.\(UUID().uuidString)")!,
                                  service: FakeTerminalService())
         try store.addProject(url: workspace)
-        store.approvePendingConfig()
+        try store.approveAllPending()
 
         // Without these the test would also pass if the file stopped being
         // detected or approving became a no-op, which is to say if nothing ever
@@ -158,7 +158,7 @@ import WiettyCore
             processSupervisor: ProcessSupervisor(launcher: FakeProcessLauncher())
         )
         try permissive.addProject(url: workspace)
-        permissive.approvePendingConfig()
+        try permissive.approveAllPending()
         let permissiveProject = try #require(permissive.projects.first)
         let permissiveProcess = try #require(
             permissive.processes.process(projectId: permissiveProject.id, name: "boot")
