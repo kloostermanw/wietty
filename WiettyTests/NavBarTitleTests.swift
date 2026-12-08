@@ -24,13 +24,13 @@ import WiettyShared
     // MARK: - Where the pane's content comes from
 
     @Test func nothingSelectedHasNoOrigin() {
-        #expect(NavBarTitle.origin(for: .none, projects: [], remote: { _ in nil }) == nil)
+        #expect(NavBarTitle.origin(for: .none, projects: [], remote: { _ in nil }, workspace: { _ in nil }) == nil)
     }
 
     @Test func aLocalTerminalNamesTheWorkspaceHoldingItsRow() {
         let projects = [project("api", sessions: ["gt:1"]), project("web", sessions: ["gt:2"])]
         let row = projects[1].terminals[0].id
-        #expect(NavBarTitle.origin(for: .local(row), projects: projects, remote: { _ in nil })
+        #expect(NavBarTitle.origin(for: .local(row), projects: projects, remote: { _ in nil }, workspace: { _ in nil })
                 == PaneOrigin(workspace: "web"))
     }
 
@@ -40,9 +40,9 @@ import WiettyShared
         var projects = [project("api", sessions: ["gt:1"])]
         let row = projects[0].terminals[0].id
         projects[0].terminals[0].sessionId = "gt:restarted"
-        #expect(NavBarTitle.line(for: .local(row), projects: projects, remote: { _ in nil }) == "api")
+        #expect(NavBarTitle.line(for: .local(row), projects: projects, remote: { _ in nil }, workspace: { _ in nil }) == "api")
         projects[0].terminals[0].sessionId = ""
-        #expect(NavBarTitle.line(for: .local(row), projects: projects, remote: { _ in nil }) == "api")
+        #expect(NavBarTitle.line(for: .local(row), projects: projects, remote: { _ in nil }, workspace: { _ in nil }) == "api")
     }
 
     /// A row of this Mac is never asked of the lookup for another Mac's rows, also
@@ -50,9 +50,9 @@ import WiettyShared
     @Test func aLocalRowIsNotLookedUpOnAnotherMac() {
         let projects = [project("api", sessions: ["gt:1"])]
         let row = projects[0].terminals[0].id
-        let origin = NavBarTitle.origin(for: .local(row), projects: projects) { _ in
+        let origin = NavBarTitle.origin(for: .local(row), projects: projects, remote: { _ in
             PaneOrigin(workspace: "web-app", connection: "Office Mac")
-        }
+        }, workspace: { _ in nil })
         #expect(origin == PaneOrigin(workspace: "api"))
     }
 
@@ -60,20 +60,20 @@ import WiettyShared
     /// being removed, so it must not be a crash or a wrong name.
     @Test func aLocalTerminalNoRowHoldsHasNoOrigin() {
         let projects = [project("api", sessions: ["gt:1"])]
-        #expect(NavBarTitle.origin(for: .local(UUID()), projects: projects, remote: { _ in nil }) == nil)
+        #expect(NavBarTitle.origin(for: .local(UUID()), projects: projects, remote: { _ in nil }, workspace: { _ in nil }) == nil)
     }
 
     @Test func aProcessLogNamesItsOwnWorkspace() {
         let projects = [project("api"), project("web")]
         let log = ProcessLogRef(section: .local, job: JobRef(workspace: projects[1].id, kind: .process, name: "npm"))
-        #expect(NavBarTitle.origin(for: .processLog(log), projects: projects, remote: { _ in nil })
+        #expect(NavBarTitle.origin(for: .processLog(log), projects: projects, remote: { _ in nil }, workspace: { _ in nil })
                 == PaneOrigin(workspace: "web"))
     }
 
     @Test func aProcessLogOfARemovedWorkspaceHasNoOrigin() {
         let log = ProcessLogRef(section: .local, job: JobRef(workspace: UUID(), kind: .process, name: "npm"))
         #expect(NavBarTitle.origin(for: .processLog(log), projects: [project("api")],
-                                   remote: { _ in nil }) == nil)
+                                   remote: { _ in nil }, workspace: { _ in nil }) == nil)
     }
 
     /// A log of another Mac's job is not named from this Mac's workspaces, even when a
@@ -82,7 +82,7 @@ import WiettyShared
         let projects = [project("api")]
         let log = ProcessLogRef(section: .connection(connection),
                                 job: JobRef(workspace: projects[0].id, kind: .process, name: "npm"))
-        #expect(NavBarTitle.origin(for: .processLog(log), projects: projects, remote: { _ in nil }) == nil)
+        #expect(NavBarTitle.origin(for: .processLog(log), projects: projects, remote: { _ in nil }, workspace: { _ in nil }) == nil)
     }
 
     /// A remote row's workspace lives on the other Mac, so it is looked up rather
@@ -91,9 +91,9 @@ import WiettyShared
     /// address, so the answer is the same before and after a restart of the row.
     @Test func aRemoteRowIsNamedByItsLookup() {
         let row = RowAddress(source: .connection(connection), terminal: UUID())
-        let origin = NavBarTitle.origin(for: .row(row), projects: []) { asked in
+        let origin = NavBarTitle.origin(for: .row(row), projects: [], remote: { asked in
             asked == row ? PaneOrigin(workspace: "web-app", connection: "Office Mac") : nil
-        }
+        }, workspace: { _ in nil })
         #expect(origin == PaneOrigin(workspace: "web-app", connection: "Office Mac"))
     }
 
@@ -101,7 +101,7 @@ import WiettyShared
     /// answers nothing. The bar is empty rather than showing a stale name.
     @Test func aRemoteRowWithNoStateHasNoOrigin() {
         let row = RowAddress(source: .connection(connection), terminal: UUID())
-        #expect(NavBarTitle.origin(for: .row(row), projects: [], remote: { _ in nil }) == nil)
+        #expect(NavBarTitle.origin(for: .row(row), projects: [], remote: { _ in nil }, workspace: { _ in nil }) == nil)
     }
 
     // MARK: - How that reads
@@ -128,24 +128,24 @@ import WiettyShared
     /// Settings belongs to no workspace, so there is nothing for the lookup to find.
     @Test func settingsHasNoWorkspaceToName() {
         #expect(NavBarTitle.origin(for: .settings, projects: [project("api")],
-                                   remote: { _ in nil }) == nil)
+                                   remote: { _ in nil }, workspace: { _ in nil }) == nil)
     }
 
     /// Having no workspace must not leave the bar empty: the panel names itself. The
     /// composition lives here rather than in the view so the one line the bar can
     /// say that is not a workspace is still asserted in CI.
     @Test func settingsNamesThePanel() {
-        #expect(NavBarTitle.line(for: .settings, projects: [], remote: { _ in nil }) == "Settings")
+        #expect(NavBarTitle.line(for: .settings, projects: [], remote: { _ in nil }, workspace: { _ in nil }) == "Settings")
     }
 
     @Test func aLocalTerminalsLineIsItsWorkspace() {
         let projects = [project("api", sessions: ["gt:1"])]
         #expect(NavBarTitle.line(for: .local(projects[0].terminals[0].id), projects: projects,
-                                 remote: { _ in nil }) == "api")
+                                 remote: { _ in nil }, workspace: { _ in nil }) == "api")
     }
 
     @Test func nothingSelectedIsAnEmptyLine() {
-        #expect(NavBarTitle.line(for: .none, projects: [], remote: { _ in nil }) == nil)
+        #expect(NavBarTitle.line(for: .none, projects: [], remote: { _ in nil }, workspace: { _ in nil }) == nil)
     }
 
     /// `line` is what the view calls, so it has to forward the remote lookup as well
@@ -155,7 +155,8 @@ import WiettyShared
         let row = RowAddress(source: .connection(connection), terminal: UUID())
         #expect(NavBarTitle.line(for: .row(row), projects: [],
                                  remote: { _ in PaneOrigin(workspace: "web-app",
-                                                           connection: "Office Mac") })
+                                                           connection: "Office Mac") },
+                                 workspace: { _ in nil })
                 == "Office Mac / web-app")
     }
 }
