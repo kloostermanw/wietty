@@ -201,8 +201,20 @@ row is in the state at that moment to right behind the row it was dropped behind
 (`ConfigDraft.drop`). So a row added or removed by another client during the drag does not
 shift where it lands, and a drag that came back to where it started sends nothing. The
 dragged order is drawn until the move answers, by which time the state it produced has
-arrived; then the list is the state's again, also after a refused move. A drag that is
-dropped outside the list leaves its order drawn until the next drag. The rows' order is the
+arrived; then the list is the state's again, also after a refused move.
+
+A drag that ends anywhere but on a row of its own list sends nothing, and its order goes, so
+the page never shows an order the server does not have once the drag is over:
+
+- dropped on a row of the other list: that list holds no drag of its own and refuses the
+  drop (`RowDragEnd.accepts`), so the row snaps back, and the page ends every list's drag;
+- dropped on the page but on no row (a section header, a caption, a blank part of the
+  form): the page's own drop target refuses it and ends the drag;
+- dropped outside the page or the window, or cancelled with Escape: no view is told, so
+  the order goes with the next state the page draws while no mouse button is down
+  (`RowDragEnd.endsOnState`), or when the next drag starts. Until then it stays drawn.
+
+The rows' order is the
 order the file lists them in and the card lays them out in. Processes, tests and checks are not draggable, because
 the file stores them as objects keyed by name and writes them with sorted keys, so
 their order is always alphabetical. Because a `wietty.json` runs

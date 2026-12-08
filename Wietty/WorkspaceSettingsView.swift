@@ -44,6 +44,13 @@ struct WorkspaceSettingsView: View {
     /// The section's banner: the last refusal, in the server's words.
     let banner: String?
 
+    /// Bumped when a row's drag ended where no list saw it: dropped on the page but on
+    /// no row, or on the other list. Every list drops its dragged order then.
+    @State private var dragEnds = 0
+    /// Bumped with every state the page draws, so a list can drop a dragged order the
+    /// drag left behind (`RowDragEnd.endsOnState`).
+    @State private var stateMark = 0
+
     /// What the page draws, read from the store each time the body is.
     var content: WorkspaceSettingsContent {
         guard let store, edits != nil else { return .removed }
@@ -66,13 +73,22 @@ struct WorkspaceSettingsView: View {
                 case let .pending(lines): pendingSection(lines, edits: edits)
                 case let .unreadable(error): unreadableSection(error)
                 case .syncOff: syncOffSection(edits: edits)
-                case let .editors(entry, rows): WorkspaceConfigEditors(entry: entry, rows: rows, edits: edits)
+                case let .editors(entry, rows):
+                    WorkspaceConfigEditors(entry: entry, rows: rows, edits: edits, dragEnds: dragEnds,
+                                           stateMark: stateMark, endDrags: { dragEnds += 1 })
                 case .removed: EmptyView()
                 }
             }
             .formStyle(.grouped)
             .textFieldStyle(.roundedBorder)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // A row dropped on the page but on no row (a header, a caption, past the
+            // list): refused, so nothing is sent, and the dragged order goes.
+            .onDrop(of: [.text], isTargeted: nil) { _ in
+                dragEnds += 1
+                return false
+            }
+            .onChange(of: shown) { stateMark += 1 }
         } else {
             // The frame between a removal and the router taking the page away
             // (`PaneRouter.workspacesChanged`), the way the pane's "Connection removed"
@@ -132,6 +148,10 @@ struct WorkspaceConfigEditors: View {
     /// The workspace's rows, for whether an agent row has a session.
     let rows: [TerminalRow]
     let edits: ConfigEdits
+    /// See `ReorderableForEach`'s `ends` and `stateMark`; `endDrags` bumps `dragEnds`.
+    var dragEnds = 0
+    var stateMark = 0
+    var endDrags: () -> Void = {}
 
     private func hasSession(_ row: UUID) -> Bool {
         rows.first { $0.id == row }.map { !$0.session.isEmpty } ?? false
@@ -153,7 +173,8 @@ struct WorkspaceConfigEditors: View {
         }
 
         ListSettingsSection(title: WorkspaceSettingsView.agentsSectionTitle, isEmpty: entry.agents.isEmpty) {
-            ReorderableForEach(items: entry.agents, onDrop: drop) { definition in
+            ReorderableForEach(items: entry.agents, ends: dragEnds, stateMark: stateMark, onForeignDrop: endDrags,
+                               onDrop: drop) { definition in
                 AgentConfigRow(definition: definition, hasSession: hasSession(definition.row),
                                onSave: { slot, type, prefix, fixedNaming in
                                    await edits.updateRow(definition.row, slot, type, prefix, fixedNaming)
@@ -171,7 +192,8 @@ struct WorkspaceConfigEditors: View {
         }
 
         ListSettingsSection(title: WorkspaceSettingsView.terminalsSectionTitle, isEmpty: entry.terminals.isEmpty) {
-            ReorderableForEach(items: entry.terminals, onDrop: drop) { definition in
+            ReorderableForEach(items: entry.terminals, ends: dragEnds, stateMark: stateMark, onForeignDrop: endDrags,
+                               onDrop: drop) { definition in
                 TerminalConfigRow(definition: definition,
                                   onSave: { slot in await edits.updateRow(definition.row, slot, nil, nil, nil) },
                                   onDelete: { edits.removeRow(definition.row) })
