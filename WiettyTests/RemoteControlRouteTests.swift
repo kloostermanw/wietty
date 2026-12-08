@@ -297,14 +297,13 @@ final class RemoteControlFixture {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let store = ProjectStore(defaults: defaults, service: fake, gitProvider: git)
         try store.addProject(url: folder)
-        // Long labels and short slots: a slot is in the `config` part too, a label only in the
-        // `workspaces` part, which is the one these rows are there to make large.
-        for index in 0..<rows {
-            store.declareTerminalRow(slot: "row-\(index)", for: store.projects[0].id)
-            store.rename(store.projects[0].terminals[index], in: store.projects[0],
-                         to: String(repeating: "r", count: rowBytes) + "\(index)")
+        // The workspace's own name carries the bytes: it is in the `workspaces` part and in no other,
+        // where a row's slot is in the `config` part too (and a terminal row's rename sets its slot).
+        if rows > 0 {
+            store.renameWorkspace(store.projects[0], to: String(repeating: "r", count: rowBytes * rows))
         }
         let source = ControlStateSource(store: store)
+        try PaddedStateCheck.verify(source, padded: rows > 0)
         let dispatcher = ControlDispatcher(store: store)
         let token = RemoteAccessToken(defaults: defaults)
         let events = withEvents ? ControlEventHub(store: store) : nil

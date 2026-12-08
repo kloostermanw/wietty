@@ -204,7 +204,7 @@ package enum ControlStateEncoder {
 /// `withObservationTracking` of its own, so the next change to any property its
 /// encoder read marks that part stale, and only that part is encoded again. A log
 /// line moves a row's `log_end`, which only the `jobs` part reads, so a logging
-/// process costs the encode of `jobs` alone and not of all four. A registration
+/// process costs the encode of `jobs` alone and not of all five. A registration
 /// fires once, so every encode of a part makes a new one for it. The `jobs` part has
 /// one scope for the order of the workspaces and one per workspace's entry, and each
 /// of them is read again only after its own registration fired (or when it has none
@@ -315,7 +315,7 @@ package final class ControlStateSource {
     /// measurements.
     package private(set) var configEntryEncodeCount = 0
     /// How often the `config` part's inputs were read, each read making one registration. For
-    /// tests and measurements: it moves once per change of an input, and never for a log line.
+    /// tests and measurements: it moves once per round in which an input changed (any change of `projects`, a collapse included), and never for a log line.
     package private(set) var configReadCount = 0
     /// The main actor time the encodes took, in all. For measurements.
     package private(set) var encodeTime: Duration = .zero

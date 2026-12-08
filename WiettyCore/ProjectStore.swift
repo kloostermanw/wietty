@@ -2212,6 +2212,7 @@ package final class ProjectStore: SettingsPairSource {
             try enableConfigSync(for: projectId)
         } catch {
             if case .writeFailed(let words) = error { lastError = words }
+            if error == .syncOff { configFileDidChange(projectId) }
         }
     }
 
@@ -2468,8 +2469,8 @@ package final class ProjectStore: SettingsPairSource {
     /// written from it, and only a write that succeeded goes on: the lines the config
     /// now runs are agreed to, the three supervisors are handed the definitions, the
     /// store is saved and `then` runs (a removed row releases its session). A write that
-    /// fails (a file that cannot be written or encoded, or that is gone while sync is on,
-    /// which also turns sync off) puts the workspace back exactly as it was, approves nothing, touches no
+    /// fails (a file that cannot be written or encoded, which is `writeFailed`, or that is gone
+    /// while sync is on, which is `syncOff` and is handled as the watcher handles a deleted file) puts the workspace back exactly as it was, approves nothing, touches no
     /// supervisor, saves nothing and throws `writeFailed`, so a retry is a first attempt.
     /// A mutation that changes nothing commits nothing.
     private func editConfig(_ projectId: UUID, then: () -> Void = {},
@@ -2485,7 +2486,7 @@ package final class ProjectStore: SettingsPairSource {
         } catch {
             projects[index] = snapshot
             // A file that is gone is the state sync off describes; bring the set in line.
-            if error == .syncOff { setConfigSync(false, for: projectId) }
+            if error == .syncOff { configFileDidChange(projectId) }
             throw error
         }
         let config = ConfigReconcile.config(
