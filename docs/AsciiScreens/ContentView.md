@@ -936,7 +936,8 @@ shell lines in a workspace's `wietty.json` may run, for a workspace of any secti
 is up while `ConfigApproval.content` of the asked address is not nil, read from that
 section's store (its `config` part and workspaces), and its host (`ConfigApprovalPresenter`, a modifier, with `ConfigApprovalSheet`)
 reads the store in its own body, not the window's, so the lines follow what still waits. It opens when a
-card's marker is pressed, and by itself after the folder browser has closed on an add
+card's marker is pressed, by itself after a ⟳ or an Enable config sync of this window
+succeeded and left lines waiting (`ConfigActions`, through `askApproval`), and by itself after the folder browser has closed on an add
 whose answer says `needs_approval` (`approvalAfterBrowser`, assigned in the browser
 sheet's `onDismiss`, and only if there is still something to ask, from the browser that is
 still current); never at launch, and `approvalAsked` is never left set while its content is nil. A sheet rather than an alert because the commands

@@ -26,9 +26,13 @@ and above all not an `auto_start`.
 
 Who is asked, and when: the window asks, for a workspace of any section (this Mac's or
 another's), when the user presses the marker on the workspace's card (`!` with a shield),
-and by itself right after an add whose answer says the new workspace's file needs approval
-(`needs_approval`, once the folder browser has closed). Return does not allow: Allow is not the default button, and Escape is Not now. It never opens unasked at launch,
-and nothing else opens it. Allow sends the lines the sheet shows (`config.approve`), and
+by itself right after an add whose answer says the new workspace's file needs approval
+(`needs_approval`, once the folder browser has closed), and by itself after a click on the
+card's ⟳ (`config.apply`) or an Enable config sync from the card's menu that succeeded and
+left lines waiting, on the client that clicked. Every other client only shows the marker,
+and is asked on a click on it. Return does not allow: Allow is not the default button, and Escape is Not now. It never opens unasked at launch,
+and nothing else opens it. The Edit workspace page opens no sheet: it shows the waiting
+lines itself, with Allow. Allow sends the lines the sheet shows (`config.approve`), and
 the sheet closes when the workspace's state says nothing waits any more, or shows the lines
 that still do. Not now, or closing the sheet any other way, sends nothing and remembers
 nothing: the workspace stays in the sidebar with its file unapplied, the marker stays on

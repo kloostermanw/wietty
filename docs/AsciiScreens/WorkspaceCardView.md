@@ -277,7 +277,8 @@ there, and Run on one that runs does nothing); see
 - `⟳`, the shield and the triangle: the markers of the workspace's `config`, drawn
   after the name in that order and before the red `!`, from
   `WorkspaceCardView.markers(_:)`. `⟳` (orange) is there while `wietty.json` changed
-  on disk, and a click sends `config.apply`. The shield (`exclamationmark.shield.fill`,
+  on disk, and a click sends `config.apply`; when that succeeded and the file's lines
+  then wait, the approval sheet opens on this client (only here). The shield (`exclamationmark.shield.fill`,
   orange, "wietty.json has lines that wait for approval. Click to read them.") is
   there while lines wait for approval, and a click opens the window's approval sheet
   (`ConfigActions.askApproval`). The triangle (`exclamationmark.triangle.fill`,
@@ -380,7 +381,8 @@ one.
   (`actions.askNewGroup`) asks a name, creates the group and puts the workspace in it.
 - "Enable config sync" (`actions.config`) appears only while the workspace's `config`
   entry says sync is off, since sync can only be turned on. It sends `config.enable_sync`
-  on the section's store, for this Mac and another alike. It is not offered without an
+  on the section's store, for this Mac and another alike. A file already on disk is
+  adopted, and when its lines then wait the approval sheet opens. It is not offered without an
   entry (a Mac of 2.3.0), and not for a file that exists and cannot be read.
 - "Remove" (`actions.removeWorkspace`) asks first, naming the workspace and how many
   of its terminals run, and then sends `workspace.delete`, which drops the workspace

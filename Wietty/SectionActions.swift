@@ -171,14 +171,23 @@ extension SectionActions {
 struct ConfigActions {
     /// Opens the workspace's Edit page. Nil offers no Edit workspace….
     var edit: ((UUID) -> Void)?
-    /// `config.enable_sync`: writes the workspace's `wietty.json`.
+    /// `config.enable_sync`: writes the workspace's `wietty.json`, or adopts the one that
+    /// is there. When it succeeded, asks (`askApproval`) about lines the file brought.
     var enableSync: (UUID) -> Void
-    /// `config.apply`: reads a `wietty.json` that changed on disk.
+    /// `config.apply`: reads a `wietty.json` that changed on disk. When it succeeded, asks
+    /// (`askApproval`) about lines the file brought.
     var apply: (UUID) -> Void
     /// Opens the window's approval sheet for the workspace's pending lines.
     var askApproval: (UUID) -> Void
 
     /// The actions of a section, on its store, reporting through its requests.
+    ///
+    /// Apply and Enable config sync are this client's own asks for the file, so when one
+    /// succeeded this client asks about the lines it brought: `askApproval`, which opens
+    /// the sheet only when lines wait at that moment (`ConfigApproval.asking`). The server
+    /// writes the state an action produced before its response, and the store reads them
+    /// in that order, so the entry's `pending` is there when the answer is. A refusal asks
+    /// nothing. Every other client keeps the marker only.
     ///
     /// - Parameter reports: whether a failure is still this section's to show: false
     ///   for a store that an edited connection has replaced since (`SectionRequests.run`).
@@ -188,12 +197,28 @@ struct ConfigActions {
         ConfigActions(
             edit: edit,
             enableSync: { workspace in
-                requests.run(reports: reports) { try await store.enableConfigSync(for: workspace) }
+                Task { @MainActor in
+                    if await enableSync(workspace, on: store, requests: requests, reports: reports) {
+                        askApproval(workspace)
+                    }
+                }
             },
             apply: { workspace in
-                requests.run(reports: reports) { try await store.applyConfig(of: workspace) }
+                Task { @MainActor in
+                    if await requests.perform(reports: reports, { try await store.applyConfig(of: workspace) }) {
+                        askApproval(workspace)
+                    }
+                }
             },
             askApproval: askApproval)
+    }
+
+    /// `config.enable_sync` through the section's requests, awaited: what the card's
+    /// menu and the Edit workspace page send. True when the server agreed.
+    @discardableResult
+    static func enableSync(_ workspace: UUID, on store: WorkspaceStore, requests: SectionRequests,
+                           reports: @escaping @MainActor () -> Bool = { true }) async -> Bool {
+        await requests.perform(reports: reports) { try await store.enableConfigSync(for: workspace) }
     }
 }
 

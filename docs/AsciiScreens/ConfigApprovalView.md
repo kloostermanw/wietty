@@ -61,9 +61,13 @@ for and `ConfigTrust` for what counts as a line worth asking about.
 ## When it opens
 
 Only when asked: by a card's marker (`ConfigActions.askApproval`, for every section that
-has a `config` part), and by itself right after an add whose `workspace.create` answer
+has a `config` part); by itself right after an add whose `workspace.create` answer
 says `needs_approval` (`ConfigApproval.askedAfterAdd`), once the folder browser has
-closed, so the two sheets never overlap. Never at launch.
+closed, so the two sheets never overlap; and by itself after the card's ⟳ or its Enable
+config sync succeeded on this client (`ConfigActions.apply`, `enableSync`, which then call
+`askApproval`), when lines wait at that moment. The answer is read after the state the
+request produced, so the lines it brought are there. Another client's ⟳ only lights the
+marker here. Never at launch.
 
 ## Why a sheet and not an alert
 
