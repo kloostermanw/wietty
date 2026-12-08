@@ -31,9 +31,12 @@ packages:
   # 2.3.0 adds carrying managed processes, tests and checks ("jobs") over the
   # channel: the `jobs` part, the `job.*` and `log.*` methods, the `log` message and
   # `LogFeed`.
+  # 2.4.0-beta.1 adds the `config` part (`WorkspaceConfigState` and its definitions),
+  # the ten `config.*` methods with their params, `local_only` on a row and
+  # `needs_approval` in the result of `workspace.create`.
   WiettyShared:
     url: https://github.com/kloostermanw/wietty-shared
-    exactVersion: "2.3.0"
+    exactVersion: "2.4.0-beta.1"
   # The libghostty embedding API is explicitly unstable: pin exactly, never a range.
   #
   # Unconditional on the app target on purpose, even though it is the largest
