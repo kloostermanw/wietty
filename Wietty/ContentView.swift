@@ -226,9 +226,7 @@ struct ContentView: View {
         // The same for a workspace removed while its own page is on screen: the card
         // went with it, so the page would be left with nothing in the sidebar to
         // click out of it. Keyed on the ids, so a rename is not a removal.
-        .onChange(of: listedWorkspaces) { _, listed in
-            router.workspacesChanged(to: listed)
-        }
+        .modifier(WorkspacePageWatcher(local: localWorkspaces, remote: remoteWorkspaces, router: router))
         .onChange(of: store.remoteEnabled) { Task { await runtime.syncRemote(store: store, terminals: terminals) } }
         .onChange(of: store.remotePort) {
             Task { await runtime.syncRemote(store: store, terminals: terminals, forceRestart: true) }
@@ -383,18 +381,6 @@ struct ContentView: View {
             return
         }
         Task { try? await actions.sendText(found.row, found.workspace, text) }
-    }
-
-    /// The workspace ids every section lists now: this Mac's only while its store is
-    /// connected (before that it lists nothing, which is not a removal), and each
-    /// connected remote store's under its connection.
-    private var listedWorkspaces: [SectionSource: [UUID]] {
-        var listed: [SectionSource: [UUID]] = [:]
-        if localWorkspaces.state == .connected { listed[.local] = localWorkspaces.workspaces.map(\.id) }
-        for (id, remoteStore) in remoteWorkspaces.stores where remoteStore.state == .connected {
-            listed[.connection(id)] = remoteStore.workspaces.map(\.id)
-        }
-        return listed
     }
 
     /// The workspaces a section's state carries.

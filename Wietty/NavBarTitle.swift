@@ -27,7 +27,7 @@ enum NavBarTitle {
     static func line(for selection: PaneSelection,
                      projects: [Project],
                      remote: (RowAddress) -> PaneOrigin?,
-                     workspace: (WorkspaceAddress) -> PaneOrigin? = { _ in nil }) -> String? {
+                     workspace: (WorkspaceAddress) -> PaneOrigin?) -> String? {
         if case .settings = selection { return "Settings" }
         // A workspace's own page is named for the workspace and for what it is, so
         // it does not read as one of that workspace's terminals. Nil when the
@@ -58,7 +58,7 @@ enum NavBarTitle {
     static func origin(for selection: PaneSelection,
                        projects: [Project],
                        remote: (RowAddress) -> PaneOrigin?,
-                       workspace: (WorkspaceAddress) -> PaneOrigin? = { _ in nil }) -> PaneOrigin? {
+                       workspace: (WorkspaceAddress) -> PaneOrigin?) -> PaneOrigin? {
         switch selection {
         case .none, .settings:
             return nil
