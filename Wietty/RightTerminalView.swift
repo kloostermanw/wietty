@@ -66,7 +66,7 @@ struct RightTerminalView: View {
     /// The management of a section's workspaces (its store, its requests, whether the
     /// store is still the section's), or nil for a section that is gone. What the Edit
     /// workspace page of that section is built on.
-    var workspaceManagement: (SectionSource) -> WorkspaceManagement? = { _ in nil }
+    let workspaceManagement: (SectionSource) -> WorkspaceManagement?
     /// How many times a log was opened (`PaneRouter.logOpens`). Part of what the log
     /// pane follows, so Open log on the log already shown asks `logPane` again, which
     /// tries a dead feed again and keeps a live one.
@@ -142,7 +142,7 @@ struct RightTerminalView: View {
         case let .workspaceSettings(page):
             // Any section's page, from that section's store. The same floor again, so
             // which page is up cannot change how small the window can get.
-            WorkspaceSettingsHost(address: page, management: workspaceManagement(page.section))
+            workspaceSettings(page)
                 // Load bearing. The editors hold per workspace `@State` (the shell init
                 // draft, each row's form while it is open), which SwiftUI keeps when the
                 // view is reused. Switching from one workspace's page to another keeps
@@ -159,6 +159,11 @@ struct RightTerminalView: View {
         case .none:
             pane(nil)
         }
+    }
+
+    /// The Edit workspace page of `page`, on its section's management.
+    func workspaceSettings(_ page: WorkspaceAddress) -> WorkspaceSettingsHost {
+        WorkspaceSettingsHost(address: page, management: workspaceManagement(page.section))
     }
 
     /// Whether the section of a row is still there: always for a row of this Mac.
@@ -191,11 +196,14 @@ struct RightTerminalView: View {
 /// The Edit workspace page of one section, built on that section's store and requests.
 /// The section's banner is read here, in this view's own body, so a refusal redraws the
 /// page and nothing above it; the page reads the store in its own.
-private struct WorkspaceSettingsHost: View {
+struct WorkspaceSettingsHost: View {
     let address: WorkspaceAddress
     let management: WorkspaceManagement?
 
-    var body: some View {
+    var body: some View { page }
+
+    /// The page as this host draws it now.
+    var page: WorkspaceSettingsView {
         WorkspaceSettingsView(
             store: management?.store, address: address,
             edits: management.map {

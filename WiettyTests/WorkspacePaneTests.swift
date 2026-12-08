@@ -170,10 +170,18 @@ import WiettyShared
         #expect(!PaneSelection.processLog(check).selects(processLog: process))
     }
 
-    @Test func thePaneRendersTheWorkspacePage() {
+    /// The pane builds a section's page on the management the window hands it: the
+    /// page reads that section's store, for this Mac and for another alike.
+    @Test func thePaneBuildsTheWorkspacePageOnItsSectionsStore() async {
+        let served = ServedStore()
+        await served.connect([Workspace(id: workspace, name: "demo", terminals: [])])
+        let entry = WorkspaceConfigState(workspace: workspace, sync: false)
+        await served.send(config: [entry])
+        let remote = WorkspaceAddress(section: .connection(connection), workspace: workspace)
         let defaults = UserDefaults(suiteName: UUID().uuidString)!
         let connections = RemoteConnectionsStore(defaults: defaults)
         let fixture = SettingsFixture(defaults: defaults)
+        let management = WorkspaceManagement(store: served.store, requests: SectionRequests())
         let pane = RightTerminalView(
             store: fixture.store,
             preferences: fixture.preferences,
@@ -184,8 +192,12 @@ import WiettyShared
             desktopNotifications: .fake(),
             ghosttyColors: GhosttyColorSettings(host: FakeSurfaceHost(), file: .temporary()),
             promptTemplates: PromptTemplateStore(file: .temporary()),
-            selection: .workspaceSettings(page),
-            onRestartRow: { _ in })
+            selection: .workspaceSettings(remote),
+            onRestartRow: { _ in },
+            workspaceManagement: { $0 == .connection(connection) ? management : nil })
+        #expect(pane.workspaceSettings(remote).page.content == .syncOff)
+        #expect(pane.workspaceSettings(page).page.content == .removed)
         #expect(ImageRenderer(content: pane.frame(width: 600, height: 800)).nsImage != nil)
+        served.store.stop()
     }
 }

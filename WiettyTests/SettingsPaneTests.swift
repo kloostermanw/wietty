@@ -34,7 +34,8 @@ import WiettyShared
             ghosttyColors: colors(),
             promptTemplates: PromptTemplateStore(file: .temporary()),
             selection: selection,
-            onRestartRow: { _ in })
+            onRestartRow: { _ in },
+            workspaceManagement: { _ in nil })
     }
 
     /// A notifier over a fake centre. The real one needs an authorized bundle and

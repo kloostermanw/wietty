@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import Testing
+import WiettyCore
 import WiettyShared
 @testable import Wietty
 
@@ -124,13 +125,40 @@ import WiettyShared
         #expect(renders(view, height: 800))
     }
 
-    /// The section's banner is drawn on top of the page too, in every state that is not
-    /// removed.
-    @Test func theBannerRendersAboveTheEditors() async {
-        let (served, view) = await page(full, banner: "That name is already in use.")
-        #expect(view.banner == "That name is already in use.")
-        #expect(renders(view))
+    /// The page's banner is its section's message (`SectionRequests`), handed in by the
+    /// host: a refusal of the page shows, a later success leaves it, as it leaves the
+    /// section's own banner, and a dismissal in the section takes it from the page too.
+    @Test func theHostHandsThePageItsSectionsBanner() async throws {
+        let (served, _) = await page(full)
+        let requests = SectionRequests()
+        let host = WorkspaceSettingsHost(address: WorkspaceAddress(section: .local, workspace: id),
+                                         management: WorkspaceManagement(store: served.store, requests: requests))
+        #expect(host.page.banner == nil)
+        #expect(host.page.content == .editors(full, rows: workspace.terminals))
+        let edits = try #require(host.page.edits)
+
+        async let refused = edits.setItem("web", nil, .process(ProcessValue(command: "x")))
+        served.fail(await served.request(1),
+                    ControlError(code: ControlErrorCode.invalid, message: "That name is already in use."))
+        #expect(await !refused)
+        #expect(host.page.banner == "That name is already in use.")
+
+        async let saved = edits.setItem("api", nil, .process(ProcessValue(command: "x")))
+        served.answer(await served.request(2))
+        #expect(await saved)
+        #expect(host.page.banner == "That name is already in use.")
+
+        requests.dismiss()
+        #expect(host.page.banner == nil)
         served.store.stop()
+    }
+
+    /// A section that is gone gives the host no management: the page is removed.
+    @Test func aHostWithNoSectionDrawsRemoved() {
+        let host = WorkspaceSettingsHost(address: WorkspaceAddress(section: .connection(UUID()), workspace: id),
+                                         management: nil)
+        #expect(host.page.content == .removed)
+        #expect(host.page.edits == nil)
     }
 
     /// The page reads the store in its body: a state that arrives is what it draws next.
