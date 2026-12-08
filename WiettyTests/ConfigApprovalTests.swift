@@ -82,13 +82,52 @@ import WiettyShared
         #expect(ConfigApproval.askedAfterAdd(nil, in: .local) == nil)
     }
 
+    // MARK: a stale or contentless ask
+
+    // Kept alive: an identifier of a freed object can be reused by the next one.
+    private let objectA = NSObject()
+    private let objectB = NSObject()
+    private var browserA: ObjectIdentifier { ObjectIdentifier(objectA) }
+    private var browserB: ObjectIdentifier { ObjectIdentifier(objectB) }
+
+    @Test func anAddOfTheCurrentBrowserAsks() {
+        let result = WorkspaceCreateResult(workspace: id, needsApproval: true)
+        #expect(ConfigApproval.askedAfterAdd(result, in: .local, by: browserA, current: browserA) == address())
+    }
+
+    /// Cancel pressed while the add was in flight: the browser is gone when the answer comes.
+    @Test func anAddOfABrowserThatIsNoLongerCurrentAsksNothing() {
+        let result = WorkspaceCreateResult(workspace: id, needsApproval: true)
+        #expect(ConfigApproval.askedAfterAdd(result, in: .local, by: browserA, current: nil) == nil)
+        #expect(ConfigApproval.askedAfterAdd(result, in: .local, by: browserA, current: browserB) == nil)
+    }
+
+    @Test func anAddOfTheCurrentBrowserThatNeedsNoApprovalAsksNothing() {
+        let result = WorkspaceCreateResult(workspace: id)
+        #expect(ConfigApproval.askedAfterAdd(result, in: .local, by: browserA, current: browserA) == nil)
+    }
+
+    @Test func anAskWithContentIsKept() {
+        #expect(ConfigApproval.asking(address(), workspaces: workspaces, config: state(["a"])) == address())
+    }
+
+    @Test func anAskWithNoContentIsDropped() {
+        // approved meanwhile
+        #expect(ConfigApproval.asking(address(), workspaces: workspaces, config: state([])) == nil)
+        // the workspace left
+        #expect(ConfigApproval.asking(address(), workspaces: [], config: state(["a"])) == nil)
+        // a section with no config part
+        #expect(ConfigApproval.asking(address(), workspaces: workspaces, config: nil) == nil)
+        #expect(ConfigApproval.asking(nil, workspaces: workspaces, config: state(["a"])) == nil)
+    }
+
     // MARK: the buttons
 
-    private func served(pending: [String]) async -> (ServedStore, SectionRequests, ConfigApprovalContent) {
+    private func served(pending: [String]) async throws -> (ServedStore, SectionRequests, ConfigApprovalContent) {
         let served = ServedStore()
         await served.connect(workspaces)
         await served.send(config: state(pending))
-        let content = try! #require(ConfigApproval.content(
+        let content = try #require(ConfigApproval.content(
             for: address(), workspaces: served.store.workspaces, config: served.store.config))
         return (served, SectionRequests(), content)
     }
@@ -98,8 +137,8 @@ import WiettyShared
         return try? ControlJSON.decode(ConfigApproveParams.self, from: Data(request.params.utf8))
     }
 
-    @Test func allowSendsConfigApproveWithTheLinesShownAndNothingElse() async {
-        let (served, requests, content) = await served(pending: ["npm run dev", "phpstan analyse"])
+    @Test func allowSendsConfigApproveWithTheLinesShownAndNothingElse() async throws {
+        let (served, requests, content) = try await served(pending: ["npm run dev", "phpstan analyse"])
         async let outcome = ConfigApproval.allow(content, on: served.store, requests: requests)
         let request = await served.request(1)
         served.answer(request)
@@ -112,8 +151,8 @@ import WiettyShared
     }
 
     /// The state changed between drawing and pressing: what was drawn is what was read.
-    @Test func aStaleAllowSendsTheLinesThatWereDrawn() async {
-        let (served, requests, content) = await served(pending: ["drawn"])
+    @Test func aStaleAllowSendsTheLinesThatWereDrawn() async throws {
+        let (served, requests, content) = try await served(pending: ["drawn"])
         await served.send(config: state(["drawn", "arrived later"]))
         async let outcome = ConfigApproval.allow(content, on: served.store, requests: requests)
         let request = await served.request(1)
@@ -123,8 +162,8 @@ import WiettyShared
         served.store.stop()
     }
 
-    @Test func aRefusedAllowSaysTheServersWordsInTheSection() async {
-        let (served, requests, content) = await served(pending: ["x"])
+    @Test func aRefusedAllowSaysTheServersWordsInTheSection() async throws {
+        let (served, requests, content) = try await served(pending: ["x"])
         async let outcome = ConfigApproval.allow(content, on: served.store, requests: requests)
         served.fail(await served.request(1),
                     ControlError(code: ControlErrorCode.failed, message: "Could not write the file."))
@@ -133,12 +172,15 @@ import WiettyShared
         served.store.stop()
     }
 
-    @Test func notNowSendsNothing() async {
-        let (served, _, _) = await served(pending: ["x"])
+    @Test func notNowSendsNothing() async throws {
+        let (served, _, _) = try await served(pending: ["x"])
         var asked: WorkspaceAddress? = address()
         ConfigApproval.notNow(&asked)
         #expect(asked == nil)
+        // Nothing was sent, and the lines still wait: nothing is remembered.
         #expect(served.requests.isEmpty)
+        #expect(ConfigApproval.content(for: address(), workspaces: served.store.workspaces,
+                                       config: served.store.config)?.lines == ["x"])
         served.store.stop()
     }
 

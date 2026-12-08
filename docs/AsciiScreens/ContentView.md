@@ -930,11 +930,12 @@ Alongside the six alerts, `ContentView` hosts four sheets. Two are the section's
 `approvalAsked` (a `WorkspaceAddress`: the section and the workspace), asks whether the
 shell lines in a workspace's `wietty.json` may run, for a workspace of any section. It
 is up while `ConfigApproval.content` of the asked address is not nil, read from that
-section's store (its `config` part and workspaces), and its host (`ConfigApprovalSheet`)
-reads the store in its own body, so the lines follow what still waits. It opens when a
+section's store (its `config` part and workspaces), and its host (`ConfigApprovalPresenter`, a modifier, with `ConfigApprovalSheet`)
+reads the store in its own body, not the window's, so the lines follow what still waits. It opens when a
 card's marker is pressed, and by itself after the folder browser has closed on an add
 whose answer says `needs_approval` (`approvalAfterBrowser`, assigned in the browser
-sheet's `onDismiss`); never at launch. A sheet rather than an alert because the commands
+sheet's `onDismiss`, and only if there is still something to ask, from the browser that is
+still current); never at launch, and `approvalAsked` is never left set while its content is nil. A sheet rather than an alert because the commands
 are the whole question and an alert gives a list of shell lines no room. Allow sends
 `config.approve` with the lines shown; Not now, and closing the sheet any other way,
 sends nothing and remembers nothing. See `ConfigApprovalView.md`.

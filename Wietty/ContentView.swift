@@ -291,14 +291,19 @@ struct ContentView: View {
         }
         // `+` in a section header: that section's server's folders, over the channel.
         .sheet(item: $directoryBrowser, onDismiss: {
-            approvalAsked = approvalAfterBrowser
+            // Asked only if there is still something to ask, so a stale answer (approved
+            // meanwhile, the workspace gone) leaves nothing set.
+            if let kept = approvalAfterBrowser, let store = management(for: kept.section)?.store {
+                approvalAsked = ConfigApproval.asking(kept, workspaces: store.workspaces, config: store.config)
+            }
             approvalAfterBrowser = nil
         }) { presentation in
             DirectoryBrowserView(model: presentation.model, macName: presentation.macName,
                                  onClose: { directoryBrowser = nil },
                                  onAdded: { result in
                                      approvalAfterBrowser = ConfigApproval.askedAfterAdd(
-                                         result, in: presentation.section)
+                                         result, in: presentation.section, by: presentation.id,
+                                         current: directoryBrowser?.id)
                                  })
         }
         .alert("Arguments for \(agentArgumentsTarget?.agent.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")",
@@ -335,24 +340,8 @@ struct ContentView: View {
                 Text(message)
             }
         }
-        // A sheet rather than an alert: the commands are the whole question, an alert
-        // gives a list of shell lines no room, and this is the one prompt where
-        // reading before pressing is the point. For a workspace of any section, asked
-        // of that section's store; closing it any way but Allow is Not now.
-        .sheet(isPresented: Binding(
-            get: { approvalContent != nil },
-            set: { if !$0 { approvalAsked = nil } }
-        )) {
-            if let asked = approvalAsked, let management = management(for: asked.section) {
-                ConfigApprovalSheet(address: asked, store: management.store,
-                                    requests: management.requests, reports: management.storeIsCurrent,
-                                    onNotNow: { ConfigApproval.notNow(&approvalAsked) })
-            }
-        }
-        // The lines were approved by anyone, the workspace left, or the connection went.
-        .onChange(of: approvalContent) { _, content in
-            if content == nil { approvalAsked = nil }
-        }
+        // The approval sheet, for a workspace of any section (see the modifier).
+        .modifier(ConfigApprovalPresenter(asked: $approvalAsked, management: { management(for: $0) }))
         // The prompt-template popup, opened by ⌘P and the app menu. Re-reads the
         // directory as it appears so a file added or edited outside the app is offered
         // without a relaunch.
@@ -447,16 +436,9 @@ struct ContentView: View {
     /// Opens the directory browser on a section's store, to add a workspace there.
     private func browseFolders(for source: SectionSource, macName: String) {
         guard let store = management(for: source)?.store else { return }
+        approvalAfterBrowser = nil
         directoryBrowser = DirectoryBrowserPresentation(model: DirectoryBrowserModel(store: store),
                                                         macName: macName, section: source)
-    }
-
-    /// What the approval sheet shows now, read from the asked section's store: nil when
-    /// nothing is asked, or there is nothing to ask. Reads nothing while nothing is
-    /// asked, so the window is not redrawn by config changes then.
-    private var approvalContent: ConfigApprovalContent? {
-        guard let asked = approvalAsked, let store = management(for: asked.section)?.store else { return nil }
-        return ConfigApproval.content(for: asked, workspaces: store.workspaces, config: store.config)
     }
 
     /// Sets the management of a section's workspaces on its actions, with the
@@ -764,7 +746,9 @@ struct ContentView: View {
 
     /// A card's Allow…: asks about the workspace's pending lines, in its section.
     private func askApproval(for workspace: UUID, in section: SectionSource) {
-        approvalAsked = WorkspaceAddress(section: section, workspace: workspace)
+        guard let store = management(for: section)?.store else { return }
+        approvalAsked = ConfigApproval.asking(WorkspaceAddress(section: section, workspace: workspace),
+                                              workspaces: store.workspaces, config: store.config)
     }
 
     /// The stopped screen's Restart, for the row the pane shows: of this Mac or of
