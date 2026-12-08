@@ -844,7 +844,7 @@ package final class ProjectStore: SettingsPairSource {
         projects.append(added)
         save()
         if ConfigFile.exists(in: added.url) {
-            configSyncEnabled.insert(added.id)
+            setConfigSync(true, for: added.id)
             reconcileWithFile(added.id)
             startWatching(added)
         }
@@ -907,9 +907,9 @@ package final class ProjectStore: SettingsPairSource {
         checkSupervisor.removeWorkspace(project.id)
         lastConfigData[project.id] = nil
         configChangedOnDisk.remove(project.id)
-        configSyncEnabled.remove(project.id)
-        pendingConfigApprovals[project.id] = nil
-        configReadErrors[project.id] = nil
+        setConfigSync(false, for: project.id)
+        setPendingConfigApproval(nil, for: project.id)
+        setConfigReadError(nil, for: project.id)
         schedule.forget(projectId: project.id)
         ownerRepo[project.id] = nil
         save()
@@ -2174,6 +2174,15 @@ package final class ProjectStore: SettingsPairSource {
             throw .unknownWorkspace
         }
         guard !configSyncEnabled.contains(projectId) else { throw .syncOn }
+        // A file the store has not heard of (made outside, in a workspace that had none)
+        // is the user's. It is adopted, never written over: sync is on, and it is read
+        // the normal way, so lines nobody agreed to wait and nothing of them is applied.
+        if ConfigFile.exists(in: projects[index].url) {
+            setConfigSync(true, for: projectId)
+            startWatching(projects[index])
+            reconcileWithFile(projectId)
+            throw .syncOn
+        }
         let config = ConfigReconcile.config(
             from: projects[index].terminals,
             name: projects[index].configName,
@@ -2191,8 +2200,19 @@ package final class ProjectStore: SettingsPairSource {
         // here the user has not already asked for. Approving it here is what keeps
         // turning sync on from immediately asking about the user's own rows.
         approve(ConfigTrust.commands(in: config), for: projectId)
-        configSyncEnabled.insert(projectId)
+        setConfigSync(true, for: projectId)
         startWatching(projects[index])
+    }
+
+    /// What the window's "Turn sync on" calls until the frontend shows a workspace's
+    /// config state itself: a write that failed is the alert, as it always was, and
+    /// a workspace that already has its file (`syncOn`) is no failure.
+    package func turnConfigSyncOn(for projectId: UUID) {
+        do {
+            try enableConfigSync(for: projectId)
+        } catch {
+            if case .writeFailed(let words) = error { lastError = words }
+        }
     }
 
     /// Rewrites the config file to mirror the workspace's current rows, but only
@@ -2216,10 +2236,9 @@ package final class ProjectStore: SettingsPairSource {
         }
     }
 
-    /// Wording for a config file that could not be read. The alert shows
-    /// `lastError` and nothing else, and the file watcher can raise one for a
-    /// workspace the user is not looking at, so the folder has to be named here
-    /// rather than left to the surrounding UI.
+    /// Wording for a config file that could not be read. It is the workspace's own
+    /// state (`configReadErrors`) and may be shown away from the workspace, so the
+    /// folder has to be named here rather than left to the surrounding UI.
     private static func configFailure(_ error: Error, in folder: URL) -> String {
         let detail = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         return "\(folder.lastPathComponent): \(detail)"
@@ -2288,6 +2307,12 @@ package final class ProjectStore: SettingsPairSource {
         return true
     }
 
+    /// Only a change is written, so the observers of the set hear of changes alone.
+    private func setConfigSync(_ on: Bool, for projectId: UUID) {
+        guard configSyncEnabled.contains(projectId) != on else { return }
+        if on { configSyncEnabled.insert(projectId) } else { configSyncEnabled.remove(projectId) }
+    }
+
     private func setPendingConfigApproval(_ lines: [String]?, for projectId: UUID) {
         guard pendingConfigApprovals[projectId] != lines else { return }
         pendingConfigApprovals[projectId] = lines
@@ -2340,13 +2365,13 @@ package final class ProjectStore: SettingsPairSource {
         let url = projects[index].url
         guard ConfigFile.exists(in: url) else {
             lastConfigData[projectId] = nil
-            configSyncEnabled.remove(projectId)
+            setConfigSync(false, for: projectId)
             configChangedOnDisk.remove(projectId)
             setPendingConfigApproval(nil, for: projectId)
             setConfigReadError(nil, for: projectId)
             return
         }
-        configSyncEnabled.insert(projectId)
+        setConfigSync(true, for: projectId)
         if pendingConfigApprovals[projectId] != nil || configReadErrors[projectId] != nil {
             readConfigFile(projectId, applying: false)
         }
@@ -2663,7 +2688,7 @@ package final class ProjectStore: SettingsPairSource {
                              : Self.workspaces(from: cfg)
         for project in projects {
             if ConfigFile.exists(in: project.url) {
-                configSyncEnabled.insert(project.id)
+                setConfigSync(true, for: project.id)
                 reconcileWithFile(project.id)
                 startWatching(project)
             }

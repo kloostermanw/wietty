@@ -740,7 +740,7 @@ struct ContentView: View {
         actions.addWorkspace = { browseFolders(for: .local, macName: "This Mac") }
         actions.editWorkspace = { router.show(.workspaceSettings($0.id)) }
         actions.enableConfigSync = { workspace in
-            try? store.enableConfigSync(for: workspace.id)
+            store.turnConfigSyncOn(for: workspace.id)
             syncEnabledAt += 1
         }
         actions.applyConfig = { workspace in

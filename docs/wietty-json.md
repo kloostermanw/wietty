@@ -33,14 +33,17 @@ agrees to those lines on your behalf. The default agent `type` is not a line the
 chose, so it is never asked about.
 
 Approval is held per workspace, so several workspaces can wait at the same time (after
-a launch, each one that was never agreed to waits with its own lines), and a launch
-asks again for every one of them. While a workspace waits, a change of its file on disk
+a launch, each one that was never agreed to waits with its own lines), and each of
+them stays on the workspace's state, though until the window shows that state its one
+sheet is the last of them. While a workspace waits, a change of its file on disk
 does not apply anything: the lines that wait become the new list, so a line added meanwhile
 is on it. A file changed to hold only lines already agreed to leaves nothing waiting, but
 the change still waits for an apply, like any change on disk. Approving a list that is
 no longer the file's agrees to the lines that were sent and leaves the new line waiting.
 Approving a workspace with nothing waiting does nothing, so two viewers agreeing at once
-is not an error.
+is not an error. Turning sync on in a workspace whose file already exists (made outside
+Wietty) never writes over it: the file is adopted and read the same way, so its lines wait
+for approval, and the request answers that sync is on.
 
 A file that cannot be read (malformed, or a key missing) is the workspace's own state, with
 the words that name its folder and the key. It is no alert, and it takes the lines that
@@ -74,7 +77,7 @@ over unchanged.
 The two cases fail differently, and only one of them says anything. A leftover
 `itermplex.json` is silent, because a workspace with no `wietty.json` is a
 supported state and the app cannot tell the two apart. A `wietty.json` that still
-uses `iterm` raises an alert naming the workspace and the key:
+uses `iterm` is the workspace's own read error, naming the folder and the key, and no alert:
 
 ```
 genotool: wietty.json is missing the required "terminals" key. A workspace
@@ -151,7 +154,7 @@ A minimal file:
 ## Top level keys
 
 `agents` and `terminals` have no default: a file missing either is rejected with the
-alert shown above, rather than read as a workspace with none. The rest may be left
+read error shown above, rather than read as a workspace with none. The rest may be left
 out.
 
 | Key | Type | Default | Meaning |
