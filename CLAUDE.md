@@ -65,10 +65,10 @@ Which side of the remote protocol lives where decides which repo a bug belongs i
   store is the control channel's client (`WorkspaceStore` over a `ControlLink`, with
   `WebSocketControlLink` for another Mac). Every section is on it. The local section's store is
   made by this app on its own link for the Unix socket, `LocalControlLink` (`WorkspaceStore.local`,
-  in the frontend), with no probe, and what that section does not take from the channel yet (the config flags and
-  `isLocalOnly`, which the channel carries from 2.4.0 in its `config` part and a row's
-  `local_only`, but which the views do not read from it yet) reaches it through
-  `LocalWorkspaceExtras`. Every section
+  in the frontend), with no probe. Every section draws a workspace's config (the ⟳, approval and
+  read error markers, and whether sync is on) from its store's `config` part, only where
+  `supportsConfig`, and a row's "local" capsule from its `local_only`; the frontend reads no
+  config of `ProjectStore`. Every section
   draws its processes, tests, checks and `!` marker from its store's `jobs` part, only where
   `supportsJobs`, and acts on them with requests on that store through its `SectionRequests`
   (`JobActions`, `SectionActions.jobs`); Open log puts a `ProcessLogRef` of the card's section in
@@ -132,7 +132,16 @@ The app is split in two, and the split is enforced by the compiler rather than b
   session's pane). A job's log is drawn by `ProcessLogView` from the `LogFeed` the pane holds in
   its one `LogPaneModel`, by a `ProcessLogRef` that names the section and the job; Open log on the
   log already shown renews a feed that is gone or refused (`PaneRouter.logOpens`), and a log of
-  another Mac leaves the pane with its connection. What a job's row draws and when a start is sent
+  another Mac leaves the pane with its connection. A card draws its config markers from
+  `CardConfig`, and its config menu items are `ConfigActions` (`SectionActions.config`). The
+  approval sheet is `ConfigApproval` (`ConfigApprovalPresenter`, `ConfigApprovalView`), for a
+  workspace of any section: it opens by itself only on the client whose own action brought the
+  lines (an add, the ⟳, Enable config sync), never over another sheet, and Return never
+  approves. The Edit workspace page is addressed by a `WorkspaceAddress` (section and
+  workspace) and edits through its section's store and `SectionRequests` (`ConfigEdits`), the
+  same page for this Mac and another; a refusal is the section's banner, drawn on top of the
+  page too. Which workspaces each section lists reaches the router through
+  `WorkspacePageWatcher`, so the window's body reads no store's `workspaces`. What a job's row draws and when a start is sent
   are in `JobRowRules.swift` (the `JobRow` extension with `isRunning`, `canStart` and
   `whenStartable`, and `JobRowMenus` for the buttons and menu items). A card compares only its
   jobs' shape (`JobWorkspace.shape`) and each process row and test button reads its own row in a
