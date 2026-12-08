@@ -112,8 +112,8 @@ ContentView.sidebar
 Every section is a `WorkspaceSectionView` and draws from a `WorkspaceStore`: a
 connection's, or for the Local section the store of this Mac's own core, which the
 app makes on the control channel's Unix socket (`WorkspaceStore.local`). What that
-channel does not carry (the config flags and a row's local only marker) reaches the
-Local section's cards beside the store, as `LocalWorkspaceExtras`. Processes, tests
+channel carries since 2.4.0 (a workspace's config flags in its `config` part, and a row's
+local only marker) reaches every section's cards the same way. Processes, tests
 and checks are the channel's `jobs` part, for every section alike. The store is
 `@Observable`, so the section is drawn again for every state the store is sent.
 `ContentView.md` and `WorkspaceCardView.md` explain how its cards stay as they

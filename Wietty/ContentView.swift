@@ -62,12 +62,6 @@ struct ContentView: View {
     @State private var agentArgumentsTarget: (source: SectionSource, agent: Agent, workspace: Workspace)?
     @State private var agentArgumentsText = ""
     @State private var sections = SectionCollapseState()
-    /// Counts the times "Enable config sync" was used. Whether a workspace syncs is
-    /// read from disk where the local section is built, and writing the file changes
-    /// nothing the section observes, so the item stayed in the card's menu until
-    /// something else drew the section again. The section is handed this, and the
-    /// action raises it, so the section is drawn again and reads the disk right after.
-    @State private var syncEnabledAt = 0
     /// The sidebar's live width while the divider is being dragged, and nil until
     /// one has been.
     ///
@@ -642,8 +636,8 @@ struct ContentView: View {
     }
 
     /// This Mac's own section: a `WorkspaceSectionView` on the store of its own
-    /// core, as a section of another Mac is one on that Mac's store. What the
-    /// channel does not carry reaches it beside the store (`LocalSection`).
+    /// core, as a section of another Mac is one on that Mac's store. What the window
+    /// keeps for it reaches it beside the store (`LocalSection`).
     ///
     /// The group filter is the store's selected group, as in every section
     /// (`WorkspaceSectionView.shown`). It hides rows without removing anything, so a
@@ -651,11 +645,7 @@ struct ContentView: View {
     private var localSection: some View {
         WorkspaceSectionView(
             store: localWorkspaces,
-            local: LocalSection(
-                header: localHeader,
-                extras: LocalWorkspaceExtras(store: store),
-                selection: paneSelection,
-                syncEnabledAt: syncEnabledAt),
+            local: LocalSection(header: localHeader, selection: paneSelection),
             sections: sections,
             actions: localActions(),
             busy: localBusy,
@@ -720,9 +710,8 @@ struct ContentView: View {
     /// Processes, tests and checks are the channel's too, as in every section
     /// (`JobActions`), and report in the section (`SectionRequests`).
     ///
-    /// Every other action has no method yet and still calls `ProjectStore`, looking
-    /// its workspace up there by id (`project(for:)`). Those report in
-    /// `store.lastError`.
+    /// A workspace's config is the channel's too (`ConfigActions`), and reports in the
+    /// section.
     ///
     /// - Parameter reports: whether a failure of one of the requests is put in the alert.
     private func localActions(reports: @escaping @MainActor (any Error) -> Bool = { _ in true })
@@ -738,23 +727,12 @@ struct ContentView: View {
             selection: { paneSelection },
             show: { router.show($0, local: selection) }), in: .local), in: .local)
         actions.addWorkspace = { browseFolders(for: .local, macName: "This Mac") }
-        actions.editWorkspace = { router.show(.workspaceSettings($0.id)) }
-        actions.enableConfigSync = { workspace in
-            store.turnConfigSyncOn(for: workspace.id)
-            syncEnabledAt += 1
-        }
-        actions.applyConfig = { workspace in
-            try? store.applyConfigChanges(for: workspace.id)
-        }
+        actions.config = ConfigActions.make(store: localWorkspaces, requests: localRequests,
+                                            edit: { router.show(.workspaceSettings($0)) },
+                                            askApproval: { _ in })
         actions.jobs = JobActions.make(store: localWorkspaces, requests: localRequests, section: .local,
                                        show: { router.show(.log($0)) })
         return actions
-    }
-
-    /// The store's own value for a workspace the card names. Nil when it has been
-    /// removed since the card was drawn.
-    private func project(for workspace: Workspace) -> Project? {
-        store.projects.first { $0.id == workspace.id }
     }
 
     /// The stopped screen's Restart, for the row the pane shows: of this Mac or of
@@ -864,6 +842,11 @@ struct ContentView: View {
                                            section: .connection(connection),
                                            reports: { storeIsCurrent() },
                                            show: { router.show(.log($0)) })
+            // Edit workspace… is this Mac's until the Edit page can address another
+            // Mac's workspace.
+            managed.config = ConfigActions.make(store: remoteStore, requests: requests,
+                                                reports: { storeIsCurrent() },
+                                                edit: nil, askApproval: { _ in })
         }
         return managed
     }

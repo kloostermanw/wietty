@@ -23,9 +23,13 @@ import WiettyShared
     private let managed = WorkspaceCardActions(canManage: true, canResetName: false,
                                                groups: [], currentGroup: nil)
 
-    private func full(syncEnabled: Bool = true) -> [WorkspaceMenuItem] {
-        WorkspaceMenu.items(actions: .everything(), agents: [claude], syncEnabled: syncEnabled,
-                            card: managed)
+    /// What a card knows of a workspace's config entry, with sync as given.
+    private func config(sync: Bool, error: String? = nil) -> CardConfig {
+        CardConfig(sync: sync, changed: false, pending: false, error: error)
+    }
+
+    private func full(config: CardConfig? = nil) -> [WorkspaceMenuItem] {
+        WorkspaceMenu.items(actions: .everything(), agents: [claude], config: config, card: managed)
     }
 
     @Test func aSectionWithEveryActionOpensWithTheThingsThatAddSomething() {
@@ -49,18 +53,45 @@ import WiettyShared
                            .removeWorkspace])
     }
 
-    /// Sync can only be turned on, so the item is there only while it is off. It was
-    /// the same before this menu was rebuilt.
+    /// Sync can only be turned on, so the item is there only while it is off.
     @Test func enablingSyncIsOfferedOnlyWhileSyncIsOff() {
-        #expect(full(syncEnabled: false).contains(.enableConfigSync))
-        #expect(!full(syncEnabled: true).contains(.enableConfigSync))
-        #expect(full(syncEnabled: false).last == .removeWorkspace)
+        #expect(full(config: config(sync: false)).contains(.enableConfigSync))
+        #expect(!full(config: config(sync: true)).contains(.enableConfigSync))
+        #expect(full(config: config(sync: false)).last == .removeWorkspace)
     }
 
-    /// And only by a section that can turn it on, whatever the flag says.
+    /// A workspace with no `config` entry (a Mac of 2.3.0, which sends no `config`
+    /// part, or a workspace the part does not list) is unknown and not "sync off":
+    /// nothing is offered.
+    @Test func enablingSyncIsNotOfferedWithoutAConfigEntry() {
+        #expect(!full(config: nil).contains(.enableConfigSync))
+    }
+
+    /// A file that exists and cannot be read is a file with sync on, so there is
+    /// nothing to enable.
+    @Test func enablingSyncIsNotOfferedForAnUnreadableFile() {
+        #expect(!full(config: config(sync: true, error: "Unexpected character")).contains(.enableConfigSync))
+    }
+
+    /// And only by a section that can turn it on, whatever the entry says.
     @Test func enablingSyncIsNotOfferedByASectionThatCannot() {
-        #expect(!WorkspaceMenu.items(actions: .requestsOnly(), agents: [], syncEnabled: false)
+        #expect(!WorkspaceMenu.items(actions: .requestsOnly(), agents: [], config: config(sync: false))
             .contains(.enableConfigSync))
+    }
+
+    /// Edit workspace… follows the section's `config.edit`: a section with config
+    /// and no edit (another Mac's until its Edit page exists) does not offer it, and
+    /// still offers Enable config sync.
+    @Test func editWorkspaceFollowsTheConfigsEdit() {
+        var withEdit = SectionActions.requestsOnly()
+        withEdit.config = ConfigActions.noop
+        #expect(WorkspaceMenu.items(actions: withEdit, agents: [], config: nil).contains(.editWorkspace))
+        var noEdit = withEdit
+        noEdit.config?.edit = nil
+        let items = WorkspaceMenu.items(actions: noEdit, agents: [], config: config(sync: false))
+        #expect(!items.contains(.editWorkspace))
+        #expect(items.contains(.enableConfigSync))
+        #expect(!WorkspaceMenu.items(actions: .requestsOnly(), agents: [], config: nil).contains(.editWorkspace))
     }
 
     /// An empty checks submenu, like the agent ones, says a check is configured in
@@ -73,8 +104,8 @@ import WiettyShared
     /// and Claude by name. That is a card of another Mac whose list is empty: the
     /// workspace is not this app's to rename, edit or remove.
     @Test func aSectionWithOnlyTheRequestsAndNoAgentsOffersATerminalAndClaude() {
-        for syncEnabled in [true, false] {
-            #expect(WorkspaceMenu.items(actions: .requestsOnly(), agents: [], syncEnabled: syncEnabled)
+        for entry in [nil, config(sync: true), config(sync: false)] {
+            #expect(WorkspaceMenu.items(actions: .requestsOnly(), agents: [], config: entry)
                 == [.addTerminal, .addClaude])
         }
     }
@@ -82,14 +113,14 @@ import WiettyShared
     /// Claude by name is what a section whose agent list is empty offers, and then
     /// no agent submenu, whatever its actions, local or remote.
     @Test func claudeIsOfferedByNameWhenTheAgentListIsEmpty() {
-        let items = WorkspaceMenu.items(actions: .everything(), agents: [], syncEnabled: true)
+        let items = WorkspaceMenu.items(actions: .everything(), agents: [], config: nil)
         #expect(items.contains(.addClaude))
         #expect(!items.contains(.addAgent))
         #expect(!items.contains(.addAgentWithArgs))
         #expect(items.prefix(3) == [.addTerminal, .addClaude, .checks])
         // The remote half: a section with the requests only, which is a card of
         // another Mac, offers the same.
-        let remote = WorkspaceMenu.items(actions: .requestsOnly(), agents: [], syncEnabled: true)
+        let remote = WorkspaceMenu.items(actions: .requestsOnly(), agents: [], config: nil)
         #expect(remote == [.addTerminal, .addClaude])
     }
 
@@ -98,11 +129,11 @@ import WiettyShared
     /// window's dialog.
     @Test func noClaudeItemBesideANonEmptyAgentList() {
         #expect(!full().contains(.addClaude))
-        #expect(WorkspaceMenu.items(actions: .requestsOnly(), agents: [claude], syncEnabled: true)
+        #expect(WorkspaceMenu.items(actions: .requestsOnly(), agents: [claude], config: nil)
             == [.addTerminal, .addAgent])
         var actions = SectionActions.requestsOnly()
         actions.askAgentArguments = { _, _ in }
-        #expect(WorkspaceMenu.items(actions: actions, agents: [claude], syncEnabled: true)
+        #expect(WorkspaceMenu.items(actions: actions, agents: [claude], config: nil)
             == [.addTerminal, .addAgent, .addAgentWithArgs])
     }
 
@@ -112,20 +143,24 @@ import WiettyShared
     /// management item can be offered.
     @Test func eachItemFollowsItsOwnAction() {
         let card = WorkspaceCardActions(canManage: true, canResetName: true, groups: [], currentGroup: nil)
+        var noEdit = ConfigActions.noop
+        noEdit.edit = nil
         let cases: [(String, (inout SectionActions) -> Void, [WorkspaceMenuItem])] = [
             ("addAgentWithArgs", { $0.askAgentArguments = { _, _ in } },
              [.addTerminal, .addAgent, .addAgentWithArgs]),
             ("jobs", { $0.jobs = JobActions.noop }, [.addTerminal, .addClaude, .checks]),
             ("addWorkspace", { $0.addWorkspace = {} }, [.addTerminal, .addClaude, .addWorkspace]),
-            ("editWorkspace", { $0.editWorkspace = { _ in } },
-             [.addTerminal, .addClaude, .separator, .editWorkspace]),
+            // The loop's entry says sync is off, so the section's config also offers to
+            // turn it on.
+            ("editWorkspace", { $0.config = ConfigActions.noop },
+             [.addTerminal, .addClaude, .separator, .editWorkspace, .enableConfigSync]),
             ("renameWorkspace", { $0.renameWorkspace = { _ in } },
              [.addTerminal, .addClaude, .separator, .renameWorkspace]),
             ("resetWorkspaceName", { $0.resetWorkspaceName = { _ in } },
              [.addTerminal, .addClaude, .separator, .resetWorkspaceName]),
             ("setWorkspaceGroup", { $0.setWorkspaceGroup = { _, _ in } },
              [.addTerminal, .addClaude, .separator, .workspaceGroup]),
-            ("enableConfigSync", { $0.enableConfigSync = { _ in } },
+            ("enableConfigSync", { $0.config = noEdit },
              [.addTerminal, .addClaude, .separator, .enableConfigSync]),
             ("removeWorkspace", { $0.removeWorkspace = { _ in } },
              [.addTerminal, .addClaude, .separator, .removeWorkspace]),
@@ -134,7 +169,7 @@ import WiettyShared
             var actions = SectionActions.requestsOnly()
             add(&actions)
             #expect(WorkspaceMenu.items(actions: actions, agents: name.hasPrefix("addAgent") ? [claude] : [],
-                                        syncEnabled: false, card: card) == expected,
+                                        config: config(sync: false), card: card) == expected,
                     "\(name)")
         }
     }
@@ -145,13 +180,12 @@ import WiettyShared
     @Test func actionsWithNoItemLeaveTheMenuAlone() {
         var actions = SectionActions.requestsOnly()
         actions.askRename = { _, _ in }
-        actions.applyConfig = { _ in }
-        #expect(WorkspaceMenu.items(actions: actions, agents: [], syncEnabled: false)
+        #expect(WorkspaceMenu.items(actions: actions, agents: [], config: nil)
             == [.addTerminal, .addClaude])
     }
 
     @Test func everyItemButTheSeparatorIsTitled() {
-        for item in full(syncEnabled: false) + [.addClaude] where item != .separator {
+        for item in full(config: config(sync: false)) + [.addClaude] where item != .separator {
             #expect(!item.title.isEmpty)
         }
         #expect(WorkspaceMenuItem.addAgent.title == "Add Agent")
@@ -192,13 +226,14 @@ import WiettyShared
         return store
     }
 
-    /// A card of the local section: every action, the store's extras, and its jobs
-    /// as the channel's `jobs` part carries them.
+    /// A card of the local section: every action, and its jobs and config as the
+    /// channel's parts carry them.
     private func localCard(agents: [AgentDefinition], withCheck: Bool = false) throws -> WorkspaceCardView {
         let store = try store(agents: agents, withCheck: withCheck)
-        let extras = LocalWorkspaceExtras(store: store)
         return WorkspaceCardView(workspace: ControlStateEncoder.workspaces(from: store)[0],
-                                 collapsed: false, actions: .everything(), extras: extras,
+                                 collapsed: false, actions: .everything(),
+                                 config: CardConfig.make(ControlStateEncoder.config(from: store).first),
+                                 isLocal: true,
                                  jobs: ControlStateEncoder.jobs(from: store).first,
                                  agents: ControlStateEncoder.agents(from: store),
                                  onToggleCollapsed: {})
@@ -220,7 +255,7 @@ import WiettyShared
         }
     }
 
-    /// A card of another Mac: the six actions and no extras.
+    /// A card of another Mac: the requests and no config.
     @Test func theCardRendersAsARemoteCard() {
         let workspace = Workspace(id: UUID(), name: "proj", terminals: [
             TerminalRow(id: UUID(), session: "s1", label: "Terminal 1", kind: RowKind.terminal,

@@ -49,12 +49,10 @@ struct SectionActions {
     /// Opens the window's dialog for what to run an agent with. Nil offers no item.
     var askAgentArguments: ((Agent, Workspace) -> Void)?
 
-    // MARK: The workspace's menu, with no method yet
+    // MARK: The workspace's menu
 
     /// Opens the directory browser, whose Add sends `workspace.create`.
     var addWorkspace: (() -> Void)?
-    var editWorkspace: ((Workspace) -> Void)?
-    var enableConfigSync: ((Workspace) -> Void)?
 
     // MARK: Managing the workspaces, on the section's store
 
@@ -79,10 +77,14 @@ struct SectionActions {
     /// collapse the state carries.
     var toggleWorkspaceCollapsed: ((UUID) -> Void)?
 
-    // MARK: The header's marker, with no method yet
+    // MARK: A workspace's config, on the section's store
 
-    /// Applies a `wietty.json` that changed on disk.
-    var applyConfig: ((Workspace) -> Void)?
+    /// What the card's config markers and its Edit workspace… and Enable config sync
+    /// do: requests on the section's store (`ConfigActions.make`). Set by the window
+    /// for every section, and kept by a section only where its store has a `config`
+    /// part (`withConfig(of:)`), so nil means the section offers none of it: a Mac of
+    /// 2.3.0 sends no `config` part.
+    var config: ConfigActions?
 
     // MARK: Processes, tests and checks, on the section's store
 
@@ -97,12 +99,11 @@ struct SectionActions {
     /// the one thing about a section's actions that a card draws (its menus are built
     /// from it), so it is what a card compares to know whether to draw again.
     var offered: [Bool] {
-        [askRename != nil, askAgentArguments != nil, addWorkspace != nil, editWorkspace != nil,
-         enableConfigSync != nil,
+        [askRename != nil, askAgentArguments != nil, addWorkspace != nil,
+         config != nil, config?.edit != nil,
          renameWorkspace != nil, resetWorkspaceName != nil, setWorkspaceGroup != nil,
          askNewGroup != nil, removeWorkspace != nil, moveWorkspace != nil,
          toggleWorkspaceCollapsed != nil,
-         applyConfig != nil,
          jobs != nil]
     }
 }
@@ -161,6 +162,52 @@ extension SectionActions {
     }
 }
 
+/// What a section does with a workspace's config: each a request on its store, by
+/// workspace id, reporting through the section's requests.
+///
+/// Like `JobActions`, not awaited through `SectionBusy`: a failure is said in the
+/// section with the server's words, and a `not-found` is dropped.
+@MainActor
+struct ConfigActions {
+    /// Opens the workspace's Edit page. Nil offers no Edit workspace….
+    var edit: ((UUID) -> Void)?
+    /// `config.enable_sync`: writes the workspace's `wietty.json`.
+    var enableSync: (UUID) -> Void
+    /// `config.apply`: reads a `wietty.json` that changed on disk.
+    var apply: (UUID) -> Void
+    /// Opens the window's approval sheet for the workspace's pending lines.
+    var askApproval: (UUID) -> Void
+
+    /// The actions of a section, on its store, reporting through its requests.
+    ///
+    /// - Parameter reports: whether a failure is still this section's to show: false
+    ///   for a store that an edited connection has replaced since (`SectionRequests.run`).
+    static func make(store: WorkspaceStore, requests: SectionRequests,
+                     reports: @escaping @MainActor () -> Bool = { true },
+                     edit: ((UUID) -> Void)?, askApproval: @escaping (UUID) -> Void) -> ConfigActions {
+        ConfigActions(
+            edit: edit,
+            enableSync: { workspace in
+                requests.run(reports: reports) { try await store.enableConfigSync(for: workspace) }
+            },
+            apply: { workspace in
+                requests.run(reports: reports) { try await store.applyConfig(of: workspace) }
+            },
+            askApproval: askApproval)
+    }
+}
+
+extension SectionActions {
+    /// These actions as a section of `store` offers them: `config` only where the
+    /// store has a `config` part, as `withJobs(of:)` does for `jobs`.
+    func withConfig(of store: WorkspaceStore) -> SectionActions {
+        guard !store.supportsConfig, config != nil else { return self }
+        var actions = self
+        actions.config = nil
+        return actions
+    }
+}
+
 /// One of the actions the control channel has a method for, as far as a failure has
 /// to name it: the nine requests of a `SectionActions`, and the refresh of git state,
 /// which is the sidebar's own button and no card's.
@@ -194,18 +241,29 @@ final class SectionRequests {
     func run(reports: @escaping @MainActor () -> Bool = { true },
              _ request: @escaping @MainActor () async throws -> Void) -> Task<Void, Never> {
         Task { @MainActor in
-            do {
-                try await request()
-            } catch let error as ControlError {
-                // Another client removed what this request named, and the state
-                // already shows it.
-                guard error.code != ControlErrorCode.notFound, reports() else { return }
-                message = error.message
-            } catch {
-                guard reports() else { return }
-                message = error.localizedDescription
-            }
+            _ = await perform(reports: reports, request)
         }
+    }
+
+    /// Awaits `request`. True when it succeeded. On a failure it keeps the message by
+    /// the rules of `run`: a `not-found` is dropped, and `reports` is asked. False
+    /// then, whether the message was kept or not.
+    @discardableResult
+    func perform(reports: @escaping @MainActor () -> Bool = { true },
+                 _ request: @escaping @MainActor () async throws -> Void) async -> Bool {
+        do {
+            try await request()
+            return true
+        } catch let error as ControlError {
+            // Another client removed what this request named, and the state
+            // already shows it.
+            guard error.code != ControlErrorCode.notFound, reports() else { return false }
+            message = error.message
+        } catch {
+            guard reports() else { return false }
+            message = error.localizedDescription
+        }
+        return false
     }
 
     func dismiss() {

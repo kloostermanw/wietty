@@ -32,17 +32,18 @@ import WiettyShared
     /// A card as the local section builds it: rows that read their live values.
     private func card(_ workspace: Workspace, collapsed: Bool = false,
                       actions: SectionActions = .everything(),
-                      extras: LocalWorkspaceExtras? = nil,
+                      config: CardConfig? = nil,
+                      isLocal: Bool = false,
                       jobs: JobWorkspace? = nil,
                       live: Bool = true,
                       selectedRow: UUID? = nil,
-                      selectedProcess: String? = nil,
-                      syncEnabled: Bool = true) -> WorkspaceCardView {
+                      selectedProcess: String? = nil) -> WorkspaceCardView {
         WorkspaceCardView(workspace: workspace, collapsed: collapsed, actions: actions,
-                          extras: extras, jobs: jobs, liveRow: live ? { $0 } : nil,
+                          config: config, isLocal: isLocal, jobs: jobs,
+                          liveRow: live ? { $0 } : nil,
                           selectedRow: selectedRow,
                           selectedProcess: selectedProcess,
-                          syncEnabled: syncEnabled, onToggleCollapsed: {})
+                          onToggleCollapsed: {})
     }
 
     private func changed(_ change: (inout Workspace) -> Void) -> Workspace {
@@ -121,7 +122,7 @@ import WiettyShared
         }
     }
 
-    @Test func collapseSelectionAndTheSyncFlagAreCompared() {
+    @Test func collapseAndSelectionAreCompared() {
         let base = card(workspace)
         #expect(card(workspace, collapsed: true) != base)
         #expect(card(workspace, selectedRow: workspace.terminals[0].id) != base)
@@ -129,7 +130,6 @@ import WiettyShared
             != card(workspace, selectedRow: workspace.terminals[1].id))
         #expect(card(workspace, selectedProcess: "npm") != base)
         #expect(card(workspace, selectedProcess: "npm") != card(workspace, selectedProcess: "queue"))
-        #expect(card(workspace, syncEnabled: false) != base)
     }
 
     /// Which row is marked is compared, and it is the row, not its session: two
@@ -188,19 +188,74 @@ import WiettyShared
         #expect(WorkspaceCardView.marks(row, selectedRow: row.id))
     }
 
-    @Test func whatTheSectionCanDoAndWhereTheExtrasComeFromAreCompared() {
+    @Test func whatTheSectionCanDoAndWhetherItIsThisMacsAreCompared() {
         let base = card(workspace)
         #expect(card(workspace, actions: .requestsOnly()) != base)
         var oneLess = SectionActions.everything()
         oneLess.jobs = nil
         #expect(card(workspace, actions: oneLess) != base)
 
-        let first = LocalWorkspaceExtras(store: store())
-        #expect(card(workspace, extras: first) != base)
-        #expect(card(workspace, extras: first) == card(workspace, extras: first))
-        #expect(card(workspace, extras: first) != card(workspace, extras: LocalWorkspaceExtras(store: store())))
+        // The section's config actions: only whether there are any, and an Edit
+        // workspace… of them, is compared (`offered`).
+        var noConfig = SectionActions.everything()
+        noConfig.config = nil
+        #expect(card(workspace, actions: noConfig) != base)
+        var noEdit = SectionActions.everything()
+        noEdit.config?.edit = nil
+        #expect(card(workspace, actions: noEdit) != base)
+
+        #expect(card(workspace, isLocal: true) != base)
+        #expect(card(workspace, isLocal: true) == card(workspace, isLocal: true))
 
         #expect(card(workspace, live: false) != base)
+    }
+
+    /// The card compares what it draws of its workspace's `config` entry (`CardConfig`)
+    /// and nothing else of it, so an edit of a process, an agent or the shell init
+    /// lines, or a different line pending approval, leaves it alone.
+    @Test func theCardComparesOnlyWhatItDrawsOfItsConfigEntry() {
+        let id = workspace.id
+        func config(_ entry: WorkspaceConfigState) -> CardConfig? { CardConfig.make(entry) }
+        let plain = WorkspaceConfigState(workspace: id, sync: true)
+        let base = card(workspace, config: config(plain))
+
+        var shellInit = plain
+        shellInit.shellInit = ["nvm use"]
+        var process = plain
+        process.processes = [ProcessDefinition(name: "npm", value: ProcessValue(
+            command: "npm start", kind: "long_running", autoStart: false, autoRestart: false,
+            restartWhenChanged: [], env: [:], allowEmptyVars: false, shellInit: []))]
+        var agent = plain
+        agent.agents = [AgentRowDefinition(row: UUID(), slot: "Claude 1", type: "claude",
+                                           prefix: "a", fixedNaming: false)]
+        var other = plain
+        other.agents = [AgentRowDefinition(row: agent.agents[0].row, slot: "Claude 1", type: "claude",
+                                           prefix: "b", fixedNaming: false)]
+        for (name, entry) in [("shell init", shellInit), ("a process", process), ("an agent", agent),
+                              ("an agent's prefix", other)] {
+            #expect(card(workspace, config: config(entry)) == base, "\(name)")
+        }
+        // Other lines waiting for approval are the same card: it draws that some wait.
+        var first = plain
+        first.pending = ["a"]
+        var second = plain
+        second.pending = ["b"]
+        #expect(card(workspace, config: config(first)) == card(workspace, config: config(second)))
+
+        var syncOff = plain
+        syncOff.sync = false
+        var changed = plain
+        changed.changed = true
+        var failed = plain
+        failed.error = "bad"
+        var otherError = plain
+        otherError.error = "worse"
+        for (name, entry) in [("sync", syncOff), ("changed", changed), ("pending", first), ("error", failed)] {
+            #expect(card(workspace, config: config(entry)) != base, "\(name)")
+        }
+        #expect(card(workspace, config: config(failed)) != card(workspace, config: config(otherError)))
+        // No entry is not an entry with sync on.
+        #expect(card(workspace, config: nil) != base)
     }
 
     /// A card draws its processes, tests, checks and `!` marker from its entry of the
@@ -337,28 +392,32 @@ import WiettyShared
         #expect(card(base) != card(other))
     }
 
-    /// Every optional action has its own place in what is compared.
+    /// Every optional action has its own place in what is compared. `config` takes two:
+    /// whether there are any, and whether Edit workspace… is one of them.
     @Test func everyOptionalActionIsOneOfTheOffered() {
-        #expect(SectionActions.requestsOnly().offered == Array(repeating: false, count: 14))
-        #expect(SectionActions.everything().offered == Array(repeating: true, count: 14))
+        #expect(SectionActions.requestsOnly().offered == Array(repeating: false, count: 13))
+        #expect(SectionActions.everything().offered == Array(repeating: true, count: 13))
         var seen: Set<[Bool]> = []
-        let setters: [(inout SectionActions) -> Void] = [
-            { $0.askRename = { _, _ in } }, { $0.askAgentArguments = { _, _ in } },
-            { $0.addWorkspace = {} }, { $0.editWorkspace = { _ in } },
-            { $0.renameWorkspace = { _ in } }, { $0.enableConfigSync = { _ in } },
-            { $0.removeWorkspace = { _ in } }, { $0.applyConfig = { _ in } },
-            { $0.jobs = JobActions.noop },
-            { $0.resetWorkspaceName = { _ in } }, { $0.setWorkspaceGroup = { _, _ in } },
-            { $0.askNewGroup = { _ in } }, { $0.moveWorkspace = { _, _ in } },
-            { $0.toggleWorkspaceCollapsed = { _ in } },
+        var noEdit = ConfigActions.noop
+        noEdit.edit = nil
+        let setters: [(Int, (inout SectionActions) -> Void)] = [
+            (1, { $0.askRename = { _, _ in } }), (1, { $0.askAgentArguments = { _, _ in } }),
+            (1, { $0.addWorkspace = {} }),
+            (1, { [noEdit] in $0.config = noEdit }), (2, { $0.config = ConfigActions.noop }),
+            (1, { $0.renameWorkspace = { _ in } }),
+            (1, { $0.removeWorkspace = { _ in } }),
+            (1, { $0.jobs = JobActions.noop }),
+            (1, { $0.resetWorkspaceName = { _ in } }), (1, { $0.setWorkspaceGroup = { _, _ in } }),
+            (1, { $0.askNewGroup = { _ in } }), (1, { $0.moveWorkspace = { _, _ in } }),
+            (1, { $0.toggleWorkspaceCollapsed = { _ in } }),
         ]
-        for set in setters {
+        for (count, set) in setters {
             var actions = SectionActions.requestsOnly()
             set(&actions)
-            #expect(actions.offered.filter { $0 }.count == 1)
+            #expect(actions.offered.filter { $0 }.count == count)
             seen.insert(actions.offered)
         }
-        #expect(seen.count == 14)
+        #expect(seen.count == 13)
     }
 
     /// A section that hands over complete rows has nothing else to draw them from, so
@@ -443,7 +502,7 @@ import WiettyShared
             $0.running = true
             $0.needsAttention = true
         }
-        let shown = TerminalRowContent(row: given, liveRow: { _ in now }, extras: nil,
+        let shown = TerminalRowContent(row: given, liveRow: { _ in now },
                                        isSelected: true, handlers: noHandlers).view
         #expect(shown.label == "running tests")
         #expect(shown.isRunning)
@@ -456,20 +515,20 @@ import WiettyShared
     /// An agent row that exited is dimmed. A terminal row never is.
     @Test func anExitedAgentRowIsDrawnExitedFromTheLiveRow() {
         let exited = live { $0.exited = true }
-        #expect(TerminalRowContent(row: given, liveRow: { _ in exited }, extras: nil,
+        #expect(TerminalRowContent(row: given, liveRow: { _ in exited },
                                    isSelected: false, handlers: noHandlers).view.isExited)
         let terminal = live {
             $0.exited = true
             $0.kind = RowKind.terminal
         }
-        #expect(TerminalRowContent(row: terminal, liveRow: nil, extras: nil,
+        #expect(TerminalRowContent(row: terminal, liveRow: nil,
                                    isSelected: false, handlers: noHandlers).view.isExited == false)
     }
 
     /// The leaf asks for the row it was given, by that row.
     @Test func theLeafAsksForTheRowItWasGiven() {
         var asked: [TerminalRow] = []
-        _ = TerminalRowContent(row: given, liveRow: { asked.append($0); return $0 }, extras: nil,
+        _ = TerminalRowContent(row: given, liveRow: { asked.append($0); return $0 },
                                isSelected: false, handlers: noHandlers).view
         #expect(asked == [given])
     }
@@ -480,11 +539,28 @@ import WiettyShared
             $0.label = "vim"
             $0.running = true
         }
-        let shown = TerminalRowContent(row: complete, liveRow: nil, extras: nil,
+        let shown = TerminalRowContent(row: complete, liveRow: nil,
                                        isSelected: false, handlers: noHandlers).view
         #expect(shown.label == "vim")
         #expect(shown.isRunning)
         #expect(shown.needsAttention == false)
+    }
+
+    /// The local only capsule is drawn from the live row's `localOnly`, the row the
+    /// channel carries, and not from anything the card is handed beside it.
+    @Test func theLeafDrawsTheLocalOnlyCapsuleFromTheLiveRow() {
+        let local = live { $0.localOnly = true }
+        #expect(TerminalRowContent(row: given, liveRow: { _ in local },
+                                   isSelected: false, handlers: noHandlers).view.isLocalOnly)
+        #expect(TerminalRowContent(row: given, liveRow: { _ in given },
+                                   isSelected: false, handlers: noHandlers).view.isLocalOnly == false)
+        // The row handed over is not the one asked: a live row that says no wins.
+        let marked = live { $0.localOnly = true }
+        #expect(TerminalRowContent(row: marked, liveRow: { _ in self.given },
+                                   isSelected: false, handlers: noHandlers).view.isLocalOnly == false)
+        // Without a live row the row is complete, its marker included.
+        #expect(TerminalRowContent(row: marked, liveRow: nil,
+                                   isSelected: false, handlers: noHandlers).view.isLocalOnly)
     }
 
     /// What each of a row's four actions is handed.
@@ -599,7 +675,6 @@ import WiettyShared
     struct Section: View {
         let model: Model
         let counts: Counts
-        var extras: LocalWorkspaceExtras?
         var selectedRow: UUID?
         /// A reader for the jobs' rows, as a section on a store hands one over. It
         /// reads the model, so the leaf that calls it is drawn again when they change.
@@ -610,7 +685,6 @@ import WiettyShared
             let _ = (counts.section += 1)
             WorkspaceCardView(
                 workspace: model.workspace, collapsed: false, actions: .everything(),
-                extras: extras,
                 jobs: model.jobs,
                 liveJob: liveJob,
                 liveRow: { row in
@@ -706,34 +780,88 @@ import WiettyShared
         #expect(counts.rows == rows)
     }
 
-    /// What the card reads from the store through its extras is not compared, and
-    /// does not have to be: the store is `@Observable`, so a change in what the body
-    /// read draws the card again by itself. Here the workspace's `wietty.json`
-    /// changes on disk, the section is not drawn again, and the card is.
-    @Test func aChangeInTheStoreDrawsTheCardThoughNothingComparedChanged() async throws {
-        let folder = TestScratch.root.appendingPathComponent(UUID().uuidString)
-        try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let store = ProjectStore(defaults: UserDefaults(suiteName: "test.skip.\(UUID().uuidString)")!,
-                                 service: FakeTerminalService())
-        try store.addProject(url: folder)
-        try store.enableConfigSync(for: store.projects[0].id)
-        let id = store.projects[0].id
-        let model = Model(workspace: workspace(id: id))
-        let counts = Counts()
-        let extras = LocalWorkspaceExtras(store: store)
-        let host = hosted(Section(model: model, counts: counts, extras: extras))
-        // One redraw of the section first, as in the test above.
-        model.tick += 1
-        #expect(await drawnAgain(host, counts, after: 1))
+    /// A config edit elsewhere does not draw this card, and one of its own markers
+    /// does. The section is on a store with a `config` part and hands each card its
+    /// workspace's `CardConfig`; the store's whole `config` part is replaced for every
+    /// edit, so the section's body runs again, and the card must not.
+    ///
+    /// Which build of the card the leaf of its row was drawn by says whether the card
+    /// was built again, as in `WorkspaceSectionViewTests`.
+    @Test func aConfigEditElsewhereDoesNotDrawTheCard() async throws {
+        final class Drawn {
+            var builds = 0
+            var leafDraws = 0
+            var lastBuild = 0
+        }
+        let mine = UUID()
+        let theirs = UUID()
+        func row(_ label: String) -> TerminalRow {
+            TerminalRow(id: UUID(), session: "s-\(label)", label: label, kind: RowKind.claude,
+                        running: false, exited: false, needsAttention: false)
+        }
+        let workspaces = [Workspace(id: mine, name: "mine", terminals: [row("A")]),
+                          Workspace(id: theirs, name: "theirs", terminals: [row("B")])]
+        func process(_ command: String) -> ProcessDefinition {
+            ProcessDefinition(name: "npm", value: ProcessValue(
+                command: command, kind: "long_running", autoStart: false, autoRestart: false,
+                restartWhenChanged: [], env: [:], allowEmptyVars: false, shellInit: []))
+        }
+        func part(mineChanged: Bool = false, mineProcess: String = "npm start",
+                  theirsChanged: Bool = false) -> [WorkspaceConfigState] {
+            [WorkspaceConfigState(workspace: mine, sync: true, changed: mineChanged,
+                                  processes: [process(mineProcess)]),
+             WorkspaceConfigState(workspace: theirs, sync: true, changed: theirsChanged)]
+        }
 
-        let section = counts.section
-        let rows = counts.rows
-        try ConfigFile.write(WorkspaceConfig(name: nil, agents: [], terminals: ["Terminal 1"]), in: folder)
-        store.configFileDidChange(id)
-        try? #require(extras.configChanged(id))
+        let served = ServedStore()
+        await served.connect(workspaces)
+        await served.send(config: part())
+        let drawn = Drawn()
+        let defaults = UserDefaults(suiteName: "test.\(UUID().uuidString)")!
+        var section = WorkspaceSectionView(
+            store: served.store,
+            connection: RemoteConnection(id: UUID(), name: "Studio", host: "127.0.0.1", port: 9,
+                                         token: "throwaway"),
+            sections: SectionCollapseState(defaults: defaults),
+            actions: .everything(), busy: SectionBusy(), requests: SectionRequests(),
+            groupActions: .none, selectedRow: nil, onRemoveConnection: {})
+        section.rowReader = { _, workspace in
+            guard workspace == mine else { return { $0 } }
+            drawn.builds += 1
+            let build = drawn.builds
+            return { row in
+                drawn.leafDraws += 1
+                drawn.lastBuild = build
+                return row
+            }
+        }
+        let host = NSHostingView(rootView: VStack(spacing: 0) { section })
+        host.appearance = NSAppearance(named: .darkAqua)
+        host.frame = NSRect(x: 0, y: 0, width: 300, height: 300)
+        host.layoutSubtreeIfNeeded()
+        #expect(await eventually(host) { drawn.leafDraws > 0 })
 
-        #expect(await eventually(host) { counts.rows > rows })
-        #expect(counts.section == section)
+        // One state first: the first redraw after hosting builds the card once more.
+        let first = drawn.builds
+        await served.send(config: part(mineProcess: "npm run dev"))
+        #expect(await eventually(host) { drawn.builds > first })
+        let build = drawn.lastBuild
+        let builds = drawn.builds
+        let draws = drawn.leafDraws
+
+        // This workspace's processes and another workspace's `changed`: the section
+        // is drawn again (it made a reader for the card it then did not use), and
+        // the card is not built again.
+        await served.send(config: part(mineProcess: "npm run build", theirsChanged: true))
+        #expect(await eventually(host) { drawn.builds > builds })
+        #expect(drawn.lastBuild == build)
+        #expect(drawn.leafDraws == draws)
+
+        // This workspace's own `changed` is drawn, which is also the control.
+        await served.send(config: part(mineChanged: true, mineProcess: "npm run build", theirsChanged: true))
+        #expect(await eventually(host) { drawn.lastBuild > build })
+        #expect(drawn.leafDraws > draws)
+        served.store.stop()
     }
 
     /// A job that changes state draws its card again; a line written to its log,

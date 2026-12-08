@@ -677,9 +677,10 @@ Legend:
   on the section's store through `WorkspaceManagement`, and `ProjectStore` is not
   called for any of them, the Local section's included. Local cards get the same
   models the same way, from the local store's `workspaces`, with the same `liveRow`
-  and `actingOn`, their jobs from the local store's `jobs` part, and what the
-  models do not carry (the config flags and the local only marker) from the
-  `LocalWorkspaceExtras`. Tapping a remote
+  and `actingOn`, their jobs from the local store's `jobs` part, and their config
+  (its markers and Enable config sync) from its `config` part, as every section's
+  (`ConfigActions`, requests on the section's store, set for every section and kept
+  where the store has a `config` part). Tapping a remote
   terminal row (`actions.activate`, built by `remoteActions` with
   `SectionActions.selecting`) goes one of two ways (`RowTap.rule`). A row whose
   `running` is true and whose `session` is not empty is selected at once, through

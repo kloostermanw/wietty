@@ -500,23 +500,4 @@ import WiettyShared
         #expect(store.projects[0].terminals[0].label == "fix bug")
         #expect(store.projects[0].terminals[0].slot == "Claude 1")
     }
-
-    @Test func workspaceCardAcceptsSyncParameters() async throws {
-        let fake = FakeTerminalService()
-        fake.handles = [TerminalHandle(sessionId: "s1", windowId: "w1")]
-        let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        try store.addProject(url: tempFolder())
-        let project = store.projects[0]
-        let extras = LocalWorkspaceExtras(store: store)
-        let card = WorkspaceCardView(
-            workspace: ControlStateEncoder.workspaces(from: store)[0],
-            collapsed: false,
-            actions: .everything(),
-            extras: extras,
-            onToggleCollapsed: {}
-        )
-        // The sync flags reach the card through its extras, from the store.
-        #expect(card.extras?.isSyncEnabled(project.id) == store.isSyncEnabled(project))
-        #expect(card.extras?.configChanged(project.id) == store.configChangedOnDisk.contains(project.id))
-    }
 }

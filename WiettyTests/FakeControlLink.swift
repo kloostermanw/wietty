@@ -112,6 +112,15 @@ final class ServedStore {
         }
     }
 
+    /// Serves a `config` part, which is what makes the store offer config, and
+    /// returns when the store holds it.
+    func send(config: [WorkspaceConfigState], sourceLocation: SourceLocation = #_sourceLocation) async {
+        link.arrive(.state(part: ControlPart.config, value: try! ControlJSON.encode(config)))
+        await controlUntil("the config arriving", sourceLocation: sourceLocation) { [store] in
+            store.config == config
+        }
+    }
+
     /// The requests the store sent on its current link, in order.
     var requests: [SentRequest] {
         link.sent.compactMap { message in

@@ -28,18 +28,24 @@ extension SectionActions {
         actions.askRename = { _, _ in }
         actions.askAgentArguments = { _, _ in }
         actions.addWorkspace = {}
-        actions.editWorkspace = { _ in }
+        actions.config = ConfigActions.noop
         actions.renameWorkspace = { _ in }
-        actions.enableConfigSync = { _ in }
         actions.removeWorkspace = { _ in }
         actions.resetWorkspaceName = { _ in }
         actions.setWorkspaceGroup = { _, _ in }
         actions.askNewGroup = { _ in }
         actions.moveWorkspace = { _, _ in }
         actions.toggleWorkspaceCollapsed = { _ in }
-        actions.applyConfig = { _ in }
         actions.jobs = JobActions.noop
         return actions
+    }
+}
+
+extension ConfigActions {
+    /// Actions that do nothing, with an Edit workspace….
+    @MainActor
+    static var noop: ConfigActions {
+        ConfigActions(edit: { _ in }, enableSync: { _ in }, apply: { _ in }, askApproval: { _ in })
     }
 }
 
@@ -589,13 +595,13 @@ extension JobActions {
     @Test func aRemoteCardOffersTheOtherMacsAgents() async {
         let (served, _, _, plain) = await section()
         let codex = Agent(id: UUID(), name: "Codex", command: "codex", defaultArguments: "")
-        #expect(WorkspaceMenu.items(actions: plain, agents: [codex], syncEnabled: true)
+        #expect(WorkspaceMenu.items(actions: plain, agents: [codex], config: nil)
             == [.addTerminal, .addAgent])
         var actions = plain
         actions.askAgentArguments = { _, _ in }
-        #expect(WorkspaceMenu.items(actions: actions, agents: [codex], syncEnabled: true)
+        #expect(WorkspaceMenu.items(actions: actions, agents: [codex], config: nil)
             == [.addTerminal, .addAgent, .addAgentWithArgs])
-        #expect(WorkspaceMenu.items(actions: actions, agents: [], syncEnabled: true)
+        #expect(WorkspaceMenu.items(actions: actions, agents: [], config: nil)
             == [.addTerminal, .addClaude])
         served.store.stop()
     }
@@ -992,6 +998,161 @@ extension JobActions {
         #expect(actions.withJobs(of: served.store).jobs != nil)
         #expect(actions.withJobs(of: served.store).offered != SectionActions.requestsOnly().offered)
         served.store.stop()
+    }
+}
+
+/// What a section does with a workspace's config: requests on its store, reported
+/// through its `SectionRequests`.
+@MainActor
+@Suite struct ConfigActionsTests {
+    private let workspace = UUID()
+
+    private func section(edit: ((UUID) -> Void)? = nil, approval: @escaping (UUID) -> Void = { _ in })
+        async -> (ServedStore, SectionRequests, ConfigActions) {
+        let served = ServedStore()
+        await served.connect()
+        await served.send(config: [WorkspaceConfigState(workspace: workspace)])
+        let requests = SectionRequests()
+        let actions = ConfigActions.make(store: served.store, requests: requests,
+                                         edit: edit, askApproval: approval)
+        return (served, requests, actions)
+    }
+
+    private func workspace(of request: SentRequest?) -> UUID? {
+        guard let request else { return nil }
+        return (try? ControlJSON.decode(WorkspaceParams.self, from: Data(request.params.utf8)))?.workspace
+    }
+
+    @Test func enableSyncSendsItsMethodWithTheWorkspace() async {
+        let (served, _, actions) = await section()
+        actions.enableSync(workspace)
+        let request = await served.request(1)
+        #expect(request?.method == ControlMethod.configEnableSync)
+        #expect(self.workspace(of: request) == workspace)
+        served.store.stop()
+    }
+
+    @Test func applySendsItsMethodWithTheWorkspace() async {
+        let (served, _, actions) = await section()
+        actions.apply(workspace)
+        let request = await served.request(1)
+        #expect(request?.method == ControlMethod.configApply)
+        #expect(self.workspace(of: request) == workspace)
+        served.store.stop()
+    }
+
+    /// The window's two dialogs are handed in and called as they are, with no request.
+    @Test func editAndAskApprovalAreTheClosuresHandedIn() async {
+        var edited: [UUID] = []
+        var asked: [UUID] = []
+        let (served, _, actions) = await section(edit: { edited.append($0) }, approval: { asked.append($0) })
+        actions.edit?(workspace)
+        actions.askApproval(workspace)
+        #expect(edited == [workspace])
+        #expect(asked == [workspace])
+        #expect(served.requests.isEmpty)
+        served.store.stop()
+    }
+
+    @Test func noEditIsKept() async {
+        let (served, _, actions) = await section()
+        #expect(actions.edit == nil)
+        served.store.stop()
+    }
+
+    @Test func anInvalidRequestShowsTheServersMessage() async {
+        let (served, requests, actions) = await section()
+        actions.enableSync(workspace)
+        served.fail(await served.request(1),
+                    ControlError(code: ControlErrorCode.invalid, message: "Config sync is already on."))
+        await controlUntil("the message") { requests.message != nil }
+        #expect(requests.message == "Config sync is already on.")
+        served.store.stop()
+    }
+
+    @Test func aNotFoundShowsNothing() async {
+        let (served, requests, actions) = await section()
+        actions.apply(workspace)
+        served.fail(await served.request(1),
+                    ControlError(code: ControlErrorCode.notFound, message: "No such workspace."))
+        // A request of the test's own after it, through the same requests: once its
+        // failure is said, the first one's answer has been read.
+        actions.enableSync(workspace)
+        served.fail(await served.request(2), ControlError(code: ControlErrorCode.invalid, message: "second"))
+        await controlUntil("the second message") { requests.message != nil }
+        #expect(requests.message == "second")
+        served.store.stop()
+    }
+
+    /// A failure that is no longer the section's (an edited connection) says nothing:
+    /// `reports` is asked first.
+    @Test func aFailureOfAReplacedStoreIsNotSaid() async {
+        let served = ServedStore()
+        await served.connect()
+        await served.send(config: [])
+        let requests = SectionRequests()
+        final class Asked { var count = 0 }
+        let asked = Asked()
+        let actions = ConfigActions.make(store: served.store, requests: requests,
+                                         reports: { asked.count += 1; return false },
+                                         edit: nil, askApproval: { _ in })
+        actions.enableSync(workspace)
+        served.fail(await served.request(1), ControlError(code: ControlErrorCode.invalid, message: "first"))
+        await controlUntil("the failure asked about") { asked.count == 1 }
+        #expect(requests.message == nil)
+        served.store.stop()
+    }
+
+    /// A section keeps its config actions only once its store has a `config` part.
+    @Test func aSectionWithoutAConfigPartHasNoConfig() async {
+        let served = ServedStore()
+        await served.connect()
+        var actions = SectionActions.requestsOnly()
+        actions.config = ConfigActions.noop
+        #expect(actions.withConfig(of: served.store).config == nil)
+        #expect(SectionActions.requestsOnly().withConfig(of: served.store).config == nil)
+        await served.send(config: [])
+        #expect(actions.withConfig(of: served.store).config != nil)
+        #expect(actions.withConfig(of: served.store).offered != SectionActions.requestsOnly().offered)
+        served.store.stop()
+    }
+
+    // MARK: perform
+
+    @Test func performAnswersTrueForARequestThatSucceeds() async {
+        let requests = SectionRequests()
+        let done = await requests.perform { }
+        #expect(done)
+        #expect(requests.message == nil)
+    }
+
+    @Test func performAnswersFalseWithTheMessageForAFailure() async {
+        let requests = SectionRequests()
+        let done = await requests.perform {
+            throw ControlError(code: ControlErrorCode.invalid, message: "That name is already in use.")
+        }
+        #expect(!done)
+        #expect(requests.message == "That name is already in use.")
+    }
+
+    @Test func performAnswersFalseWithNoMessageForANotFound() async {
+        let requests = SectionRequests()
+        let done = await requests.perform {
+            throw ControlError(code: ControlErrorCode.notFound, message: "No such row.")
+        }
+        #expect(!done)
+        #expect(requests.message == nil)
+    }
+
+    @Test func performKeepsAnotherErrorsDescription() async {
+        struct Broken: LocalizedError { var errorDescription: String? { "broken" } }
+        let requests = SectionRequests()
+        #expect(await requests.perform { throw Broken() } == false)
+        #expect(requests.message == "broken")
+        // `reports` is asked, and a failure that is no longer the section's says nothing.
+        let other = SectionRequests()
+        #expect(await other.perform(reports: { false }) { throw Broken() } == false)
+        #expect(other.message == nil)
     }
 }
 

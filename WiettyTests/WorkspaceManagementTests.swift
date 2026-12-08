@@ -62,13 +62,13 @@ import WiettyShared
         var managed = WorkspaceCardActions.unmanaged
         managed.canManage = true
         let actions = SectionActions.everything()
-        #expect(WorkspaceMenu.items(actions: actions, agents: [], syncEnabled: true, card: .unmanaged)
+        #expect(WorkspaceMenu.items(actions: actions, agents: [], config: nil, card: .unmanaged)
             == [.addTerminal, .addClaude, .checks, .addWorkspace, .separator, .editWorkspace])
-        #expect(WorkspaceMenu.items(actions: actions, agents: [], syncEnabled: true, card: managed)
+        #expect(WorkspaceMenu.items(actions: actions, agents: [], config: nil, card: managed)
             == [.addTerminal, .addClaude, .checks, .addWorkspace, .separator, .editWorkspace,
                 .renameWorkspace, .workspaceGroup, .removeWorkspace])
         managed.canResetName = true
-        #expect(WorkspaceMenu.items(actions: actions, agents: [], syncEnabled: true, card: managed)
+        #expect(WorkspaceMenu.items(actions: actions, agents: [], config: nil, card: managed)
             == [.addTerminal, .addClaude, .checks, .addWorkspace, .separator, .editWorkspace,
                 .renameWorkspace, .resetWorkspaceName, .workspaceGroup, .removeWorkspace])
     }
@@ -83,7 +83,7 @@ import WiettyShared
         actions.setWorkspaceGroup = { _, _ in }
         actions.askNewGroup = { _ in }
         actions.removeWorkspace = { _ in }
-        #expect(WorkspaceMenu.items(actions: actions, agents: [], syncEnabled: true, card: card)
+        #expect(WorkspaceMenu.items(actions: actions, agents: [], config: nil, card: card)
             == [.addTerminal, .addClaude, .separator,
                 .renameWorkspace, .resetWorkspaceName, .workspaceGroup, .removeWorkspace])
     }

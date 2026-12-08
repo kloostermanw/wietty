@@ -126,7 +126,8 @@ struct WorkspaceSectionView: View {
                     statusLine(status)
                 } else {
                     cards(Self.shown(store.workspaces, groups: store.groups)) {
-                        card($0, connection: connection.id)
+                        card($0, source: .connection(connection.id), selectedRow: selectedRow,
+                             selection: selection)
                     }
                 }
             }
@@ -155,7 +156,8 @@ struct WorkspaceSectionView: View {
                     statusLine(status)
                 } else if store.state == .connected {
                     cards(Self.shown(store.workspaces, groups: store.groups)) {
-                        localCard($0, local)
+                        card($0, source: .local, selectedRow: local.selection.localRow,
+                             selection: local.selection)
                     }
                 }
                 // Otherwise the store is connecting, and the section is empty until
@@ -301,14 +303,21 @@ struct WorkspaceSectionView: View {
         return dragged
     }
 
-    /// No extras: the config flags and the local only marker are the serving Mac's
-    /// own, and the channel does not carry them. Its processes, tests and checks it
-    /// does carry, in the `jobs` part, and they are drawn as a local card draws them.
+    /// A card of the section, this Mac's or another's: the workspace, its rows, its
+    /// jobs and its config from the store, as every section has them. The two kinds
+    /// differ only by which section the pane's selection is read for, and by
+    /// `isLocal`.
     ///
     /// Every closure the card is handed captures the section's actions or an id, and
     /// never a workspace or a row: a card that compares equal is not built again, so
     /// what it holds has to be right for as long as its ids are.
-    private func card(_ workspace: Workspace, connection: UUID) -> some View {
+    ///
+    /// - Parameters:
+    ///   - source: the section the card is in, for the process row that is marked.
+    ///   - selectedRow: the row of this section the pane is showing.
+    ///   - selection: what the pane shows, for the marked process row.
+    private func card(_ workspace: Workspace, source: SectionSource, selectedRow: UUID?,
+                      selection: PaneSelection) -> some View {
         let id = workspace.id
         let toggle = actions.toggleWorkspaceCollapsed
         let cardJobs = Self.cardJobs(of: store, workspace: id, actions: actions)
@@ -316,53 +325,21 @@ struct WorkspaceSectionView: View {
             workspace: workspace,
             // The serving Mac's, as every viewer sees it (D1).
             collapsed: workspace.collapsed,
-            // The jobs only where the store has a `jobs` part (D8).
+            // The jobs only where the store has a `jobs` part (D8), the config actions
+            // only where it has a `config` part (`cardJobs`).
             actions: cardJobs.actions,
-            jobs: cardJobs.jobs,
-            liveJob: jobReader(store, id),
-            liveRow: rowReader(store, id),
-            selectedRow: selectedRow,
-            selectedProcess: ContentView.selectedProcess(selection, in: id, section: .connection(connection)),
-            // The actions act on this store, so a card of another store is another card.
-            actingOn: ObjectIdentifier(store),
-            agents: store.agents,
-            management: .make(store: store, workspace: workspace),
-            onToggleCollapsed: { toggle?(id) }
-        )
-        .equatable()
-        .disabled(busy.isBusy)
-    }
-
-    // MARK: The local section
-
-    /// A card of this Mac: the workspace, its rows and its jobs from the store, as
-    /// every section has them, and beside them what the channel does not carry
-    /// (`LocalWorkspaceExtras`).
-    ///
-    /// The closure the card keeps captures the section's own action and an id, and
-    /// no workspace, as in `card(_:)`.
-    private func localCard(_ workspace: Workspace, _ local: LocalSection) -> some View {
-        let id = workspace.id
-        let toggle = actions.toggleWorkspaceCollapsed
-        let cardJobs = Self.cardJobs(of: store, workspace: id, actions: actions)
-        return WorkspaceCardView(
-            workspace: workspace,
-            // The core's, as every viewer of this Mac sees it (D1).
-            collapsed: workspace.collapsed,
-            actions: cardJobs.actions,
-            extras: local.extras,
+            // Nil for a workspace the part does not list: unknown, not "sync off".
+            config: CardConfig.make(store.config(of: id)),
+            isLocal: source == .local,
             jobs: cardJobs.jobs,
             liveJob: jobReader(store, id),
             // What ticks for a row is read in the row's own leaf view, from the store.
             liveRow: rowReader(store, id),
-            // The same selection the pane is drawn from, so the highlighted row and
-            // the terminal on screen cannot disagree.
-            selectedRow: local.selection.localRow,
+            selectedRow: selectedRow,
             // A process row is marked while its log is in the pane, the same way a
             // terminal row is marked while its terminal is.
-            selectedProcess: ContentView.selectedProcess(local.selection, in: id),
-            // Read from disk, so read here, each time the section is drawn.
-            syncEnabled: local.extras.isSyncEnabled(id),
+            selectedProcess: ContentView.selectedProcess(selection, in: id, section: source),
+            // The actions act on this store, so a card of another store is another card.
             actingOn: ObjectIdentifier(store),
             agents: store.agents,
             management: .make(store: store, workspace: workspace),
@@ -376,14 +353,15 @@ struct WorkspaceSectionView: View {
 
     /// What a card of `store` is handed of the jobs: the workspace's entry of the
     /// store's `jobs` part, and the section's actions with `jobs` only where the
-    /// store has that part (`withJobs(of:)`). Both card builders take it from here.
+    /// store has that part (`withJobs(of:)`), and `config` only where it has a `config`
+    /// part (`withConfig(of:)`).
     struct CardJobs {
         let jobs: JobWorkspace?
         let actions: SectionActions
     }
 
     static func cardJobs(of store: WorkspaceStore, workspace: UUID, actions: SectionActions) -> CardJobs {
-        CardJobs(jobs: store.jobs(of: workspace), actions: actions.withJobs(of: store))
+        CardJobs(jobs: store.jobs(of: workspace), actions: actions.withJobs(of: store).withConfig(of: store))
     }
 
     /// A process's or a test's row as the store has it now, looked up by kind and
@@ -458,26 +436,18 @@ struct WorkspaceSectionView: View {
     }
 }
 
-/// What only this Mac's own section has, beside its store: the things the control
-/// channel does not carry (the config flags and the local only marker), and what the
-/// window keeps for the section.
+/// What only this Mac's own section has, beside its store: what the window keeps for
+/// the section (its header and the pane's selection).
 ///
-/// Every member is a value the section is drawn from or an action it calls. Built by
-/// `ContentView` each time it is drawn, so a change in one of the values draws the
-/// section again.
+/// Every member is a value the section is drawn from. Built by `ContentView` each
+/// time it is drawn, so a change in one of the values draws the section again.
 @MainActor
 struct LocalSection {
     /// The title, drawn only while there is a remote section to tell this one from,
     /// and whether the section is collapsed.
     let header: LocalSectionHeader
-    let extras: LocalWorkspaceExtras
     /// What the pane shows, for the row and the process row a card marks.
     let selection: PaneSelection
-    /// Raised each time "Enable config sync" is used. Whether a workspace syncs is
-    /// read from disk when the section is drawn, and writing the file changes
-    /// nothing the section observes. Not read: a value that differs is what makes
-    /// the section be drawn again.
-    let syncEnabledAt: Int
 }
 
 /// What a section header's group picker does, built by `ContentView` for each

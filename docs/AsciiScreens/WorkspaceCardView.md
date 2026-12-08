@@ -15,12 +15,18 @@ takes:
   open Claude, an agent, activate, restart, stop, close, rename and send text), and one optional action for
   everything else. An item is offered when its action exists, so this is also what
   makes a card of another Mac offer less than a local one.
-- `extras` (`LocalWorkspaceExtras`, absent on a card of another Mac): what a local
-  card shows that the models do not carry, read from `ProjectStore` by workspace id
-  and by row id. That is whether `wietty.json` changed and a row's `local` marker.
-  The agent list, a row's program status and the jobs come from the section's
-  state, not from `extras`. Its presence is also what offers Copy ID for agent,
-  which only this Mac's section has.
+- `config` (`CardConfig`): what the card draws of its workspace's entry of the
+  section's `config` part (`store.config(of:)`), for this Mac's card and another's
+  alike: whether the workspace syncs, whether its `wietty.json` changed on disk,
+  whether some of its lines wait for approval, and why the file cannot be read. Nothing
+  else of the entry reaches the card (`CardConfig.make`), so an edit of a process, an
+  agent or the shell init lines draws no card. Nil where the section's store has no
+  `config` part (a Mac of 2.3.0) and for a workspace the part does not list. That is
+  unknown and not "sync off": the card then draws no config marker and its menu has no
+  Enable config sync. The agent list, a row's program status and the jobs come from the
+  section's state as well.
+- `isLocal`: whether the card is this Mac's own, which is what offers Copy ID for
+  agent, which only this Mac's section has.
 - `liveJob`: a process's or a test's row as it is now, by kind and name, from the
   section's store (`WorkspaceSectionView.liveJob`). Only the row's own leaf calls it
   (`LiveJobLeaf`), so a process or test that changes state draws that one row or
@@ -46,8 +52,7 @@ takes:
 - `selectedRow` (the id of the row the pane shows,
   for the local section and for a section of another Mac alike: the row stays marked
   through a restart and while it has no session), `selectedProcess` (the process whose log the
-  pane shows, of this card's section) and
-  `syncEnabled`, which belong to the window the card is drawn in.
+  pane shows, of this card's section), which belong to the window the card is drawn in.
 
 The card is compared on what does not tick, and rows read their live values
 themselves. It is `Equatable`, and a section builds it with `.equatable()`, so a
@@ -57,16 +62,16 @@ kind, which rows and which process row are marked, the shape of the jobs
 (`JobWorkspace.shape`: which processes and tests there are, in order, by name and
 kind, and all that is drawn of the checks, since the `!` marker and the Checks
 submenu are the card's own; without a `liveJob`, the jobs as drawn), never where a
-log ends, `collapsed`, `syncEnabled`,
-`management`, which optional actions the section has, whether there are extras and a
-`liveRow`, and which store the card's actions act on (the extras' store, or
-`actingOn` for a remote section). Without a `liveRow` each row's label, run state and bell are compared
+log ends, `collapsed`, `config`, `isLocal`,
+`management`, which optional actions the section has (`SectionActions.offered`, which
+lists whether there are config actions and whether Edit workspace… is one of them) and a
+`liveRow`, and which store the card's actions act on (`actingOn`). Without a `liveRow` each row's label, run state and bell are compared
 too. That matters because drawing a card again closes its open context menu, and a
 section that draws from a `WorkspaceStore` is drawn again on every title change of
-any row. What the extras answer is read from the store inside the card, so a change
-there draws the card again by itself. Whether sync is on is read from disk, which
-nothing observes, so the section reads it and "Enable config sync" makes the local
-section draw again (`ContentView.syncEnabledAt`).
+any row. A config edit of another workspace, or of this workspace's processes, agents
+or shell init lines, replaces the store's whole `config` part and draws the section
+again, and not the card, since the card compares its `CardConfig` only
+(`WorkspaceCardSkipsItsBodyTests`).
 
 Every section draws from a `WorkspaceStore` (`WorkspaceSectionView`), the local
 one from the store of this Mac's own core. The
@@ -81,8 +86,8 @@ both in a hosted section on a real store, for a remote section and for the local
 ## Expanded card
 
 A project renders as a `WorkspaceCardView`. The header carries the collapse
-chevron, the project name, the config-changed (`⟳`) and freshness (`!`) markers,
-and the git ahead/behind indicators. Below the header sit the Issue/PR pills, the
+chevron, the project name, the config markers (`⟳`, a shield and a triangle, below),
+the freshness (`!`) marker and the git ahead/behind indicators. Below the header sit the Issue/PR pills, the
 CI checks line, the test buttons line, the Processes group, and the terminal tree.
 
 The ahead/behind indicators are two stacked, right aligned rows on their own line
@@ -252,8 +257,6 @@ Legend:
   agent straight at this session's output. See `docs/mcp.md`.
 - "Close terminal" ends the session and removes the row, so no shell is left running
   that nothing can reach (`ProjectStore.releaseOrphaned`).
-- `⟳`: appears only when `wietty.json` changed on disk. Clicking it applies
-  the file to the rows (`WorkspaceCardView.header`, `actions.applyConfig`).
 - `!`: a red freshness marker (`exclamationmark.circle.fill`), shown only when one
   or more of the workspace's checks in the `jobs` part says action is needed
   (`actionNeeded`, `JobWorkspace.checksNeedingAction`). Clicking it opens a popover
@@ -269,8 +272,17 @@ there, and Run on one that runs does nothing); see
   of another Mac shows it as a local one does; a Mac that sends no `jobs` part
   shows none.
 - `(local)`: a row tracked locally but absent from `wietty.json`, kept alive
-  after an external removal (`TerminalRowView`, `isLocalOnly`, from
-  `LocalWorkspaceExtras.isLocalOnly(row:)`).
+  after an external removal (`TerminalRowView`, `isLocalOnly`, from the live row's
+  `localOnly`, which the channel carries as `local_only`, in a card of any section).
+- `⟳`, the shield and the triangle: the markers of the workspace's `config`, drawn
+  after the name in that order and before the red `!`, from
+  `WorkspaceCardView.markers(_:)`. `⟳` (orange) is there while `wietty.json` changed
+  on disk, and a click sends `config.apply`. The shield (`exclamationmark.shield.fill`,
+  orange, "wietty.json has lines that wait for approval. Click to read them.") is
+  there while lines wait for approval, and a click opens the window's approval sheet
+  (`ConfigActions.askApproval`). The triangle (`exclamationmark.triangle.fill`,
+  yellow) is there while the file cannot be read, with the reason as its help text and
+  no click.
 - The card draws no background of its own by default. When it owns the terminal the
   pane is showing (`isActive`, any of its rows selected) and the user set an "Active
   workspace background" in Settings › General › Colors, it fills with that colour, and
@@ -281,7 +293,7 @@ there, and Run on one that runs does nothing); see
 ## The workspace header's context menu
 
 Right clicking the header opens this. The items come from
-`WorkspaceMenu.items(actions:syncEnabled:)`, a pure type, so which of them a card
+`WorkspaceMenu.items(actions:agents:config:card:)`, a pure type, so which of them a card
 offers and in what order is asserted in CI (`WorkspaceMenuTests`) rather than only
 checkable by right clicking one. An item is in the list when the section has its
 action. The menu below is that of a section with every action, which is the local
@@ -348,8 +360,9 @@ one.
 - "Add workspace…" (`actions.addWorkspace`) is the `+` in the Local header, offered here
   too because a right click on a card is where a user already is when they want one
   more.
-- "Edit workspace…" (`actions.editWorkspace`) puts this workspace's own page in the pane,
-  the way the gear puts the app's settings there. See `WorkspaceSettingsView.md`.
+- "Edit workspace…" (`actions.config?.edit`) puts this workspace's own page in the pane,
+  the way the gear puts the app's settings there. See `WorkspaceSettingsView.md`. It is
+  offered where the section has an Edit page for its workspaces (this Mac's for now).
 - "Rename workspace…", "Reset name", "Group" and "Remove" manage the workspace on the
   section's store, and are offered only where that store manages
   (`management.canManage`): in every section of a Mac that sends a `groups` part,
@@ -364,8 +377,10 @@ one.
 - "Group" (`actions.setWorkspaceGroup`) is a submenu of the store's groups and None,
   the workspace's own marked; picking one sends `workspace.set_group`. "New group…"
   (`actions.askNewGroup`) asks a name, creates the group and puts the workspace in it.
-- "Enable config sync" (`actions.enableConfigSync`) appears only while sync is off, since sync
-  can only be turned on.
+- "Enable config sync" (`actions.config`) appears only while the workspace's `config`
+  entry says sync is off, since sync can only be turned on. It sends `config.enable_sync`
+  on the section's store, for this Mac and another alike. It is not offered without an
+  entry (a Mac of 2.3.0), and not for a file that exists and cannot be read.
 - "Remove" (`actions.removeWorkspace`) asks first, naming the workspace and how many
   of its terminals run, and then sends `workspace.delete`, which drops the workspace
   and its rows and closes their terminals too.
@@ -374,15 +389,16 @@ A remote card offers "Add Terminal", the two agent submenus over that Mac's agen
 (or "Claude" by name when its list is empty), "Checks" when that Mac sends a `jobs`
 part, and below a separator the four management items when that Mac manages.
 Those are what the control channel carries.
-The agent list is the serving Mac's, from the channel's state. The workspace itself
-is not this app's to edit or to sync: those items are absent whenever their action
-is nil, which is every remote card. A card of a Mac of 2.1.0 has no item below the
-separator, and the separator goes with them.
+The agent list is the serving Mac's, from the channel's state. A remote card also
+offers "Enable config sync" and has the config markers when that Mac sends a `config`
+part (2.4.0), and "Edit workspace…" once the Edit page can address another Mac's
+workspace (`actions.config?.edit`, nil for a remote section for now). A card of a Mac
+of 2.1.0 has no item below the separator, and the separator goes with them.
 
-The change indicator and the enable action only appear for workspaces that have,
-or can have, a `wietty.json`. "Enable config sync" lives in the header's
-context menu, shown only while sync is off, and writes the file from the
-workspace's current rows.
+The config markers and the enable action only appear for workspaces that have, or can
+have, a `wietty.json`. "Enable config sync" lives in the header's context menu, shown
+only while sync is off, and the serving Mac writes the file from the workspace's
+current rows (or adopts a file it finds there).
 
 ## Collapsed card
 

@@ -37,15 +37,19 @@ struct WorkspaceCardView: View, Equatable {
     /// Which of the optional actions exist is compared (`SectionActions.offered`).
     /// The actions themselves only act.
     let actions: SectionActions
-    /// What a local card shows that the channel does not carry: the config flag and a
-    /// row's local only marker. Nil for a card of another Mac, which shows none of it.
-    /// Also what says the card is this Mac's, which is where Copy ID for agent is
+    /// What the card draws of its workspace's entry of the section's `config` part:
+    /// the markers after the name and whether the menu offers Enable config sync. Nil
+    /// where the store has no `config` part (a Mac of 2.3.0) and for a workspace the
+    /// part does not list, which is unknown and not "sync off": the card then draws no
+    /// marker and offers no Enable config sync.
+    ///
+    /// Compared, and nothing else of the entry is (`CardConfig`).
+    let config: CardConfig?
+    /// Whether the card is this Mac's own, which is where Copy ID for agent is
     /// offered: a `ManagedProcessID` means something only to the serving Mac's MCP.
     ///
-    /// Whether there are extras, and of which store, is compared. What they answer is
-    /// read from the store, which is `@Observable`, where it is drawn: the config flag
-    /// in the body, the local only marker in the row's leaf.
-    let extras: LocalWorkspaceExtras?
+    /// Compared.
+    let isLocal: Bool
     /// The workspace's processes, tests and checks: its entry of the section's `jobs`
     /// part, for this Mac and for another alike. Nil where the section's store has no
     /// `jobs` part (a Mac of 2.2.0), and for a workspace the part does not list. The
@@ -87,17 +91,9 @@ struct WorkspaceCardView: View, Equatable {
     ///
     /// Compared.
     let selectedProcess: String?
-    /// Whether the workspace writes a `wietty.json`, which decides whether the menu
-    /// offers to turn sync on. True for a card of another Mac, which has no sync to
-    /// turn on here.
-    ///
-    /// Compared. A value the section hands over and not a question to `extras`,
-    /// because the answer is read from disk: nothing would tell the body that it
-    /// changed.
-    let syncEnabled: Bool
-    /// The object the section's actions act on, when the extras do not already say
-    /// (a remote section's store). A card is drawn with closures that act on it, so
-    /// a card of a store that was replaced must not pass for the same card.
+    /// The object the section's actions act on (its store). A card is drawn with
+    /// closures that act on it, so a card of a store that was replaced must not pass
+    /// for the same card.
     ///
     /// Compared.
     let actingOn: ObjectIdentifier?
@@ -139,8 +135,8 @@ struct WorkspaceCardView: View, Equatable {
         let selectedRows: [UUID]
         let selectedProcess: String?
         let jobs: JobWorkspace?
-        let syncEnabled: Bool
-        let extrasStore: ObjectIdentifier?
+        let config: CardConfig?
+        let isLocal: Bool
         let actingOn: ObjectIdentifier?
         let agents: [Agent]
         let management: WorkspaceCardActions
@@ -154,26 +150,27 @@ struct WorkspaceCardView: View, Equatable {
     let compared: Compared
 
     init(workspace: Workspace, collapsed: Bool, actions: SectionActions,
-         extras: LocalWorkspaceExtras? = nil,
+         config: CardConfig? = nil,
+         isLocal: Bool = false,
          jobs: JobWorkspace? = nil,
          liveJob: ((JobKind, JobRow) -> JobRow)? = nil,
          liveRow: ((TerminalRow) -> TerminalRow)? = nil,
          selectedRow: UUID? = nil,
          selectedProcess: String? = nil,
-         syncEnabled: Bool = true, actingOn: ObjectIdentifier? = nil,
+         actingOn: ObjectIdentifier? = nil,
          agents: [Agent] = [],
          management: WorkspaceCardActions = .unmanaged,
          onToggleCollapsed: @escaping () -> Void) {
         self.workspace = workspace
         self.collapsed = collapsed
         self.actions = actions
-        self.extras = extras
+        self.config = config
+        self.isLocal = isLocal
         self.jobs = jobs
         self.liveJob = liveJob
         self.liveRow = liveRow
         self.selectedRow = selectedRow
         self.selectedProcess = selectedProcess
-        self.syncEnabled = syncEnabled
         self.actingOn = actingOn
         self.agents = agents
         self.management = management
@@ -187,8 +184,8 @@ struct WorkspaceCardView: View, Equatable {
                 .map(\.id),
             selectedProcess: selectedProcess,
             jobs: liveJob == nil ? jobs?.drawn : jobs?.shape,
-            syncEnabled: syncEnabled,
-            extrasStore: extras.map { ObjectIdentifier($0.store) },
+            config: config,
+            isLocal: isLocal,
             actingOn: actingOn,
             agents: agents,
             management: management,
@@ -270,17 +267,13 @@ struct WorkspaceCardView: View, Equatable {
     /// The checks asking for action, which the red `!` marker is drawn for. Drawn as
     /// the rows carry them, never derived from a check's state.
     private var checksNeedingAction: [JobRow] { jobs?.checksNeedingAction ?? [] }
-    /// Read here, in the card's body, so a change redraws this card. Only a local
-    /// card has it.
-    private var configChanged: Bool { extras?.configChanged(workspace.id) ?? false }
-
     /// The object the card's actions act on, which a job's leaf compares: a leaf that
     /// compares equal keeps the closures it has, so a leaf of a replaced store must
     /// not pass for the same leaf.
-    private var owner: ObjectIdentifier? { compared.actingOn ?? compared.extrasStore }
+    private var owner: ObjectIdentifier? { compared.actingOn }
 
     /// Whether the card offers Copy ID for agent: on this Mac's section only.
-    private var copiesId: Bool { extras != nil }
+    private var copiesId: Bool { isLocal }
 
     /// Names one of the workspace's jobs for a request.
     private func ref(_ kind: JobKind, _ row: JobRow) -> JobRef {
@@ -436,13 +429,8 @@ struct WorkspaceCardView: View, Equatable {
                 .font(.title3)
                 .lineLimit(1)
                 .truncationMode(.middle)
-            if configChanged {
-                Button { actions.applyConfig?(workspace) } label: {
-                    Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
-                        .foregroundStyle(.orange)
-                        .help("wietty.json changed on disk. Click to apply.")
-                }
-                .buttonStyle(.plain)
+            ForEach(Self.markers(config), id: \.self) { marker in
+                markerView(marker)
             }
             if !checksNeedingAction.isEmpty {
                 Button { showingFreshness = true } label: {
@@ -464,10 +452,35 @@ struct WorkspaceCardView: View, Equatable {
             // items a card offers is asserted in CI rather than only by right
             // clicking one. This view supplies the actions, which is the half that
             // needs a card.
-            ForEach(WorkspaceMenu.items(actions: actions, agents: agents, syncEnabled: syncEnabled,
+            ForEach(WorkspaceMenu.items(actions: actions, agents: agents, config: config,
                                         card: management)) { item in
                 menuItem(item)
             }
+        }
+    }
+
+    /// One of the header's markers from the workspace's `config`. The first two are
+    /// buttons, which the section's config actions answer; the third is a note.
+    @ViewBuilder private func markerView(_ marker: CardMarker) -> some View {
+        switch marker {
+        case .changed:
+            Button { actions.config?.apply(workspace.id) } label: {
+                Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                    .foregroundStyle(.orange)
+                    .help("wietty.json changed on disk. Click to apply.")
+            }
+            .buttonStyle(.plain)
+        case .approval:
+            Button { actions.config?.askApproval(workspace.id) } label: {
+                Image(systemName: "exclamationmark.shield.fill")
+                    .foregroundStyle(.orange)
+                    .help("wietty.json has lines that wait for approval. Click to read them.")
+            }
+            .buttonStyle(.plain)
+        case let .error(message):
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.yellow)
+                .help(message)
         }
     }
 
@@ -497,8 +510,8 @@ struct WorkspaceCardView: View, Equatable {
         case .separator:
             Divider()
         case .editWorkspace:
-            if let editWorkspace = actions.editWorkspace {
-                Button(item.title) { editWorkspace(workspace) }
+            if let edit = actions.config?.edit {
+                Button(item.title) { edit(workspace.id) }
             }
         case .renameWorkspace:
             if let renameWorkspace = actions.renameWorkspace {
@@ -513,8 +526,8 @@ struct WorkspaceCardView: View, Equatable {
                 groupSubmenu(item, setGroup: setWorkspaceGroup)
             }
         case .enableConfigSync:
-            if let enableConfigSync = actions.enableConfigSync {
-                Button(item.title) { enableConfigSync(workspace) }
+            if let config = actions.config {
+                Button(item.title) { config.enableSync(workspace.id) }
             }
         case .removeWorkspace:
             if let removeWorkspace = actions.removeWorkspace {
@@ -639,7 +652,6 @@ struct WorkspaceCardView: View, Equatable {
                 TerminalRowLayout(
                     row: row,
                     liveRow: liveRow,
-                    extras: extras,
                     isSelected: isSelected(row),
                     handlers: handlers(for: row)
                 ) {
@@ -672,7 +684,6 @@ struct WorkspaceCardView: View, Equatable {
 private struct TerminalRowLayout<Menu: View>: View {
     let row: TerminalRow
     let liveRow: ((TerminalRow) -> TerminalRow)?
-    let extras: LocalWorkspaceExtras?
     let isSelected: Bool
     let handlers: WorkspaceCardView.RowHandlers
     @ViewBuilder let menu: () -> Menu
@@ -681,7 +692,6 @@ private struct TerminalRowLayout<Menu: View>: View {
         TerminalRowContent(
             row: row,
             liveRow: liveRow,
-            extras: extras,
             isSelected: isSelected,
             handlers: handlers
         )
@@ -702,14 +712,13 @@ private struct TerminalRowLayout<Menu: View>: View {
 struct TerminalRowContent: View {
     let row: TerminalRow
     let liveRow: ((TerminalRow) -> TerminalRow)?
-    let extras: LocalWorkspaceExtras?
     let isSelected: Bool
     let handlers: WorkspaceCardView.RowHandlers
 
     var body: some View { view }
 
-    /// The row as drawn. Everything that ticks is read here: the live row (its
-    /// status included) and the local only marker.
+    /// The row as drawn. Everything that ticks is read here: the live row, its
+    /// status and its local only marker included.
     var view: TerminalRowView {
         let row = liveRow?(self.row) ?? self.row
         return TerminalRowView(
@@ -719,7 +728,7 @@ struct TerminalRowContent: View {
             isRunning: row.running,
             needsAttention: row.needsAttention,
             programStatus: row.status.flatMap(ProgramStatusIndicator.init),
-            isLocalOnly: extras?.isLocalOnly(row: row.id) ?? false,
+            isLocalOnly: row.localOnly,
             isSelected: isSelected,
             onPlay: handlers.activate,
             onStop: handlers.stop,
