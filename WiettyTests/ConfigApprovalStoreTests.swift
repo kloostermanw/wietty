@@ -475,25 +475,6 @@ import WiettyCore
         #expect(store.projects[0].terminals.map(\.slot) == ["Terminal 1"])
     }
 
-    @Test func turningSyncOnReportsAWriteFailureInLastErrorAndNothingElse() throws {
-        let store = store(makeDefaults())
-        let url = try emptyFolder()
-        try store.addProject(url: url)
-        let id = store.projects[0].id
-        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: url.path)
-        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path) }
-        store.turnConfigSyncOn(for: id)
-        #expect(store.lastError?.isEmpty == false)
-
-        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
-        store.lastError = nil
-        store.turnConfigSyncOn(for: id)
-        #expect(store.lastError == nil)
-        #expect(store.isSyncEnabled(store.projects[0]))
-        store.turnConfigSyncOn(for: id)   // syncOn is no alert
-        #expect(store.lastError == nil)
-    }
-
     @Test func aWatcherEventThatChangesNothingDoesNotNotifyTheSyncSet() throws {
         let store = store(makeDefaults())
         let synced = folder(withConfig: WorkspaceConfig(name: nil, agents: [], terminals: ["T"]))

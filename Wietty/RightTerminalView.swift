@@ -63,6 +63,10 @@ struct RightTerminalView: View {
     var onRemoteRowGone: (RowAddress, UUID?) -> Void = { _, _ in }
     /// Settings' MCP Restart, handed up to `ContentView`, which owns the server.
     var onRestartMCPServer: () -> Void = {}
+    /// The management of a section's workspaces (its store, its requests, whether the
+    /// store is still the section's), or nil for a section that is gone. What the Edit
+    /// workspace page of that section is built on.
+    var workspaceManagement: (SectionSource) -> WorkspaceManagement? = { _ in nil }
     /// How many times a log was opened (`PaneRouter.logOpens`). Part of what the log
     /// pane follows, so Open log on the log already shown asks `logPane` again, which
     /// tries a dead feed again and keeps a live one.
@@ -136,28 +140,20 @@ struct RightTerminalView: View {
                        minHeight: SidebarWidth.paneMinimumHeight,
                        maxHeight: .infinity)
         case let .workspaceSettings(page):
-            // Only a page of this Mac is drawn until the page is replaced for every
-            // section. Another Mac's gets the placeholder, which nothing reaches yet.
-            if page.section == .local {
-                // The same floor again, so which page is up cannot change how small the
-                // window can get.
-                WorkspaceSettingsView(store: store, project: store.projects.first { $0.id == page.workspace })
-                    // Load bearing. The editors hold per-workspace `@State` (the shell
-                    // init draft, each row's in-progress edit buffer) seeded from the
-                    // project in `init`, which SwiftUI ignores on reuse. Switching from
-                    // one workspace's Edit page to another keeps this one branch's
-                    // structural identity, so without an id the second workspace would
-                    // inherit the first's drafts and a Save would write them into the
-                    // wrong `wietty.json`. Keying to the id gives each workspace its own
-                    // editor state, the same way the terminal pane keys to its row.
-                    .id(page.workspace)
-                    .frame(minWidth: SidebarWidth.paneMinimum,
-                           minHeight: SidebarWidth.paneMinimumHeight,
-                           maxHeight: .infinity)
-            } else {
-                Text("Workspace removed").foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
+            // Any section's page, from that section's store. The same floor again, so
+            // which page is up cannot change how small the window can get.
+            WorkspaceSettingsHost(address: page, management: workspaceManagement(page.section))
+                // Load bearing. The editors hold per workspace `@State` (the shell init
+                // draft, each row's form while it is open), which SwiftUI keeps when the
+                // view is reused. Switching from one workspace's page to another keeps
+                // this one branch's structural identity, so without an id the second
+                // workspace would inherit the first's drafts and a Save would send them
+                // for the wrong workspace. Keyed by the whole address: the same id in
+                // two sections is two workspaces.
+                .id(page)
+                .frame(minWidth: SidebarWidth.paneMinimum,
+                       minHeight: SidebarWidth.paneMinimumHeight,
+                       maxHeight: .infinity)
         case let .row(row):
             pane(row)
         case .none:
@@ -189,5 +185,23 @@ struct RightTerminalView: View {
             // A row of this Mac that left is replaced by `TerminalSelection`, by the
             // same rule, also while something covers the pane.
             onRowGone: { next in if let row, !local { onRemoteRowGone(row, next) } })
+    }
+}
+
+/// The Edit workspace page of one section, built on that section's store and requests.
+/// The section's banner is read here, in this view's own body, so a refusal redraws the
+/// page and nothing above it; the page reads the store in its own.
+private struct WorkspaceSettingsHost: View {
+    let address: WorkspaceAddress
+    let management: WorkspaceManagement?
+
+    var body: some View {
+        WorkspaceSettingsView(
+            store: management?.store, address: address,
+            edits: management.map {
+                ConfigEdits.make(store: $0.store, requests: $0.requests, workspace: address.workspace,
+                                 reports: $0.storeIsCurrent)
+            },
+            banner: management?.requests.message)
     }
 }

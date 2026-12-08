@@ -1,18 +1,26 @@
 import SwiftUI
 import WiettyCore
+import WiettyShared
 
 /// One workspace's own page, reached from "Edit workspace…" in its card's menu and
-/// drawn in the pane beside the sidebar, the way the app's settings are.
+/// drawn in the main window's pane, the way the app's settings are. The same page for a
+/// workspace of this Mac and of another: it reads its section's store and asks that
+/// store for every edit.
 ///
-/// The page edits the workspace's `wietty.json`: its shell-init prelude, agents,
-/// terminals, processes and tests. Those need a `wietty.json` to write to, which only
-/// exists once config sync is on, so when sync is off the page offers to turn it on
-/// rather than showing empty editors. The workspace's group is not here: the card's
-/// Group submenu sets it, over the control channel, in every section.
+/// The page edits the workspace's `wietty.json`: its shell init prelude, agents,
+/// terminals, processes, tests and checks, as the section's `config` part carries them.
+/// What it draws is `content` (`WorkspaceSettingsContent.resolve`): the editors, or in
+/// their place Enable config sync while there is no file, the lines that wait for
+/// approval with Allow, or the error of a file that cannot be read. The workspace's
+/// group is not here: the card's Group submenu sets it.
 ///
-/// Every edit routes through a `store` mutator that rebuilds the file from the
-/// workspace's live state and agrees to the lines it now runs: typing a command
-/// here is the consent the config-approval prompt would otherwise ask for.
+/// Every edit is a request on the store (`ConfigEdits`). The serving Mac writes the file
+/// and agrees to the lines it now runs: typing a command here is the consent the
+/// approval sheet would otherwise ask for. A refusal is the section's banner, also drawn
+/// on top of this page (`banner`), and a save that was refused keeps its row in edit
+/// mode. Nothing is changed ahead of the answer: the state that follows draws it.
+///
+/// Only `ConfigReconcile.defaultAgentType` is read of `WiettyCore`, which is pure.
 struct WorkspaceSettingsView: View {
     static let shellInitSectionTitle = "Shell init"
     static let agentsSectionTitle = "Agents"
@@ -23,152 +31,194 @@ struct WorkspaceSettingsView: View {
     /// The button shown when sync is off, and the same wording as the card menu's
     /// item so the two read as the one action.
     static let enableSyncTitle = "Enable config sync"
+    /// The button under the lines that wait for approval. An ordinary button, not the
+    /// default one, as in the approval sheet: Return must not approve lines nobody read.
+    static let allowTitle = "Allow"
+    static let removedTitle = "Workspace removed"
 
-    /// The store the page reads from and writes back to. The page reflects a row
-    /// opened elsewhere without being rebuilt.
-    let store: ProjectStore
+    /// The store of the page's section, or nil for a section that is gone.
+    let store: WorkspaceStore?
+    let address: WorkspaceAddress
+    /// The page's requests on `store`, or nil with it.
+    let edits: ConfigEdits?
+    /// The section's banner: the last refusal, in the server's words.
+    let banner: String?
 
-    /// Runs one edit and says whether it was applied; see `ConfigEditReport`.
-    @discardableResult
-    private func edit(_ body: () throws -> Void) -> Bool {
-        ConfigEditReport.run(on: store, body)
+    /// What the page draws, read from the store each time the body is.
+    var content: WorkspaceSettingsContent {
+        guard let store, edits != nil else { return .removed }
+        return .resolve(workspace: store.workspaces.first { $0.id == address.workspace },
+                        entry: store.config(of: address.workspace))
     }
 
-    /// The workspace this page is about, or nil when it has been removed while the
-    /// page was up. `PaneRouter.workspacesChanged` takes the page off the screen a
-    /// moment later; this covers the frame in between, the way the pane's "Connection
-    /// removed" placeholder does.
-    let project: Project?
-
-    /// Bumped after turning sync on. `isSyncEnabled` reads an observed set now, so this
-    /// is only a belt for the page's own edits and goes with the page's rework.
-    @State private var revision = 0
-
     var body: some View {
-        if let project {
+        let shown = content
+        if let edits, shown != .removed {
             Form {
-                let _ = revision
-                if store.isSyncEnabled(project) {
-                    configSections(for: project)
-                } else {
-                    syncDisabledSection(for: project)
+                if let banner {
+                    Section {
+                        Label(banner, systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.red)
+                            .textSelection(.enabled)
+                    }
+                }
+                switch shown {
+                case let .pending(lines): pendingSection(lines, edits: edits)
+                case let .unreadable(error): unreadableSection(error)
+                case .syncOff: syncOffSection(edits: edits)
+                case let .editors(entry, rows): WorkspaceConfigEditors(entry: entry, rows: rows, edits: edits)
+                case .removed: EmptyView()
                 }
             }
             .formStyle(.grouped)
             .textFieldStyle(.roundedBorder)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            ContentUnavailableView("Workspace removed", systemImage: "folder.badge.minus")
+            // The frame between a removal and the router taking the page away
+            // (`PaneRouter.workspacesChanged`), the way the pane's "Connection removed"
+            // placeholder covers its own.
+            ContentUnavailableView(Self.removedTitle, systemImage: "folder.badge.minus")
         }
     }
 
-    // MARK: Sync off
+    // MARK: In place of the editors
 
-    @ViewBuilder private func syncDisabledSection(for project: Project) -> some View {
+    @ViewBuilder private func syncOffSection(edits: ConfigEdits) -> some View {
         Section("Config file") {
             caption("This workspace has no wietty.json yet, so there is nothing to edit "
                     + "below. Turn config sync on to write one from the workspace's "
                     + "current terminals and agents; then its shell init, agents, "
-                    + "terminals, processes and tests can be edited here.")
-            Button(Self.enableSyncTitle) {
-                store.turnConfigSyncOn(for: project.id)
-                revision += 1
+                    + "terminals, processes, tests and checks can be edited here.")
+            Button(Self.enableSyncTitle) { edits.enableSync() }
+        }
+    }
+
+    /// The lines drawn as the approval sheet draws them, and Allow with exactly those.
+    @ViewBuilder private func pendingSection(_ lines: [String], edits: ConfigEdits) -> some View {
+        Section("Waits for approval") {
+            caption("This folder's wietty.json asks to run the lines below. They run in the "
+                    + "folder, as you, and some can start without being clicked. Nothing in "
+                    + "the file is applied or can be edited here until they are allowed.")
+            ConfigApprovalLines(lines: lines)
+            HStack {
+                Spacer()
+                Button(Self.allowTitle) { edits.approve(lines) }
             }
         }
     }
 
-    // MARK: wietty.json sections
-
-    /// Reads the live stored workspace so edits made through the store show at once;
-    /// falls back to the passed-in copy for the frame before the store catches up.
-    private func live(_ project: Project) -> Project {
-        store.projects.first { $0.id == project.id } ?? project
+    @ViewBuilder private func unreadableSection(_ error: String) -> some View {
+        Section("Config file") {
+            caption("This workspace's wietty.json cannot be read, so nothing in it can be "
+                    + "edited here. Fix the file on disk, and the editors come back once it reads.")
+            Text(error)
+                .font(.system(.caption, design: .monospaced))
+                .foregroundStyle(.red)
+                .textSelection(.enabled)
+        }
     }
 
-    @ViewBuilder private func configSections(for project: Project) -> some View {
-        let current = live(project)
-        let id = current.id
-        let agents = current.terminals.filter { $0.kind == .claude }
-        let terminals = current.terminals.filter { $0.kind == .terminal }
-        let processNames = (current.configProcesses ?? [:]).keys.sorted()
-        let testNames = (current.configTests ?? [:]).keys.sorted()
-        let checkNames = (current.configChecks ?? [:]).keys.sorted()
+    private func caption(_ text: String) -> some View {
+        Text(text).font(.caption).foregroundStyle(.secondary)
+    }
+}
 
-        Section(Self.shellInitSectionTitle) {
-            ShellInitEditor(lines: current.configShellInit ?? []) { lines in edit { try store.setShellInit(lines, for: id) } }
+// MARK: - The editors
+
+/// The page's sections while sync is on and nothing waits: one per part of the file,
+/// each row an edit of its own on the section's store.
+struct WorkspaceConfigEditors: View {
+    let entry: WorkspaceConfigState
+    /// The workspace's rows, for whether an agent row has a session.
+    let rows: [TerminalRow]
+    let edits: ConfigEdits
+
+    private func hasSession(_ row: UUID) -> Bool {
+        rows.first { $0.id == row }.map { !$0.session.isEmpty } ?? false
+    }
+
+    /// A drag of a row of `items`, as the one move the wire knows.
+    private func move<Item>(_ items: [Item], row: @escaping (Item) -> UUID) -> (IndexSet, Int) -> Void {
+        { offsets, offset in
+            guard let move = ConfigDraft.move(from: offsets, toOffset: offset), items.indices.contains(move.from)
+            else { return }
+            edits.moveRow(row(items[move.from]), move.to)
+        }
+    }
+
+    var body: some View {
+        Section(WorkspaceSettingsView.shellInitSectionTitle) {
+            ShellInitEditor(lines: entry.shellInit) { await edits.setShellInit($0) }
             caption("Shell lines run before every process and test command, in the same "
                     + "shell as the command. One line each. Use it for setup the "
                     + "environment map cannot express, such as sourcing a script.")
         }
 
-        ListSettingsSection(title: Self.agentsSectionTitle, isEmpty: agents.isEmpty) {
-            ReorderableForEach(items: agents,
-                               onMove: { a0, a1 in edit { try store.moveConfigRows(kind: .claude, fromOffsets: a0,
-                                                              toOffset: a1, for: id) } }) { ref in
-                AgentConfigRow(ref: ref,
-                               onSave: { a0, a1, a2, a3 in edit { try store.updateConfigRow(ref.id, slot: a0, type: a1, prefix: a2,
-                                                               fixedNaming: a3, for: id) } },
-                               onDelete: { edit { try store.removeConfigRow(ref.id, for: id) } })
+        ListSettingsSection(title: WorkspaceSettingsView.agentsSectionTitle, isEmpty: entry.agents.isEmpty) {
+            ReorderableForEach(items: entry.agents, onMove: move(entry.agents, row: \.row)) { definition in
+                AgentConfigRow(definition: definition, hasSession: hasSession(definition.row),
+                               onSave: { slot, type, prefix, fixedNaming in
+                                   await edits.updateRow(definition.row, slot, type, prefix, fixedNaming)
+                               },
+                               onDelete: { edits.removeRow(definition.row) })
             }
         } addForm: { collapse in
-            AddAgentForm(onAdd: { a0, a1, a2, a3 in edit { try store.addAgentRow(slot: a0, type: a1, prefix: a2, fixedNaming: a3, for: id) } },
-                         onAdded: collapse)
+            AddAgentForm(onAdd: { slot, type, prefix, fixedNaming in
+                await edits.addRow(.agent, slot, type, prefix, fixedNaming)
+            }, onAdded: collapse)
         } footer: {
             caption("Agent rows to lay out, in order. Type is the line the row runs "
                     + "(claude by default). A row that is open keeps the line it started "
                     + "with; close it to change what it runs.")
         }
 
-        ListSettingsSection(title: Self.terminalsSectionTitle, isEmpty: terminals.isEmpty) {
-            ReorderableForEach(items: terminals,
-                               onMove: { a0, a1 in edit { try store.moveConfigRows(kind: .terminal, fromOffsets: a0,
-                                                              toOffset: a1, for: id) } }) { ref in
-                TerminalConfigRow(ref: ref,
-                                  onSave: { a0 in edit { try store.updateConfigRow(ref.id, slot: a0, type: "", prefix: "",
-                                                                  fixedNaming: false, for: id) } },
-                                  onDelete: { edit { try store.removeConfigRow(ref.id, for: id) } })
+        ListSettingsSection(title: WorkspaceSettingsView.terminalsSectionTitle, isEmpty: entry.terminals.isEmpty) {
+            ReorderableForEach(items: entry.terminals, onMove: move(entry.terminals, row: \.row)) { definition in
+                TerminalConfigRow(definition: definition,
+                                  onSave: { slot in await edits.updateRow(definition.row, slot, nil, nil, nil) },
+                                  onDelete: { edits.removeRow(definition.row) })
             }
         } addForm: { collapse in
-            AddTerminalForm(onAdd: { a0 in edit { try store.addTerminalRow(slot: a0, for: id) } }, onAdded: collapse)
+            AddTerminalForm(onAdd: { slot in await edits.addRow(.terminal, slot, nil, nil, nil) }, onAdded: collapse)
         } footer: {
             caption("Terminal rows to open, in order. Each is just a label.")
         }
 
-        ListSettingsSection(title: Self.processesSectionTitle, isEmpty: processNames.isEmpty) {
-            ForEach(processNames, id: \.self) { name in
-                ProcessConfigRow(name: name, config: current.configProcesses?[name] ?? ProcessConfig(command: ""),
-                                 onSave: { a0, a1, a2 in edit { try store.updateProcess(originalName: a0, name: a1, config: a2, for: id) } },
-                                 onDelete: { edit { try store.removeProcess(name: name, for: id) } })
+        ListSettingsSection(title: WorkspaceSettingsView.processesSectionTitle, isEmpty: entry.processes.isEmpty) {
+            ForEach(entry.processes) { definition in
+                ProcessConfigRow(name: definition.name, value: definition.value,
+                                 onSave: { original, name, value in await edits.setItem(name, original, .process(value)) },
+                                 onDelete: { edits.removeItem(.process, definition.name) })
             }
         } addForm: { collapse in
-            AddProcessForm(onAdd: { a0, a1 in edit { try store.addProcess(name: a0, config: a1, for: id) } }, onAdded: collapse)
+            AddProcessForm(onAdd: { name, value in await edits.setItem(name, nil, .process(value)) }, onAdded: collapse)
         } footer: {
             caption("Supervised processes, run by the app in the workspace folder. "
                     + "A long-running process is watched in the foreground; a daemon "
                     + "starts and detaches; a short-running one runs once.")
         }
 
-        ListSettingsSection(title: Self.testsSectionTitle, isEmpty: testNames.isEmpty) {
-            ForEach(testNames, id: \.self) { name in
-                TestConfigRow(name: name, config: current.configTests?[name] ?? TestConfig(command: ""),
-                              onSave: { a0, a1, a2 in edit { try store.updateTest(originalName: a0, name: a1, config: a2, for: id) } },
-                              onDelete: { edit { try store.removeTest(name: name, for: id) } })
+        ListSettingsSection(title: WorkspaceSettingsView.testsSectionTitle, isEmpty: entry.tests.isEmpty) {
+            ForEach(entry.tests) { definition in
+                TestConfigRow(name: definition.name, value: definition.value,
+                              onSave: { original, name, value in await edits.setItem(name, original, .test(value)) },
+                              onDelete: { edits.removeItem(.test, definition.name) })
             }
         } addForm: { collapse in
-            AddTestForm(onAdd: { a0, a1 in edit { try store.addTest(name: a0, config: a1, for: id) } }, onAdded: collapse)
+            AddTestForm(onAdd: { name, value in await edits.setItem(name, nil, .test(value)) }, onAdded: collapse)
         } footer: {
             caption("Run-to-completion checks. Exit code 0 passes, anything else fails. "
                     + "They show as the row of buttons on the workspace card.")
         }
 
-        ListSettingsSection(title: Self.checksSectionTitle, isEmpty: checkNames.isEmpty) {
-            ForEach(checkNames, id: \.self) { name in
-                CheckConfigRow(name: name, config: current.configChecks?[name] ?? CheckConfig(command: ""),
-                               onSave: { a0, a1, a2 in edit { try store.updateCheck(originalName: a0, name: a1, config: a2, for: id) } },
-                               onDelete: { edit { try store.removeCheck(name: name, for: id) } })
+        ListSettingsSection(title: WorkspaceSettingsView.checksSectionTitle, isEmpty: entry.checks.isEmpty) {
+            ForEach(entry.checks) { definition in
+                CheckConfigRow(name: definition.name, value: definition.value,
+                               onSave: { original, name, value in await edits.setItem(name, original, .check(value)) },
+                               onDelete: { edits.removeItem(.check, definition.name) })
             }
         } addForm: { collapse in
-            AddCheckForm(onAdd: { a0, a1 in edit { try store.addCheck(name: a0, config: a1, for: id) } }, onAdded: collapse)
+            AddCheckForm(onAdd: { name, value in await edits.setItem(name, nil, .check(value)) }, onAdded: collapse)
         } footer: {
             caption("Freshness checks, run on the poll tick in the workspace folder. A "
                     + "non-zero exit means the check needs attention and lights the red "
@@ -181,7 +231,7 @@ struct WorkspaceSettingsView: View {
     }
 }
 
-// MARK: - Shared field editor
+// MARK: - Shared pieces
 
 /// A bordered multi-line editor, the sibling of Settings' `PromptBodyEditor`: the
 /// grouped form's `.roundedBorder` field style reaches `TextField` but not
@@ -200,18 +250,47 @@ struct ConfigTextEditor: View {
     }
 }
 
+/// Cancel and Save under a row's inline form. Save waits for its answer: it is
+/// disabled, with a spinner beside it, until the server has said yes or no.
+struct ConfigEditButtons: View {
+    let canSave: Bool
+    let saving: Bool
+    let onCancel: () -> Void
+    let onSave: () -> Void
+
+    var body: some View {
+        HStack {
+            Button("Cancel", action: onCancel)
+            Spacer()
+            if saving { ProgressView().controlSize(.small) }
+            Button("Save", action: onSave).disabled(!canSave || saving)
+        }
+    }
+}
+
+/// The kinds of process the file knows, as it writes them.
+enum ConfigProcessKinds {
+    static let all = ["long_running", "daemon", "short_running"]
+}
+
+private extension String {
+    var isBlank: Bool { trimmingCharacters(in: .whitespaces).isEmpty }
+}
+
 // MARK: - Shell init
 
-/// The workspace-wide `shell_init`, edited as a block of lines. A draft that only
-/// commits on Save, rather than rewriting the file on every keystroke; the Save and
-/// Revert buttons appear once the draft differs from what is stored.
+/// The workspace wide `shell_init`, edited as a block of lines. A draft that only
+/// commits on Save, rather than rewriting the file on every keystroke; Save and Revert
+/// appear once the draft differs from what is stored. A draft nobody edited follows the
+/// lines that arrive (`ConfigDraft.next`); an edited one is kept.
 struct ShellInitEditor: View {
     let lines: [String]
-    let onSave: ([String]) -> Void
+    let onSave: ([String]) async -> Bool
 
     @State private var draft: String
+    @State private var saving = false
 
-    init(lines: [String], onSave: @escaping ([String]) -> Void) {
+    init(lines: [String], onSave: @escaping ([String]) async -> Bool) {
         self.lines = lines
         self.onSave = onSave
         _draft = State(initialValue: ConfigFieldText.fromLines(lines))
@@ -226,81 +305,117 @@ struct ShellInitEditor: View {
                 HStack {
                     Button("Revert") { draft = ConfigFieldText.fromLines(lines) }
                     Spacer()
-                    Button("Save") { onSave(ConfigFieldText.toLines(draft)) }
+                    if saving { ProgressView().controlSize(.small) }
+                    Button("Save") { save() }.disabled(saving)
                 }
             }
+        }
+        .onChange(of: lines) { shown, arrived in
+            let typed = ConfigFieldText.toLines(draft)
+            let next = ConfigDraft.next(draft: typed, shown: shown, arrived: arrived)
+            if next != typed { draft = ConfigFieldText.fromLines(next) }
+        }
+    }
+
+    private func save() {
+        guard !saving else { return }
+        saving = true
+        Task {
+            _ = await onSave(ConfigFieldText.toLines(draft))
+            saving = false
         }
     }
 }
 
 // MARK: - Agent rows
 
+/// What an agent row's form holds while it is edited.
+struct AgentDraft: Equatable {
+    var slot: String
+    var type: String
+    var prefix: String
+    var fixedNaming: Bool
+
+    init(slot: String, type: String, prefix: String, fixedNaming: Bool) {
+        self.slot = slot
+        self.type = type
+        self.prefix = prefix
+        self.fixedNaming = fixedNaming
+    }
+
+    init(_ definition: AgentRowDefinition) {
+        self.init(slot: definition.slot, type: definition.type, prefix: definition.prefix,
+                  fixedNaming: definition.fixedNaming)
+    }
+
+    /// The type sent: an empty field is the default line, as the add form reads it.
+    var sentType: String { type.isBlank ? ConfigReconcile.defaultAgentType : type }
+}
+
 /// One agent row: a summary with edit and delete buttons, or an inline form for its
-/// slot, the line it runs, a name prefix and the fixed-naming flag. `init` takes the
-/// editing state so a render of the section covers the editing half too, the same
-/// reason `AgentRow`'s does.
+/// slot, the line it runs, a name prefix and the fixed naming flag. `init` takes the
+/// editing state so a render of the section covers the editing half too.
+///
+/// The form starts from the row's values when the pencil is pressed, and keeps what is
+/// typed while it is open, whatever state arrives. Save sends every field as it is
+/// shown, a cleared prefix as an empty one.
 struct AgentConfigRow: View {
-    let ref: TerminalRef
-    /// slot, type, prefix, fixedNaming -> accepted. False keeps the row editing so a
-    /// slot collision does not silently drop the edit.
-    let onSave: (String, String, String, Bool) -> Bool
+    let definition: AgentRowDefinition
+    /// The row is open: it keeps the line it started with, so its type cannot be edited.
+    let hasSession: Bool
+    /// slot, type, prefix, fixedNaming -> accepted. False keeps the row editing; the
+    /// reason is the section's banner.
+    let onSave: (String, String, String, Bool) async -> Bool
     let onDelete: () -> Void
 
     @State private var isEditing: Bool
-    @State private var slot: String
-    @State private var type: String
-    @State private var prefix: String
-    @State private var fixedNaming: Bool
-    @State private var rejected = false
+    @State private var draft: AgentDraft
+    @State private var saving = false
 
-    init(ref: TerminalRef, isEditing: Bool = false,
-         onSave: @escaping (String, String, String, Bool) -> Bool, onDelete: @escaping () -> Void) {
-        self.ref = ref
+    init(definition: AgentRowDefinition, hasSession: Bool, isEditing: Bool = false,
+         onSave: @escaping (String, String, String, Bool) async -> Bool, onDelete: @escaping () -> Void) {
+        self.definition = definition
+        self.hasSession = hasSession
         self.onSave = onSave
         self.onDelete = onDelete
         _isEditing = State(initialValue: isEditing)
-        _slot = State(initialValue: ref.slot)
-        _type = State(initialValue: ref.command ?? ConfigReconcile.defaultAgentType)
-        _prefix = State(initialValue: ref.prefix)
-        _fixedNaming = State(initialValue: ref.fixedNaming)
+        _draft = State(initialValue: AgentDraft(definition))
     }
 
-    private var hasSession: Bool { !ref.sessionId.isEmpty }
+    /// The name the row shows: its slot, behind its prefix.
+    private var shownName: String {
+        let prefix = definition.prefix.trimmingCharacters(in: .whitespacesAndNewlines)
+        return prefix.isEmpty ? definition.slot : "\(prefix) \(definition.slot)"
+    }
 
     var body: some View {
         if isEditing {
             VStack(alignment: .leading, spacing: 6) {
-                TextField("Slot", text: $slot)
-                TextField("Type (the line it runs)", text: $type)
+                TextField("Slot", text: $draft.slot)
+                TextField("Type (the line it runs)", text: $draft.type)
                     .disabled(hasSession)
                 if hasSession {
                     Text("This row is open, so it keeps the line it started with. "
                          + "Close it to change the type.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                TextField("Prefix", text: $prefix)
-                Toggle("Fixed naming", isOn: $fixedNaming)
-                if rejected {
-                    Label("Another agent row already uses that slot.",
-                          systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption).foregroundStyle(.red)
-                }
-                HStack {
-                    Button("Cancel") { cancel() }
-                    Spacer()
-                    Button("Save") { save() }.disabled(slot.trimmingCharacters(in: .whitespaces).isEmpty)
-                }
+                TextField("Prefix", text: $draft.prefix)
+                Toggle("Fixed naming", isOn: $draft.fixedNaming)
+                ConfigEditButtons(canSave: !draft.slot.isBlank, saving: saving,
+                                  onCancel: { isEditing = false }, onSave: save)
             }
             .settingsFormBox()
         } else {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(ref.displayName)
-                    Text(ref.command ?? ConfigReconcile.defaultAgentType)
-                        .font(.caption).foregroundStyle(.secondary)
+                    Text(shownName)
+                    Text(definition.type).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button { isEditing = true } label: { Image(systemName: "pencil") }
+                Button {
+                    draft = AgentDraft(definition)
+                    isEditing = true
+                } label: { Image(systemName: "pencil") }
                     .buttonStyle(.borderless).help("Edit agent row")
                 Button(role: .destructive, action: onDelete) { Image(systemName: "trash") }
                     .buttonStyle(.borderless).help("Remove agent row")
@@ -308,52 +423,52 @@ struct AgentConfigRow: View {
         }
     }
 
-    private func cancel() {
-        slot = ref.slot
-        type = ref.command ?? ConfigReconcile.defaultAgentType
-        prefix = ref.prefix
-        fixedNaming = ref.fixedNaming
-        rejected = false
-        isEditing = false
-    }
-
     private func save() {
-        if onSave(slot, type, prefix, fixedNaming) {
-            rejected = false
-            isEditing = false
-        } else {
-            rejected = true
+        guard !saving else { return }
+        saving = true
+        let sent = draft
+        Task {
+            if await onSave(sent.slot, sent.sentType, sent.prefix, sent.fixedNaming) { isEditing = false }
+            saving = false
         }
     }
 }
 
-/// The add form under the agent list: slot, type, prefix and the fixed-naming flag.
+/// The add form under the agent list: slot, type, prefix and the fixed naming flag.
 /// Its own state, cleared on a successful add.
 struct AddAgentForm: View {
-    let onAdd: (String, String, String, Bool) -> Bool
+    let onAdd: (String, String, String, Bool) async -> Bool
     var onAdded: () -> Void = {}
 
-    @State private var slot = ""
-    @State private var type = ConfigReconcile.defaultAgentType
-    @State private var prefix = ""
-    @State private var fixedNaming = false
+    @State private var draft = AgentDraft(slot: "", type: ConfigReconcile.defaultAgentType, prefix: "",
+                                          fixedNaming: false)
+    @State private var adding = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            TextField("Slot", text: $slot)
-            TextField("Type (the line it runs)", text: $type)
-            TextField("Prefix", text: $prefix)
-            Toggle("Fixed naming", isOn: $fixedNaming)
+            TextField("Slot", text: $draft.slot)
+            TextField("Type (the line it runs)", text: $draft.type)
+            TextField("Prefix", text: $draft.prefix)
+            Toggle("Fixed naming", isOn: $draft.fixedNaming)
             HStack {
                 Spacer()
-                Button("Add agent row") {
-                    if onAdd(slot, type.isEmpty ? ConfigReconcile.defaultAgentType : type, prefix, fixedNaming) {
-                        slot = ""; type = ConfigReconcile.defaultAgentType; prefix = ""; fixedNaming = false
-                        onAdded()
-                    }
-                }
-                .disabled(slot.trimmingCharacters(in: .whitespaces).isEmpty)
+                if adding { ProgressView().controlSize(.small) }
+                Button("Add agent row") { add() }
+                    .disabled(draft.slot.isBlank || adding)
             }
+        }
+    }
+
+    private func add() {
+        guard !adding else { return }
+        adding = true
+        let sent = draft
+        Task {
+            if await onAdd(sent.slot, sent.sentType, sent.prefix, sent.fixedNaming) {
+                draft = AgentDraft(slot: "", type: ConfigReconcile.defaultAgentType, prefix: "", fixedNaming: false)
+                onAdded()
+            }
+            adding = false
         }
     }
 }
@@ -363,44 +478,39 @@ struct AddAgentForm: View {
 /// One terminal row: just a label. A summary with edit and delete, or an inline
 /// field for the label.
 struct TerminalConfigRow: View {
-    let ref: TerminalRef
-    let onSave: (String) -> Bool
+    let definition: TerminalRowDefinition
+    let onSave: (String) async -> Bool
     let onDelete: () -> Void
 
     @State private var isEditing: Bool
     @State private var slot: String
-    @State private var rejected = false
+    @State private var saving = false
 
-    init(ref: TerminalRef, isEditing: Bool = false,
-         onSave: @escaping (String) -> Bool, onDelete: @escaping () -> Void) {
-        self.ref = ref
+    init(definition: TerminalRowDefinition, isEditing: Bool = false,
+         onSave: @escaping (String) async -> Bool, onDelete: @escaping () -> Void) {
+        self.definition = definition
         self.onSave = onSave
         self.onDelete = onDelete
         _isEditing = State(initialValue: isEditing)
-        _slot = State(initialValue: ref.slot)
+        _slot = State(initialValue: definition.slot)
     }
 
     var body: some View {
         if isEditing {
             VStack(alignment: .leading, spacing: 6) {
                 TextField("Label", text: $slot)
-                if rejected {
-                    Label("Another terminal row already uses that label.",
-                          systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption).foregroundStyle(.red)
-                }
-                HStack {
-                    Button("Cancel") { cancel() }
-                    Spacer()
-                    Button("Save") { save() }.disabled(slot.trimmingCharacters(in: .whitespaces).isEmpty)
-                }
+                ConfigEditButtons(canSave: !slot.isBlank, saving: saving,
+                                  onCancel: { isEditing = false }, onSave: save)
             }
             .settingsFormBox()
         } else {
             HStack {
-                Text(ref.slot)
+                Text(definition.slot)
                 Spacer()
-                Button { isEditing = true } label: { Image(systemName: "pencil") }
+                Button {
+                    slot = definition.slot
+                    isEditing = true
+                } label: { Image(systemName: "pencil") }
                     .buttonStyle(.borderless).help("Rename terminal row")
                 Button(role: .destructive, action: onDelete) { Image(systemName: "trash") }
                     .buttonStyle(.borderless).help("Remove terminal row")
@@ -408,137 +518,151 @@ struct TerminalConfigRow: View {
         }
     }
 
-    private func cancel() { slot = ref.slot; rejected = false; isEditing = false }
-
     private func save() {
-        if onSave(slot) { rejected = false; isEditing = false } else { rejected = true }
+        guard !saving else { return }
+        saving = true
+        let sent = slot
+        Task {
+            if await onSave(sent) { isEditing = false }
+            saving = false
+        }
     }
 }
 
 /// The add form under the terminal list: one label field.
 struct AddTerminalForm: View {
-    let onAdd: (String) -> Bool
+    let onAdd: (String) async -> Bool
     var onAdded: () -> Void = {}
     @State private var slot = ""
+    @State private var adding = false
 
     var body: some View {
         HStack {
             TextField("Label", text: $slot)
-            Button("Add terminal row") { if onAdd(slot) { slot = ""; onAdded() } }
-                .disabled(slot.trimmingCharacters(in: .whitespaces).isEmpty)
+            if adding { ProgressView().controlSize(.small) }
+            Button("Add terminal row") { add() }
+                .disabled(slot.isBlank || adding)
+        }
+    }
+
+    private func add() {
+        guard !adding else { return }
+        adding = true
+        let sent = slot
+        Task {
+            if await onAdd(sent) { slot = ""; onAdded() }
+            adding = false
         }
     }
 }
 
 // MARK: - Process rows
 
+/// What a process row's form holds while it is edited: every field of a definition, the
+/// arrays (`shell_init`, `restart_when_changed`) and the `env` map as text, one entry
+/// per line.
+struct ProcessDraft: Equatable {
+    var name: String
+    var command: String
+    var kind: String
+    var stop: String
+    var status: String
+    var autoStart: Bool
+    var autoRestart: Bool
+    var allowEmptyVars: Bool
+    var envText: String
+    var restartText: String
+    var shellInitText: String
+
+    init(name: String, value: ProcessValue) {
+        self.name = name
+        command = value.command
+        kind = value.kind
+        stop = value.stop ?? ""
+        status = value.status ?? ""
+        autoStart = value.autoStart
+        autoRestart = value.autoRestart
+        allowEmptyVars = value.allowEmptyVars
+        envText = ConfigFieldText.fromEnv(value.env)
+        restartText = ConfigFieldText.fromLines(value.restartWhenChanged)
+        shellInitText = ConfigFieldText.fromLines(value.shellInit)
+    }
+
+    var valid: Bool { !name.isBlank && !command.isBlank }
+
+    /// The definition sent. A blank stop or status is none.
+    var value: ProcessValue {
+        ProcessValue(command: command, kind: kind,
+                     stop: stop.isBlank ? nil : stop,
+                     status: status.isBlank ? nil : status,
+                     autoStart: autoStart, autoRestart: autoRestart,
+                     restartWhenChanged: ConfigFieldText.toLines(restartText),
+                     env: ConfigFieldText.toEnv(envText),
+                     allowEmptyVars: allowEmptyVars,
+                     shellInit: ConfigFieldText.toLines(shellInitText))
+    }
+}
+
 /// One process row: a summary with edit and delete buttons, or an inline form for
-/// every field a process definition carries. Arrays (`shell_init`,
-/// `restart_when_changed`) and the `env` map are edited as text, one entry per line.
+/// every field a process definition carries. The form starts from the row's values when
+/// the pencil is pressed and keeps what is typed while it is open. A row renamed
+/// elsewhere leaves the list, with its form: the list is keyed by name.
 struct ProcessConfigRow: View {
     let name: String
-    let config: ProcessConfig
-    /// originalName, name, config -> accepted. False keeps the row editing on a name
-    /// collision.
-    let onSave: (String, String, ProcessConfig) -> Bool
+    let value: ProcessValue
+    /// originalName, name, value -> accepted. False keeps the row editing.
+    let onSave: (String, String, ProcessValue) async -> Bool
     let onDelete: () -> Void
 
     @State private var isEditing: Bool
-    @State private var draftName: String
-    @State private var command: String
-    @State private var kind: ProcessKind
-    @State private var stop: String
-    @State private var status: String
-    @State private var autoStart: Bool
-    @State private var autoRestart: Bool
-    @State private var allowEmptyVars: Bool
-    @State private var envText: String
-    @State private var restartText: String
-    @State private var shellInitText: String
-    @State private var rejected = false
+    @State private var draft: ProcessDraft
+    @State private var saving = false
 
-    init(name: String, config: ProcessConfig, isEditing: Bool = false,
-         onSave: @escaping (String, String, ProcessConfig) -> Bool, onDelete: @escaping () -> Void) {
+    init(name: String, value: ProcessValue, isEditing: Bool = false,
+         onSave: @escaping (String, String, ProcessValue) async -> Bool, onDelete: @escaping () -> Void) {
         self.name = name
-        self.config = config
+        self.value = value
         self.onSave = onSave
         self.onDelete = onDelete
         _isEditing = State(initialValue: isEditing)
-        _draftName = State(initialValue: name)
-        _command = State(initialValue: config.command)
-        _kind = State(initialValue: config.kind)
-        _stop = State(initialValue: config.stop ?? "")
-        _status = State(initialValue: config.status ?? "")
-        _autoStart = State(initialValue: config.autoStart)
-        _autoRestart = State(initialValue: config.autoRestart)
-        _allowEmptyVars = State(initialValue: config.allowEmptyVars)
-        _envText = State(initialValue: ConfigFieldText.fromEnv(config.env))
-        _restartText = State(initialValue: ConfigFieldText.fromLines(config.restartWhenChanged))
-        _shellInitText = State(initialValue: ConfigFieldText.fromLines(config.shellInit))
-    }
-
-    private var valid: Bool {
-        !draftName.trimmingCharacters(in: .whitespaces).isEmpty
-            && !command.trimmingCharacters(in: .whitespaces).isEmpty
-    }
-
-    private var edited: ProcessConfig {
-        ProcessConfig(
-            command: command,
-            kind: kind,
-            stop: stop.trimmingCharacters(in: .whitespaces).isEmpty ? nil : stop,
-            status: status.trimmingCharacters(in: .whitespaces).isEmpty ? nil : status,
-            autoStart: autoStart,
-            autoRestart: autoRestart,
-            restartWhenChanged: ConfigFieldText.toLines(restartText),
-            env: ConfigFieldText.toEnv(envText),
-            allowEmptyVars: allowEmptyVars,
-            shellInit: ConfigFieldText.toLines(shellInitText)
-        )
+        _draft = State(initialValue: ProcessDraft(name: name, value: value))
     }
 
     var body: some View {
         if isEditing {
             VStack(alignment: .leading, spacing: 6) {
-                TextField("Name", text: $draftName)
-                TextField("Command", text: $command)
-                Picker("Kind", selection: $kind) {
-                    Text("long_running").tag(ProcessKind.longRunning)
-                    Text("daemon").tag(ProcessKind.daemon)
-                    Text("short_running").tag(ProcessKind.shortRunning)
+                TextField("Name", text: $draft.name)
+                TextField("Command", text: $draft.command)
+                Picker("Kind", selection: $draft.kind) {
+                    ForEach(ConfigProcessKinds.all, id: \.self) { Text($0).tag($0) }
                 }
-                TextField("Stop command (optional)", text: $stop)
-                TextField("Status probe (daemon, optional)", text: $status)
-                Toggle("Auto start", isOn: $autoStart)
-                Toggle("Auto restart", isOn: $autoRestart)
-                Toggle("Allow empty variables", isOn: $allowEmptyVars)
+                TextField("Stop command (optional)", text: $draft.stop)
+                TextField("Status probe (daemon, optional)", text: $draft.status)
+                Toggle("Auto start", isOn: $draft.autoStart)
+                Toggle("Auto restart", isOn: $draft.autoRestart)
+                Toggle("Allow empty variables", isOn: $draft.allowEmptyVars)
                 fieldLabel("Environment (KEY=VALUE per line)")
-                ConfigTextEditor(text: $envText)
+                ConfigTextEditor(text: $draft.envText)
                 fieldLabel("Restart when changed (path per line)")
-                ConfigTextEditor(text: $restartText)
+                ConfigTextEditor(text: $draft.restartText)
                 fieldLabel("Shell init (line per entry)")
-                ConfigTextEditor(text: $shellInitText)
-                if rejected {
-                    Label("Another process already uses that name.",
-                          systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption).foregroundStyle(.red)
-                }
-                HStack {
-                    Button("Cancel") { cancel() }
-                    Spacer()
-                    Button("Save") { save() }.disabled(!valid)
-                }
+                ConfigTextEditor(text: $draft.shellInitText)
+                ConfigEditButtons(canSave: draft.valid, saving: saving,
+                                  onCancel: { isEditing = false }, onSave: save)
             }
             .settingsFormBox()
         } else {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(name)
-                    Text(config.command).font(.caption).foregroundStyle(.secondary)
+                    Text(value.command).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Text(config.kind.rawValue).font(.caption).foregroundStyle(.secondary)
-                Button { isEditing = true } label: { Image(systemName: "pencil") }
+                Text(value.kind).font(.caption).foregroundStyle(.secondary)
+                Button {
+                    draft = ProcessDraft(name: name, value: value)
+                    isEditing = true
+                } label: { Image(systemName: "pencil") }
                     .buttonStyle(.borderless).help("Edit process")
                 Button(role: .destructive, action: onDelete) { Image(systemName: "trash") }
                     .buttonStyle(.borderless).help("Remove process")
@@ -550,25 +674,14 @@ struct ProcessConfigRow: View {
         Text(text).font(.caption).foregroundStyle(.secondary)
     }
 
-    private func cancel() {
-        draftName = name
-        command = config.command
-        kind = config.kind
-        stop = config.stop ?? ""
-        status = config.status ?? ""
-        autoStart = config.autoStart
-        autoRestart = config.autoRestart
-        allowEmptyVars = config.allowEmptyVars
-        envText = ConfigFieldText.fromEnv(config.env)
-        restartText = ConfigFieldText.fromLines(config.restartWhenChanged)
-        shellInitText = ConfigFieldText.fromLines(config.shellInit)
-        rejected = false
-        isEditing = false
-    }
-
     private func save() {
-        guard valid else { return }
-        if onSave(name, draftName, edited) { rejected = false; isEditing = false } else { rejected = true }
+        guard draft.valid, !saving else { return }
+        saving = true
+        let sent = draft
+        Task {
+            if await onSave(name, sent.name, sent.value) { isEditing = false }
+            saving = false
+        }
     }
 }
 
@@ -576,109 +689,117 @@ struct ProcessConfigRow: View {
 /// process's fields are left at their defaults and refined by editing the row, so
 /// the add form stays short.
 struct AddProcessForm: View {
-    let onAdd: (String, ProcessConfig) -> Bool
+    let onAdd: (String, ProcessValue) async -> Bool
     var onAdded: () -> Void = {}
 
     @State private var name = ""
     @State private var command = ""
-    @State private var kind = ProcessKind.longRunning
+    @State private var kind = ConfigProcessKinds.all[0]
+    @State private var adding = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             TextField("Name", text: $name)
             TextField("Command", text: $command)
             Picker("Kind", selection: $kind) {
-                Text("long_running").tag(ProcessKind.longRunning)
-                Text("daemon").tag(ProcessKind.daemon)
-                Text("short_running").tag(ProcessKind.shortRunning)
+                ForEach(ConfigProcessKinds.all, id: \.self) { Text($0).tag($0) }
             }
             HStack {
                 Spacer()
-                Button("Add process") {
-                    if onAdd(name, ProcessConfig(command: command, kind: kind)) {
-                        name = ""; command = ""; kind = .longRunning
-                        onAdded()
-                    }
-                }
-                .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty
-                          || command.trimmingCharacters(in: .whitespaces).isEmpty)
+                if adding { ProgressView().controlSize(.small) }
+                Button("Add process") { add() }
+                    .disabled(name.isBlank || command.isBlank || adding)
             }
+        }
+    }
+
+    private func add() {
+        guard !adding else { return }
+        adding = true
+        let sent = (name, ProcessValue(command: command, kind: kind))
+        Task {
+            if await onAdd(sent.0, sent.1) {
+                name = ""; command = ""; kind = ConfigProcessKinds.all[0]
+                onAdded()
+            }
+            adding = false
         }
     }
 }
 
 // MARK: - Test rows
 
+/// What a test row's form holds while it is edited.
+struct TestDraft: Equatable {
+    var name: String
+    var command: String
+    var allowEmptyVars: Bool
+    var envText: String
+    var shellInitText: String
+
+    init(name: String, value: TestValue) {
+        self.name = name
+        command = value.command
+        allowEmptyVars = value.allowEmptyVars
+        envText = ConfigFieldText.fromEnv(value.env)
+        shellInitText = ConfigFieldText.fromLines(value.shellInit)
+    }
+
+    var valid: Bool { !name.isBlank && !command.isBlank }
+
+    var value: TestValue {
+        TestValue(command: command, env: ConfigFieldText.toEnv(envText),
+                  allowEmptyVars: allowEmptyVars, shellInit: ConfigFieldText.toLines(shellInitText))
+    }
+}
+
 /// One test row: a summary with edit and delete buttons, or an inline form for the
-/// command, the empty-variable flag, and the env and shell-init fields (as text).
+/// command, the empty variable flag, and the env and shell init fields (as text).
 struct TestConfigRow: View {
     let name: String
-    let config: TestConfig
-    let onSave: (String, String, TestConfig) -> Bool
+    let value: TestValue
+    let onSave: (String, String, TestValue) async -> Bool
     let onDelete: () -> Void
 
     @State private var isEditing: Bool
-    @State private var draftName: String
-    @State private var command: String
-    @State private var allowEmptyVars: Bool
-    @State private var envText: String
-    @State private var shellInitText: String
-    @State private var rejected = false
+    @State private var draft: TestDraft
+    @State private var saving = false
 
-    init(name: String, config: TestConfig, isEditing: Bool = false,
-         onSave: @escaping (String, String, TestConfig) -> Bool, onDelete: @escaping () -> Void) {
+    init(name: String, value: TestValue, isEditing: Bool = false,
+         onSave: @escaping (String, String, TestValue) async -> Bool, onDelete: @escaping () -> Void) {
         self.name = name
-        self.config = config
+        self.value = value
         self.onSave = onSave
         self.onDelete = onDelete
         _isEditing = State(initialValue: isEditing)
-        _draftName = State(initialValue: name)
-        _command = State(initialValue: config.command)
-        _allowEmptyVars = State(initialValue: config.allowEmptyVars)
-        _envText = State(initialValue: ConfigFieldText.fromEnv(config.env))
-        _shellInitText = State(initialValue: ConfigFieldText.fromLines(config.shellInit))
-    }
-
-    private var valid: Bool {
-        !draftName.trimmingCharacters(in: .whitespaces).isEmpty
-            && !command.trimmingCharacters(in: .whitespaces).isEmpty
-    }
-
-    private var edited: TestConfig {
-        TestConfig(command: command, env: ConfigFieldText.toEnv(envText),
-                   allowEmptyVars: allowEmptyVars, shellInit: ConfigFieldText.toLines(shellInitText))
+        _draft = State(initialValue: TestDraft(name: name, value: value))
     }
 
     var body: some View {
         if isEditing {
             VStack(alignment: .leading, spacing: 6) {
-                TextField("Name", text: $draftName)
-                TextField("Command", text: $command)
-                Toggle("Allow empty variables", isOn: $allowEmptyVars)
+                TextField("Name", text: $draft.name)
+                TextField("Command", text: $draft.command)
+                Toggle("Allow empty variables", isOn: $draft.allowEmptyVars)
                 fieldLabel("Environment (KEY=VALUE per line)")
-                ConfigTextEditor(text: $envText)
+                ConfigTextEditor(text: $draft.envText)
                 fieldLabel("Shell init (line per entry)")
-                ConfigTextEditor(text: $shellInitText)
-                if rejected {
-                    Label("Another test already uses that name.",
-                          systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption).foregroundStyle(.red)
-                }
-                HStack {
-                    Button("Cancel") { cancel() }
-                    Spacer()
-                    Button("Save") { save() }.disabled(!valid)
-                }
+                ConfigTextEditor(text: $draft.shellInitText)
+                ConfigEditButtons(canSave: draft.valid, saving: saving,
+                                  onCancel: { isEditing = false }, onSave: save)
             }
             .settingsFormBox()
         } else {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(name)
-                    Text(config.command).font(.caption).foregroundStyle(.secondary)
+                    Text(value.command).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button { isEditing = true } label: { Image(systemName: "pencil") }
+                Button {
+                    draft = TestDraft(name: name, value: value)
+                    isEditing = true
+                } label: { Image(systemName: "pencil") }
                     .buttonStyle(.borderless).help("Edit test")
                 Button(role: .destructive, action: onDelete) { Image(systemName: "trash") }
                     .buttonStyle(.borderless).help("Remove test")
@@ -690,29 +811,25 @@ struct TestConfigRow: View {
         Text(text).font(.caption).foregroundStyle(.secondary)
     }
 
-    private func cancel() {
-        draftName = name
-        command = config.command
-        allowEmptyVars = config.allowEmptyVars
-        envText = ConfigFieldText.fromEnv(config.env)
-        shellInitText = ConfigFieldText.fromLines(config.shellInit)
-        rejected = false
-        isEditing = false
-    }
-
     private func save() {
-        guard valid else { return }
-        if onSave(name, draftName, edited) { rejected = false; isEditing = false } else { rejected = true }
+        guard draft.valid, !saving else { return }
+        saving = true
+        let sent = draft
+        Task {
+            if await onSave(name, sent.name, sent.value) { isEditing = false }
+            saving = false
+        }
     }
 }
 
 /// The add form under the test list: name and command.
 struct AddTestForm: View {
-    let onAdd: (String, TestConfig) -> Bool
+    let onAdd: (String, TestValue) async -> Bool
     var onAdded: () -> Void = {}
 
     @State private var name = ""
     @State private var command = ""
+    @State private var adding = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -720,84 +837,95 @@ struct AddTestForm: View {
             TextField("Command", text: $command)
             HStack {
                 Spacer()
-                Button("Add test") {
-                    if onAdd(name, TestConfig(command: command)) { name = ""; command = ""; onAdded() }
-                }
-                .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty
-                          || command.trimmingCharacters(in: .whitespaces).isEmpty)
+                if adding { ProgressView().controlSize(.small) }
+                Button("Add test") { add() }
+                    .disabled(name.isBlank || command.isBlank || adding)
             }
+        }
+    }
+
+    private func add() {
+        guard !adding else { return }
+        adding = true
+        let sent = (name, TestValue(command: command))
+        Task {
+            if await onAdd(sent.0, sent.1) { name = ""; command = ""; onAdded() }
+            adding = false
         }
     }
 }
 
 // MARK: - Check rows
 
-/// One freshness-check row: a summary with edit and delete buttons, or an inline
+/// What a check row's form holds while it is edited.
+struct CheckDraft: Equatable {
+    var name: String
+    var command: String
+    var message: String
+    var watch: String
+
+    init(name: String, value: CheckValue) {
+        self.name = name
+        command = value.command
+        message = value.message
+        watch = value.watch ?? ""
+    }
+
+    var valid: Bool { !name.isBlank && !command.isBlank }
+
+    /// The definition sent. A blank watch file is none.
+    var value: CheckValue {
+        let watched = watch.trimmingCharacters(in: .whitespaces)
+        return CheckValue(command: command, message: message.trimmingCharacters(in: .whitespaces),
+                          watch: watched.isEmpty ? nil : watched)
+    }
+}
+
+/// One freshness check row: a summary with edit and delete buttons, or an inline
 /// form for the command and the message. The sibling of `TestConfigRow`, minus the
-/// env, shell-init and empty-variable fields a check does not carry.
+/// env, shell init and empty variable fields a check does not carry.
 struct CheckConfigRow: View {
     let name: String
-    let config: CheckConfig
-    let onSave: (String, String, CheckConfig) -> Bool
+    let value: CheckValue
+    let onSave: (String, String, CheckValue) async -> Bool
     let onDelete: () -> Void
 
     @State private var isEditing: Bool
-    @State private var draftName: String
-    @State private var command: String
-    @State private var message: String
-    @State private var watch: String
-    @State private var rejected = false
+    @State private var draft: CheckDraft
+    @State private var saving = false
 
-    init(name: String, config: CheckConfig, isEditing: Bool = false,
-         onSave: @escaping (String, String, CheckConfig) -> Bool, onDelete: @escaping () -> Void) {
+    init(name: String, value: CheckValue, isEditing: Bool = false,
+         onSave: @escaping (String, String, CheckValue) async -> Bool, onDelete: @escaping () -> Void) {
         self.name = name
-        self.config = config
+        self.value = value
         self.onSave = onSave
         self.onDelete = onDelete
         _isEditing = State(initialValue: isEditing)
-        _draftName = State(initialValue: name)
-        _command = State(initialValue: config.command)
-        _message = State(initialValue: config.message)
-        _watch = State(initialValue: config.watch ?? "")
-    }
-
-    private var valid: Bool {
-        !draftName.trimmingCharacters(in: .whitespaces).isEmpty
-            && !command.trimmingCharacters(in: .whitespaces).isEmpty
-    }
-
-    private var edited: CheckConfig {
-        CheckConfig(command: command, message: message.trimmingCharacters(in: .whitespaces),
-                    watch: watch.trimmingCharacters(in: .whitespaces))
+        _draft = State(initialValue: CheckDraft(name: name, value: value))
     }
 
     var body: some View {
         if isEditing {
             VStack(alignment: .leading, spacing: 6) {
-                TextField("Name", text: $draftName)
-                TextField("Command", text: $command)
-                TextField("Message (what to do when it trips)", text: $message)
-                TextField("Watch file (optional, re-run only when it changes)", text: $watch)
-                if rejected {
-                    Label("Another check already uses that name.",
-                          systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption).foregroundStyle(.red)
-                }
-                HStack {
-                    Button("Cancel") { cancel() }
-                    Spacer()
-                    Button("Save") { save() }.disabled(!valid)
-                }
+                TextField("Name", text: $draft.name)
+                TextField("Command", text: $draft.command)
+                TextField("Message (what to do when it trips)", text: $draft.message)
+                TextField("Watch file (optional, re-run only when it changes)", text: $draft.watch)
+                ConfigEditButtons(canSave: draft.valid, saving: saving,
+                                  onCancel: { isEditing = false }, onSave: save)
             }
             .settingsFormBox()
         } else {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(name)
-                    Text(config.command).font(.caption).foregroundStyle(.secondary)
+                    Text(value.command).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button { isEditing = true } label: { Image(systemName: "pencil") }
+                Button {
+                    draft = CheckDraft(name: name, value: value)
+                    isEditing = true
+                } label: { Image(systemName: "pencil") }
                     .buttonStyle(.borderless).help("Edit check")
                 Button(role: .destructive, action: onDelete) { Image(systemName: "trash") }
                     .buttonStyle(.borderless).help("Remove check")
@@ -805,90 +933,51 @@ struct CheckConfigRow: View {
         }
     }
 
-    private func cancel() {
-        draftName = name
-        command = config.command
-        message = config.message
-        watch = config.watch ?? ""
-        rejected = false
-        isEditing = false
-    }
-
     private func save() {
-        guard valid else { return }
-        if onSave(name, draftName, edited) { rejected = false; isEditing = false } else { rejected = true }
+        guard draft.valid, !saving else { return }
+        saving = true
+        let sent = draft
+        Task {
+            if await onSave(name, sent.name, sent.value) { isEditing = false }
+            saving = false
+        }
     }
 }
 
 /// The add form under the check list: name, command, an optional message, and an
 /// optional watch file.
 struct AddCheckForm: View {
-    let onAdd: (String, CheckConfig) -> Bool
+    let onAdd: (String, CheckValue) async -> Bool
     var onAdded: () -> Void = {}
 
-    @State private var name = ""
-    @State private var command = ""
-    @State private var message = ""
-    @State private var watch = ""
+    @State private var draft = CheckDraft(name: "", value: CheckValue(command: ""))
+    @State private var adding = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            TextField("Name", text: $name)
-            TextField("Command", text: $command)
-            TextField("Message (what to do when it trips)", text: $message)
-            TextField("Watch file (optional, re-run only when it changes)", text: $watch)
+            TextField("Name", text: $draft.name)
+            TextField("Command", text: $draft.command)
+            TextField("Message (what to do when it trips)", text: $draft.message)
+            TextField("Watch file (optional, re-run only when it changes)", text: $draft.watch)
             HStack {
                 Spacer()
-                Button("Add check") {
-                    if onAdd(name, CheckConfig(command: command,
-                                               message: message.trimmingCharacters(in: .whitespaces),
-                                               watch: watch.trimmingCharacters(in: .whitespaces))) {
-                        name = ""; command = ""; message = ""; watch = ""; onAdded()
-                    }
-                }
-                .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty
-                          || command.trimmingCharacters(in: .whitespaces).isEmpty)
+                if adding { ProgressView().controlSize(.small) }
+                Button("Add check") { add() }
+                    .disabled(!draft.valid || adding)
             }
         }
     }
-}
 
-/// What the old Edit workspace page does with a refused edit, until the page is replaced.
-/// A refusal the form can show itself (a name or slot that is empty or taken) is only a
-/// `false`, so the form stays in edit mode. Every other refusal also puts its words in the
-/// store's `lastError`, so the page does not fail silently.
-@MainActor
-enum ConfigEditReport {
-    /// Runs the edit. True when it was applied.
-    @discardableResult
-    static func run(on store: ProjectStore, _ body: () throws -> Void) -> Bool {
-        do {
-            try body()
-            return true
-        } catch {
-            if let refusal = error as? ConfigEditError {
-                if let words = words(for: refusal) { store.lastError = words }
-            } else {
-                store.lastError = error.localizedDescription
+    private func add() {
+        guard !adding else { return }
+        adding = true
+        let sent = draft
+        Task {
+            if await onAdd(sent.name, sent.value) {
+                draft = CheckDraft(name: "", value: CheckValue(command: ""))
+                onAdded()
             }
-            return false
-        }
-    }
-
-    /// The alert's words, or nil for a refusal the form shows by staying open.
-    static func words(for error: ConfigEditError) -> String? {
-        switch error {
-        case .emptyName, .nameTaken, .emptySlot, .slotTaken: return nil
-        case .syncOff: return "Config sync is off for this workspace."
-        case .syncOn: return "Config sync is already on."
-        case .approvalPending: return "The workspace's wietty.json waits for approval, so it cannot be edited."
-        case .unreadable: return "The workspace's wietty.json cannot be read, so it cannot be edited."
-        case .unknownWorkspace: return "No such workspace."
-        case .unknownRow: return "No such row."
-        case .unknownItem: return "No such item."
-        case .itemGone: return "It was renamed or removed meanwhile."
-        case .badPosition: return "That position does not exist."
-        case .writeFailed(let words): return words
+            adding = false
         }
     }
 }

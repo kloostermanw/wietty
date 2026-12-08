@@ -44,7 +44,8 @@ for and `ConfigTrust` for what counts as a line worth asking about.
 - The command list is `ConfigApprovalContent.lines`, the entry's `pending` of the
   section's `config` part: exactly the lines not agreed to before, so a file that
   mostly repeats an approved one asks only about what is new. Monospaced, selectable,
-  and scrolling between 80 and 200 points high. The lines are the whole question, so
+  and scrolling between 80 and 200 points high (`ConfigApprovalLines`, which the Edit
+  workspace page draws the same lines with). The lines are the whole question, so
   they get the room rather than a sentence summarising them.
 - `[ Not now ]` is the cancel role and carries the escape shortcut. Closing the sheet
   any other way is Not now too. It clears `approvalAsked` and sends nothing, and

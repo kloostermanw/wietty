@@ -146,6 +146,7 @@ struct ContentView: View {
                                       remoteBusy: remoteBusy,
                                       onRemoteRowGone: { router.rowGone($0, replacement: $1) },
                                       onRestartMCPServer: { runtime.restartMCP() },
+                                      workspaceManagement: { management(for: $0) },
                                       logOpens: router.logOpens)
                 }
                 .frame(maxWidth: .infinity)
@@ -858,11 +859,10 @@ struct ContentView: View {
                                            section: .connection(connection),
                                            reports: { storeIsCurrent() },
                                            show: { router.show(.log($0)) })
-            // Edit workspace… is this Mac's until the Edit page can address another
-            // Mac's workspace.
             managed.config = ConfigActions.make(store: remoteStore, requests: requests,
                                                 reports: { storeIsCurrent() },
-                                                edit: nil,
+                                                edit: { router.show(.workspaceSettings(WorkspaceAddress(
+                                                    section: .connection(connection), workspace: $0))) },
                                                 askApproval: { askApproval(for: $0, in: .connection(connection)) })
         }
         return managed

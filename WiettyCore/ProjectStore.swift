@@ -2193,17 +2193,6 @@ package final class ProjectStore: SettingsPairSource {
         startWatching(projects[index])
     }
 
-    /// What the window's "Turn sync on" calls until the frontend shows a workspace's
-    /// config state itself: a write that failed is the alert, as it always was, and
-    /// a workspace that already has its file (`syncOn`) is no failure.
-    package func turnConfigSyncOn(for projectId: UUID) {
-        do {
-            try enableConfigSync(for: projectId)
-        } catch {
-            if case .writeFailed(let words) = error { lastError = words }
-        }
-    }
-
     /// Rewrites the config file to mirror the workspace's current rows, but only
     /// when sync is on and the content actually changed. Clears local-only marks
     /// for the rewritten rows (they are now present in the file again). A file that
@@ -2429,8 +2418,10 @@ package final class ProjectStore: SettingsPairSource {
     // The store is the guard, not the caller. An edit is refused, and nothing changes
     // in memory or on disk, while sync is off (there is no file to keep in step),
     // while the file's lines wait for approval (an edit would approve them) and while
-    // the file cannot be read (it would be written over). The window, the control
-    // channel and any later caller are all told why by the error they get.
+    // the file cannot be read (it would be written over). The control channel's
+    // `config.*` methods are the callers (every section's Edit workspace page reaches
+    // them through its store), and they and any later caller are told why by the error
+    // they get.
 
     /// The one check every edit starts with. Returns the workspace's index.
     private func guardConfigEdit(_ projectId: UUID) throws(ConfigEditError) -> Int {
@@ -2702,21 +2693,6 @@ package final class ProjectStore: SettingsPairSource {
             guard let from = ofKind.firstIndex(where: { $0.id == refId }), from != index else { return }
             ofKind.insert(ofKind.remove(at: from), at: index)
             p.terminals = row.kind == .claude ? ofKind + others : others + ofKind
-        }
-    }
-
-    /// Reorders the rows of one kind, the way the old page's list asks for it:
-    /// `offsets` and `destination` are SwiftUI's, into that kind's rows as listed.
-    /// Stays until the page moves to `moveConfigRow`.
-    package func moveConfigRows(kind: TerminalKind, fromOffsets offsets: IndexSet, toOffset destination: Int,
-                        for projectId: UUID) throws(ConfigEditError) {
-        try editConfig(projectId) { (p: inout Project) throws(ConfigEditError) in
-            var ofKind = p.terminals.filter { $0.kind == kind }
-            let others = p.terminals.filter { $0.kind != kind }
-            ofKind.move(fromOffsets: offsets, toOffset: destination)
-            // Keep the two kinds contiguous the way the file writes them: agents first,
-            // then terminals, so the rebuilt config reads in the order the page shows.
-            p.terminals = kind == .claude ? ofKind + others : others + ofKind
         }
     }
 
