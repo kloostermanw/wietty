@@ -51,6 +51,25 @@ import WiettyShared
         #expect(config?.terminals == ["server"])
     }
 
+    @Test func aStructuralChangeWhoseFileIsGoneTurnsSyncOffLikeTheWatcher() async throws {
+        let fake = FakeTerminalService()
+        fake.handles = [TerminalHandle(sessionId: "s1", windowId: "w1")]
+        let store = ProjectStore(defaults: makeDefaults(), service: fake)
+        let folder = tempFolder()
+        try store.addProject(url: folder)
+        let id = store.projects[0].id
+        try store.enableConfigSync(for: id)
+        await store.openTerminal(for: store.projects[0])
+        try FileManager.default.removeItem(at: ConfigFile.url(in: folder))
+        #expect(store.configSyncEnabled.contains(id))
+
+        store.rename(store.projects[0].terminals[0], in: store.projects[0], to: "server")
+
+        #expect(!store.configSyncEnabled.contains(id))
+        #expect(!ConfigFile.exists(in: folder))
+        #expect(store.lastError == nil)
+    }
+
     @Test func noFileMeansNoWrite() async throws {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "s1", windowId: "w1")]

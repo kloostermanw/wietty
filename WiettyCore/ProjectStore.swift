@@ -2168,7 +2168,10 @@ package final class ProjectStore: SettingsPairSource {
     }
 
     /// Writes the workspace's current rows to a new `wietty.json`, turning
-    /// sync on. Records the written bytes so the watcher ignores this write.
+    /// sync on. Records the written bytes so the watcher ignores this write. A file
+    /// found in the folder is adopted instead and this returns normally, as sync is on
+    /// as asked: its pending lines or its read error are the workspace's state.
+    /// `syncOn` is only for sync that was already on.
     package func enableConfigSync(for projectId: UUID) throws(ConfigEditError) {
         guard let index = projects.firstIndex(where: { $0.id == projectId }) else {
             throw .unknownWorkspace
@@ -2181,7 +2184,7 @@ package final class ProjectStore: SettingsPairSource {
             setConfigSync(true, for: projectId)
             startWatching(projects[index])
             reconcileWithFile(projectId)
-            throw .syncOn
+            return
         }
         let config = ConfigReconcile.config(
             from: projects[index].terminals,
@@ -2212,7 +2215,6 @@ package final class ProjectStore: SettingsPairSource {
             try enableConfigSync(for: projectId)
         } catch {
             if case .writeFailed(let words) = error { lastError = words }
-            if error == .syncOff { configFileDidChange(projectId) }
         }
     }
 
@@ -2225,6 +2227,8 @@ package final class ProjectStore: SettingsPairSource {
             try writeConfigFile(for: projectId)
         } catch {
             if case .writeFailed(let words) = error { lastError = words }
+            // A file that is gone is the state sync off describes, as the watcher takes it.
+            if error == .syncOff { configFileDidChange(projectId) }
         }
     }
 
@@ -2418,7 +2422,10 @@ package final class ProjectStore: SettingsPairSource {
     package func approveConfig(commands: [String], for projectId: UUID) throws(ConfigEditError) {
         guard projects.contains(where: { $0.id == projectId }) else { throw .unknownWorkspace }
         guard pendingConfigApprovals[projectId] != nil else { return }
-        approve(commands, for: projectId)
+        // Only a line that waits is approved: a client cannot agree in advance to a line
+        // that a later file brings.
+        let pending = Set(pendingConfigApprovals[projectId] ?? [])
+        approve(commands.filter(pending.contains), for: projectId)
         if reconcileWithFile(projectId) {
             configChangedOnDisk.remove(projectId)
         }
@@ -2471,7 +2478,8 @@ package final class ProjectStore: SettingsPairSource {
     /// store is saved and `then` runs (a removed row releases its session). A write that
     /// fails (a file that cannot be written or encoded, which is `writeFailed`, or that is gone
     /// while sync is on, which is `syncOff` and is handled as the watcher handles a deleted file) puts the workspace back exactly as it was, approves nothing, touches no
-    /// supervisor, saves nothing and throws `writeFailed`, so a retry is a first attempt.
+    /// supervisor and saves nothing, so a retry is a first attempt. It throws `writeFailed`,
+    /// or `syncOff` for the file that is gone.
     /// A mutation that changes nothing commits nothing.
     private func editConfig(_ projectId: UUID, then: () -> Void = {},
                             _ mutate: (inout Project) throws(ConfigEditError) -> Void) throws(ConfigEditError) {
