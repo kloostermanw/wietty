@@ -74,6 +74,18 @@ enum ConfigApproval {
         }
     }
 
+    /// What is asked after an ask that the window did not open itself (a card's marker,
+    /// and the answer to this client's ⟳ or Enable config sync, which can come at any
+    /// moment up to the request's timeout): `asking`, the address with something to ask or
+    /// nil, is taken only when nothing is asked and no other sheet or alert of the window
+    /// is up. Otherwise what is asked stays as it is, so an open sheet is never swapped
+    /// to another workspace's lines or closed under the person, and no sheet is stacked
+    /// over another. An ask that is dropped leaves the card's marker, which asks again.
+    static func asked(after asking: WorkspaceAddress?, asked: WorkspaceAddress?, otherSheetUp: Bool) -> WorkspaceAddress? {
+        guard asked == nil, !otherSheetUp else { return asked }
+        return asking
+    }
+
     /// Not now: asks no more, and sends nothing.
     static func notNow(_ asked: inout WorkspaceAddress?) {
         asked = nil

@@ -294,7 +294,8 @@ struct ContentView: View {
             // Asked only if there is still something to ask, so a stale answer (approved
             // meanwhile, the workspace gone) leaves nothing set.
             if let kept = approvalAfterBrowser, let store = management(for: kept.section)?.store {
-                approvalAsked = ConfigApproval.asking(kept, workspaces: store.workspaces, config: store.config)
+                let asking = ConfigApproval.asking(kept, workspaces: store.workspaces, config: store.config)
+                approvalAsked = ConfigApproval.asked(after: asking, asked: approvalAsked, otherSheetUp: otherModalIsUp)
             }
             approvalAfterBrowser = nil
         }) { presentation in
@@ -745,11 +746,23 @@ struct ContentView: View {
         return actions
     }
 
-    /// A card's Allow…: asks about the workspace's pending lines, in its section.
+    /// A card's marker, and the answer to this window's ⟳ or Enable config sync: asks
+    /// about the workspace's pending lines, in its section, only when lines wait and
+    /// nothing else is up (`ConfigApproval.asked(after:)`). The answer can come late, so an
+    /// open sheet is left as it is.
     private func askApproval(for workspace: UUID, in section: SectionSource) {
         guard let store = management(for: section)?.store else { return }
-        approvalAsked = ConfigApproval.asking(WorkspaceAddress(section: section, workspace: workspace),
-                                              workspaces: store.workspaces, config: store.config)
+        let asking = ConfigApproval.asking(WorkspaceAddress(section: section, workspace: workspace),
+                                           workspaces: store.workspaces, config: store.config)
+        let next = ConfigApproval.asked(after: asking, asked: approvalAsked, otherSheetUp: otherModalIsUp)
+        if next != approvalAsked { approvalAsked = next }
+    }
+
+    /// Whether a sheet or an alert of the window other than the approval sheet is up.
+    private var otherModalIsUp: Bool {
+        directoryBrowser != nil || manageGroups != nil || promptTemplatePresentation.isPresented
+            || renameTarget != nil || workspaceRenameTarget != nil || workspaceRemoval != nil
+            || newGroupTarget != nil || agentArgumentsTarget != nil || shownAlert != nil
     }
 
     /// The stopped screen's Restart, for the row the pane shows: of this Mac or of

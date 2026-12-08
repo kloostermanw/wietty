@@ -69,6 +69,14 @@ config sync succeeded on this client (`ConfigActions.apply`, `enableSync`, which
 request produced, so the lines it brought are there. Another client's ⟳ only lights the
 marker here. Never at launch.
 
+That answer can come late, up to the request's timeout, so it is taken only when nothing
+is asked and no other sheet or alert of the window is up (`ConfigApproval.asked(after:)`,
+which the card's marker and the browser's dismissal go through too): an open sheet is never
+swapped to another workspace's lines or closed by it, and no sheet opens over the folder
+browser or Manage groups. An ask that is dropped leaves the marker, which asks again. An
+open sheet's lines change only with its own workspace's `pending`, and it is cleared only
+by the presenter: when nothing waits any more, the workspace left, or it was dismissed.
+
 ## Why a sheet and not an alert
 
 An alert gives a list of shell lines no room, and this is the one prompt in the app
