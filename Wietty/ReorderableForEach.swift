@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -19,10 +20,17 @@ import UniformTypeIdentifiers
 ///   `onDrop` is handed the dragged row, the order it was dropped in and the ids of
 ///   `items` as they are then. That order is drawn until `onDrop` returns, and then
 ///   `items` again: the state's order, the move's or the one before a refused move.
+///   A drag that ends anywhere else sends nothing and its order goes too: dropped on a
+///   list that holds no drag of its own, which refuses it (`onForeignDrop`, so the page
+///   ends every list's drag), when the page says a drag ended (`ends` changes), and when
+///   a state arrives (`stateMark` changes) with no mouse button down (`RowDragEnd`).
 struct ReorderableForEach<Item: Identifiable, Content: View>: View {
     let items: [Item]
     private let onMove: ((IndexSet, Int) -> Void)?
     private let onDrop: (@MainActor (Item.ID, _ dropped: [Item.ID], _ current: [Item.ID]) async -> Void)?
+    private let onForeignDrop: () -> Void
+    private let ends: Int
+    private let stateMark: Int
     private let content: (Item) -> Content
 
     @State private var dragging: Item.ID?
@@ -33,14 +41,25 @@ struct ReorderableForEach<Item: Identifiable, Content: View>: View {
         self.items = items
         self.onMove = onMove
         self.onDrop = nil
+        self.onForeignDrop = {}
+        self.ends = 0
+        self.stateMark = 0
         self.content = content
     }
 
-    init(items: [Item], onDrop: @escaping @MainActor (Item.ID, _ dropped: [Item.ID], _ current: [Item.ID]) async -> Void,
+    /// - Parameter onForeignDrop: a row of another list was dropped here, which this list
+    ///   refuses; the page ends every list's drag (`ends`).
+    /// - Parameter ends: changed by the page when a drag ended somewhere no list saw.
+    /// - Parameter stateMark: changed by the page with every state of the list's rows.
+    init(items: [Item], ends: Int, stateMark: Int, onForeignDrop: @escaping () -> Void,
+         onDrop: @escaping @MainActor (Item.ID, _ dropped: [Item.ID], _ current: [Item.ID]) async -> Void,
          @ViewBuilder content: @escaping (Item) -> Content) {
         self.items = items
         self.onMove = nil
         self.onDrop = onDrop
+        self.onForeignDrop = onForeignDrop
+        self.ends = ends
+        self.stateMark = stateMark
         self.content = content
     }
 
@@ -69,8 +88,21 @@ struct ReorderableForEach<Item: Identifiable, Content: View>: View {
                 }
                 .onDrop(of: [.text],
                         delegate: ReorderDropDelegate(item: item, items: rows, dragging: $dragging,
-                                                      onMove: onMove, reorder: reorder, drop: drop))
+                                                      onMove: onMove, reorder: reorder, drop: drop,
+                                                      foreign: onForeignDrop))
         }
+        .onChange(of: ends) { endDrag() }
+        .onChange(of: stateMark) {
+            if RowDragEnd.endsOnState(holdsOrder: order != nil, buttonDown: NSEvent.pressedMouseButtons != 0) {
+                endDrag()
+            }
+        }
+    }
+
+    /// The drag is over without a move: the list is `items` again.
+    private func endDrag() {
+        order = nil
+        dragging = nil
     }
 
     /// The drag passed a row: the dragged one takes its place in the drag's order.
@@ -102,6 +134,8 @@ private struct ReorderDropDelegate<Item: Identifiable>: DropDelegate {
     let onMove: ((IndexSet, Int) -> Void)?
     let reorder: (Item.ID, Item.ID) -> Void
     let drop: (Item.ID) -> Void
+    /// A row this list does not hold was dropped here.
+    let foreign: () -> Void
 
     func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
 
@@ -119,8 +153,24 @@ private struct ReorderDropDelegate<Item: Identifiable>: DropDelegate {
     }
 
     func performDrop(info: DropInfo) -> Bool {
-        if let dragged = dragging { drop(dragged) }
+        guard RowDragEnd.accepts(holdsDrag: dragging != nil), let dragged = dragging else {
+            // Another list's row, or something else: refused, so it snaps back.
+            foreign()
+            return false
+        }
+        drop(dragged)
         dragging = nil
         return true
     }
+}
+
+/// When a list's dragged order ends without a move.
+enum RowDragEnd {
+    /// A list takes a drop only of a drag of its own.
+    static func accepts(holdsDrag: Bool) -> Bool { holdsDrag }
+
+    /// A state that arrives while a list still holds a dragged order and no mouse button
+    /// is down: the drag ended where no list saw it (outside the window, or cancelled), so
+    /// its order goes. While a button is down the drag goes on.
+    static func endsOnState(holdsOrder: Bool, buttonDown: Bool) -> Bool { holdsOrder && !buttonDown }
 }

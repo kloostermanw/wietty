@@ -121,12 +121,4 @@ enum ConfigDraft {
     static func next<Value: Equatable>(draft: Value, shown: Value, arrived: Value) -> Value {
         draft == shown ? arrived : draft
     }
-
-    /// `config.row.move`'s `to` for a SwiftUI move of one row (`Array.move`'s offsets),
-    /// or nil when nothing moves: no row, more than one, or a row dropped on its own place.
-    static func move(from offsets: IndexSet, toOffset offset: Int) -> (from: Int, to: Int)? {
-        guard offsets.count == 1, let from = offsets.first else { return nil }
-        let to = offset > from ? offset - 1 : offset
-        return to == from ? nil : (from, to)
-    }
 }

@@ -325,27 +325,6 @@ enum EditedSection: String, CaseIterable, Sendable, CustomTestStringConvertible 
         #expect(ConfigDraft.next(draft: ["mine"], shown: ["a"], arrived: ["b"]) == ["mine"])
     }
 
-    @Test func aMoveDownSendsTheIndexAfterTheMove() throws {
-        let move = try #require(ConfigDraft.move(from: IndexSet(integer: 0), toOffset: 3))
-        #expect(move.from == 0)
-        #expect(move.to == 2)
-    }
-
-    @Test func aMoveUpSendsTheOffset() throws {
-        let move = try #require(ConfigDraft.move(from: IndexSet(integer: 2), toOffset: 0))
-        #expect(move.from == 2)
-        #expect(move.to == 0)
-    }
-
-    @Test func aMoveToItsOwnPlaceIsNothing() {
-        #expect(ConfigDraft.move(from: IndexSet(integer: 1), toOffset: 1) == nil)
-        #expect(ConfigDraft.move(from: IndexSet(integer: 1), toOffset: 2) == nil)
-    }
-
-    @Test func anEmptySetIsNothing() {
-        #expect(ConfigDraft.move(from: IndexSet(), toOffset: 1) == nil)
-    }
-
     // MARK: the one move a drag sends on drop
 
     private let a = UUID(), b = UUID(), c = UUID(), d = UUID(), e = UUID()
@@ -377,5 +356,23 @@ enum EditedSection: String, CaseIterable, Sendable, CustomTestStringConvertible 
         #expect(ConfigDraft.drop(a, dropped: [b, c, a, d], state: [b, c, d]) == nil)
         // The state already has the row where it was dropped (another client moved it).
         #expect(ConfigDraft.drop(a, dropped: [b, c, a, d], state: [b, c, a, d]) == nil)
+    }
+}
+
+/// When a list's own dragged order ends without a move being sent.
+@Suite struct RowDragEndTests {
+    /// A list that holds no drag refuses a drop, so a row dragged from the other list
+    /// snaps back, and the page ends that drag.
+    @Test func aListWithoutADragOfItsOwnRefusesTheDrop() {
+        #expect(!RowDragEnd.accepts(holdsDrag: false))
+        #expect(RowDragEnd.accepts(holdsDrag: true))
+    }
+
+    /// A state that arrives with no mouse button down ends a drag order that is left: the
+    /// drop went somewhere the page could not see. While a button is down the drag lasts.
+    @Test func aStateWithNoButtonDownEndsALeftOrder() {
+        #expect(RowDragEnd.endsOnState(holdsOrder: true, buttonDown: false))
+        #expect(!RowDragEnd.endsOnState(holdsOrder: true, buttonDown: true))
+        #expect(!RowDragEnd.endsOnState(holdsOrder: false, buttonDown: false))
     }
 }
