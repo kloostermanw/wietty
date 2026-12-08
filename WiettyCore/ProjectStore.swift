@@ -2234,14 +2234,20 @@ package final class ProjectStore: SettingsPairSource {
     private func writeConfigFile(for projectId: UUID) throws(ConfigEditError) {
         guard let index = projects.firstIndex(where: { $0.id == projectId }) else { return }
         let project = projects[index]
-        guard ConfigFile.exists(in: project.url),
-              pendingConfigApprovals[projectId] == nil,
-              configReadErrors[projectId] == nil else { return }
+        guard pendingConfigApprovals[projectId] == nil, configReadErrors[projectId] == nil else { return }
+        guard ConfigFile.exists(in: project.url) else {
+            // Sync on and the file gone (deleted outside, the watcher not yet heard): not a good
+            // write. Without sync there is no file to keep in step, which is nothing to say.
+            if configSyncEnabled.contains(projectId) { throw .syncOff }
+            return
+        }
         let config = ConfigReconcile.config(
             from: project.terminals, name: project.configName, processes: project.configProcesses,
             tests: project.configTests, checks: project.configChecks, shellInit: project.configShellInit
         )
-        guard let data = try? config.encoded() else { return }
+        guard let data = try? config.encoded() else {
+            throw .writeFailed("The workspace's configuration could not be encoded.")
+        }
         if lastConfigData[projectId] == data { return }
         do {
             lastConfigData[projectId] = try ConfigFile.write(config, in: project.url)
@@ -2426,8 +2432,8 @@ package final class ProjectStore: SettingsPairSource {
     // MARK: - Editing the workspace config
     //
     // The methods below change what a workspace's `wietty.json` says: its `shell_init`,
-    // agents, terminals, processes, tests and checks. Each mutates the live `Project`
-    // and then routes through `commitConfigEdits`, so a change made here behaves
+    // agents, terminals, processes, tests and checks. Each mutates a copy of the `Project`
+    // and goes through `editConfig`, so a change made here behaves
     // exactly like the same change reconciled from disk, minus the approval prompt:
     // whoever asks for it is the consent the prompt would otherwise ask for, the same
     // standing `enableConfigSync` relies on.
@@ -2462,7 +2468,8 @@ package final class ProjectStore: SettingsPairSource {
     /// written from it, and only a write that succeeded goes on: the lines the config
     /// now runs are agreed to, the three supervisors are handed the definitions, the
     /// store is saved and `then` runs (a removed row releases its session). A write that
-    /// fails puts the workspace back exactly as it was, approves nothing, touches no
+    /// fails (a file that cannot be written or encoded, or that is gone while sync is on,
+    /// which also turns sync off) puts the workspace back exactly as it was, approves nothing, touches no
     /// supervisor, saves nothing and throws `writeFailed`, so a retry is a first attempt.
     /// A mutation that changes nothing commits nothing.
     private func editConfig(_ projectId: UUID, then: () -> Void = {},
@@ -2477,6 +2484,8 @@ package final class ProjectStore: SettingsPairSource {
             try writeConfigFile(for: projectId)
         } catch {
             projects[index] = snapshot
+            // A file that is gone is the state sync off describes; bring the set in line.
+            if error == .syncOff { setConfigSync(false, for: projectId) }
             throw error
         }
         let config = ConfigReconcile.config(

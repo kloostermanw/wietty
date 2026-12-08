@@ -33,6 +33,14 @@ import WiettyCore
         #expect(store.lastError == "disk is full")
     }
 
+    @Test func anErrorThatIsNotAConfigEditErrorIsReportedToo() {
+        struct Foreign: LocalizedError { var errorDescription: String? { "foreign words" } }
+        let store = makeStore()
+        let applied = ConfigEditReport.run(on: store) { throw Foreign() }
+        #expect(!applied)
+        #expect(store.lastError == "foreign words")
+    }
+
     @Test func anAppliedEditIsTrueAndQuiet() {
         let store = makeStore()
         #expect(ConfigEditReport.run(on: store) { })

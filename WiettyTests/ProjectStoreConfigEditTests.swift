@@ -7,7 +7,7 @@ import WiettyCore
 /// mutators. These pin what each one writes to the file, that an in-app edit never
 /// re-raises the approval prompt (typing it here is the consent), and that a
 /// hand-written definition keeps its minimal shape when a neighbour is edited.
-@Suite @MainActor struct ProjectStoreConfigEditTests {
+@Suite(.timeLimit(.minutes(1))) @MainActor struct ProjectStoreConfigEditTests {
     private func makeDefaults() -> UserDefaults {
         UserDefaults(suiteName: "test.\(UUID().uuidString)")!
     }
@@ -716,5 +716,23 @@ import WiettyCore
             #expect(!words.isEmpty)
         }
         #expect(store.lastError == nil)
+    }
+
+    @Test func aFileThatIsGoneWhenTheEditIsWrittenIsNotAGoodWrite() throws {
+        let (store, id, folder) = try makeStore()
+        let before = store.projects
+        let approved = store.approvedCommands
+        try FileManager.default.removeItem(at: ConfigFile.url(in: folder))
+        #expect(store.configSyncEnabled.contains(id))
+        do {
+            try store.addProcess(name: "web", config: ProcessConfig(command: "serve"), for: id)
+            Issue.record("addProcess did not throw")
+        } catch {
+            #expect(error == .syncOff)
+        }
+        #expect(store.projects == before)
+        #expect(store.approvedCommands == approved)
+        #expect(!store.configSyncEnabled.contains(id))
+        #expect(!FileManager.default.fileExists(atPath: ConfigFile.url(in: folder).path))
     }
 }
