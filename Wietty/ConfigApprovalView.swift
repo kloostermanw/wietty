@@ -107,8 +107,13 @@ struct ConfigApprovalPresenter: ViewModifier {
                 }
             }
             // The lines were approved by anyone, the workspace left, or the connection went.
-            .onChange(of: current) { _, now in
+            .onChange(of: current, initial: true) { _, now in
                 if now == nil { asked = nil }
+            }
+            // And an ask set while there is no content already: `current` stays nil then
+            // and says nothing, so the ask would wait and open the sheet by itself later.
+            .onChange(of: asked) {
+                if self.content == nil { asked = nil }
             }
     }
 }

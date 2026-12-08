@@ -32,6 +32,9 @@ struct DirectoryBrowserView: View {
     /// Told the server's answer when Add succeeded, just before the sheet closes: the
     /// window opens the approval sheet from it (`needsApproval`).
     var onAdded: (WorkspaceCreateResult) -> Void = { _ in }
+    /// Whether this browser is still the one that is presented. An Add whose answer comes
+    /// after the user cancelled, or opened another browser, closes and asks nothing.
+    var isCurrent: () -> Bool = { true }
 
     /// The folders of a listing, in the server's order.
     static func rows(of listing: DirectoryListing?) -> [DirectoryRow] {
@@ -45,6 +48,15 @@ struct DirectoryBrowserView: View {
     static func submit(_ model: DirectoryBrowserModel) async -> WorkspaceCreateResult? {
         guard await model.add() != nil else { return nil }
         return model.lastAdded
+    }
+
+    /// What an Add's answer does: tell `onAdded` and close, but only for the browser that
+    /// is still presented, so a late answer cannot close the next browser.
+    static func finishAdd(_ result: WorkspaceCreateResult?, isCurrent: Bool,
+                          onAdded: (WorkspaceCreateResult) -> Void, onClose: () -> Void) {
+        guard let result, isCurrent else { return }
+        onAdded(result)
+        onClose()
     }
 
     var body: some View {
@@ -84,10 +96,8 @@ struct DirectoryBrowserView: View {
                 Button("Cancel", action: onClose).keyboardShortcut(.cancelAction)
                 Button("Add") {
                     Task {
-                        if let result = await Self.submit(model) {
-                            onAdded(result)
-                            onClose()
-                        }
+                        let result = await Self.submit(model)
+                        Self.finishAdd(result, isCurrent: isCurrent(), onAdded: onAdded, onClose: onClose)
                     }
                 }
                 .keyboardShortcut(.defaultAction)

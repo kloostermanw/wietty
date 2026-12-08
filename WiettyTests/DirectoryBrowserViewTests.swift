@@ -87,6 +87,31 @@ import WiettyShared
         #expect(model.error == "Cannot add it")
     }
 
+    /// An Add still in flight when the user cancels answers late. If another browser was
+    /// opened meanwhile, the answer closes nothing of it and asks nothing.
+    @Test func anAnswerOfTheCurrentBrowserAsksAndCloses() {
+        var events: [String] = []
+        let result = WorkspaceCreateResult(workspace: UUID(), needsApproval: true)
+        DirectoryBrowserView.finishAdd(result, isCurrent: true,
+                                       onAdded: { _ in events.append("added") }, onClose: { events.append("closed") })
+        #expect(events == ["added", "closed"])
+    }
+
+    @Test func aLateAnswerOfABrowserThatIsNoLongerCurrentClosesAndAsksNothing() {
+        var events: [String] = []
+        let result = WorkspaceCreateResult(workspace: UUID(), needsApproval: true)
+        DirectoryBrowserView.finishAdd(result, isCurrent: false,
+                                       onAdded: { _ in events.append("added") }, onClose: { events.append("closed") })
+        #expect(events.isEmpty)
+    }
+
+    @Test func noAnswerClosesNothing() {
+        var events: [String] = []
+        DirectoryBrowserView.finishAdd(nil, isCurrent: true,
+                                       onAdded: { _ in events.append("added") }, onClose: { events.append("closed") })
+        #expect(events.isEmpty)
+    }
+
     @Test func theSheetRenders() async {
         let model = await model()
         let view = DirectoryBrowserView(model: model, macName: "This Mac", onClose: {})
