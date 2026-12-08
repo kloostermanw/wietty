@@ -24,7 +24,7 @@ import WiettyShared
         await store.openClaude(for: store.projects[0])
 
         #expect(store.isSyncEnabled(store.projects[0]) == false)
-        store.enableConfigSync(for: store.projects[0])
+        try store.enableConfigSync(for: store.projects[0].id)
         #expect(store.isSyncEnabled(store.projects[0]) == true)
 
         let config = try ConfigFile.read(in: folder)
@@ -40,7 +40,7 @@ import WiettyShared
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
         let folder = tempFolder()
         try store.addProject(url: folder)
-        store.enableConfigSync(for: store.projects[0])
+        try store.enableConfigSync(for: store.projects[0].id)
 
         await store.openTerminal(for: store.projects[0])
         var config = try ConfigFile.read(in: folder)
@@ -88,7 +88,7 @@ import WiettyShared
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
         let folder = tempFolder()
         try store.addProject(url: folder)
-        store.enableConfigSync(for: store.projects[0])
+        try store.enableConfigSync(for: store.projects[0].id)
         await store.openClaude(for: store.projects[0]) // slot "Claude 1", session s1
         await store.openClaude(for: store.projects[0]) // slot "Claude 2", session s2
 
@@ -230,7 +230,7 @@ import WiettyShared
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
         let folder = tempFolder()
         try store.addProject(url: folder)
-        store.enableConfigSync(for: store.projects[0])
+        try store.enableConfigSync(for: store.projects[0].id)
         let id = store.projects[0].id
 
         // External edit adds a terminal, then simulate the watcher firing.
@@ -241,7 +241,7 @@ import WiettyShared
         store.configFileDidChange(id)
         #expect(store.configChangedOnDisk.contains(id))
 
-        store.applyConfigChanges(for: store.projects[0])
+        try store.applyConfigChanges(for: store.projects[0].id)
         #expect(store.configChangedOnDisk.contains(id) == false)
         #expect(store.projects[0].terminals.map(\.slot) == ["Terminal 1"])
     }
@@ -265,7 +265,7 @@ import WiettyShared
         store.configFileDidChange(id)
         #expect(store.configChangedOnDisk.contains(id))
 
-        store.applyConfigChanges(for: store.projects[0])
+        try store.applyConfigChanges(for: store.projects[0].id)
         #expect(store.configChangedOnDisk.contains(id) == false)
         #expect(store.projects[0].name == "new")
     }
@@ -276,7 +276,7 @@ import WiettyShared
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
         let folder = tempFolder()
         try store.addProject(url: folder)
-        store.enableConfigSync(for: store.projects[0])
+        try store.enableConfigSync(for: store.projects[0].id)
         let id = store.projects[0].id
 
         await store.openTerminal(for: store.projects[0]) // app write updates lastConfigData
@@ -288,7 +288,7 @@ import WiettyShared
         let store = ProjectStore(defaults: makeDefaults(), service: FakeTerminalService())
         let folder = tempFolder()
         try store.addProject(url: folder)
-        store.enableConfigSync(for: store.projects[0])
+        try store.enableConfigSync(for: store.projects[0].id)
         let id = store.projects[0].id
 
         try FileManager.default.removeItem(at: ConfigFile.url(in: folder))
@@ -357,7 +357,7 @@ import WiettyShared
         let store = ProjectStore(defaults: makeDefaults(), service: FakeTerminalService())
         let folder = tempFolder()
         try store.addProject(url: folder)
-        store.enableConfigSync(for: store.projects[0])
+        try store.enableConfigSync(for: store.projects[0].id)
         let id = store.projects[0].id
 
         try FileManager.default.removeItem(at: ConfigFile.url(in: folder))
@@ -378,7 +378,7 @@ import WiettyShared
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
         let folder = tempFolder()
         try store.addProject(url: folder)
-        store.enableConfigSync(for: store.projects[0])
+        try store.enableConfigSync(for: store.projects[0].id)
         let id = store.projects[0].id
 
         try ConfigFile.write(
@@ -389,9 +389,10 @@ import WiettyShared
         #expect(store.configChangedOnDisk.contains(id))
 
         try Data("{ not json".utf8).write(to: ConfigFile.url(in: folder))
-        store.applyConfigChanges(for: store.projects[0])
+        try store.applyConfigChanges(for: store.projects[0].id)
         #expect(store.configChangedOnDisk.contains(id))
-        #expect(store.lastError != nil)
+        #expect(store.configReadErrors[id] != nil)
+        #expect(store.lastError == nil)
     }
 
     /// The alert shows `lastError` alone, with nothing around it to say which
@@ -407,7 +408,8 @@ import WiettyShared
         """.utf8).write(to: ConfigFile.url(in: folder))
         #expect(store.reconcileWithFile(store.projects[0].id) == false)
 
-        let message = try #require(store.lastError)
+        let message = try #require(store.configReadErrors[store.projects[0].id])
+        #expect(store.lastError == nil)
         #expect(message.contains(folder.lastPathComponent))
         #expect(message.contains("terminals"))
     }
@@ -427,7 +429,7 @@ import WiettyShared
         )
         try store.addProject(url: folder)
         // The definitions carry commands, so the file waits to be agreed to.
-        store.approvePendingConfig()
+        try store.approveAllPending()
         #expect(store.projects[0].configProcesses == processes)
 
         // Trigger an emit (a structural mutation with sync already on, since
@@ -452,7 +454,7 @@ import WiettyShared
         )
         try store.addProject(url: folder)
         // The definitions carry commands, so the file waits to be agreed to.
-        store.approvePendingConfig()
+        try store.approveAllPending()
         #expect(store.projects[0].configTests == tests)
 
         // Trigger an emit (a structural mutation with sync already on, since

@@ -58,7 +58,7 @@ import WiettyShared
         #expect(extras.isSyncEnabled(id) == false)
         #expect(extras.configChanged(id) == false)
 
-        store.enableConfigSync(for: store.projects[0])
+        try store.enableConfigSync(for: store.projects[0].id)
         #expect(extras.isSyncEnabled(id) == store.isSyncEnabled(store.projects[0]))
         #expect(extras.isSyncEnabled(id))
         #expect(extras.isSyncEnabled(other) == false)
@@ -86,7 +86,7 @@ import WiettyShared
         let store = makeStore(service: service)
         let folder = makeFolder()
         try store.addProject(url: folder)
-        store.enableConfigSync(for: store.projects[0])
+        try store.enableConfigSync(for: store.projects[0].id)
         await store.openClaude(for: store.projects[0])
         await store.openClaude(for: store.projects[0])
         // An edit from outside that drops the second row, which the store keeps as a

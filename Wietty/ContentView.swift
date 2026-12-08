@@ -740,13 +740,11 @@ struct ContentView: View {
         actions.addWorkspace = { browseFolders(for: .local, macName: "This Mac") }
         actions.editWorkspace = { router.show(.workspaceSettings($0.id)) }
         actions.enableConfigSync = { workspace in
-            guard let project = project(for: workspace) else { return }
-            store.enableConfigSync(for: project)
+            try? store.enableConfigSync(for: workspace.id)
             syncEnabledAt += 1
         }
         actions.applyConfig = { workspace in
-            guard let project = project(for: workspace) else { return }
-            store.applyConfigChanges(for: project)
+            try? store.applyConfigChanges(for: workspace.id)
         }
         actions.jobs = JobActions.make(store: localWorkspaces, requests: localRequests, section: .local,
                                        show: { router.show(.log($0)) })

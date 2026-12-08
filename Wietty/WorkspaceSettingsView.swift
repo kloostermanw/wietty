@@ -66,7 +66,7 @@ struct WorkspaceSettingsView: View {
                     + "current terminals and agents; then its shell init, agents, "
                     + "terminals, processes and tests can be edited here.")
             Button(Self.enableSyncTitle) {
-                store.enableConfigSync(for: project)
+                try? store.enableConfigSync(for: project.id)
                 revision += 1
             }
         }
