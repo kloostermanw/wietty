@@ -60,17 +60,16 @@ enum ConfigApproval {
     @discardableResult
     static func allow(_ content: ConfigApprovalContent, on store: WorkspaceStore, requests: SectionRequests,
                       reports: @escaping @MainActor () -> Bool = { true }) async -> Bool {
-        await requests.perform(reports: reports) {
-            try await store.approveConfig(of: content.address.workspace, commands: content.lines)
-        }
+        await allow(content.lines, of: content.address.workspace, on: store, requests: requests, reports: reports)
     }
 
-    /// Allow on the Edit workspace page: `config.approve` with exactly the lines the page
-    /// shows, started rather than awaited, since the page draws what the state says next.
+    /// `config.approve` with exactly `lines`, the ones drawn, through the section's
+    /// requests: what the sheet's Allow and the Edit workspace page's send. True when the
+    /// server agreed.
     @discardableResult
     static func allow(_ lines: [String], of workspace: UUID, on store: WorkspaceStore, requests: SectionRequests,
-                      reports: @escaping @MainActor () -> Bool = { true }) -> Task<Void, Never> {
-        requests.run(reports: reports) {
+                      reports: @escaping @MainActor () -> Bool = { true }) async -> Bool {
+        await requests.perform(reports: reports) {
             try await store.approveConfig(of: workspace, commands: lines)
         }
     }

@@ -1084,6 +1084,86 @@ extension JobActions {
         served.store.stop()
     }
 
+    // MARK: the question after ⟳ and Enable config sync
+
+    /// What the window does with `askApproval`: asks only when lines wait at that moment
+    /// (`ContentView.askApproval`, through `ConfigApproval.asking`). Each call is kept,
+    /// with what it asked.
+    @MainActor private final class Asks {
+        var calls: [(workspace: UUID, asked: WorkspaceAddress?)] = []
+    }
+
+    private let other = UUID()
+
+    private func asking(on served: ServedStore, into asks: Asks) -> (UUID) -> Void {
+        { [served] workspace in
+            asks.calls.append((workspace, ConfigApproval.asking(
+                WorkspaceAddress(section: .local, workspace: workspace),
+                workspaces: served.store.workspaces, config: served.store.config)))
+        }
+    }
+
+    private func askingSection() async -> (ServedStore, SectionRequests, ConfigActions, Asks) {
+        let served = ServedStore()
+        await served.connect([Workspace(id: workspace, name: "demo", terminals: []),
+                              Workspace(id: other, name: "other", terminals: [])])
+        await served.send(config: [WorkspaceConfigState(workspace: workspace, sync: true, changed: true),
+                                   WorkspaceConfigState(workspace: other, sync: false)])
+        let requests = SectionRequests()
+        let asks = Asks()
+        let actions = ConfigActions.make(store: served.store, requests: requests, edit: nil,
+                                         askApproval: asking(on: served, into: asks))
+        return (served, requests, actions, asks)
+    }
+
+    /// The server writes the state its action produced before the response, so the
+    /// pending lines are in the store when the answer is read.
+    @Test(arguments: [ControlMethod.configApply, ControlMethod.configEnableSync])
+    func aRequestThatBringsPendingLinesAsks(_ method: String) async {
+        let (served, _, actions, asks) = await askingSection()
+        if method == ControlMethod.configApply { actions.apply(workspace) } else { actions.enableSync(workspace) }
+        let request = await served.request(1)
+        #expect(request?.method == method)
+        await served.send(config: [WorkspaceConfigState(workspace: workspace, sync: true, changed: true,
+                                                        pending: ["npm run dev"]),
+                                   WorkspaceConfigState(workspace: other, sync: false)])
+        served.answer(request)
+        await controlUntil("the ask") { !asks.calls.isEmpty }
+        #expect(asks.calls.count == 1)
+        #expect(asks.calls.first?.asked == WorkspaceAddress(section: .local, workspace: workspace))
+        served.store.stop()
+    }
+
+    @Test(arguments: [ControlMethod.configApply, ControlMethod.configEnableSync])
+    func aRequestThatBringsNoPendingLinesAsksNothing(_ method: String) async {
+        let (served, _, actions, asks) = await askingSection()
+        if method == ControlMethod.configApply { actions.apply(workspace) } else { actions.enableSync(workspace) }
+        let request = await served.request(1)
+        await served.send(config: [WorkspaceConfigState(workspace: workspace, sync: true),
+                                   WorkspaceConfigState(workspace: other, sync: false)])
+        served.answer(request)
+        await controlUntil("the answer read") { !asks.calls.isEmpty }
+        #expect(asks.calls.count == 1)
+        #expect(asks.calls.first?.asked == nil)
+        served.store.stop()
+    }
+
+    /// A refused request asks nothing. A second request, for another workspace, that
+    /// succeeds is asked about after it: had the first asked, its call would be first.
+    @Test(arguments: [ControlMethod.configApply, ControlMethod.configEnableSync])
+    func aRefusedRequestAsksNothing(_ method: String) async {
+        let (served, requests, actions, asks) = await askingSection()
+        if method == ControlMethod.configApply { actions.apply(workspace) } else { actions.enableSync(workspace) }
+        served.fail(await served.request(1),
+                    ControlError(code: ControlErrorCode.invalid, message: "Config sync is already on."))
+        await controlUntil("the refusal") { requests.message != nil }
+        actions.enableSync(other)
+        served.answer(await served.request(2))
+        await controlUntil("the second ask") { asks.calls.contains { $0.workspace == other } }
+        #expect(asks.calls.map(\.workspace) == [other])
+        served.store.stop()
+    }
+
     /// A failure that is no longer the section's (an edited connection) says nothing:
     /// `reports` is asked first.
     @Test func aFailureOfAReplacedStoreIsNotSaid() async {

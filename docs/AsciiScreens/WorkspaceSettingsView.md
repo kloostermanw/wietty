@@ -125,7 +125,10 @@ A refused edit is the section's banner (`SectionRequests`), the same message the
 sidebar shows under the section's header, with the server's words. It is drawn on top of
 the page too, in every state but "Workspace removed", because the section may be scrolled
 away or collapsed while the page is up. It is read by the page's host, not by the window,
-so a refusal redraws the page and nothing above it.
+so a refusal redraws the page and nothing above it. Being the same message, it does what
+the section's banner does: a later success of the section leaves it, a later refusal
+replaces it, and it goes when it is dismissed with the section banner's close button. The
+page has no close button of its own.
 
 ```
 ┌─ pane ───────────────────────────────────────────┐
@@ -167,15 +170,20 @@ or removed meanwhile, a file that cannot be written), and a refused edit changes
 
 A save, an add and the shell init's Save are awaited: the button is disabled, with a
 spinner beside it, until the server answers, a yes closes the form (or clears the add
-form) and a no keeps it open with what was typed, the reason being the banner. A remove,
-a move, Enable config sync and Allow are started, and the state that follows draws them.
+form) and a no keeps it open with what was typed, the reason being the banner. A drag's
+move is awaited too (below). A remove, Enable config sync and Allow are started, and the
+state that follows draws them. Enable config sync on the page asks nothing: lines that wait
+are shown by the page itself.
 A `not-found` (another client removed the item or row) says nothing: the state already
 shows it.
 
 What is typed is never overwritten by a state that arrives. A row's form starts from the
 row's values when its pencil is pressed and keeps its drafts while it is open, whatever
-arrives (`ProcessDraft`, `TestDraft`, `CheckDraft`, `AgentDraft`). The lists are keyed by
-name and by row, so a row another client renamed leaves the list, with its form. The shell
+arrives (`ProcessDraft`, `TestDraft`, `CheckDraft`, `AgentDraft`). Processes, tests and
+checks are keyed by name, so one another client renamed or removed leaves the list, with its
+form. Agent and terminal rows are keyed by their row id, so a row another client renamed
+stays in the list: a form left open on it keeps what it was opened with, and its Save sends
+every field it shows, writing over the other client's change (the last writer wins). The shell
 init editor follows the lines that arrive while its draft is not edited, and keeps an
 edited draft (`ConfigDraft.next`). An agent row's save sends every field as shown, so a
 cleared prefix reaches the server as a clear (a field left out keeps its value there), and
@@ -186,8 +194,15 @@ shows. The watch file, when filled, is the file whose change re-runs the check;
 leaving it blank runs the command on every tick.
 
 The agent and terminal rows are draggable: dragging one reorders it within its kind
-(`ReorderableForEach`, whose move `ConfigDraft.move` turns into the one `config.row.move`
-names: the row, and its index among the rows of its kind after the move), which is the
+(`ReorderableForEach` with `onDrop`). While the drag lasts, the list is drawn in an order
+of its own that follows the pointer, and nothing is sent. On the drop one `config.row.move`
+is sent: the row, and its index among the rows of its kind after the move, from where the
+row is in the state at that moment to right behind the row it was dropped behind
+(`ConfigDraft.drop`). So a row added or removed by another client during the drag does not
+shift where it lands, and a drag that came back to where it started sends nothing. The
+dragged order is drawn until the move answers, by which time the state it produced has
+arrived; then the list is the state's again, also after a refused move. A drag that is
+dropped outside the list leaves its order drawn until the next drag. The rows' order is the
 order the file lists them in and the card lays them out in. Processes, tests and checks are not draggable, because
 the file stores them as objects keyed by name and writes them with sorted keys, so
 their order is always alphabetical. Because a `wietty.json` runs

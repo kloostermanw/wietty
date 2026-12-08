@@ -31,8 +31,9 @@ enum WorkspaceSettingsContent: Equatable {
 /// `not-found` (the state already shows the change) says nothing.
 ///
 /// An edit the editor has to know the outcome of, to close its form or keep it, is
-/// awaited (`perform`) and answers true when the server agreed. Remove, move, Enable
-/// config sync and Allow are started (`run`): the state that follows draws the change.
+/// awaited (`perform`) and answers true when the server agreed, and so is a drag's move,
+/// whose own order is drawn until the answer. Remove, Enable config sync and Allow are
+/// started: the state that follows draws the change.
 /// Nothing is changed ahead of the answer.
 ///
 /// The same requests for a section of this Mac and of another: the page is one page.
@@ -46,8 +47,10 @@ struct ConfigEdits {
     /// string clears it. The page sends what the person sees.
     let updateRow: @MainActor (UUID, _ slot: String, _ type: String?, _ prefix: String?, _ fixedNaming: Bool?) async -> Bool
     let removeRow: (UUID) -> Void
-    /// `to` is the row's index among the rows of its kind after the move (`ConfigDraft.move`).
-    let moveRow: (UUID, _ to: Int) -> Void
+    /// `to` is the row's index among the rows of its kind after the move
+    /// (`ConfigDraft.drop`). Awaited, so a drag's own order is kept until the answer,
+    /// by which time the state the move produced has arrived.
+    let moveRow: @MainActor (UUID, _ to: Int) async -> Bool
     let setShellInit: @MainActor ([String]) async -> Bool
     let enableSync: () -> Void
     /// Approves exactly the lines handed in: the ones the page shows.
@@ -83,17 +86,37 @@ struct ConfigEdits {
                 }
             },
             removeRow: { row in started { try await store.removeConfigRow(row, in: workspace) } },
-            moveRow: { row, to in started { try await store.moveConfigRow(row, in: workspace, to: to) } },
+            moveRow: { row, to in await awaited { try await store.moveConfigRow(row, in: workspace, to: to) } },
             setShellInit: { lines in await awaited { try await store.setShellInit(lines, in: workspace) } },
-            enableSync: { started { try await store.enableConfigSync(for: workspace) } },
+            // The page shows its own `pending` state, so Enable config sync asks nothing here.
+            enableSync: {
+                Task { await ConfigActions.enableSync(workspace, on: store, requests: requests, reports: reports) }
+            },
             approve: { lines in
-                _ = ConfigApproval.allow(lines, of: workspace, on: store, requests: requests, reports: reports)
+                Task { await ConfigApproval.allow(lines, of: workspace, on: store, requests: requests, reports: reports) }
             })
     }
 }
 
 /// How an editor's draft meets the state that arrives, and the index a drag sends.
 enum ConfigDraft {
+    /// `config.row.move`'s `to` for a drag dropped in the order `dropped`, against the
+    /// rows of its kind as the state has them now (`state`), or nil when nothing moves.
+    ///
+    /// The row goes right behind the row it was dropped behind (the nearest one before
+    /// it in `dropped` that the state still has), or first when it was dropped first. So a
+    /// state that arrived during the drag, with a row added or removed by another client,
+    /// does not shift where it lands, and a drag that came back to where it started, or a
+    /// row the state already has there, sends nothing. A row the state no longer has is
+    /// nothing to move.
+    static func drop(_ row: UUID, dropped: [UUID], state: [UUID]) -> Int? {
+        guard let from = state.firstIndex(of: row), let at = dropped.firstIndex(of: row) else { return nil }
+        let rest = state.filter { $0 != row }
+        let before = dropped[..<at].reversed().first { rest.contains($0) }
+        let to = before.flatMap { rest.firstIndex(of: $0) }.map { $0 + 1 } ?? 0
+        return to == from ? nil : to
+    }
+
     /// A draft that was not edited follows the state; an edited one is kept.
     static func next<Value: Equatable>(draft: Value, shown: Value, arrived: Value) -> Value {
         draft == shown ? arrived : draft

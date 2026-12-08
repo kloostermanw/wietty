@@ -137,13 +137,11 @@ struct WorkspaceConfigEditors: View {
         rows.first { $0.id == row }.map { !$0.session.isEmpty } ?? false
     }
 
-    /// A drag of a row of `items`, as the one move the wire knows.
-    private func move<Item>(_ items: [Item], row: @escaping (Item) -> UUID) -> (IndexSet, Int) -> Void {
-        { offsets, offset in
-            guard let move = ConfigDraft.move(from: offsets, toOffset: offset), items.indices.contains(move.from)
-            else { return }
-            edits.moveRow(row(items[move.from]), move.to)
-        }
+    /// A drop of a dragged row, as the one move the wire knows: from where the row is
+    /// in the state to where it was dropped (`ConfigDraft.drop`), or nothing.
+    private func drop(_ row: UUID, dropped: [UUID], current: [UUID]) async {
+        guard let to = ConfigDraft.drop(row, dropped: dropped, state: current) else { return }
+        _ = await edits.moveRow(row, to)
     }
 
     var body: some View {
@@ -155,7 +153,7 @@ struct WorkspaceConfigEditors: View {
         }
 
         ListSettingsSection(title: WorkspaceSettingsView.agentsSectionTitle, isEmpty: entry.agents.isEmpty) {
-            ReorderableForEach(items: entry.agents, onMove: move(entry.agents, row: \.row)) { definition in
+            ReorderableForEach(items: entry.agents, onDrop: drop) { definition in
                 AgentConfigRow(definition: definition, hasSession: hasSession(definition.row),
                                onSave: { slot, type, prefix, fixedNaming in
                                    await edits.updateRow(definition.row, slot, type, prefix, fixedNaming)
@@ -173,7 +171,7 @@ struct WorkspaceConfigEditors: View {
         }
 
         ListSettingsSection(title: WorkspaceSettingsView.terminalsSectionTitle, isEmpty: entry.terminals.isEmpty) {
-            ReorderableForEach(items: entry.terminals, onMove: move(entry.terminals, row: \.row)) { definition in
+            ReorderableForEach(items: entry.terminals, onDrop: drop) { definition in
                 TerminalConfigRow(definition: definition,
                                   onSave: { slot in await edits.updateRow(definition.row, slot, nil, nil, nil) },
                                   onDelete: { edits.removeRow(definition.row) })

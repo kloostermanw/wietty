@@ -149,8 +149,10 @@ enum EditedSection: String, CaseIterable, Sendable, CustomTestStringConvertible 
     @Test(arguments: EditedSection.allCases)
     func moveRowSendsItsMethodWithTheIndexAfterTheMove(_ kind: EditedSection) async {
         let (served, _, edits) = await section(kind)
-        edits.moveRow(row, 2)
+        async let outcome = edits.moveRow(row, 2)
         let request = await served.request(1)
+        served.answer(request)
+        #expect(await outcome)
         #expect(request?.method == ControlMethod.configRowMove)
         #expect(params(ConfigRowMoveParams.self, of: request)
                 == ConfigRowMoveParams(workspace: workspace, row: row, to: 2))
@@ -235,10 +237,10 @@ enum EditedSection: String, CaseIterable, Sendable, CustomTestStringConvertible 
         edits.removeRow(row)
         served.fail(await served.request(1),
                     ControlError(code: ControlErrorCode.notFound, message: "No such row."))
-        edits.moveRow(row, 0)
+        async let second = edits.moveRow(row, 0)
         served.fail(await served.request(2),
                     ControlError(code: ControlErrorCode.invalid, message: "second"))
-        await controlUntil("the second message") { requests.message != nil }
+        #expect(await !second)
         #expect(requests.message == "second")
         served.store.stop()
     }
@@ -342,5 +344,38 @@ enum EditedSection: String, CaseIterable, Sendable, CustomTestStringConvertible 
 
     @Test func anEmptySetIsNothing() {
         #expect(ConfigDraft.move(from: IndexSet(), toOffset: 1) == nil)
+    }
+
+    // MARK: the one move a drag sends on drop
+
+    private let a = UUID(), b = UUID(), c = UUID(), d = UUID(), e = UUID()
+
+    @Test func aDragDownSendsTheIndexItWasDroppedAt() {
+        #expect(ConfigDraft.drop(a, dropped: [b, c, a, d], state: [a, b, c, d]) == 2)
+    }
+
+    @Test func aDragUpSendsTheIndexItWasDroppedAt() {
+        #expect(ConfigDraft.drop(c, dropped: [c, a, b, d], state: [a, b, c, d]) == 0)
+        #expect(ConfigDraft.drop(d, dropped: [a, d, b, c], state: [a, b, c, d]) == 1)
+    }
+
+    /// Over B and C and back to where it started: nothing is sent.
+    @Test func aDragOverAndBackSendsNothing() {
+        #expect(ConfigDraft.drop(a, dropped: [a, b, c, d], state: [a, b, c, d]) == nil)
+        #expect(ConfigDraft.drop(c, dropped: [a, b, c, d], state: [a, b, c, d]) == nil)
+    }
+
+    /// A state that arrives mid drag: the row goes right behind the row it was dropped
+    /// behind, as the state now has the rows, so a row another client added or removed
+    /// meanwhile does not shift the drop.
+    @Test func aStateThatArrivesMidDragKeepsTheRowBehindTheRowItWasDroppedBehind() {
+        // E was added at the front meanwhile: A dropped behind C lands behind C.
+        #expect(ConfigDraft.drop(a, dropped: [b, c, a, d], state: [e, a, b, c, d]) == 3)
+        // C was removed meanwhile: A dropped behind C lands behind B, the row before C.
+        #expect(ConfigDraft.drop(a, dropped: [b, c, a, d], state: [a, b, d]) == 1)
+        // The dragged row itself left: nothing to move.
+        #expect(ConfigDraft.drop(a, dropped: [b, c, a, d], state: [b, c, d]) == nil)
+        // The state already has the row where it was dropped (another client moved it).
+        #expect(ConfigDraft.drop(a, dropped: [b, c, a, d], state: [b, c, a, d]) == nil)
     }
 }
