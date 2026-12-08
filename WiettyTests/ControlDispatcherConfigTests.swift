@@ -119,7 +119,7 @@ import WiettyShared
         #expect(try entry(w).processes.map(\.name) == ["db", "web"])
     }
 
-    @Test func approveWithAStaleListLeavesTheRestPending() async throws {
+    @Test func approveWithAStaleListApprovesOnlyWhatIsPending() async throws {
         let w = try makePending()
         let lines = try #require(w.store.pendingConfigApprovals[w.id])
         let one = try #require(lines.first)
@@ -127,6 +127,16 @@ import WiettyShared
         let rest = try #require(w.store.pendingConfigApprovals[w.id])
         #expect(!rest.contains(one))
         #expect(rest.count == lines.count - 1)
+        // Only a pending line is ever approved, so a line no file has brought yet is not.
+        #expect(w.store.approvedCommands[w.id] == [one])
+        // Approve the rest, then a later file brings the line the client named early.
+        try await ok(w, ControlMethod.configApprove, ConfigApproveParams(workspace: w.id, commands: rest))
+        _ = try ConfigFile.write(WorkspaceConfig(
+            name: nil, agents: [], terminals: [],
+            processes: ["web": ProcessConfig(command: "echo waiting"), "db": ProcessConfig(command: "echo db"),
+                        "late": ProcessConfig(command: "echo not there")]), in: w.folder)
+        try await ok(w, ControlMethod.configApply, WorkspaceParams(workspace: w.id))
+        #expect(w.store.pendingConfigApprovals[w.id] == ["echo not there"])
     }
 
     @Test func approveWithNothingPendingChangesNothing() async throws {
@@ -145,13 +155,12 @@ import WiettyShared
         #expect(w.store.lastError == nil)
     }
 
-    @Test func enableSyncAdoptsAFileFoundOnDiskAndAnswersSyncOn() async throws {
+    @Test func enableSyncAdoptsAFileFoundOnDiskAndAnswersSuccess() async throws {
         let w = try makeSyncOff()
         let written = try ConfigFile.write(WorkspaceConfig(name: nil, agents: [], terminals: [],
                                                            processes: ["web": ProcessConfig(command: "echo hi")]),
                                            in: w.folder)
-        try await refused(w, ControlMethod.configEnableSync, WorkspaceParams(workspace: w.id),
-                          invalid, "Config sync is already on.")
+        try await ok(w, ControlMethod.configEnableSync, WorkspaceParams(workspace: w.id))
         #expect(try entry(w).sync)
         #expect(try entry(w).pending == ["echo hi"])
         #expect(ConfigFile.rawData(in: w.folder) == written)
@@ -223,6 +232,38 @@ import WiettyShared
         #expect(after.checks?.isEmpty ?? true)
     }
 
+    @Test func everyFieldOfAValueSurvivesTheConfigPartAndBack() async throws {
+        let w = try make()
+        let process = ProcessValue(command: "run", kind: "short_running", stop: "kill it", status: "echo s",
+                                   autoStart: true, autoRestart: true, restartWhenChanged: ["a", "b"],
+                                   env: ["K": "v"], allowEmptyVars: true, shellInit: ["x", "y"])
+        let test = TestValue(command: "t", env: ["T": "1"], allowEmptyVars: true, shellInit: ["s"])
+        let check = CheckValue(command: "c", message: "m", watch: "Sources")
+        try await ok(w, ControlMethod.configItemSet, ConfigItemSetParams(workspace: w.id, name: "p", value: .process(process)))
+        try await ok(w, ControlMethod.configItemSet, ConfigItemSetParams(workspace: w.id, name: "t", value: .test(test)))
+        try await ok(w, ControlMethod.configItemSet, ConfigItemSetParams(workspace: w.id, name: "c", value: .check(check)))
+        let first = try entry(w)
+        #expect(first.processes == [ProcessDefinition(name: "p", value: process)])
+        #expect(first.tests == [TestDefinition(name: "t", value: test)])
+        #expect(first.checks == [CheckDefinition(name: "c", value: check)])
+        // The part's definitions, decoded as the package's values and sent back, change nothing.
+        let part = try ControlJSON.decode(WorkspaceConfigState.self, from: try ControlJSON.encode(first))
+        let before = try file(w)
+        try await ok(w, ControlMethod.configItemSet,
+                     ConfigItemSetParams(workspace: w.id, name: "p2", originalName: "p", value: .process(part.processes[0].value)))
+        try await ok(w, ControlMethod.configItemSet,
+                     ConfigItemSetParams(workspace: w.id, name: "t2", originalName: "t", value: .test(part.tests[0].value)))
+        try await ok(w, ControlMethod.configItemSet,
+                     ConfigItemSetParams(workspace: w.id, name: "c2", originalName: "c", value: .check(part.checks[0].value)))
+        let after = try entry(w)
+        #expect(after.processes.map(\.value) == [process])
+        #expect(after.tests.map(\.value) == [test])
+        #expect(after.checks.map(\.value) == [check])
+        #expect(try file(w).processes?["p2"] == before.processes?["p"])
+        #expect(try file(w).tests?["t2"] == before.tests?["t"])
+        #expect(try file(w).checks?["c2"] == before.checks?["c"])
+    }
+
     // MARK: rows and shell init
 
     @Test func rowAddAddsAnAgentWithItsDefaultsAndATerminal() async throws {
@@ -245,35 +286,73 @@ import WiettyShared
         #expect(state.terminals.map(\.slot) == ["shell"])
     }
 
-    @Test func rowUpdateKeepsTheRowAndItsSession() async throws {
+    /// A workspace of the declared terminal rows `slots`, the first of which is running.
+    private func makeSessionWorld(_ slots: [String]) async throws
+        -> (world: World, fake: FakeTerminalService, row: UUID, session: String) {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "sess-A", windowId: "win-1")]
         let store = ProjectStore(defaults: UserDefaults(suiteName: "test.\(UUID().uuidString)")!, service: fake,
                                  processSupervisor: ProcessSupervisor(launcher: FakeProcessLauncher()))
         let folder = makeFolder()
-        _ = try ConfigFile.write(WorkspaceConfig(name: nil, agents: [], terminals: ["shell"]), in: folder)
+        _ = try ConfigFile.write(WorkspaceConfig(name: nil, agents: [], terminals: slots), in: folder)
         try store.addProject(url: folder)
         try store.approveAllPending()
         let project = try #require(store.projects.first)
-        let w = World(dispatcher: ControlDispatcher(store: store), store: store, id: project.id, folder: folder)
-        let row = try #require(project.terminals.first { $0.slot == "shell" })
-        _ = try await store.openSessionThrowing(for: project, kind: .terminal)
-        func session() -> String? {
-            ControlStateEncoder.workspaces(from: store).first?.terminals.first { $0.id == row.id }?.session
-        }
-        let before = session()
-        try await ok(w, ControlMethod.configRowUpdate,
-                     ConfigRowUpdateParams(workspace: w.id, row: row.id, slot: "renamed"))
-        #expect(try file(w).terminals.first == "renamed")
-        #expect(session() == before)
-        #expect(try entry(w).terminals.first?.row == row.id)
+        let row = try #require(project.terminals.first { $0.slot == slots[0] })
+        try await store.activateThrowing(row, in: project, show: false)
+        let world = World(dispatcher: ControlDispatcher(store: store), store: store, id: project.id, folder: folder)
+        let session = try #require(sessionOf(row.id, world))
+        return (world, fake, row.id, session)
     }
 
-    @Test func rowUpdateAppliesTheDefaultsToAnAgent() async throws {
+    /// The row's session in the `workspaces` part, nil for a row that is not there or has none.
+    private func sessionOf(_ row: UUID, _ w: World) -> String? {
+        let session = ControlStateEncoder.workspaces(from: w.store).first?.terminals.first { $0.id == row }?.session
+        return session?.isEmpty == false ? session : nil
+    }
+
+    @Test func rowUpdateKeepsTheRowAndItsSession() async throws {
+        let (w, _, row, session) = try await makeSessionWorld(["shell", "other"])
+        try await ok(w, ControlMethod.configRowUpdate, ConfigRowUpdateParams(workspace: w.id, row: row, slot: "renamed"))
+        #expect(try file(w).terminals.contains("renamed"))
+        #expect(sessionOf(row, w) == session)
+        #expect(try entry(w).terminals.contains { $0.row == row && $0.slot == "renamed" })
+    }
+
+    @Test func rowMoveKeepsTheRowAndItsSession() async throws {
+        let (w, _, row, session) = try await makeSessionWorld(["shell", "other"])
+        try await ok(w, ControlMethod.configRowMove, ConfigRowMoveParams(workspace: w.id, row: row, to: 1))
+        #expect(try file(w).terminals == ["other", "shell"])
+        #expect(sessionOf(row, w) == session)
+        #expect(try entry(w).terminals.map(\.row).last == row)
+    }
+
+    @Test func rowRemoveReleasesTheSessionOnlyAfterAGoodWrite() async throws {
+        let (w, fake, row, session) = try await makeSessionWorld(["shell", "other"])
+        // A folder that cannot be written: the row and its session stay, nothing is closed.
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: w.folder.path)
+        let refusedResult = try await call(w, ControlMethod.configRowRemove, ConfigRowParams(workspace: w.id, row: row))
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: w.folder.path)
+        guard case let .failure(error) = refusedResult else { Issue.record("expected a failure"); return }
+        #expect(error.code == ControlErrorCode.failed)
+        #expect(fake.closeCalls.isEmpty)
+        #expect(sessionOf(row, w) == session)
+        // A good write releases it.
+        try await ok(w, ControlMethod.configRowRemove, ConfigRowParams(workspace: w.id, row: row))
+        await controlUntil("the session being closed") { fake.closeCalls == [session] }
+        #expect(fake.closeCalls == [session])
+        #expect(try file(w).terminals == ["other"])
+        #expect(sessionOf(row, w) == nil)
+    }
+
+    @Test func rowUpdateKeepsWhatItIsNotSent() async throws {
         let w = try make(WorkspaceConfig(name: nil, agents: [
             WorkspaceConfig.Agent(slot: "a", type: "codex", fixedNaming: true, prefix: "p")], terminals: []))
         let row = try #require(try entry(w).agents.first).row
         try await ok(w, ControlMethod.configRowUpdate, ConfigRowUpdateParams(workspace: w.id, row: row, slot: "b"))
+        #expect(try file(w).agents == [WorkspaceConfig.Agent(slot: "b", type: "codex", fixedNaming: true, prefix: "p")])
+        try await ok(w, ControlMethod.configRowUpdate,
+                     ConfigRowUpdateParams(workspace: w.id, row: row, slot: "b", type: "claude", prefix: "", fixedNaming: false))
         #expect(try file(w).agents == [WorkspaceConfig.Agent(slot: "b", type: "claude")])
     }
 
@@ -400,7 +479,13 @@ import WiettyShared
         let result = try await call(w, ControlMethod.configSetShellInit, ConfigShellInitParams(workspace: w.id, lines: ["a"]))
         guard case let .failure(error) = result else { Issue.record("expected a failure"); return }
         #expect(error.code == ControlErrorCode.failed)
-        #expect(!error.message.isEmpty)
+        // The system's own words for the same write.
+        let words: String? = {
+            do { _ = try ConfigFile.write(WorkspaceConfig(name: nil, agents: [], terminals: []), in: w.folder); return nil }
+            catch { return error.localizedDescription }
+        }()
+        #expect(words != nil)
+        #expect(error.message == words)
         #expect(w.store.lastError == nil)
     }
 

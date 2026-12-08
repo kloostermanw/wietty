@@ -576,7 +576,7 @@ package final class ControlDispatcher {
             case .test: try store.removeTest(name: ref.name, for: ref.workspace)
             case .check: try store.removeCheck(name: ref.name, for: ref.workspace)
             }
-        } catch let error as ConfigEditError {
+        } catch {
             throw Self.refusal(error, kind: ref.kind)
         }
         return ControlJSON.emptyObject
@@ -598,10 +598,15 @@ package final class ControlDispatcher {
     }
 
     private func updateConfigRow(_ params: ConfigRowUpdateParams) throws -> Data {
+        // A field that is not sent keeps the row's value, so renaming a `codex` row by its
+        // slot alone does not turn it into a `claude` one.
+        let current = store.projects.first { $0.id == params.workspace }?
+            .terminals.first { $0.id == params.row }
         do throws(ConfigEditError) {
             try store.updateConfigRow(params.row, slot: params.slot,
-                                      type: params.type ?? ConfigReconcile.defaultAgentType,
-                                      prefix: params.prefix ?? "", fixedNaming: params.fixedNaming ?? false,
+                                      type: params.type ?? current?.command ?? ConfigReconcile.defaultAgentType,
+                                      prefix: params.prefix ?? current?.prefix ?? "",
+                                      fixedNaming: params.fixedNaming ?? current?.fixedNaming ?? false,
                                       for: params.workspace)
         } catch { throw Self.refusal(error, kind: nil) }
         return ControlJSON.emptyObject

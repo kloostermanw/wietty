@@ -454,7 +454,7 @@ import WiettyCore
         _ = try ConfigFile.write(hostileConfig(), in: url)
         let bytes = try Data(contentsOf: ConfigFile.url(in: url))
 
-        #expect(throws: ConfigEditError.syncOn) { try store.enableConfigSync(for: id) }
+        try store.enableConfigSync(for: id)
 
         #expect(try Data(contentsOf: ConfigFile.url(in: url)) == bytes)
         #expect(store.configSyncEnabled.contains(id))
@@ -471,7 +471,7 @@ import WiettyCore
         _ = try ConfigFile.write(WorkspaceConfig(name: nil, agents: [], terminals: ["Terminal 1"]), in: url)
         let bytes = try Data(contentsOf: ConfigFile.url(in: url))
 
-        #expect(throws: ConfigEditError.syncOn) { try store.enableConfigSync(for: id) }
+        try store.enableConfigSync(for: id)
 
         #expect(try Data(contentsOf: ConfigFile.url(in: url)) == bytes)
         #expect(store.configSyncEnabled.contains(id))

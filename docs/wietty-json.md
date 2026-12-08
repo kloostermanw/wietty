@@ -39,11 +39,14 @@ sheet is the last of them. While a workspace waits, a change of its file on disk
 does not apply anything: the lines that wait become the new list, so a line added meanwhile
 is on it. A file changed to hold only lines already agreed to leaves nothing waiting, but
 the change still waits for an apply, like any change on disk. Approving a list that is
-no longer the file's agrees to the lines that were sent and leaves the new line waiting.
+no longer the file's agrees only to those of the lines sent that still wait, and leaves the
+new line waiting. A line that does not wait is never agreed to in advance, so a file that
+brings it later asks again.
 Approving a workspace with nothing waiting does nothing, so two viewers agreeing at once
 is not an error. Turning sync on in a workspace whose file already exists (made outside
 Wietty) never writes over it: the file is adopted and read the same way, so its lines wait
-for approval, and the request answers that sync is on.
+for approval, and the request succeeds: sync is on, and the lines that wait or a read
+error are the workspace's state.
 
 A file that cannot be read (malformed, or a key missing) is the workspace's own state, with
 the words that name its folder and the key. It is no alert, and it takes the lines that
