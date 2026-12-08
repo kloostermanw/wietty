@@ -100,7 +100,12 @@ without SwiftUI in `NavBarTitleTests`. The two steps can be wrong in different w
   business knowing about.
 - `NavBarTitle.text(for:)` turns that into the line, which is where the
   `connection / workspace` shape lives.
-`NavBarTitle.line(for:projects:remote:)` is what the view calls. It composes those
+- A workspace's own page is addressed by section and workspace (`WorkspaceAddress`), so
+  its workspace is found through the `workspace` closure, which the view answers from the
+  store of the page's section (`localWorkspaces` for this Mac's, the connection's store
+  for another's, with the connection's name in front, as `Mac B / api settings`).
+  Nil while that store lacks the workspace.
+`NavBarTitle.line(for:projects:remote:workspace:)` is what the view calls. It composes those
 two, and answers two selections before them. `Settings` is answered outright, since
 the panel belongs to no workspace, so there is nothing for the lookup to find and an
 empty bar over it would be a worse answer than naming it. A workspace's own page

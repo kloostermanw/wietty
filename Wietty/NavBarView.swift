@@ -21,6 +21,8 @@ struct NavBarView: View {
     /// workspace's name arrives or changes while one of its rows is on screen.
     let remoteWorkspaces: WorkspaceStoresController
     let selection: PaneSelection
+    /// This Mac's section store, which names the workspace of a local page.
+    var localWorkspaces: WorkspaceStore?
     let onOpenSettings: () -> Void
 
     /// The bar's own height, so an empty bar takes the same room as a full one.
@@ -38,7 +40,22 @@ struct NavBarView: View {
     }
 
     private var title: String? {
-        NavBarTitle.line(for: selection, projects: store.projects, remote: remoteOrigin)
+        NavBarTitle.line(for: selection, projects: store.projects, remote: remoteOrigin,
+                         workspace: workspaceOrigin)
+    }
+
+    /// The name of a page's workspace, from the store of the page's section. Nil while
+    /// that store has no state or lacks the workspace.
+    private func workspaceOrigin(_ page: WorkspaceAddress) -> PaneOrigin? {
+        switch page.section {
+        case .local:
+            return localWorkspaces?.workspaces.first { $0.id == page.workspace }
+                .map { PaneOrigin(workspace: $0.name) }
+        case let .connection(id):
+            guard let remoteStore = remoteWorkspaces.stores[id], let connection = remoteStore.connection,
+                  let found = remoteStore.workspaces.first(where: { $0.id == page.workspace }) else { return nil }
+            return PaneOrigin(workspace: found.name, connection: connection.name)
+        }
     }
 
     var body: some View {

@@ -90,11 +90,12 @@ enum PaneOverride: Equatable {
     case remote(RowAddress)
     case log(ProcessLogRef)
     case settings
-    /// One workspace's own page, by workspace id. Reached from "Edit workspace…" in
-    /// the card's menu, and covering the terminal for the same reason `settings`
-    /// does: it is a page rather than a window, so it goes where every other page
-    /// goes.
-    case workspaceSettings(UUID)
+    /// One workspace's own page, by section and workspace id. Reached from "Edit
+    /// workspace…" in the card's menu, and covering the terminal for the same reason
+    /// `settings` does: it is a page rather than a window, so it goes where every
+    /// other page goes. A page of another Mac leaves with its connection
+    /// (`PaneRouter.connectionsChanged`), as a log does.
+    case workspaceSettings(WorkspaceAddress)
 }
 
 /// What the main window's pane is showing, and therefore which sidebar row is
@@ -123,8 +124,8 @@ enum PaneSelection: Equatable {
     /// The app's own settings. The one thing here that belongs to no workspace, so
     /// it marks no row in the sidebar and the bar above the pane names it directly.
     case settings
-    /// One workspace's own page, by workspace id.
-    case workspaceSettings(UUID)
+    /// One workspace's own page, by section and workspace id.
+    case workspaceSettings(WorkspaceAddress)
 
     /// A row of this Mac.
     static func local(_ terminal: UUID) -> PaneSelection {
@@ -138,7 +139,7 @@ enum PaneSelection: Equatable {
         case let .remote(row): return .row(row)
         case let .log(process): return .processLog(process)
         case .settings: return .settings
-        case let .workspaceSettings(project): return .workspaceSettings(project)
+        case let .workspaceSettings(address): return .workspaceSettings(address)
         case nil: break
         }
         if let local { return .local(local) }

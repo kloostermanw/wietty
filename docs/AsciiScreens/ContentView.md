@@ -184,12 +184,16 @@ and a placeholder would be a dead end with nothing left to click out of it.
 covers the frame between the store changing and the override being cleared.
 
 A workspace removed while its own page is on screen is the same situation and gets
-the same treatment (`PaneRouter.workspacesChanged`, wired to the workspace ids
-rather than the workspaces, so a rename is not a removal). Only that page: a
+the same treatment (`PaneRouter.workspacesChanged`, wired to the workspace ids of every section
+rather than the workspaces, so a rename is not a removal: this Mac's only while its
+store is connected, and each connected remote store's under its connection. A section
+that is not listed says nothing). Only that page: a
 process log belongs to a workspace too and stays, saying "Process not found", and the
 settings panel belongs to no workspace at all. See `WorkspaceSettingsView.md`. A log
-of another Mac does go with its connection (`PaneRouter.connectionsChanged`), as its
-rows do: no store would serve its feed again.
+or a workspace page of another Mac does go with its connection
+(`PaneRouter.connectionsChanged`), as its rows do: no store would serve its feed again.
+The page is addressed by section and workspace (`WorkspaceAddress`), so two Macs with a
+workspace of one id have two pages.
 
 ## The local terminal in the pane
 
