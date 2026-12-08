@@ -8,6 +8,16 @@ context menu (`WorkspaceCardView.md`) and drawn in the main window's pane, the w
 the app's own settings are: a page rather than a window, so it goes where every
 other page goes.
 
+The page is the same for a workspace of this Mac and of another. It is addressed by
+section and workspace (`WorkspaceAddress`), built by `RightTerminalView` on that
+section's store and requests (`WorkspaceSettingsHost`, keyed by the whole address so two
+pages never share a form's drafts), and reads the store in its own body: the workspace
+from `store.workspaces`, its entry from `store.config(of:)`. Nothing of `ProjectStore` is
+read. What it draws is `WorkspaceSettingsContent.resolve`, in this order: no workspace or
+no entry is "Workspace removed" (a missing entry is unknown, never sync off), pending
+lines are the approval question, an error is the unreadable file, sync off is Enable
+config sync, and otherwise the editors below.
+
 ```
 ┌─ pane ───────────────────────────────────────────┐
 │ wietty settings                              ⚙   │  NavBarView
@@ -65,14 +75,64 @@ Remote connections; see SettingsView.md), so the two behave alike. Shell
 init is not a list, so it keeps its always-visible editor with Save and Revert.
 
 When sync is off (no `wietty.json`), the page is one "Config file" section: a caption and an "Enable config sync" button
-(`WorkspaceSettingsView.enableSyncTitle`) that calls `store.enableConfigSync`, which
-writes the file from the workspace's current rows and then reveals the editors.
+(`WorkspaceSettingsView.enableSyncTitle`) that sends `config.enable_sync` on the section's
+store. The serving Mac writes the file from the workspace's current rows, and the editors
+appear with the state that follows. A file that already exists on that Mac is adopted
+instead, and the page then follows what it holds (its lines may wait for approval, or it
+may not read).
 
 ```
 ┌─ pane ───────────────────────────────────────────┐
 │  Config file                                      │
 │    This workspace has no wietty.json yet...       │
 │    [ Enable config sync ]                         │
+└──────────────────────────────────────────────────┘
+```
+
+While the file's lines wait for approval, the page shows them in place of the editors,
+drawn as the approval sheet draws them (`ConfigApprovalLines`, shared with
+`ConfigApprovalView`), with Allow (`WorkspaceSettingsView.allowTitle`). Allow sends
+`config.approve` with exactly the lines shown when it was pressed
+(`ConfigApproval.allow`), and the state that follows says what still waits. It is an
+ordinary button, not the default one, as in the sheet.
+
+```
+┌─ pane ───────────────────────────────────────────┐
+│  Waits for approval                               │
+│    This folder's wietty.json asks to run...       │
+│    ┌────────────────────────────────────────┐    │
+│    │ npm run dev                             │    │
+│    │ phpstan analyse                         │    │
+│    └────────────────────────────────────────┘    │
+│                                       [ Allow ]   │
+└──────────────────────────────────────────────────┘
+```
+
+While the file cannot be read, the page shows the reason in the server's words and no
+editor: an edit would write over the file. The editors come back once it reads.
+
+```
+┌─ pane ───────────────────────────────────────────┐
+│  Config file                                      │
+│    This workspace's wietty.json cannot be read... │
+│    Unexpected character at line 3                 │
+└──────────────────────────────────────────────────┘
+```
+
+### The banner
+
+A refused edit is the section's banner (`SectionRequests`), the same message the
+sidebar shows under the section's header, with the server's words. It is drawn on top of
+the page too, in every state but "Workspace removed", because the section may be scrolled
+away or collapsed while the page is up. It is read by the page's host, not by the window,
+so a refusal redraws the page and nothing above it.
+
+```
+┌─ pane ───────────────────────────────────────────┐
+│  ⚠ That slot is already in use.                   │
+│                                                    │
+│  Shell init                                       │
+│    ...                                            │
 └──────────────────────────────────────────────────┘
 ```
 
@@ -95,46 +155,63 @@ clicked, and an add form at the bottom. The multi-value fields (`env` as
 `KEY=VALUE` lines, `shell_init` and `restart_when_changed` as one entry per line)
 are edited as text through `ConfigTextEditor`, parsed by `ConfigFieldText`.
 
-These edits are the reverse of the read path documented in wietty-json.md. Each row's
-save calls a `ProjectStore` mutator (`setShellInit`, `addProcess`/`updateProcess`/
-`removeProcess`, the `Test` and `Check` equivalents, `addAgentRow`/`addTerminalRow`/
-`updateConfigRow`/`moveConfigRows`, and `removeConfigRow` for a row's trash icon), which
-changes a copy of the `Project`, rebuilds the file through `ConfigReconcile.config`, and writes
-it. Each mutator throws a `ConfigEditError` when it cannot apply the edit (sync off, the
-file waiting for approval or unreadable, an empty or taken name or slot, an item that is
-gone, a file that cannot be written), and a refused edit changes nothing: the file is
-written first, and the definitions, approval, saving and the close of a removed row's
-terminal follow only when that worked. The page reads an empty or taken name or slot as
-the form staying in edit mode, and puts the words of every other refusal in the app's
-alert (`ConfigEditReport`). A check carries only a command,
+These edits are the reverse of the read path documented in wietty-json.md. Each is a
+request on the section's store (`ConfigEdits`), through the section's `SectionRequests`:
+`config.set_shell_init`, `config.item.set` for an added or edited process, test or check
+(with the name it replaces, a rename when the names differ), `config.item.remove`,
+`config.row.add`, `config.row.update`, `config.row.remove` for a row's trash icon and
+`config.row.move` for a drag. The serving Mac answers each with its `ProjectStore`
+mutators, which write the file first and refuse an edit they cannot apply (sync off, the
+file waiting for approval or unreadable, an empty or taken name or slot, an item renamed
+or removed meanwhile, a file that cannot be written), and a refused edit changes nothing.
+
+A save, an add and the shell init's Save are awaited: the button is disabled, with a
+spinner beside it, until the server answers, a yes closes the form (or clears the add
+form) and a no keeps it open with what was typed, the reason being the banner. A remove,
+a move, Enable config sync and Allow are started, and the state that follows draws them.
+A `not-found` (another client removed the item or row) says nothing: the state already
+shows it.
+
+What is typed is never overwritten by a state that arrives. A row's form starts from the
+row's values when its pencil is pressed and keeps its drafts while it is open, whatever
+arrives (`ProcessDraft`, `TestDraft`, `CheckDraft`, `AgentDraft`). The lists are keyed by
+name and by row, so a row another client renamed leaves the list, with its form. The shell
+init editor follows the lines that arrive while its draft is not edited, and keeps an
+edited draft (`ConfigDraft.next`). An agent row's save sends every field as shown, so a
+cleared prefix reaches the server as a clear (a field left out keeps its value there), and
+an empty type as the default line; a terminal row's sends only its slot. A check carries only a command,
 a message, and an optional watch file (the row is `CheckConfigRow`/`AddCheckForm`), so
 it has none of the env, shell-init or empty-variable fields a process or test row
 shows. The watch file, when filled, is the file whose change re-runs the check;
 leaving it blank runs the command on every tick.
 
 The agent and terminal rows are draggable: dragging one reorders it within its kind
-(`ReorderableForEach` calling `moveConfigRows`), which is the order the file lists
-them in and the card lays them out in. Processes, tests and checks are not draggable, because
+(`ReorderableForEach`, whose move `ConfigDraft.move` turns into the one `config.row.move`
+names: the row, and its index among the rows of its kind after the move), which is the
+order the file lists them in and the card lays them out in. Processes, tests and checks are not draggable, because
 the file stores them as objects keyed by name and writes them with sorted keys, so
 their order is always alphabetical. Because a `wietty.json` runs
-shell lines, the store also agrees to the lines the config now runs on the user's
-behalf (`ConfigTrust`, via `editConfig`): typing a command on this page is the
+shell lines, the serving Mac's store also agrees to the lines the config now runs on the
+user's behalf (`ConfigTrust`, via `editConfig`): typing a command on this page is the
 consent the config-approval prompt would otherwise ask for, the same standing
 `enableConfigSync` already relies on (see ConfigApprovalView.md). So an edit made here
 never re-raises that prompt.
 
 Two rules carry over from the read path. An agent row's `type` (the line it runs) is
 editable only while the row is idle, because a running session keeps the line it was
-started with; the field is disabled with a hint on an open row, matching
-`ConfigReconcile.apply`. And a slot or a process, test or check name must stay unique, so a
-colliding rename is refused and the row stays in edit mode with a red note rather
-than silently dropping the change.
+started with; the field is disabled with a hint on an open row (the row of the
+workspace's `workspaces` entry has a session), matching `ConfigReconcile.apply`. And a slot
+or a process, test or check name must stay unique, so a colliding rename is refused and the
+row stays in edit mode, the server's reason in the banner, rather than silently dropping
+the change.
 
 The section titles are statics on the view (`WorkspaceSettingsView.shellInitSectionTitle`,
 `.agentsSectionTitle`, `.terminalsSectionTitle`, `.processesSectionTitle`,
-`.testsSectionTitle`, `.checksSectionTitle`, `.enableSyncTitle`) for the same reason `SettingsTab` is a pure type: what a screen
+`.testsSectionTitle`, `.checksSectionTitle`, `.enableSyncTitle`, `.allowTitle`,
+`.removedTitle`) for the same reason `SettingsTab` is a pure type: what a screen
 says is a fact about the app, and a fact about the app belongs in CI
-(`WorkspacePaneTests`, `WorkspaceConfigEditorViewTests`).
+(`WorkspacePaneTests`, `WorkspaceConfigEditorViewTests`, which draws the page from a
+store in each of its states).
 
 ## The bar above it
 
@@ -163,5 +240,6 @@ panel belongs to no workspace at all, so removing one must not close it under th
 cursor of whoever is using it.
 
 `WorkspaceSettingsView` covers the frame between the removal and that rule firing
-by drawing a "Workspace removed" placeholder when it is handed no workspace, the
-way the pane's "Connection removed" placeholder does.
+by drawing a "Workspace removed" placeholder when its section's state has no such
+workspace or no entry for it, or its section is gone, the way the pane's "Connection
+removed" placeholder does.

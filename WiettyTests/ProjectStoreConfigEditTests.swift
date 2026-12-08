@@ -89,7 +89,6 @@ import WiettyCore
             ("addAgentRow", { try $0.addAgentRow(slot: "a", type: "claude", for: $1) }),
             ("addTerminalRow", { try $0.addTerminalRow(slot: "t", for: $1) }),
             ("updateConfigRow", { try $0.updateConfigRow(row, slot: "s", type: "claude", prefix: "", fixedNaming: false, for: $1) }),
-            ("moveConfigRows", { try $0.moveConfigRows(kind: .terminal, fromOffsets: IndexSet(integer: 0), toOffset: 1, for: $1) }),
             ("removeConfigRow", { try $0.removeConfigRow(row, for: $1) }),
             ("moveConfigRow", { try $0.moveConfigRow(row, to: 0, for: $1) }),
         ]
@@ -482,24 +481,26 @@ import WiettyCore
 
     // MARK: moving and removing rows
 
-    @Test func moveConfigRowsReordersWithinKind() throws {
+    @Test func moveConfigRowReordersWithinKind() throws {
         let (store, id, folder) = try makeStore()
         try store.addTerminalRow(slot: "first", for: id)
         try store.addTerminalRow(slot: "second", for: id)
         try store.addTerminalRow(slot: "third", for: id)
+        let third = try #require(store.projects.first?.terminals.first { $0.slot == "third" })
         // Move "third" (index 2) to the front.
-        try store.moveConfigRows(kind: .terminal, fromOffsets: IndexSet(integer: 2), toOffset: 0, for: id)
+        try store.moveConfigRow(third.id, to: 0, for: id)
         let reread = try #require(try ConfigFile.read(in: folder))
         #expect(reread.terminals == ["third", "first", "second"])
     }
 
     /// Reordering one kind leaves the other kind's rows and order alone.
-    @Test func moveConfigRowsLeavesTheOtherKindAlone() throws {
+    @Test func moveConfigRowLeavesTheOtherKindAlone() throws {
         let (store, id, folder) = try makeStore()
         try store.addAgentRow(slot: "agentA", type: "claude", for: id)
         try store.addTerminalRow(slot: "t1", for: id)
         try store.addTerminalRow(slot: "t2", for: id)
-        try store.moveConfigRows(kind: .terminal, fromOffsets: IndexSet(integer: 1), toOffset: 0, for: id)
+        let t2 = try #require(store.projects.first?.terminals.first { $0.slot == "t2" })
+        try store.moveConfigRow(t2.id, to: 0, for: id)
         let reread = try #require(try ConfigFile.read(in: folder))
         #expect(reread.agents.map(\.slot) == ["agentA"])
         #expect(reread.terminals == ["t2", "t1"])

@@ -122,17 +122,20 @@ a change indicator. Clicking it applies the change: new processes appear, remove
 ones are dropped, and changed commands take effect on the next start.
 
 The "Edit workspace…" page (see `AsciiScreens/WorkspaceSettingsView.md`) edits every
-section of the file directly: `shell_init`, agents, terminals, processes, tests and checks.
-It is the reverse of the read path, writing the same pretty-printed, defaults-omitted
-file described below. Because the file runs shell lines, an edit made on the page is
-also agreed to on your behalf (see [The file runs commands](#the-file-runs-commands-so-it-is-agreed-to-first)),
+section of the file: `shell_init`, agents, terminals, processes, tests and checks. It
+does so for a workspace of this Mac and of another Mac alike, because every edit is a
+request on the control channel (the `config.*` methods) to the Mac that serves the
+workspace, which writes the file. That is the reverse of the read path, writing the same
+pretty-printed, defaults-omitted file described below. Because the file runs shell lines,
+an edit made on the page is also agreed to on your behalf (see [The file runs commands](#the-file-runs-commands-so-it-is-agreed-to-first)),
 so it never raises the approval prompt: typing the command here is the consent. The
-page only appears once sync is on; a workspace with no `wietty.json` shows an "Enable
-config sync" button first.
+editors only appear once sync is on and nothing waits: a workspace with no `wietty.json`
+shows an "Enable config sync" button instead, one whose file waits for approval shows
+those lines with Allow, and one whose file cannot be read shows the reason.
 
-The store itself refuses an edit it cannot apply, whoever asks for it (the page, the
-control channel's `config.*` methods, which `ControlDispatcher` answers with the refusals
-listed in `remote-access.md`, "Config"), and a refused edit changes nothing in memory or on disk. It is
+The store itself refuses an edit it cannot apply, whoever asks for it (the control
+channel's `config.*` methods, which every section's page sends and which `ControlDispatcher`
+answers with the refusals listed in `remote-access.md`, "Config"), and a refused edit changes nothing in memory or on disk. It is
 refused while sync is off (there is no file to keep in step), while the file's lines
 wait for approval (an edit would approve them unseen) and while the file cannot be
 read (an edit would write over it). Each edit also refuses an empty or taken name or
@@ -143,8 +146,8 @@ the supervisors handed the definitions (an `auto_start` process starts), the wor
 saved and, for a removed row, its terminal closed. A file that cannot be written is a
 refusal too, and then nothing has changed: the rows and definitions are as they were, so
 the same edit can be tried again. Renaming or moving a row keeps the row, so a running
-session stays with it. The old page puts the words of every refusal but a name or slot
-that is empty or taken (which the form shows by staying open) in the app's alert.
+session stays with it. The page shows every refusal in the server's words, in the banner
+of the workspace's section and on top of the page, and a refused save keeps its form open.
 
 A row opened, closed or renamed while the file waits for approval or cannot be read is
 not written to the file: that would destroy the lines nobody has decided on, or a file

@@ -1220,8 +1220,15 @@ section's store: the folders it lists are the serving Mac's own, read with `fs.l
 above), and a Mac of 2.1.0, which has no `groups` part, offers neither the `+` nor any
 other management. An action with no method
 (remove a terminal) does not exist in a remote section, and the card offers no item for it.
-Config (enable sync, apply, approve, edit) has methods (see "Config") but a remote card
-offers none of them until the frontend draws them. "Remove" is
+Where the serving Mac sends a `config` part (2.4.0), the card also has the config
+markers (the ⟳ that applies a changed file, the approval marker that opens the approval
+sheet, the read error), Enable config sync while sync is off, and Edit workspace…, whose
+page in this Mac's pane edits that Mac's `wietty.json` with the `config.*` methods (see
+"Config"): shell init, agents, terminals, processes, tests and checks, Allow for lines
+that wait, and Enable config sync. It is the same page as for a workspace of this Mac,
+sending the same requests on the section's store, and a refusal shows under the
+section's header and on top of the page with the server's words. A Mac of 2.3.0 sends no
+`config` part, and its cards offer none of it. "Remove" is
 not in any row menu, local or remote: a row of the config is deleted on the
 workspace's Edit page, and a row's context menu closes it.
 

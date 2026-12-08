@@ -65,6 +65,16 @@ enum ConfigApproval {
         }
     }
 
+    /// Allow on the Edit workspace page: `config.approve` with exactly the lines the page
+    /// shows, started rather than awaited, since the page draws what the state says next.
+    @discardableResult
+    static func allow(_ lines: [String], of workspace: UUID, on store: WorkspaceStore, requests: SectionRequests,
+                      reports: @escaping @MainActor () -> Bool = { true }) -> Task<Void, Never> {
+        requests.run(reports: reports) {
+            try await store.approveConfig(of: workspace, commands: lines)
+        }
+    }
+
     /// Not now: asks no more, and sends nothing.
     static func notNow(_ asked: inout WorkspaceAddress?) {
         asked = nil

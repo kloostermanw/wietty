@@ -362,7 +362,8 @@ one.
   more.
 - "Edit workspace…" (`actions.config?.edit`) puts this workspace's own page in the pane,
   the way the gear puts the app's settings there. See `WorkspaceSettingsView.md`. It is
-  offered where the section has an Edit page for its workspaces (this Mac's for now).
+  offered in every section whose store has a `config` part, this Mac's own and another's:
+  the page edits through that section's store.
 - "Rename workspace…", "Reset name", "Group" and "Remove" manage the workspace on the
   section's store, and are offered only where that store manages
   (`management.canManage`): in every section of a Mac that sends a `groups` part,
@@ -391,8 +392,8 @@ part, and below a separator the four management items when that Mac manages.
 Those are what the control channel carries.
 The agent list is the serving Mac's, from the channel's state. A remote card also
 offers "Enable config sync" and has the config markers when that Mac sends a `config`
-part (2.4.0), and "Edit workspace…" once the Edit page can address another Mac's
-workspace (`actions.config?.edit`, nil for a remote section for now). A card of a Mac
+part (2.4.0), and "Edit workspace…" with it (`actions.config?.edit`), whose page edits
+that Mac's `wietty.json` over its store. A card of a Mac
 of 2.1.0 has no item below the separator, and the separator goes with them.
 
 The config markers and the enable action only appear for workspaces that have, or can

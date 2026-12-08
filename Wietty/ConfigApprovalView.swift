@@ -24,19 +24,7 @@ struct ConfigApprovalView: View {
                 .font(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                        Text(line)
-                            .font(.system(.caption, design: .monospaced))
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-                .padding(8)
-            }
-            .frame(minHeight: 80, maxHeight: 200)
-            .background(.quinary, in: RoundedRectangle(cornerRadius: 6))
+            ConfigApprovalLines(lines: lines)
 
             Text("Nothing from the file is applied until you allow it. Not now leaves the workspace as it is, and the marker on its card brings this back.")
                 .font(.caption).foregroundStyle(.secondary)
@@ -51,6 +39,29 @@ struct ConfigApprovalView: View {
         }
         .padding(20)
         .frame(width: 420)
+    }
+}
+
+/// The lines that wait for approval, in full: a scrolling monospaced list that stops
+/// growing at 200 points. Drawn by the sheet and by the Edit workspace page, so both show
+/// the question the same way.
+struct ConfigApprovalLines: View {
+    let lines: [String]
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                    Text(line)
+                        .font(.system(.caption, design: .monospaced))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .padding(8)
+        }
+        .frame(minHeight: 80, maxHeight: 200)
+        .background(.quinary, in: RoundedRectangle(cornerRadius: 6))
     }
 }
 
