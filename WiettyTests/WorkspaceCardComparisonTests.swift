@@ -446,7 +446,7 @@ import WiettyShared
         let connection = UUID()
         let rowA = UUID(), rowT = UUID()
         let selections: [PaneSelection] = [
-            .none, .settings, .workspaceSettings(workspace), .local(rowA), .local(UUID()),
+            .none, .settings, .workspaceSettings(WorkspaceAddress(section: .local, workspace: workspace)), .local(rowA), .local(UUID()),
             .row(RowAddress(source: .connection(connection), terminal: rowA)),
             .row(RowAddress(source: .connection(UUID()), terminal: rowA)),
             .processLog(ProcessLogRef(section: .local, job: JobRef(workspace: workspace, kind: .process, name: "npm"))),

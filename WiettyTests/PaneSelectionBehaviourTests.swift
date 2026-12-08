@@ -495,7 +495,7 @@ private final class SentRows {
         let client = await app.otherClient()
         let log = ProcessLogRef(section: .local, job: JobRef(workspace: app.workspace, kind: .process, name: "npm"))
 
-        for cover in [PaneOverride.settings, .log(log), .workspaceSettings(app.workspace),
+        for cover in [PaneOverride.settings, .log(log), .workspaceSettings(WorkspaceAddress(section: .local, workspace: app.workspace)),
                       .remote(RowAddress(source: .connection(UUID()), terminal: UUID()))] {
             app.router.show(cover)
             let before = try app.row(shown.id).row.session

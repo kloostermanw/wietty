@@ -138,8 +138,9 @@ says is a fact about the app, and a fact about the app belongs in CI
 
 ## The bar above it
 
-`NavBarTitle.line` answers "wietty settings": the workspace's name and what the
-page is, so it does not read as one of that workspace's terminals. It answers
+`NavBarTitle.line` answers "wietty settings" (with the connection's name in front for
+another Mac's workspace, `Mac B / api settings`): the workspace's name, from the store of
+the page's section, and what the page is, so it does not read as one of that workspace's terminals. It answers
 nothing at all for a workspace that has been removed, which is the same rule every
 other branch of the lookup follows: a stale name would be worse than none.
 
@@ -150,7 +151,9 @@ The same two ways out the settings panel has, and for the same reasons
 terminal back, and there is no close button because of it.
 
 One rule of its own, in `PaneRouter.workspacesChanged`: removing the workspace
-takes its page off the screen. The card and its rows went with the workspace, so
+from the section that lists it takes its page off the screen (a section that is not
+listed says nothing, and a connection that went takes its pages in
+`PaneRouter.connectionsChanged`). The card and its rows went with the workspace, so
 the page would otherwise be a dead end with nothing in the sidebar left to click
 out of it, which is exactly what a removed connection used to leave behind. Only
 that page: a process log belongs to a workspace too and stays, because its feed

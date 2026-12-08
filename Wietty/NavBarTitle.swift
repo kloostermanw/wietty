@@ -26,18 +26,20 @@ enum NavBarTitle {
     /// empty bar over the panel would be a worse answer than naming it.
     static func line(for selection: PaneSelection,
                      projects: [Project],
-                     remote: (RowAddress) -> PaneOrigin?) -> String? {
+                     remote: (RowAddress) -> PaneOrigin?,
+                     workspace: (WorkspaceAddress) -> PaneOrigin? = { _ in nil }) -> String? {
         if case .settings = selection { return "Settings" }
         // A workspace's own page is named for the workspace and for what it is, so
         // it does not read as one of that workspace's terminals. Nil when the
-        // workspace is gone, which the lookup below already answers.
+        // workspace is gone, which the lookup below already answers. The connection
+        // comes first for another Mac's, as for a row (`text(for:)`).
         if case .workspaceSettings = selection {
-            guard let origin = origin(for: selection, projects: projects, remote: remote) else {
-                return nil
-            }
-            return "\(origin.workspace) settings"
+            guard let origin = origin(for: selection, projects: projects, remote: remote,
+                                      workspace: workspace) else { return nil }
+            return text(for: PaneOrigin(workspace: "\(origin.workspace) settings",
+                                        connection: origin.connection))
         }
-        return text(for: origin(for: selection, projects: projects, remote: remote))
+        return text(for: origin(for: selection, projects: projects, remote: remote, workspace: workspace))
     }
 
     /// The workspace the pane's content belongs to, if it can still be named.
@@ -51,9 +53,12 @@ enum NavBarTitle {
     ///
     /// - Parameter remote: the lookup for a row of another Mac, which lives in a
     ///   live state this has no business knowing about.
+    /// - Parameter workspace: the lookup for a page's workspace, in the store of the
+    ///   page's section.
     static func origin(for selection: PaneSelection,
                        projects: [Project],
-                       remote: (RowAddress) -> PaneOrigin?) -> PaneOrigin? {
+                       remote: (RowAddress) -> PaneOrigin?,
+                       workspace: (WorkspaceAddress) -> PaneOrigin? = { _ in nil }) -> PaneOrigin? {
         switch selection {
         case .none, .settings:
             return nil
@@ -63,9 +68,8 @@ enum NavBarTitle {
             guard log.section == .local else { return nil }
             return projects.first { $0.id == log.job.workspace }
                 .map { PaneOrigin(workspace: $0.name) }
-        case let .workspaceSettings(project):
-            return projects.first { $0.id == project }
-                .map { PaneOrigin(workspace: $0.name) }
+        case let .workspaceSettings(page):
+            return workspace(page)
         case let .row(row):
             // A row of this Mac is found by its id, so the bar keeps its line
             // through a restart, and while the row has no session.

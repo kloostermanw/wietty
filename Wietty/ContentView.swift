@@ -129,6 +129,7 @@ struct ContentView: View {
                 VStack(spacing: 0) {
                     NavBarView(store: store, remoteWorkspaces: remoteWorkspaces,
                                selection: paneSelection,
+                               localWorkspaces: localWorkspaces,
                                onOpenSettings: { router.toggleSettings() })
                     Divider()
                     RightTerminalView(store: store, preferences: preferences, terminals: terminals,
@@ -225,8 +226,8 @@ struct ContentView: View {
         // The same for a workspace removed while its own page is on screen: the card
         // went with it, so the page would be left with nothing in the sidebar to
         // click out of it. Keyed on the ids, so a rename is not a removal.
-        .onChange(of: store.projects.map(\.id)) { _, ids in
-            router.workspacesChanged(to: ids)
+        .onChange(of: listedWorkspaces) { _, listed in
+            router.workspacesChanged(to: listed)
         }
         .onChange(of: store.remoteEnabled) { Task { await runtime.syncRemote(store: store, terminals: terminals) } }
         .onChange(of: store.remotePort) {
@@ -304,7 +305,8 @@ struct ContentView: View {
                                      approvalAfterBrowser = ConfigApproval.askedAfterAdd(
                                          result, in: presentation.section, by: presentation.id,
                                          current: directoryBrowser?.id)
-                                 })
+                                 },
+                                 isCurrent: { directoryBrowser?.id == presentation.id })
         }
         .alert("Arguments for \(agentArgumentsTarget?.agent.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")",
                isPresented: agentArgumentsIsPresented) {
@@ -381,6 +383,18 @@ struct ContentView: View {
             return
         }
         Task { try? await actions.sendText(found.row, found.workspace, text) }
+    }
+
+    /// The workspace ids every section lists now: this Mac's only while its store is
+    /// connected (before that it lists nothing, which is not a removal), and each
+    /// connected remote store's under its connection.
+    private var listedWorkspaces: [SectionSource: [UUID]] {
+        var listed: [SectionSource: [UUID]] = [:]
+        if localWorkspaces.state == .connected { listed[.local] = localWorkspaces.workspaces.map(\.id) }
+        for (id, remoteStore) in remoteWorkspaces.stores where remoteStore.state == .connected {
+            listed[.connection(id)] = remoteStore.workspaces.map(\.id)
+        }
+        return listed
     }
 
     /// The workspaces a section's state carries.
@@ -737,7 +751,7 @@ struct ContentView: View {
             show: { router.show($0, local: selection) }), in: .local), in: .local)
         actions.addWorkspace = { browseFolders(for: .local, macName: "This Mac") }
         actions.config = ConfigActions.make(store: localWorkspaces, requests: localRequests,
-                                            edit: { router.show(.workspaceSettings($0)) },
+                                            edit: { router.show(.workspaceSettings(WorkspaceAddress(section: .local, workspace: $0))) },
                                             askApproval: { askApproval(for: $0, in: .local) })
         actions.jobs = JobActions.make(store: localWorkspaces, requests: localRequests, section: .local,
                                        show: { router.show(.log($0)) })

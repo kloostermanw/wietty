@@ -89,6 +89,9 @@ final class PaneRouter {
             // A log of another Mac goes with its connection too: no store would ever
             // serve its feed again.
             if case let .connection(connection) = log.section, !ids.contains(connection) { override = nil }
+        case let .workspaceSettings(page):
+            // So does a workspace's page: its workspace was on that Mac.
+            if case let .connection(connection) = page.section, !ids.contains(connection) { override = nil }
         default:
             break
         }
@@ -121,9 +124,15 @@ final class PaneRouter {
     /// stays: its feed tells that the job is gone, and the pane says so ("Process not
     /// found") rather than closing under the reader. And the app's own settings panel belongs to no workspace at
     /// all, so removing one must not close it under the cursor of whoever is using it.
-    func workspacesChanged(to ids: [UUID]) {
-        if case let .workspaceSettings(project) = override, !ids.contains(project) {
-            override = nil
-        }
+    ///
+    /// - Parameter ids: the workspaces every section lists now. A page whose section
+    ///   is listed without its workspace leaves the pane. A section that is not listed
+    ///   says nothing: a connection that went takes its page through
+    ///   `connectionsChanged`, and a store that is not connected has no list to judge
+    ///   by.
+    func workspacesChanged(to ids: [SectionSource: [UUID]]) {
+        guard case let .workspaceSettings(page) = override,
+              let listed = ids[page.section], !listed.contains(page.workspace) else { return }
+        override = nil
     }
 }
