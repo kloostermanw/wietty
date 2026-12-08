@@ -89,7 +89,7 @@ struct WorkspaceSettingsView: View {
         let checkNames = (current.configChecks ?? [:]).keys.sorted()
 
         Section(Self.shellInitSectionTitle) {
-            ShellInitEditor(lines: current.configShellInit ?? []) { store.setShellInit($0, for: id) }
+            ShellInitEditor(lines: current.configShellInit ?? []) { try? store.setShellInit($0, for: id) }
             caption("Shell lines run before every process and test command, in the same "
                     + "shell as the command. One line each. Use it for setup the "
                     + "environment map cannot express, such as sourcing a script.")
@@ -97,15 +97,15 @@ struct WorkspaceSettingsView: View {
 
         ListSettingsSection(title: Self.agentsSectionTitle, isEmpty: agents.isEmpty) {
             ReorderableForEach(items: agents,
-                               onMove: { store.moveConfigRows(kind: .claude, fromOffsets: $0,
+                               onMove: { try? store.moveConfigRows(kind: .claude, fromOffsets: $0,
                                                               toOffset: $1, for: id) }) { ref in
                 AgentConfigRow(ref: ref,
-                               onSave: { store.updateConfigRow(ref.id, slot: $0, type: $1, prefix: $2,
-                                                               fixedNaming: $3, for: id) },
-                               onDelete: { store.removeTerminal(ref, in: current) })
+                               onSave: { (try? store.updateConfigRow(ref.id, slot: $0, type: $1, prefix: $2,
+                                                               fixedNaming: $3, for: id)) != nil },
+                               onDelete: { try? store.removeConfigRow(ref.id, for: id) })
             }
         } addForm: { collapse in
-            AddAgentForm(onAdd: { store.addAgentRow(slot: $0, type: $1, prefix: $2, fixedNaming: $3, for: id) },
+            AddAgentForm(onAdd: { (try? store.addAgentRow(slot: $0, type: $1, prefix: $2, fixedNaming: $3, for: id)) != nil },
                          onAdded: collapse)
         } footer: {
             caption("Agent rows to lay out, in order. Type is the line the row runs "
@@ -115,15 +115,15 @@ struct WorkspaceSettingsView: View {
 
         ListSettingsSection(title: Self.terminalsSectionTitle, isEmpty: terminals.isEmpty) {
             ReorderableForEach(items: terminals,
-                               onMove: { store.moveConfigRows(kind: .terminal, fromOffsets: $0,
+                               onMove: { try? store.moveConfigRows(kind: .terminal, fromOffsets: $0,
                                                               toOffset: $1, for: id) }) { ref in
                 TerminalConfigRow(ref: ref,
-                                  onSave: { store.updateConfigRow(ref.id, slot: $0, type: "", prefix: "",
-                                                                  fixedNaming: false, for: id) },
-                                  onDelete: { store.removeTerminal(ref, in: current) })
+                                  onSave: { (try? store.updateConfigRow(ref.id, slot: $0, type: "", prefix: "",
+                                                                  fixedNaming: false, for: id)) != nil },
+                                  onDelete: { try? store.removeConfigRow(ref.id, for: id) })
             }
         } addForm: { collapse in
-            AddTerminalForm(onAdd: { store.addTerminalRow(slot: $0, for: id) }, onAdded: collapse)
+            AddTerminalForm(onAdd: { (try? store.addTerminalRow(slot: $0, for: id)) != nil }, onAdded: collapse)
         } footer: {
             caption("Terminal rows to open, in order. Each is just a label.")
         }
@@ -131,11 +131,11 @@ struct WorkspaceSettingsView: View {
         ListSettingsSection(title: Self.processesSectionTitle, isEmpty: processNames.isEmpty) {
             ForEach(processNames, id: \.self) { name in
                 ProcessConfigRow(name: name, config: current.configProcesses?[name] ?? ProcessConfig(command: ""),
-                                 onSave: { store.updateProcess(originalName: $0, name: $1, config: $2, for: id) },
-                                 onDelete: { store.removeProcess(name: name, for: id) })
+                                 onSave: { (try? store.updateProcess(originalName: $0, name: $1, config: $2, for: id)) != nil },
+                                 onDelete: { try? store.removeProcess(name: name, for: id) })
             }
         } addForm: { collapse in
-            AddProcessForm(onAdd: { store.addProcess(name: $0, config: $1, for: id) }, onAdded: collapse)
+            AddProcessForm(onAdd: { (try? store.addProcess(name: $0, config: $1, for: id)) != nil }, onAdded: collapse)
         } footer: {
             caption("Supervised processes, run by the app in the workspace folder. "
                     + "A long-running process is watched in the foreground; a daemon "
@@ -145,11 +145,11 @@ struct WorkspaceSettingsView: View {
         ListSettingsSection(title: Self.testsSectionTitle, isEmpty: testNames.isEmpty) {
             ForEach(testNames, id: \.self) { name in
                 TestConfigRow(name: name, config: current.configTests?[name] ?? TestConfig(command: ""),
-                              onSave: { store.updateTest(originalName: $0, name: $1, config: $2, for: id) },
-                              onDelete: { store.removeTest(name: name, for: id) })
+                              onSave: { (try? store.updateTest(originalName: $0, name: $1, config: $2, for: id)) != nil },
+                              onDelete: { try? store.removeTest(name: name, for: id) })
             }
         } addForm: { collapse in
-            AddTestForm(onAdd: { store.addTest(name: $0, config: $1, for: id) }, onAdded: collapse)
+            AddTestForm(onAdd: { (try? store.addTest(name: $0, config: $1, for: id)) != nil }, onAdded: collapse)
         } footer: {
             caption("Run-to-completion checks. Exit code 0 passes, anything else fails. "
                     + "They show as the row of buttons on the workspace card.")
@@ -158,11 +158,11 @@ struct WorkspaceSettingsView: View {
         ListSettingsSection(title: Self.checksSectionTitle, isEmpty: checkNames.isEmpty) {
             ForEach(checkNames, id: \.self) { name in
                 CheckConfigRow(name: name, config: current.configChecks?[name] ?? CheckConfig(command: ""),
-                               onSave: { store.updateCheck(originalName: $0, name: $1, config: $2, for: id) },
-                               onDelete: { store.removeCheck(name: name, for: id) })
+                               onSave: { (try? store.updateCheck(originalName: $0, name: $1, config: $2, for: id)) != nil },
+                               onDelete: { try? store.removeCheck(name: name, for: id) })
             }
         } addForm: { collapse in
-            AddCheckForm(onAdd: { store.addCheck(name: $0, config: $1, for: id) }, onAdded: collapse)
+            AddCheckForm(onAdd: { (try? store.addCheck(name: $0, config: $1, for: id)) != nil }, onAdded: collapse)
         } footer: {
             caption("Freshness checks, run on the poll tick in the workspace folder. A "
                     + "non-zero exit means the check needs attention and lights the red "

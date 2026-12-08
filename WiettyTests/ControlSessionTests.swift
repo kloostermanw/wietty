@@ -190,7 +190,7 @@ private func settle() async {
     /// A change to the `workspaces` part, and the turn in which the source tells of it.
     private func change(_ store: ProjectStore, _ source: ControlStateSource, _ heard: Heard) async {
         let before = heard.count
-        #expect(store.addTerminalRow(slot: UUID().uuidString, for: store.projects[0].id))
+        #expect(store.declareTerminalRow(slot: UUID().uuidString, for: store.projects[0].id))
         await until("the source telling of a change") { heard.count > before }
     }
 
@@ -626,7 +626,7 @@ private func settle() async {
 
         // It did not subscribe after its end: nobody listens, so nothing is encoded.
         let encoded = source.encodeCount
-        #expect(store.addTerminalRow(slot: "spare", for: store.projects[0].id))
+        #expect(store.declareTerminalRow(slot: "spare", for: store.projects[0].id))
         await settle()
         #expect(source.encodeCount == encoded)
         await send(session, try stopOfNothing(id: 1))
@@ -940,7 +940,7 @@ private func settle() async {
         let encoded = source.encodeCount
 
         // With its last subscriber gone the source encodes nothing on a change.
-        #expect(store.addTerminalRow(slot: "spare", for: store.projects[0].id))
+        #expect(store.declareTerminalRow(slot: "spare", for: store.projects[0].id))
         await Task { @MainActor in }.value
         await Task { @MainActor in }.value
         #expect(source.encodeCount == encoded)
@@ -1148,7 +1148,7 @@ private func settle() async {
         let (session, transport) = makeSession(store, source, hub)
         await send(session, hello())
         let first = try state(source)
-        #expect(store.addTerminalRow(slot: "spare", for: store.projects[0].id))
+        #expect(store.declareTerminalRow(slot: "spare", for: store.projects[0].id))
 
         for number in 0..<300 { numbered(number, store, row) }
         #expect(transport.did == [.wrote(hello()), .wrote(first)])
@@ -1208,7 +1208,7 @@ private func settle() async {
         await send(session, hello())
         #expect(hub.subscriberCount == 1)
         // One waits behind the first state, and goes nowhere either.
-        #expect(store.addTerminalRow(slot: "spare", for: store.projects[0].id))
+        #expect(store.declareTerminalRow(slot: "spare", for: store.projects[0].id))
         store.events.emit(.bell(project: store.projects[0], ref: row))
         #expect(session.waitingEvents == 1)
         let after = transport.did

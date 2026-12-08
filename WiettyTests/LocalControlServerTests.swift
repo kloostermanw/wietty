@@ -200,7 +200,7 @@ final class ControlServerFixture {
         }
         try store.addProject(url: folder)
         for index in 0..<rows {
-            store.addTerminalRow(slot: String(repeating: "r", count: 2000) + "\(index)", for: store.projects[0].id)
+            store.declareTerminalRow(slot: String(repeating: "r", count: 2000) + "\(index)", for: store.projects[0].id)
         }
         source = ControlStateSource(store: store)
         dispatcher = ControlDispatcher(store: store)
@@ -396,7 +396,7 @@ func controlUntil(_ what: String, sourceLocation: SourceLocation = #_sourceLocat
         let client = try await connected(to: fixture)
         for slot in ["one", "two", "three"] {
             let state = await MainActor.run { () -> ControlMessage? in
-                fixture.store.addTerminalRow(slot: slot, for: fixture.store.projects[0].id)
+                fixture.store.declareTerminalRow(slot: slot, for: fixture.store.projects[0].id)
                 return fixture.workspaces
             }
             #expect(client.nextWorkspaces() == state)

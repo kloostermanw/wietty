@@ -454,9 +454,10 @@ private func oneMoreTurn() async {
         case "session": try await store.restart(sessionId: "sess-T")
         case "prefix", "fixed naming", "slot":
             let agent = alpha.terminals[0]
-            #expect(store.updateConfigRow(
+            store.syncForTest(alpha.id)
+            try store.updateConfigRow(
                 agent.id, slot: field == "slot" ? "Agent 9" : agent.slot, type: ConfigReconcile.defaultAgentType,
-                prefix: field == "prefix" ? "[x]" : "", fixedNaming: field == "fixed naming", for: alpha.id))
+                prefix: field == "prefix" ? "[x]" : "", fixedNaming: field == "fixed naming", for: alpha.id)
         case "label": store.rename(alpha.terminals[1], in: alpha, to: "Build")
         case "live label": store.handle(.title(sessionId: "sess-A", name: "running tests"))
         case "running and job name": store.handle(.job(sessionId: "sess-T", jobName: "vim"))
