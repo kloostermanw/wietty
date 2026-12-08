@@ -684,7 +684,7 @@ client sent, except that `fs.list` names the folder it was asked for.
 
 | Method | Params | Result | Errors |
 |---|---|---|---|
-| `workspace.create` | `path` (`~` and `~/…` are expanded against the serving user's home) | `workspace` (the new id) | `invalid`: "The folder does not exist.", "The path is not a folder." (also a path that is not absolute after the expansion), "The folder is already a workspace." (also when it is named through a symlink). `failed`: "The folder could not be added." |
+| `workspace.create` | `path` (`~` and `~/…` are expanded against the serving user's home) | `workspace` (the new id), `needs_approval` (bool, 2.4.0: the folder's `wietty.json` holds command lines that wait for approval, so the workspace's rows wait too; written always by a 2.4.0 server, and a client reads an absent key as false) | `invalid`: "The folder does not exist.", "The path is not a folder." (also a path that is not absolute after the expansion), "The folder is already a workspace." (also when it is named through a symlink). `failed`: "The folder could not be added." |
 | `workspace.delete` | `workspace` | `{}` | `not-found` "No such workspace." Removes the workspace and closes its terminals, as the window's Remove does. |
 | `workspace.rename` | `workspace`, optional `name` | `{}` | `not-found`. `invalid` "A name cannot be empty." for a name that is empty or only spaces. No `name` resets it to the name in the folder's `wietty.json`, or else the folder's name. The name is trimmed. |
 | `workspace.move` | `workspace`, optional `before` | `{}` | `not-found` "No such workspace." for either id. No `before` moves it to the end. `before` equal to `workspace` succeeds and changes nothing. |
@@ -833,6 +833,59 @@ does not know and never subscribes, so it is never sent a `log` message. A clien
 (`WorkspaceStore.supportsJobs` false); such a server would answer `unknown-method` to
 every method here.
 
+### Config
+
+Ten methods (2.4.0) read and change what a workspace's `wietty.json` holds, and approve
+the command lines that wait. They are answered by the serving Mac's `ProjectStore`, which
+guards every edit itself and writes the file before anything takes effect, so what a
+client is told is what happened: a refused edit changed nothing in memory or on disk.
+Every change reaches every client through the `config` part (and the `workspaces` and
+`jobs` parts it touches), the client that asked included, and its response follows that
+state. A client offers these only when a `config` part has arrived, because a 2.3.0
+server answers `unknown-method` to all of them. Every method answers `{}`. A workspace
+is named by its id, a row by the row's id, and an item by its kind and name. Each error
+message is the server's own sentence and none repeats a name, a slot or a line the client
+sent. These methods never write the serving Mac's `lastError`.
+
+| Method | Params | Notes |
+|---|---|---|
+| `config.approve` | `workspace`, `commands` (the lines as the `pending` list gave them) | Approves those of the pending lines that are in `commands`, and applies the file once none are left. A list that is stale (it names lines no longer pending) approves the rest and leaves what it did not name pending. Nothing pending is success and changes nothing. |
+| `config.enable_sync` | `workspace` | Turns sync on and writes the file from the workspace. A `wietty.json` that is already in the folder (made outside the app) is adopted as it is instead: nothing is written, its lines wait for approval as they would at a start, sync is on in the next `config` part, and the answer is the `invalid` of "Config sync is already on." too, because the store says so for a file it finds. A client that gets it reads the state. |
+| `config.apply` | `workspace` | Reads the file again and applies it, as the card's change indicator does. |
+| `config.item.set` | `workspace`, `kind` (`process`, `test` or `check`), `name`, optional `original_name`, `value` | Without `original_name` the item is added, with it the item of that name is replaced, and a different `name` renames it. `value` has the fields of the kind as the `config` part lists them, without the name. A process's `kind` must be `long_running`, `daemon` or `short_running`. An edit agrees to its own command lines, so it raises no approval. |
+| `config.item.remove` | `workspace`, `kind`, `name` | Removes the definition. |
+| `config.row.add` | `workspace`, `kind` (`agent` or `terminal`), `slot`, optional `type` (default `claude`), `prefix` (default empty), `fixed_naming` (default false) | Declares a row with no session. `type`, `prefix` and `fixed_naming` are ignored for a terminal. |
+| `config.row.update` | `workspace`, `row`, `slot`, optional `type`, `prefix`, `fixed_naming` (the same defaults) | The row keeps its id and its session. A running agent row keeps the line it was started with, while `prefix` and `fixed_naming` apply at once. |
+| `config.row.remove` | `workspace`, `row` | Removes the row's definition from the file and releases its session after the write. It is not `terminal.close`, which closes the session and leaves the definition: the row's slot is dropped from `wietty.json` here and kept there. |
+| `config.row.move` | `workspace`, `row`, `to` | `to` is the row's index among the rows of its kind after the move, from 0 to their count less one. A move to its own index succeeds and changes nothing. |
+| `config.set_shell_init` | `workspace`, `lines` | Replaces the workspace wide `shell_init`. |
+
+Errors, for every method above:
+
+| Code | Message | When |
+|---|---|---|
+| `invalid` | "The parameters are missing or malformed." | params that do not decode, an unknown item or row `kind` included |
+| `invalid` | "kind must be 'long_running', 'daemon' or 'short_running'." | a process `kind` that is none of them |
+| `not-found` | "No such workspace." | the workspace id is not a workspace |
+| `not-found` | "No such row." | the row id is not a row of the workspace |
+| `not-found` | "No such process.", "No such test." or "No such check." | `config.item.remove` of a name the workspace does not define |
+| `invalid` | "It was renamed or removed meanwhile." | `config.item.set` with an `original_name` that is no longer there. `invalid` and not `not-found` so that a client shows it, which it does not for a `not-found`. |
+| `invalid` | "Config sync is off for this workspace." | an edit while there is no file to keep in step (`config.enable_sync` is the way out) |
+| `invalid` | "Config sync is already on." | `config.enable_sync` while it is on |
+| `invalid` | "The workspace's wietty.json waits for approval." | an edit while command lines wait (approve them first, because an edit would approve them unseen) |
+| `invalid` | "The workspace's wietty.json cannot be read." | an edit while the file cannot be read (an edit would write over it) |
+| `invalid` | "A name cannot be empty." | an empty or blank name |
+| `invalid` | "That name is already in use." | a name another item of the kind has |
+| `invalid` | "A slot cannot be empty." | an empty or blank slot |
+| `invalid` | "That slot is already in use." | a slot another row of the kind has |
+| `invalid` | "That position does not exist." | a `to` the kind has no row at |
+| `failed` | the system's words | the file could not be written (a read only folder, a full disk). Nothing changed and the same edit can be tried again. An edit whose file was removed meanwhile is "Config sync is off for this workspace." instead. |
+
+A 2.3.0 server answers `unknown-method` to every method here, sends no `config` part and
+no `needs_approval`, so a 2.4.0 client offers nothing of config against it. A 2.3.0
+client of a 2.4.0 server never calls these, ignores the `config` part, `local_only` and
+`needs_approval`, and is otherwise unchanged.
+
 ### The `workspaces` part
 
 A list of workspaces, in sidebar order. A field that is not marked optional is always
@@ -966,6 +1019,12 @@ and safe to show.
 A failure goes back to the client that asked and nowhere else. It does not reach the
 alert of the Mac that serves. A `failed` answer is also logged there, under the
 `control` category.
+
+What `workspace.create` leaves behind is state and not a failure: a folder that holds a
+`wietty.json` is reconciled with it, so a file that cannot be read is that workspace's
+`error` in the `config` part, and command lines nobody approved are its `pending`. The
+client that asked is answered success with `needs_approval`, and every client sees the
+lines and can approve them (`config.approve`). Neither is written to `lastError`.
 
 Known limit: a save that fails is not a failure of the request. When an action (an
 open or a close, for one) did what was asked and the serving Mac then cannot write its settings file, or
@@ -1159,8 +1218,9 @@ section's store: the folders it lists are the serving Mac's own, read with `fs.l
 `workspace.create`. A client holding the token may do all of it (see "Known exposure"
 above), and a Mac of 2.1.0, which has no `groups` part, offers neither the `+` nor any
 other management. An action with no method
-(remove a terminal, enable sync, apply config, process controls)
-does not exist in a remote section, and the card offers no item for it. "Remove" is
+(remove a terminal) does not exist in a remote section, and the card offers no item for it.
+Config (enable sync, apply, approve, edit) has methods (see "Config") but a remote card
+offers none of them until the frontend draws them. "Remove" is
 not in any row menu, local or remote: a row of the config is deleted on the
 workspace's Edit page, and a row's context menu closes it.
 

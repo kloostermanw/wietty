@@ -118,7 +118,8 @@ page only appears once sync is on; a workspace with no `wietty.json` shows an "E
 config sync" button first.
 
 The store itself refuses an edit it cannot apply, whoever asks for it (the page, the
-control channel), and a refused edit changes nothing in memory or on disk. It is
+control channel's `config.*` methods, which `ControlDispatcher` answers with the refusals
+listed in `remote-access.md`, "Config"), and a refused edit changes nothing in memory or on disk. It is
 refused while sync is off (there is no file to keep in step), while the file's lines
 wait for approval (an edit would approve them unseen) and while the file cannot be
 read (an edit would write over it). Each edit also refuses an empty or taken name or

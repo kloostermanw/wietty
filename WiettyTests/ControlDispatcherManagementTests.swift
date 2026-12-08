@@ -72,6 +72,7 @@ import WiettyShared
                                     WorkspaceCreateParams(path: folder.path))
         let created = try value(WorkspaceCreateResult.self, result)
         #expect(store.projects.last?.id == created.workspace)
+        #expect(created.needsApproval == false)
         #expect(store.projects.last?.url.path == folder.standardizedFileURL.path)
     }
 

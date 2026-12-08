@@ -508,6 +508,47 @@ private final class ChannelWorld {
         #expect(watching.workspaces == world.served)
     }
 
+    /// Client one adds a folder whose `wietty.json` needs approval and is told so. Both
+    /// stores show the pending lines, client two approves them, both show the
+    /// definitions, and a definition client one sets shows in client two. Each wait is
+    /// for the state.
+    @Test(arguments: ControlTransport.allCases)
+    func approvingAndEditingConfigShowsInASecondStore(transport: ControlTransport) async throws {
+        let world = try await ChannelWorld(transport)
+        defer { world.shutDown() }
+        let one = await connected(world)
+        let two = await connected(world)
+        await controlUntil("both stores having a config part") { one.supportsConfig && two.supportsConfig }
+
+        let folder = TestScratch.root.appendingPathComponent(UUID().uuidString).appendingPathComponent("waiting")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        _ = try ConfigFile.write(WorkspaceConfig(
+            name: nil, agents: [], terminals: [],
+            processes: ["web": ProcessConfig(command: "echo waiting")]), in: folder)
+        let created = try await one.addWorkspace(at: folder.path)
+        #expect(created.needsApproval)
+        await controlUntil("both stores showing the pending lines") {
+            one.config(of: created.workspace)?.pending.isEmpty == false
+                && two.config(of: created.workspace)?.pending.isEmpty == false
+        }
+        let pending = try #require(two.config(of: created.workspace)).pending
+        #expect(world.projects.lastError == nil)
+
+        try await two.approveConfig(of: created.workspace, commands: pending)
+        await controlUntil("both stores showing the approved definitions") {
+            [one, two].allSatisfy {
+                $0.config(of: created.workspace).map { $0.pending.isEmpty && $0.processes.map(\.name) == ["web"] } == true
+            }
+        }
+
+        try await one.setConfigItem(in: created.workspace, name: "unit",
+                                    value: .test(TestValue(command: "swift test")))
+        await controlUntil("the second store showing the test") {
+            two.config(of: created.workspace)?.tests.map(\.name) == ["unit"]
+        }
+        #expect(two.config(of: created.workspace)?.tests.first?.value.command == "swift test")
+    }
+
     /// Client one starts a process, client two's store sees its row running; client
     /// two stops it and client one sees it idle. Each wait is for the state.
     @Test func aProcessStartedByOneClientIsSeenAndStoppedByAnother() async throws {
