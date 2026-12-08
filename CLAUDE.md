@@ -18,7 +18,14 @@ Which side of the remote protocol lives where decides which repo a bug belongs i
 - **Served side, only here.** `RemoteServer`, `LocalStreamServer`,
   `RemoteAccessToken`, the control channel (`ControlDispatcher`, which also manages the workspaces
   and groups, answers `fs.list` through `DirectoryLister` and acts on processes, tests and checks
-  (the `job.*` methods), `ControlStateSource`, whose `jobs` part lists them,
+  (the `job.*` methods) and edits a workspace's `wietty.json`, turns its sync on and approves its
+  pending lines (the ten `config.*` methods, through `ProjectStore`'s throwing config mutators,
+  which write the file before an edit takes effect, with each `ConfigEditError` mapped to an error
+  code in one place; `config.approve` approves only lines that are pending),
+  `ControlStateSource`, whose `jobs` part lists them and whose `config` part carries, per
+  workspace, what its `wietty.json` holds as applied, its sync, the lines that wait for approval
+  and its read error (one observation scope for the whole part, entries told apart by comparing
+  values, never read for a log line),
   `ControlEventHub`, which hands the store's events to every session and `show_terminal` to those of
   the local socket only, `ControlSession`, which answers `log.subscribe` and `log.unsubscribe`
   itself and streams each subscribed log through its `LogSubscriptions` (a `LogCursor` per
@@ -53,13 +60,15 @@ Which side of the remote protocol lives where decides which repo a bug belongs i
   package's 1.x releases had a client of routes this app no longer serves (`GET /api/workspaces`,
   the `POST` routes, `WS /control` with no `protocol`): `RemoteWorkspaceStore`,
   `RemoteWorkspacesController` and `RemoteSnapshotDecoder`. They left the package in 2.0.0, so an
-  app built on them cannot list this Mac's workspaces. The version pinned here is 2.3.0.
+  app built on them cannot list this Mac's workspaces. The version pinned here is 2.4.0-beta.1.
   The package's `RemoteTerminalConnection` is the iPad's, and this app no longer uses it. The
   store is the control channel's client (`WorkspaceStore` over a `ControlLink`, with
   `WebSocketControlLink` for another Mac). Every section is on it. The local section's store is
   made by this app on its own link for the Unix socket, `LocalControlLink` (`WorkspaceStore.local`,
-  in the frontend), with no probe, and what that section does not take from the channel (the config flags and
-  `isLocalOnly`, which it does not carry) reaches it through `LocalWorkspaceExtras`. Every section
+  in the frontend), with no probe, and what that section does not take from the channel yet (the config flags and
+  `isLocalOnly`, which the channel carries from 2.4.0 in its `config` part and a row's
+  `local_only`, but which the views do not read from it yet) reaches it through
+  `LocalWorkspaceExtras`. Every section
   draws its processes, tests, checks and `!` marker from its store's `jobs` part, only where
   `supportsJobs`, and acts on them with requests on that store through its `SectionRequests`
   (`JobActions`, `SectionActions.jobs`); Open log puts a `ProcessLogRef` of the card's section in
@@ -377,7 +386,9 @@ bytes, the messages of every other part, how often an observer of the client's `
 a change, the main thread's CPU time over the wall time (`main-busy`) and how late a main actor
 task that sleeps 5 ms wakes. An `idle` line comes first, an `encode-cost` line gives one encode of
 each part and its size, and a `frontend` line last gives what a section's body and its job leaves
-do per `jobs` part. The clients run in the test host, so with 3 clients their decoding is in
+do per `jobs` part. The parts are `agents`, `config`, `groups`, `jobs` and `workspaces`, and
+`config` must read 0 in `encodes=` on every writer line, because a logging process changes nothing
+the `config` part reads. The clients run in the test host, so with 3 clients their decoding is in
 `main-busy` too, and no view is drawn. It fails when a writer does not finish, when the clients
 never connect, or when the run prints fewer than nine `JOBSLOAD` lines, never on the timings. A
 steady writer's `jobs-msgs` well above about 4 a second (41 in a run of 10 seconds) means the
