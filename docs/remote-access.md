@@ -887,6 +887,36 @@ no `needs_approval`, so a 2.4.0 client offers nothing of config against it. A 2.
 client of a 2.4.0 server never calls these, ignores the `config` part, `local_only` and
 `needs_approval`, and is otherwise unchanged.
 
+### Settings and agents
+
+Seven methods change the server's settings and its agent list. Served on the Unix socket only. A WebSocket connection is answered `unknown-method`, as by a server that does not have them, and nothing changes. The `settings` part, which shows the result, goes to the same connections only.
+
+| Method | Params | Result |
+|---|---|---|
+| `settings.update` | `scrollback_lines`, `check_intervals` (`fast`, `normal`, `slow`), `notification_source`, `remote_enabled`, `remote_port`, `mcp_port`, each optional | `{}` |
+| `settings.restart_mcp` | none, whatever comes with it is not read | `{}` |
+| `settings.remote_access` | none | `{"url": ...}`, `null` when the Mac has no address |
+| `agent.create` | `name`, `command`, `default_arguments` (reads `""` when absent) | `{"agent": <id>}` |
+| `agent.update` | `agent`, and any of `name`, `command`, `default_arguments` (`""` clears it) | `{}` |
+| `agent.move` | `agent`, `to` | `{}` |
+| `agent.delete` | `agent` | `{}` |
+
+A field that is left out is kept as it is. `settings.update` is one change: it is written to the settings file before it takes effect, and a refusal changes none of its fields. A number out of range is clamped by the server and answered as a success. A port in use is a success too: the server cannot know it until it binds, and the `settings` part shows it afterwards (`remote.error`, `mcp.status` `failed`). The state a change causes is sent before the answer, so a client that has been answered already shows it.
+
+Errors, with the server's own words, which never repeat what the client sent:
+
+| Code | Message | When |
+|---|---|---|
+| `invalid` | "notification_source must be 'osc-9-777' or 'osc-7501'." | any other `notification_source`. Nothing of the request is applied. |
+| `invalid` | "The name is empty." | an empty or blank name |
+| `invalid` | "The command is empty." | an empty or blank command |
+| `invalid` | "The position is outside the list." | a `to` the agent list has no place for |
+| `invalid` | "The parameters are missing or malformed." | params that do not decode |
+| `not-found` | "No agent has that id." | an `agent` that is not in the list |
+| `failed` | "The settings could not be saved." | the file could not be written. Nothing changed. |
+
+`settings.remote_access` is the only message that carries the remote access token: its URL holds it. The token is in no state part, no log line and no error message.
+
 ### The `workspaces` part
 
 A list of workspaces, in sidebar order. A field that is not marked optional is always

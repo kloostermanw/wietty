@@ -17,7 +17,7 @@ import WiettyCore
 @MainActor
 @Observable
 final class ServerRuntime {
-    private var mcpHost: MCPServerHost?
+    package var mcpHost: MCPServerHost?
     private var remoteServer: RemoteServer?
     /// The state of the control channel, encoded once for every client of both
     /// transports. Made with the dispatcher at the first start, and kept.
@@ -115,6 +115,7 @@ final class ServerRuntime {
     private func controlPieces(store: ProjectStore) -> (ControlStateSource, ControlDispatcher, ControlEventHub) {
         let source = controlSource ?? ControlStateSource(store: store)
         let dispatcher = controlDispatcher ?? ControlDispatcher(store: store)
+        dispatcher.onRestartMCP = { [weak self] in self?.restartMCP() }
         let events = controlEvents ?? ControlEventHub(store: store)
         controlSource = source
         controlDispatcher = dispatcher

@@ -109,6 +109,32 @@ import WiettyShared
         #expect(!isSocket(path))
     }
 
+    /// `settings.restart_mcp` through the runtime's own dispatcher restarts its MCP host: the
+    /// status goes through `starting` again.
+    @Test @MainActor func restartMCPThroughTheDispatcherRestartsTheHost() async throws {
+        let runtime = ServerRuntime()
+        let store = makeStore()
+        runtime.startControl(store: store, path: NSTemporaryDirectory() + "srt-\(UUID().uuidString.prefix(8)).sock")
+        defer { runtime.stopControl() }
+        var statuses: [MCPServerStatus] = []
+        let host = MCPServerHost(router: MCPToolRouter(store: store, port: 0), port: 0,
+                                 onStatusChange: { statuses.append($0) })
+        runtime.mcpHost = host
+        await host.start()
+        await controlUntil("the host running") { if case .running = host.status { true } else { false } }
+        statuses.removeAll()
+
+        let answer = await runtime.controlDispatcher?.handle(
+            method: ControlMethod.settingsRestartMCP, params: Data("{}".utf8), local: true)
+        if case let .success(data)? = answer { #expect(data == ControlJSON.emptyObject) } else { Issue.record("not an empty success") }
+
+        await controlUntil("the host starting again") {
+            statuses.contains { if case .starting = $0 { true } else { false } }
+        }
+        await controlUntil("the host running again") { if case .running = host.status { true } else { false } }
+        await host.stop()
+    }
+
     /// A socket that cannot be bound leaves no server, and the pieces task 8 hands
     /// to the remote server are there all the same.
     @Test func aSocketThatCannotBeBoundLeavesNoServer() async {

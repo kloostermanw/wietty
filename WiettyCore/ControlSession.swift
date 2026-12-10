@@ -552,12 +552,13 @@ package final class ControlSession {
         Task { @MainActor [weak self, dispatcher] in
             while let work = self?.nextWork() {
                 let outcome: Result<Data, ControlError>
+                let local = self?.local ?? false
                 switch work.kind {
                 case let .request(method, params):
                     if let answered = self?.answerLogMethod(method, params: params) {
                         outcome = answered
                     } else {
-                        outcome = await dispatcher.handle(method: method, params: params)
+                        outcome = await dispatcher.handle(method: method, params: params, local: local)
                     }
                 case .unparsed:
                     outcome = .failure(ControlError(code: ControlErrorCode.invalid,
