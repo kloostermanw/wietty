@@ -127,7 +127,9 @@ import WiettyCore
     @Test func anUnwritableFileRefusesAndKeepsEverything() throws {
         let rig = Rig(config: Self.unwritable())
         let store = rig.store
+        store.lastError = "an earlier message"
         let errorBefore = store.lastError
+        #expect(errorBefore == "an earlier message")
         let before = (store.scrollbackLines, store.checkIntervals, store.notificationSource,
                       store.remoteEnabled, store.remotePort, store.mcpPort)
         #expect(throws: SettingsEditError.writeFailed) {
@@ -218,6 +220,7 @@ import WiettyCore
     @Test func moveAgentRefusals() throws {
         let (rig, ids) = try rigWithThree()
         #expect(throws: SettingsEditError.unknownAgent) { try rig.store.moveAgent(id: UUID(), to: 0) }
+        #expect(throws: SettingsEditError.unknownAgent) { try rig.store.moveAgent(id: UUID(), to: 9) }
         #expect(throws: SettingsEditError.badPosition) { try rig.store.moveAgent(id: ids[0], to: 3) }
         #expect(throws: SettingsEditError.badPosition) { try rig.store.moveAgent(id: ids[0], to: -1) }
         #expect(rig.store.agents.map(\.id) == ids)
@@ -243,6 +246,7 @@ import WiettyCore
         let store = rig.store
         store.agents = [AgentDefinition(name: "A", command: "a"), AgentDefinition(name: "B", command: "b")]
         let before = store.agents
+        store.lastError = "an earlier message"
         let errorBefore = store.lastError
         let ids = before.map(\.id)
         #expect(throws: SettingsEditError.writeFailed) {
@@ -254,6 +258,6 @@ import WiettyCore
         #expect(throws: SettingsEditError.writeFailed) { try store.moveAgent(id: ids[0], to: 1) }
         #expect(throws: SettingsEditError.writeFailed) { try store.deleteAgent(id: ids[0]) }
         #expect(store.agents == before)
-        #expect(store.lastError == errorBefore)
+        #expect(store.lastError == "an earlier message")
     }
 }
