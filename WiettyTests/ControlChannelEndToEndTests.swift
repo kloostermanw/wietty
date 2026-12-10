@@ -549,6 +549,75 @@ private final class ChannelWorld {
         #expect(store.settings == nil)
     }
 
+    /// The state before the response: when `updateSettings` returns, the store already has the new port.
+    @Test func aLocalStoreChangesTheSettingsAndHasThemWhenTheCallReturns() async throws {
+        let world = try await ChannelWorld(.unixSocket)
+        defer { world.shutDown() }
+        let store = await connected(world)
+        await controlUntil("the store having the settings") { store.supportsSettings }
+        let port = world.projects.mcpPort == 4999 ? 4998 : 4999
+
+        try await store.updateSettings(SettingsUpdateParams(mcpPort: port))
+
+        #expect(store.settings?.mcp.port == port)
+        #expect(world.projects.mcpPort == port)
+    }
+
+    /// One serving store with both transports, as the app has: the remote fixture's source, dispatcher
+    /// and hub are handed to a local server too. An agent a local client creates shows in a second
+    /// local client and in the WebSocket client.
+    @Test func anAgentCreatedByALocalStoreShowsInASecondLocalStoreAndInAWebSocketStore() async throws {
+        let world = try await ChannelWorld(.webSocket)
+        defer { world.shutDown() }
+        let remote = try #require(world.remote)
+        let path = NSTemporaryDirectory() + "lcs-\(UUID().uuidString.prefix(8)).sock"
+        let server = LocalControlServer(path: path, source: remote.source, dispatcher: remote.dispatcher,
+                                        events: remote.events)
+        try server.start()
+        defer { server.stop() }
+        func localStore() -> WorkspaceStore {
+            let store = WorkspaceStore(makeLink: { LocalControlLink(path: path) },
+                                       requestTimeout: .seconds(10), retryDelay: .milliseconds(50))
+            store.start()
+            return store
+        }
+        let acting = localStore()
+        let second = localStore()
+        defer { acting.stop(); second.stop() }
+        let webSocket = await connected(world)
+        await controlUntil("both local stores connecting") { acting.state == .connected && second.state == .connected }
+
+        let id = try await acting.createAgent(name: "Aider", command: "aider", defaultArguments: "--x")
+
+        await controlUntil("the second local store seeing the agent") { second.agents.contains { $0.id == id } }
+        await controlUntil("the WebSocket store seeing the agent") { webSocket.agents.contains { $0.id == id } }
+        #expect(world.projects.agents.contains { $0.id == id })
+    }
+
+    @Test func theSevenRequestsFromAWebSocketStoreAreUnknownMethodsAndChangeNothing() async throws {
+        let world = try await ChannelWorld(.webSocket)
+        defer { world.shutDown() }
+        let store = await connected(world)
+        let projects = world.projects
+        let agents = projects.agents
+        let port = projects.mcpPort
+        let unknown = UUID()
+
+        func refused(_ work: () async throws -> Void) async -> Bool {
+            do { try await work() } catch let error as ControlError { return error.code == "unknown-method" } catch {}
+            return false
+        }
+        #expect(await refused { try await store.updateSettings(SettingsUpdateParams(mcpPort: port + 1)) })
+        #expect(await refused { try await store.restartMCP() })
+        #expect(await refused { _ = try await store.remoteAccessURL() })
+        #expect(await refused { _ = try await store.createAgent(name: "n", command: "c") })
+        #expect(await refused { try await store.updateAgent(unknown, name: "x") })
+        #expect(await refused { try await store.moveAgent(unknown, to: 0) })
+        #expect(await refused { try await store.deleteAgent(unknown) })
+        #expect(projects.mcpPort == port)
+        #expect(projects.agents == agents)
+    }
+
     /// Client one adds a folder whose `wietty.json` needs approval and is told so. Both
     /// stores show the pending lines, client two approves them, both show the
     /// definitions, and a definition client one sets shows in client two. Each wait is

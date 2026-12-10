@@ -54,11 +54,26 @@ package final class ControlDispatcher {
 
     package init(store: ProjectStore,
                  home: String = FileManager.default.homeDirectoryForCurrentUser.path,
-                 listingFileManager: FileManager = .default) {
+                 listingFileManager: FileManager = .default,
+                 primaryAddress: @escaping @MainActor () -> String? = { LocalNetwork.primaryIPv4() }) {
         self.store = store
         self.home = home
         self.listingFileManager = listingFileManager
+        self.primaryAddress = primaryAddress
     }
+
+    /// The seven methods that change the server's settings and agent list. Only a session of
+    /// the local socket may call them: any other is answered as for a method that does not exist.
+    package static let localOnlyMethods: Set<String> = [
+        ControlMethod.settingsUpdate, ControlMethod.settingsRestartMCP, ControlMethod.settingsRemoteAccess,
+        ControlMethod.agentCreate, ControlMethod.agentUpdate, ControlMethod.agentMove, ControlMethod.agentDelete,
+    ]
+
+    /// What `settings.restart_mcp` does. Set by whoever owns the MCP host.
+    package var onRestartMCP: @MainActor () -> Void = {}
+
+    /// The address `settings.remote_access` builds its URL on.
+    private let primaryAddress: @MainActor () -> String?
 
     /// Starts a refresh of every workspace's git state. `git.refresh` answers at
     /// once and the state carries the result, part by part as the lookups come in. A
@@ -99,7 +114,11 @@ package final class ControlDispatcher {
     }
 
     /// A JSON object on success. Never throws: every failure is a `ControlError`.
-    package func handle(method: String, params: Data) async -> Result<Data, ControlError> {
+    ///
+    /// - Parameter local: whether the asking session is one of the local socket. The seven
+    ///   methods of `localOnlyMethods` are answered for those only.
+    package func handle(method: String, params: Data, local: Bool = false) async -> Result<Data, ControlError> {
+        if !local, Self.localOnlyMethods.contains(method) { return .failure(Self.unknownMethod) }
         do {
             switch method {
             case ControlMethod.terminalOpen:
@@ -178,10 +197,24 @@ package final class ControlDispatcher {
                 return .success(try setShellInit(try decode(ConfigShellInitParams.self, from: params)))
             case ControlMethod.fsList:
                 return .success(try await listDirectory(try decode(DirectoryListParams.self, from: params)))
+            case ControlMethod.settingsUpdate:
+                return .success(try updateSettings(try decode(SettingsUpdateParams.self, from: params)))
+            case ControlMethod.settingsRestartMCP:
+                // No params to read, so whatever came with it is not looked at.
+                onRestartMCP()
+                return .success(ControlJSON.emptyObject)
+            case ControlMethod.settingsRemoteAccess:
+                return .success(try remoteAccess())
+            case ControlMethod.agentCreate:
+                return .success(try createAgent(try decode(AgentCreateParams.self, from: params)))
+            case ControlMethod.agentUpdate:
+                return .success(try updateAgent(try decode(AgentUpdateParams.self, from: params)))
+            case ControlMethod.agentMove:
+                return .success(try moveAgent(try decode(AgentMoveParams.self, from: params)))
+            case ControlMethod.agentDelete:
+                return .success(try deleteAgent(try decode(AgentParams.self, from: params)))
             default:
-                // The method's name is not repeated: it is the client's own, and as
-                // long as the client made it.
-                return .failure(ControlError(code: Code.unknownMethod, message: "Unknown method."))
+                return .failure(Self.unknownMethod)
             }
         } catch let error as ControlError {
             return .failure(Self.logged(error, method: method))
@@ -189,6 +222,10 @@ package final class ControlDispatcher {
             return .failure(Self.logged(Self.refusal(error), method: method))
         }
     }
+
+    /// The method's name is not repeated: it is the client's own, and as long as the client
+    /// made it. Also the answer to a local only method on any other session.
+    private static let unknownMethod = ControlError(code: Code.unknownMethod, message: "Unknown method.")
 
     /// One line per `failed` answer, on the Mac the terminal is on: the client is
     /// told too, but a revival that fails has already discarded the row's old
@@ -206,6 +243,75 @@ package final class ControlDispatcher {
     }
 
     // MARK: - Methods
+
+    private func updateSettings(_ params: SettingsUpdateParams) throws -> Data {
+        var source: NotificationSource?
+        if let raw = params.notificationSource {
+            guard let known = NotificationSource(rawValue: raw) else {
+                throw ControlError(code: Code.invalid,
+                                   message: "notification_source must be 'osc-9-777' or 'osc-7501'.")
+            }
+            source = known
+        }
+        let intervals = params.checkIntervals
+        try applying {
+            try store.applySettings(SettingsChange(
+                scrollbackLines: params.scrollbackLines, fast: intervals?.fast, normal: intervals?.normal,
+                slow: intervals?.slow, notificationSource: source, remoteEnabled: params.remoteEnabled,
+                remotePort: params.remotePort, mcpPort: params.mcpPort))
+        }
+        return ControlJSON.emptyObject
+    }
+
+    /// The only message that carries the remote access token. Nothing logs its result.
+    private func remoteAccess() throws -> Data {
+        let url = RemoteAccessURL.make(address: primaryAddress(), port: store.remotePort,
+                                       token: store.remoteToken.value)
+        return try encode(RemoteAccessResult(url: url))
+    }
+
+    private func createAgent(_ params: AgentCreateParams) throws -> Data {
+        var id = UUID()
+        try applying {
+            id = try store.createAgent(name: params.name, command: params.command,
+                                       defaultArguments: params.defaultArguments)
+        }
+        return try encode(AgentCreateResult(agent: id))
+    }
+
+    private func updateAgent(_ params: AgentUpdateParams) throws -> Data {
+        try applying {
+            try store.updateAgent(id: params.agent, name: params.name, command: params.command,
+                                  defaultArguments: params.defaultArguments)
+        }
+        return ControlJSON.emptyObject
+    }
+
+    private func moveAgent(_ params: AgentMoveParams) throws -> Data {
+        try applying { try store.moveAgent(id: params.agent, to: params.to) }
+        return ControlJSON.emptyObject
+    }
+
+    private func deleteAgent(_ params: AgentParams) throws -> Data {
+        try applying { try store.deleteAgent(id: params.agent) }
+        return ControlJSON.emptyObject
+    }
+
+    /// Runs a store mutator and turns its refusal into the wire's. Writes no `lastError`:
+    /// the writer's may be stale after a rolled back write.
+    private func applying(_ work: () throws -> Void) throws {
+        do { try work() } catch let error as SettingsEditError { throw Self.refusal(error) }
+    }
+
+    private static func refusal(_ error: SettingsEditError) -> ControlError {
+        switch error {
+        case .writeFailed: return ControlError(code: Code.failed, message: "The settings could not be saved.")
+        case .unknownAgent: return ControlError(code: Code.notFound, message: "No agent has that id.")
+        case .emptyName: return ControlError(code: Code.invalid, message: "The name is empty.")
+        case .emptyCommand: return ControlError(code: Code.invalid, message: "The command is empty.")
+        case .badPosition: return ControlError(code: Code.invalid, message: "The position is outside the list.")
+        }
+    }
 
     private func open(_ params: TerminalOpenParams) async throws -> Data {
         // A kind this Mac cannot open is a malformed request, not a missing thing.
