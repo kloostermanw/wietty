@@ -26,7 +26,7 @@ final class LocalWindow {
     let models = RefusingModels()
     let store: ProjectStore
     let server: LocalControlServer
-    /// The core's events for the channel's sessions, as `ServerRuntime` makes it.
+    /// The core's events for the channel's sessions, as `CoreServers` makes it.
     let hub: ControlEventHub
     let path: String
     /// The window's own client of its core.

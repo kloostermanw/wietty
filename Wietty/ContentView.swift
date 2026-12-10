@@ -5,8 +5,8 @@ import WiettyShared
 
 struct ContentView: View {
     let store: ProjectStore
-    /// The MCP and LAN servers, owned by the app rather than this view. See
-    /// `ServerRuntime`.
+    /// What starts the core's servers (`CoreServers`), owned by the app rather than
+    /// this view. See `ServerRuntime`.
     let runtime: ServerRuntime
     /// Which row of this Mac the pane shows, and the session it has. Owned by the
     /// app. See `TerminalSelection`.
@@ -228,11 +228,6 @@ struct ContentView: View {
         // went with it, so the page would be left with nothing in the sidebar to
         // click out of it. Keyed on the ids, so a rename is not a removal.
         .modifier(WorkspacePageWatcher(local: localWorkspaces, remote: remoteWorkspaces, router: router))
-        .onChange(of: store.remoteEnabled) { Task { await runtime.syncRemote(store: store, terminals: terminals) } }
-        .onChange(of: store.remotePort) {
-            Task { await runtime.syncRemote(store: store, terminals: terminals, forceRestart: true) }
-        }
-        .onChange(of: store.mcpPort) { Task { await runtime.setMCPPort(store.mcpPort) } }
         .alert("Rename terminal", isPresented: renameIsPresented) {
             TextField("Name", text: $renameText)
             Button("Cancel", role: .cancel) { renameTarget = nil }

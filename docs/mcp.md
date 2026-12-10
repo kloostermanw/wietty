@@ -37,9 +37,11 @@ bound: `MCPServerHost` only reports it from Hummingbird's `onServerRunning`, so 
 port somebody else holds never shows green.
 
 Both places carry a Restart, which stops the server, waits for it to let go of its
-port, and starts it again on the same one. A port change in Settings goes through
-the same `MCPServerHost.restart(port:)`. One host lives as long as the app, owned by
-`ServerRuntime` rather than by a view, and each start bumps a generation that the server's callbacks are checked against, so a
+port, and starts it again on the same one. A port change goes through the same
+`MCPServerHost.restart(port:)`: `CoreServers`, in the core, follows `mcpPort` by
+observation, so the port takes effect whether the Settings page or a client's
+`settings.update` changed it. One host lives as long as the app, owned by
+`CoreServers` rather than by a view, and each start bumps a generation that the server's callbacks are checked against, so a
 server that is shutting down cannot report over the one that replaced it.
 
 ### Handshake
