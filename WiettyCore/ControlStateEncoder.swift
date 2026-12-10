@@ -230,7 +230,7 @@ package enum ControlStateEncoder {
 /// `withObservationTracking` of its own, so the next change to any property its
 /// encoder read marks that part stale, and only that part is encoded again. A log
 /// line moves a row's `log_end`, which only the `jobs` part reads, so a logging
-/// process costs the encode of `jobs` alone and not of all five. A registration
+/// process costs the encode of `jobs` alone and not of all six. A registration
 /// fires once, so every encode of a part makes a new one for it. The `jobs` part has
 /// one scope for the order of the workspaces and one per workspace's entry, and each
 /// of them is read again only after its own registration fired (or when it has none
@@ -238,7 +238,7 @@ package enum ControlStateEncoder {
 /// has one scope for the whole part, read only when that registration fired, because
 /// every input of its entries is a property of the store as a whole. So between an
 /// encode and the first change after it there is exactly one live registration for
-/// each of `workspaces`, `agents`, `config` and `groups`, one for the order of the
+/// each of `workspaces`, `agents`, `config`, `groups` and `settings`, one for the order of the
 /// `jobs` part and one per entry of it, and once a registration fired there is none for what it
 /// watched until that is read again. Observation removes a registration only when it
 /// fires, so reading again on a mark some other scope raised would add one more each
