@@ -76,7 +76,10 @@ package final class CoreServers {
 
     /// The port the remote server listens on, once it does. For tests.
     package var remoteBoundPort: Int? { remoteServer?.boundPort }
-    /// Whether a remote server is there: remote access is on and has been applied.
+    /// Whether a remote server object is there: remote access is on and has been
+    /// applied. Not whether it is bound: a server whose bind failed is kept (with its
+    /// error in `store.remoteStartupError`), and this is true for it. `remoteBoundPort`
+    /// says whether one listens.
     package var remoteIsRunning: Bool { remoteServer != nil }
 
     /// - Parameters:

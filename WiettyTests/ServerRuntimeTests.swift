@@ -74,7 +74,15 @@ import WiettyShared
         }
         client.close()
 
+        // A second start makes nothing new and calls the window's callback again.
         let servers = try #require(await runtime.servers)
+        let host = await servers.mcpHost
+        await runtime.start(store: store, terminals: stack, whenControlIsUp: { seen.calls += 1 })
+        #expect(seen.calls == 2)
+        #expect(await runtime.servers === servers)
+        #expect(await servers.mcpHost === host)
+        #expect(await servers.localControlServer?.isRunning == true)
+
         await servers.stop()
         #expect(!isSocket(path))
         await MainActor.run { stack.ghostty.shutDown() }

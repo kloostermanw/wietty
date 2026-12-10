@@ -290,16 +290,24 @@ final class MCPStatusTrail {
         await rig.end()
     }
 
-    /// A change that comes while a step is under way is applied, once: here remote
-    /// access is turned on while the start's step waits for the MCP host, which it makes
-    /// before it awaits anything.
-    @Test @MainActor func aChangeDuringAStepIsAppliedOnce() async {
+    /// A change made inside a step, after the step has read the setting, is not lost:
+    /// the observation the step armed before reading catches it, and the next step
+    /// applies it, once. The write is made deterministically at that point, from the
+    /// `willSet` of `store.remoteStartupError`, which the start's step clears right
+    /// after it read `remoteEnabled` as off.
+    @Test @MainActor func aChangeMadeInsideAStepAfterItsReadIsNotLost() async {
         let rig = rig()
-        let starting = Task { await rig.servers.start() }
-        await controlUntil("the start's step under way") { rig.servers.mcpHost != nil }
-        rig.store.remoteEnabled = true
-        await starting.value
+        let store = rig.store
+        store.remoteStartupError = "left over"
+        withObservationTracking {
+            _ = store.remoteStartupError
+        } onChange: {
+            MainActor.assumeIsolated { store.remoteEnabled = true }
+        }
+
+        await rig.servers.start()
         await rig.servers.settled()
+        #expect(store.remoteEnabled)
         #expect(rig.servers.remoteIsRunning)
         #expect(rig.servers.remoteStarts == 1)
         await controlUntil("the remote server listening") { rig.servers.remoteBoundPort != nil }
