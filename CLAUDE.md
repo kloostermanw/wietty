@@ -119,12 +119,19 @@ Ghostty.app. `TerminalStack` builds it at launch and there is nothing to choose.
 The app is split in two, and the split is enforced by the compiler rather than by convention.
 
 - **`WiettyCore/`** is everything Wietty does that needs no window: the store, the terminal byte
-  path, the supervisors, the MCP and LAN servers. It imports neither SwiftUI nor AppKit, and must
-  not start. That is the point: phase 5 of issue #84 makes it a separate process, and the boundary
-  is being held years before the process is cut.
+  path, the supervisors, the MCP and LAN servers. `CoreServers` owns those servers (the MCP host,
+  `RemoteServer`, `LocalControlServer`, and the one `ControlStateSource`, `ControlDispatcher` and
+  `ControlEventHub`) and follows the store's `remoteEnabled`, `remotePort` and `mcpPort` by
+  observation, one change at a time and in order, so a setting takes effect whoever changed it.
+  The local control server is not a setting and no change of one stops it. The core imports
+  neither SwiftUI nor AppKit, and must not start. That is the point: phase 5 of issue #84 makes
+  it a separate process, and the boundary is being held years before the process is cut.
 - **`Wietty/`** is the frontend: every view, `WiettyApp`, `GhosttySurfaceHost` (with
   `GhosttyConfiguring`, what Settings and the stack read of the ghostty configuration),
-  `UIPreferences` (not the selected group, which is the store's), `ServerRuntime`,
+  `UIPreferences` (not the selected group, which is the store's), `ServerRuntime` (composition
+  only: it makes and starts the core's `CoreServers`, calls `whenControlIsUp` once the local
+  socket listens and before anything is awaited, and owns the quit teardown, which needs AppKit
+  and stops only the control channel),
   `TerminalSelection`, and the pane's side of the terminal stream:
   the bridge each surface's helper connects to (`TerminalBridge`, made per pane by `TerminalPanes`),
   its link to `LocalStreamServer` (`LocalSocketLink`, behind `TerminalStreamLink`), and what decides
