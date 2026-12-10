@@ -39,8 +39,9 @@ final class ServerRuntime {
         mcpPortOverride = mcpPort
     }
 
-    /// Brings up everything that should be running at launch. Does nothing the second
-    /// time.
+    /// Brings up everything that should be running at launch. A second call makes
+    /// nothing new: it starts the control server again only if it was stopped, and
+    /// calls `whenControlIsUp` again, as every call always has.
     ///
     /// - Parameter whenControlIsUp: called once the control channel's local server has
     ///   been started, before anything here is awaited. The window starts its local
@@ -49,18 +50,20 @@ final class ServerRuntime {
     ///   the store then says so, as an unreachable section.
     func start(store: ProjectStore, terminals: TerminalStack,
                whenControlIsUp: @MainActor () -> Void = {}) async {
-        guard servers == nil else { return }
-        let servers = CoreServers(store: store, streamer: terminals.streamer,
-                                  remoteHost: remoteHost, remotePort: remotePortOverride,
-                                  mcpPort: mcpPortOverride)
+        let servers = self.servers ?? CoreServers(store: store, streamer: terminals.streamer,
+                                                  remoteHost: remoteHost, remotePort: remotePortOverride,
+                                                  mcpPort: mcpPortOverride)
         self.servers = servers
         servers.startControl(path: controlPath)
         whenControlIsUp()
-        // A stack that failed to build has no terminal to close, and still a control
-        // socket to unlink.
-        let stack = terminals.ghostty.ghosttyService != nil ? terminals.ghostty : nil
-        quitTeardown = TerminalQuitTeardown(stack: stack, panes: terminals.panes,
-                                            stopControl: { [weak servers] in servers?.stopControl() })
+        if quitTeardown == nil {
+            // A stack that failed to build has no terminal to close, and still a
+            // control socket to unlink.
+            let stack = terminals.ghostty.ghosttyService != nil ? terminals.ghostty : nil
+            quitTeardown = TerminalQuitTeardown(stack: stack, panes: terminals.panes,
+                                                stopControl: { [weak servers] in servers?.stopControl() })
+        }
+        // Does nothing the second time.
         await servers.start()
     }
 
