@@ -185,6 +185,14 @@ Two things to keep in mind when editing directly:
   first missing index. Deleting `agent.1` while keeping `agent.2` drops `agent.2` on
   the next read, so renumber after removing an entry.
 
+## Changes made over the control channel
+
+A change to the settings or to the agent list that arrives over the control channel
+is saved before it is kept. `ProjectStore` makes the change, writes the file once, and
+if that write fails it puts every value back, leaves `lastError` as it was and refuses
+the request. A change that equals what the store already holds writes nothing. The
+views that still set the properties directly save in each property's `didSet`, as before.
+
 ## The test suite never touches this file
 
 `WiettyTests` is hosted by the app, so running the suite launches Wietty, which builds
