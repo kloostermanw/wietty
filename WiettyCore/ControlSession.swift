@@ -85,7 +85,9 @@ package extension ControlLog {
 /// response and in the order they came, and `writable()` writes the parts and then
 /// that queue. A response that comes while an event waits waits behind it, also one
 /// whose action changed nothing. `show_terminal` reaches a session made with
-/// `showTerminal` only, which is a session of `LocalControlServer`.
+/// `local` only, which is a session of `LocalControlServer`. That session alone is also
+/// sent the `settings` part: the source offers it like any part and this session decides
+/// not to write it when it is not local.
 ///
 /// **At most 256 events per connection.** At most `maxWaitingEvents` wait in the
 /// session, and as many handed to the transport since its last `writable()` count
@@ -194,7 +196,7 @@ package final class ControlSession {
     private let dispatcher: ControlDispatcher
     private let source: ControlStateSource
     private let events: ControlEventHub?
-    private let showTerminal: Bool
+    private let local: Bool
     private let logEndInterval: Duration
     private let now: @MainActor () -> ContinuousClock.Instant
     private let schedule: Scheduler
@@ -244,13 +246,13 @@ package final class ControlSession {
     ///
     /// - Parameter events: where the store's events come from, or nil for a session
     ///   that is sent none.
-    /// - Parameter showTerminal: whether this session is sent `show_terminal`. True
-    ///   for a session of the local socket only.
+    /// - Parameter local: whether this is a session of the local socket. Only such a
+    ///   session is sent `show_terminal` and the `settings` part.
     /// - Parameters logEndInterval, now, schedule: how long a `jobs` part that only
     ///   moved its `log_end` is held, and the clock and the timer that hold it. A test
     ///   passes its own, or a zero interval for no hold.
     package init(dispatcher: ControlDispatcher, source: ControlStateSource,
-                 events: ControlEventHub? = nil, showTerminal: Bool = false,
+                 events: ControlEventHub? = nil, local: Bool = false,
                  logEndInterval: Duration = ControlSession.logEndInterval,
                  now: @escaping @MainActor () -> ContinuousClock.Instant = { ContinuousClock.now },
                  schedule: @escaping Scheduler = ControlSession.systemScheduler,
@@ -259,7 +261,7 @@ package final class ControlSession {
         self.dispatcher = dispatcher
         self.source = source
         self.events = events
-        self.showTerminal = showTerminal
+        self.local = local
         self.logEndInterval = logEndInterval
         self.now = now
         self.schedule = schedule
@@ -299,7 +301,7 @@ package final class ControlSession {
                 self?.writeChangedParts()
                 self?.writeLogs()
             }
-            eventSubscription = events?.subscribe(showTerminal: showTerminal) { [weak self] message in
+            eventSubscription = events?.subscribe(showTerminal: local) { [weak self] message in
                 self?.deliver(message)
             }
         case .live:
@@ -383,7 +385,7 @@ package final class ControlSession {
         guard phase == .live, !stateInFlight else { return }
         let parts = source.parts()
         let shape = source.jobsShapeVersion
-        for name in parts.keys.sorted() {
+        for name in parts.keys.sorted() where isSent(name) {
             // Looked at per part and not once before the loop: a transport may call
             // `writable()` or `end()` from inside `write`.
             guard phase == .live, let value = parts[name], written[name] != value else { continue }
@@ -404,8 +406,17 @@ package final class ControlSession {
         let parts = source.parts()
         let shape = source.jobsShapeVersion
         return parts.contains { name, value in
-            written[name] != value && (name != ControlPart.jobs || jobsHeld(shape: shape) == nil)
+            isSent(name) && written[name] != value
+                && (name != ControlPart.jobs || jobsHeld(shape: shape) == nil)
         }
+    }
+
+    /// Whether this session is sent the part. The source offers every part to every
+    /// session and knows no transport, so `settings`, which is for the local socket only,
+    /// is left out here, in both places that walk the parts: a session that skipped it
+    /// only when writing would see state that differs for ever and never settle.
+    private func isSent(_ part: String) -> Bool {
+        part != ControlPart.settings || local
     }
 
     /// When a `jobs` part that differs from the last one written may be written, if

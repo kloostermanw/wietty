@@ -375,7 +375,7 @@ private func oneMoreTurn() async {
     @Test func partsAreTheEncodedWorkspaces() throws {
         let (store, _) = makeSmallStore()
         let source = ControlStateSource(store: store)
-        #expect(Set(source.parts().keys) == [ControlPart.workspaces, ControlPart.agents, ControlPart.config, ControlPart.groups, ControlPart.jobs])
+        #expect(Set(source.parts().keys) == [ControlPart.workspaces, ControlPart.agents, ControlPart.config, ControlPart.groups, ControlPart.jobs, ControlPart.settings])
         #expect(try decoded(source) == ControlStateEncoder.workspaces(from: store))
     }
 
@@ -1588,5 +1588,146 @@ private func oneMoreTurn() async {
         print("CONFIGSIZE 50 processes of 4 KiB env \(part.count) of \(ControlProtocol.maxMessageSize)")
         #expect(try configEntries(source)[0].processes.count == 50)
         #expect(part.count <= limit)
+    }
+
+    // MARK: The settings part
+
+    private func settingsStore() -> ProjectStore {
+        let (store, _) = makeSmallStore()
+        store.scrollbackLines = 5000
+        store.checkIntervals = CheckIntervals(fast: 7, normal: 40, slow: 300)
+        store.remoteEnabled = true
+        store.remotePort = 4100
+        store.mcpPort = 4200
+        return store
+    }
+
+    /// The part's literal bytes: the keys are `ControlJSON`'s, sorted, and a nil is left out.
+    private func settingsText(_ store: ProjectStore) throws -> String {
+        String(decoding: try ControlJSON.encode(ControlStateEncoder.settings(from: store)), as: UTF8.self)
+    }
+
+    private let settingsHead = #"{"check_intervals":{"fast":7,"normal":40,"slow":300},"#
+    private let settingsTail = #""notification_source":"osc-9-777","remote":{"enabled":true,"port":4100},"scrollback_lines":5000}"#
+
+    @Test func theSettingsPartOfAStoppedMCPServerHasNoStatusPortAndNoMessage() throws {
+        let store = settingsStore()
+        store.mcpStatus = .stopped
+        #expect(try settingsText(store) == settingsHead + #""mcp":{"port":4200,"status":"stopped"},"# + settingsTail)
+    }
+
+    @Test func theSettingsPartOfAStartingMCPServerSpeaksOfItsPort() throws {
+        let store = settingsStore()
+        store.mcpPort = 4300
+        store.mcpStatus = .starting(port: 4200)
+        #expect(try settingsText(store)
+                == settingsHead + #""mcp":{"port":4300,"status":"starting","status_port":4200},"# + settingsTail)
+    }
+
+    @Test func theSettingsPartOfARunningMCPServerSpeaksOfItsPort() throws {
+        let store = settingsStore()
+        store.mcpStatus = .running(port: 4200)
+        #expect(try settingsText(store)
+                == settingsHead + #""mcp":{"port":4200,"status":"running","status_port":4200},"# + settingsTail)
+    }
+
+    @Test func theSettingsPartOfAFailedMCPServerCarriesItsReason() throws {
+        let store = settingsStore()
+        store.mcpStatus = .failed(port: 4200, message: "Address in use")
+        #expect(try settingsText(store)
+                == settingsHead + #""mcp":{"message":"Address in use","port":4200,"status":"failed","status_port":4200},"#
+                + settingsTail)
+    }
+
+    @Test(arguments: NotificationSource.allCases)
+    func theSettingsPartCarriesTheNotificationSourceAsTheWireNamesIt(source: NotificationSource) throws {
+        let store = settingsStore()
+        store.notificationSource = source
+        let expected = source == .programStatus ? "osc-7501" : "osc-9-777"
+        #expect(try settingsText(store).contains(#""notification_source":"\#(expected)""#))
+        #expect(ControlStateEncoder.settings(from: store).notificationSource == expected)
+    }
+
+    @Test func theSettingsPartCarriesTheRemoteStartupErrorOnlyWhileThereIsOne() throws {
+        let store = settingsStore()
+        store.remoteStartupError = "Port 4100 is in use"
+        #expect(try settingsText(store).contains(#""remote":{"enabled":true,"error":"Port 4100 is in use","port":4100}"#))
+        store.remoteStartupError = nil
+        #expect(try settingsText(store).contains(#""remote":{"enabled":true,"port":4100}"#))
+    }
+
+    @Test func theSettingsPartHoldsNothingOfTheToken() throws {
+        let store = settingsStore()
+        let token = store.remoteToken.value
+        #expect(token.count >= 8)
+        store.mcpStatus = .failed(port: 4200, message: "Address in use")
+        store.remoteStartupError = "Port 4100 is in use"
+        let source = ControlStateSource(store: store)
+        let part = String(decoding: try #require(source.parts()[ControlPart.settings]), as: UTF8.self)
+        // A Bool, so a failure prints no token.
+        let leaked = part.contains(token)
+        #expect(!leaked)
+        #expect(part == (try settingsText(store)))
+    }
+
+    @Test func theSourceOffersTheSettingsPartLikeAnyOther() throws {
+        let store = settingsStore()
+        let source = ControlStateSource(store: store)
+        let value = try ControlJSON.decode(ServerSettings.self, from: try #require(source.parts()[ControlPart.settings]))
+        #expect(value == ControlStateEncoder.settings(from: store))
+    }
+
+    @Test func aSettingChangeAloneIsReportedAndEncodesTheSettingsPartAlone() async throws {
+        let store = settingsStore()
+        let source = ControlStateSource(store: store)
+        let heard = Heard()
+        _ = source.subscribe { heard.call() }
+        let before = source.parts()
+        let counts = source.partEncodeCounts
+
+        store.mcpPort = 4400
+        await heard.next()
+        let after = source.parts()
+
+        #expect(after[ControlPart.settings] != before[ControlPart.settings])
+        #expect(source.partEncodeCounts[ControlPart.settings] == (counts[ControlPart.settings] ?? 0) + 1)
+        for part in [ControlPart.workspaces, ControlPart.agents, ControlPart.groups, ControlPart.config,
+                     ControlPart.jobs] {
+            #expect(source.partEncodeCounts[part] == counts[part], "\(part) was encoded again")
+        }
+    }
+
+    @Test func aMCPStatusChangeIsReported() async throws {
+        let store = settingsStore()
+        let source = ControlStateSource(store: store)
+        let heard = Heard()
+        _ = source.subscribe { heard.call() }
+        let before = source.parts()[ControlPart.settings]
+
+        store.mcpStatus = .running(port: 4200)
+        await heard.next()
+
+        #expect(source.parts()[ControlPart.settings] != before)
+    }
+
+    @Test func aJobsLogLineAndARowAddedDoNotEncodeTheSettingsPart() async throws {
+        let (store, launcher) = makeJobStore()
+        applyJobs(store, processes: ["web": ProcessConfig(command: "serve")])
+        _ = store.processes.process(projectId: store.projects[0].id, name: "web")?.start()
+        let source = ControlStateSource(store: store)
+        let heard = Heard()
+        _ = source.subscribe { heard.call() }
+        _ = source.parts()
+        let encodes = source.partEncodeCounts[ControlPart.settings]
+        #expect(encodes != nil)
+
+        launcher.last.onOutput("hello\n")
+        await heard.next()
+        _ = source.parts()
+        #expect(store.declareTerminalRow(slot: UUID().uuidString, for: store.projects[0].id))
+        await heard.next()
+        _ = source.parts()
+
+        #expect(source.partEncodeCounts[ControlPart.settings] == encodes)
     }
 }

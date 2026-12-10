@@ -138,7 +138,7 @@ final class ControlWebSocketConnection {
     fileprivate func begin(source: ControlStateSource, dispatcher: ControlDispatcher,
                            events: ControlEventHub?) {
         session = ControlSession(dispatcher: dispatcher, source: source,
-                                 events: events, showTerminal: false,
+                                 events: events, local: false,
                                  write: { [self] in write($0) },
                                  close: { [self] in feed.yield(.close) })
     }
