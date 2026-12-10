@@ -17,6 +17,7 @@ import WiettyCore
 @MainActor
 @Observable
 final class ServerRuntime {
+    /// Set by a test only; the launch makes it in `start`.
     package var mcpHost: MCPServerHost?
     private var remoteServer: RemoteServer?
     /// The state of the control channel, encoded once for every client of both

@@ -588,6 +588,8 @@ private final class ChannelWorld {
         await controlUntil("both local stores connecting") { acting.state == .connected && second.state == .connected }
 
         let id = try await acting.createAgent(name: "Aider", command: "aider", defaultArguments: "--x")
+        // The state came before the answer: no wait.
+        #expect(acting.agents.contains { $0.id == id })
 
         await controlUntil("the second local store seeing the agent") { second.agents.contains { $0.id == id } }
         await controlUntil("the WebSocket store seeing the agent") { webSocket.agents.contains { $0.id == id } }

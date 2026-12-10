@@ -894,14 +894,14 @@ Seven methods change the server's settings and its agent list. Served on the Uni
 | Method | Params | Result |
 |---|---|---|
 | `settings.update` | `scrollback_lines`, `check_intervals` (`fast`, `normal`, `slow`), `notification_source`, `remote_enabled`, `remote_port`, `mcp_port`, each optional | `{}` |
-| `settings.restart_mcp` | none, whatever comes with it is not read | `{}` |
+| `settings.restart_mcp` | none, whatever comes with it is not read | `{}` at once. The outcome of the restart arrives as `mcp.status` in the `settings` part. |
 | `settings.remote_access` | none | `{"url": ...}`, `null` when the Mac has no address |
 | `agent.create` | `name`, `command`, `default_arguments` (reads `""` when absent) | `{"agent": <id>}` |
 | `agent.update` | `agent`, and any of `name`, `command`, `default_arguments` (`""` clears it) | `{}` |
 | `agent.move` | `agent`, `to` | `{}` |
 | `agent.delete` | `agent` | `{}` |
 
-A field that is left out is kept as it is. `settings.update` is one change: it is written to the settings file before it takes effect, and a refusal changes none of its fields. A number out of range is clamped by the server and answered as a success. A port in use is a success too: the server cannot know it until it binds, and the `settings` part shows it afterwards (`remote.error`, `mcp.status` `failed`). The state a change causes is sent before the answer, so a client that has been answered already shows it.
+A field that is left out is kept as it is. `settings.update` is one change: it is written to the settings file before it takes effect, and a refusal changes none of its fields. A number out of range is clamped by the server and answered as a success. A port in use is a success too: the server cannot know it until it binds, and the `settings` part shows it afterwards (`remote.error`, `mcp.status` `failed`). The `settings` or `agents` part a change causes is sent before the answer, so a client that has been answered already shows it. What the server does next (a bind, a restart) arrives later as state.
 
 Errors, with the server's own words, which never repeat what the client sent:
 
@@ -1056,10 +1056,10 @@ and safe to show.
 
 | Code | From | Meaning |
 |---|---|---|
-| `not-found` | server | no workspace, group or row has that id, no job has that name, or no log subscription has that id |
-| `invalid` | server | params that are missing or malformed, a kind this Mac cannot open, a folder that cannot be added (missing, not a folder, already a workspace), a blank name, a path `fs.list` cannot list, a job that is already running, a restart of a test or a check, a ninth log subscription, or a message that could not be read (also one that is too large) |
+| `not-found` | server | no workspace, group or row has that id, no job has that name, no log subscription has that id, or no agent has that id |
+| `invalid` | server | params that are missing or malformed, a kind this Mac cannot open, a folder that cannot be added (missing, not a folder, already a workspace), a blank name, a path `fs.list` cannot list, a job that is already running, a restart of a test or a check, a ninth log subscription, an unknown `notification_source`, an empty agent name or command, an agent position outside the list, or a message that could not be read (also one that is too large) |
 | `failed` | server | the store refused. The message is the store's own, the words a local failure shows. |
-| `unknown-method` | server | |
+| `unknown-method` | server | a method the server does not have, or one of the seven local only methods asked over a WebSocket |
 | `timeout` | client | no response within the request timeout |
 | `connection-lost` | client | the link closed before the response, or there is none |
 | `invalid` | client | a request too large to send, or an answer that could not be read |
@@ -1540,7 +1540,14 @@ is Bonjour discovery.
 The control channel's Unix socket takes no token either, and is guarded the same
 way as the local socket of the terminal stream described next: every process this
 user runs can connect to it, list the workspaces and open, stop or close a terminal.
-MCP on loopback already gives the same user as much.
+MCP on loopback already gives the same user as much of that.
+
+Since 2.5.0 such a process can also change the server's settings (remote access on or
+off, its port, the MCP port) and the agent list, and ask `settings.remote_access` for
+the URL that holds the token. MCP gives none of that. It is no new power over the
+user's data: the same user can already read the token from the app's preferences and
+rewrite the settings file. A WebSocket connection can do none of it, whatever token it
+holds: those seven methods are answered `unknown-method` there.
 
 The serving Mac's own panes use the local socket, which takes no token. It is
 reachable only by this user: its file has mode 0600 and the server closes any
