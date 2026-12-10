@@ -1560,7 +1560,7 @@ Two kinds of Unix socket carry a terminal to its pane, both in the per user temp
 
 A third socket sits beside them and carries no terminal: `LocalControlServer` listens at
 `wty-<pid>-ctl.sock` (`LocalSocketPaths.control()`) for the control channel, the workspace list and
-the terminal actions, in the same framing with JSON frames only. `ServerRuntime` starts it at launch,
+the terminal actions, in the same framing with JSON frames only. `CoreServers` starts it at launch,
 whether or not remote access is on, and stops it at quit. It is bound privately and checks every
 peer as the stream's server does, it is swept by the same rule, and each of its connections costs
 the app one descriptor and one thread. A write to a client that reads nothing for 5 seconds ends
@@ -1645,7 +1645,7 @@ tapped notification selects what it names. What a notification carries on disk k
 
 The same channel is served to other devices on `RemoteServer`'s `WS /control?protocol=1`
 (`ControlWebSocket`), while remote access is on. Both transports are handed the one
-`ControlStateSource` and the one `ControlDispatcher` that `ServerRuntime` makes, so they differ
+`ControlStateSource` and the one `ControlDispatcher` that `CoreServers` makes, so they differ
 only in what carries the messages. The protocol, both transports and their limits are in
 `docs/remote-access.md`, "The control channel".
 

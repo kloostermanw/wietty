@@ -555,8 +555,9 @@ scheduler's next tick, no restart needed.
   `$store.mcpPort` and `$store.remotePort`. They sat together under one "Ports"
   section before the tabs, which is why each now carries its own caption instead
   of sharing one. Each value is clamped to `ProjectStore.portRange` (1024 to
-  65535) and persisted on set. `ContentView` restarts the affected server when a
-  port changes.
+  65535) and persisted on set. `CoreServers`, in the core, follows both by
+  observation and restarts the affected server when a port changes, whoever
+  changed it.
 - `● MCP server listening on …` / `Restart`: always shown. The line is
   `store.mcpStatus.detail` with the same symbol and colour as the status bar (see
   `StatusBarView.md`), so a failure reads `⚠ MCP server did not start on port
@@ -565,7 +566,8 @@ scheduler's next tick, no restart needed.
   `ContentView` through `RightTerminalView`, which restarts the server on the port
   it already has.
 - `☐ Enable LAN remote terminal`: `Toggle(isOn: $store.remoteEnabled)`. Off by
-  default. `ContentView` starts or stops `RemoteServer` in response.
+  default. `CoreServers` starts or stops `RemoteServer` as the setting changes,
+  whoever changed it (this toggle or a client's `settings.update`).
 - `⚠ Server did not start`: shown only when `store.remoteStartupError` is set
   (for example the port is already in use); it replaces the URL/QR until a
   successful restart clears it.

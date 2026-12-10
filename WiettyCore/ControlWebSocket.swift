@@ -10,7 +10,7 @@ package extension ControlLog {
 }
 
 /// What `RemoteServer` needs to serve the control channel: the state source and the
-/// dispatcher `ServerRuntime` made, which the local socket's server has too, so both
+/// dispatcher `CoreServers` made, which the local socket's server has too, so both
 /// transports answer from the same two objects.
 ///
 /// A `RemoteServer` made without one has no control channel: it refuses the upgrade

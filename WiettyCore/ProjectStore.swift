@@ -284,7 +284,7 @@ package final class ProjectStore: SettingsPairSource {
     }
 
     /// Whether the opt-in LAN remote terminal server runs. Off by default and
-    /// persisted. `ContentView` starts/stops `RemoteServer` in response.
+    /// persisted. `CoreServers` starts and stops `RemoteServer` as it changes.
     package var remoteEnabled: Bool {
         didSet {
             guard remoteEnabled != oldValue else { return }
@@ -293,7 +293,7 @@ package final class ProjectStore: SettingsPairSource {
     }
 
     /// Port for the loopback MCP server. Clamped to `portRange` and persisted.
-    /// Changing it takes effect when the MCP host is next (re)started.
+    /// `CoreServers` restarts the MCP host on it when it changes.
     package var mcpPort: Int {
         didSet {
             let clamped = Self.clampPort(mcpPort)
@@ -304,7 +304,8 @@ package final class ProjectStore: SettingsPairSource {
     }
 
     /// Port for the LAN remote terminal server. Clamped to `portRange` and
-    /// persisted. Changing it takes effect when the server is next (re)started.
+    /// persisted. `CoreServers` makes a new server on it when it changes while
+    /// remote access is on.
     package var remotePort: Int {
         didSet {
             let clamped = Self.clampPort(remotePort)

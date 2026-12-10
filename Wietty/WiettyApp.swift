@@ -84,7 +84,7 @@ struct WiettyApp: App {
         //
         // The local section's store is made first, because the selection names one
         // of its rows. The path names this process, as the server's does
-        // (`ServerRuntime.startControl`).
+        // (`CoreServers.startControl`).
         let local = WorkspaceStore.local(path: { try? LocalSocketPaths.control() })
         _localWorkspaces = State(wrappedValue: local)
         TerminalSelectionWiring.connect(selection: paneSelection, terminals: stack,

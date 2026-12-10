@@ -531,7 +531,7 @@ and the store goes the way of any drop (see "Limits").
 | Client | `WebSocketControlLink`, in the package | `LocalControlLink`, in the app. The local section's `WorkspaceStore` is made on it (`WorkspaceStore.local`), with no probe: a link that closes is retried after a second |
 
 Both transports are handed the same `ControlStateSource` and `ControlDispatcher`,
-which `ServerRuntime` makes once, so a change is encoded once for every client of
+which `CoreServers` makes once, so a change is encoded once for every client of
 both.
 
 **The WebSocket route.** What `protocol` in the query says decides what the route is.
@@ -653,7 +653,7 @@ key (`TypedKeyAttention`), also for a `done` or `error` status with no flag. A r
 notification carries the program's own words and the name of the Mac, and its banner
 names the row by its wire `label`, a live title included.
 
-`ServerRuntime.stopControl()` stops the event hub together with the local control server,
+`CoreServers.stopControl()` stops the event hub together with the local control server,
 and is called only at quit. A `RemoteServer` left running after it would get no events.
 
 A 2.0.0 client ignores all of this: the `event` messages, the `status` field of a row
