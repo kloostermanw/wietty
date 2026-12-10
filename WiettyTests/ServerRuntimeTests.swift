@@ -120,6 +120,7 @@ import WiettyShared
         let host = MCPServerHost(router: MCPToolRouter(store: store, port: 0), port: 0,
                                  onStatusChange: { statuses.append($0) })
         runtime.mcpHost = host
+        defer { Task { await host.stop() } }
         await host.start()
         await controlUntil("the host running") { if case .running = host.status { true } else { false } }
         statuses.removeAll()
@@ -132,7 +133,6 @@ import WiettyShared
             statuses.contains { if case .starting = $0 { true } else { false } }
         }
         await controlUntil("the host running again") { if case .running = host.status { true } else { false } }
-        await host.stop()
     }
 
     /// A socket that cannot be bound leaves no server, and the pieces task 8 hands

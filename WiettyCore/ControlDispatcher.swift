@@ -271,10 +271,9 @@ package final class ControlDispatcher {
     }
 
     private func createAgent(_ params: AgentCreateParams) throws -> Data {
-        var id = UUID()
-        try applying {
-            id = try store.createAgent(name: params.name, command: params.command,
-                                       defaultArguments: params.defaultArguments)
+        let id = try applying {
+            try store.createAgent(name: params.name, command: params.command,
+                                  defaultArguments: params.defaultArguments)
         }
         return try encode(AgentCreateResult(agent: id))
     }
@@ -299,8 +298,8 @@ package final class ControlDispatcher {
 
     /// Runs a store mutator and turns its refusal into the wire's. Writes no `lastError`:
     /// the writer's may be stale after a rolled back write.
-    private func applying(_ work: () throws -> Void) throws {
-        do { try work() } catch let error as SettingsEditError { throw Self.refusal(error) }
+    private func applying<T>(_ work: () throws -> T) throws -> T {
+        do { return try work() } catch let error as SettingsEditError { throw Self.refusal(error) }
     }
 
     private static func refusal(_ error: SettingsEditError) -> ControlError {

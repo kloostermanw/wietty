@@ -178,7 +178,9 @@ import WiettyShared
             Issue.record("no answer")
             return
         }
-        #expect(String(decoding: data, as: UTF8.self) == #"{"url":null}"#)
+        // A Bool, so a failure prints no URL.
+        let isNull = String(decoding: data, as: UTF8.self) == #"{"url":null}"#
+        #expect(isNull)
     }
 
     // MARK: Agents
@@ -242,15 +244,21 @@ import WiettyShared
 
     @Test func anUnwritableFileAnswersFailedForEachAgentMethod() async throws {
         let rig = Rig(config: Self.unwritable())
-        let known = rig.store.agents.first?.id ?? UUID()
         let message = "The settings could not be saved."
+        // The unwritable file refuses creating one, so the agent is put in the list directly.
+        let agent = AgentDefinition(name: "One", command: "one")
+        rig.store.agents = [agent, AgentDefinition(name: "Two", command: "two")]
+        let known = try #require(rig.store.agents.first?.id)
         expectFailure(try await rig.ask(ControlMethod.agentCreate, AgentCreateParams(name: "n", command: "c", defaultArguments: "")),
                       "failed", message)
-        if rig.store.agents.first != nil {
-            expectFailure(try await rig.ask(ControlMethod.agentUpdate, AgentUpdateParams(agent: known, name: "z")),
-                          "failed", message)
-            expectFailure(try await rig.ask(ControlMethod.agentDelete, AgentParams(agent: known)), "failed", message)
-        }
+        expectFailure(try await rig.ask(ControlMethod.agentUpdate, AgentUpdateParams(agent: known, name: "z")),
+                      "failed", message)
+        expectFailure(try await rig.ask(ControlMethod.agentMove, AgentMoveParams(agent: known, to: 1)),
+                      "failed", message)
+        expectFailure(try await rig.ask(ControlMethod.agentDelete, AgentParams(agent: known)), "failed", message)
+        #expect(rig.store.agents.count == 2)
+        #expect(rig.store.agents.first?.id == known)
+        #expect(rig.store.agents.first?.name == "One")
     }
 
     @Test func noMessageRepeatsWhatWasSent() async throws {
@@ -305,5 +313,80 @@ import WiettyShared
         let answer = await rig.dispatcher.handle(method: ControlMethod.settingsRestartMCP, params: Data("{}".utf8))
         #expect(failure(answer)?.code == "unknown-method")
         #expect(rig.restarts.calls == 0)
+    }
+
+    // MARK: Where the token goes
+
+    /// What a session wrote, as the text the wire would carry, and which of those messages hold the token.
+    /// The bytes are searched and never printed: only Bools and counts reach an expectation.
+    private struct Written {
+        var texts: [String] = []
+        var responseIds: [Int] = []
+        var heldBy: [Int] { texts.indices.filter { texts[$0].contains(token) } }
+        let token: String
+    }
+
+    private final class Recorder {
+        var messages: [ControlMessage] = []
+        var onWrite: (@MainActor () -> Void)?
+    }
+
+    /// Drives a session through hello and the seven methods (a refusal and a failed write among them
+    /// when `exercise` says so), then `settings.remote_access`.
+    private func drive(_ rig: Rig, local: Bool, writeFails: Bool) async throws -> (Written, remoteAccessId: Int) {
+        let recorder = Recorder()
+        let session = ControlSession(dispatcher: rig.dispatcher, source: ControlStateSource(store: rig.store), local: local,
+                                     write: { recorder.messages.append($0); recorder.onWrite?() }, close: {})
+        defer { session.end() }
+        // A transport that is always ready: a written message is followed by `writable()`.
+        recorder.onWrite = { Task { @MainActor in session.writable() } }
+        await session.receive(.hello(protocolVersion: ControlProtocol.version))
+        session.writable()
+        var id = 0
+        func request(_ method: String, _ json: String) async {
+            id += 1
+            await session.receive(.request(id: id, method: method, params: Data(json.utf8)))
+        }
+        let agent = "00000000-0000-0000-0000-000000000001"
+        await request(ControlMethod.settingsUpdate, #"{"mcp_port":4999}"#)
+        await request(ControlMethod.settingsUpdate, #"{"notification_source":"nope"}"#)
+        await request(ControlMethod.settingsRestartMCP, "{}")
+        await request(ControlMethod.agentCreate, #"{"name":"n","command":"c","default_arguments":""}"#)
+        await request(ControlMethod.agentUpdate, #"{"agent":"\#(agent)","name":"n"}"#)
+        await request(ControlMethod.agentMove, #"{"agent":"\#(agent)","to":0}"#)
+        await request(ControlMethod.agentDelete, #"{"agent":"\#(agent)"}"#)
+        await request(ControlMethod.settingsRemoteAccess, "{}")
+        let remoteAccessId = id
+
+        var written = Written(token: rig.store.remoteToken.value)
+        for message in recorder.messages {
+            written.texts.append(ControlCodec.text(for: message))
+            if case let .response(responseId, _) = message { written.responseIds.append(responseId) } else { written.responseIds.append(-1) }
+        }
+        return (written, remoteAccessId)
+    }
+
+    @Test func theTokenIsInTheRemoteAccessResponseOfALocalSessionAndNowhereElse() async throws {
+        for writeFails in [false, true] {
+            let rig = Rig(config: writeFails ? Self.unwritable() : .temporary())
+            let (written, remoteAccessId) = try await drive(rig, local: true, writeFails: writeFails)
+            let held = written.heldBy
+            let heldCount = held.count
+            #expect(heldCount == 1)
+            let heldOnlyByRemoteAccess = held.allSatisfy { written.responseIds[$0] == remoteAccessId }
+            #expect(heldOnlyByRemoteAccess)
+            // The failed write and the refusals were really among what was written.
+            let responses = written.responseIds.filter { $0 >= 0 }.count
+            #expect(responses == remoteAccessId)
+        }
+    }
+
+    @Test func theTokenIsInNothingANonLocalSessionWrote() async throws {
+        let rig = Rig()
+        let (written, _) = try await drive(rig, local: false, writeFails: false)
+        let heldCount = written.heldBy.count
+        #expect(heldCount == 0)
+        let responses = written.responseIds.filter { $0 >= 0 }.count
+        #expect(responses == 8)
     }
 }
