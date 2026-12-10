@@ -1639,11 +1639,12 @@ private func oneMoreTurn() async {
                 + settingsTail)
     }
 
-    @Test(arguments: NotificationSource.allCases)
-    func theSettingsPartCarriesTheNotificationSourceAsTheWireNamesIt(source: NotificationSource) throws {
+    @Test(arguments: [(NotificationSource.desktopNotifications, "osc-9-777"),
+                      (NotificationSource.programStatus, "osc-7501")])
+    func theSettingsPartCarriesTheNotificationSourceAsTheWireNamesIt(source: NotificationSource,
+                                                                     expected: String) throws {
         let store = settingsStore()
         store.notificationSource = source
-        let expected = source == .programStatus ? "osc-7501" : "osc-9-777"
         #expect(try settingsText(store).contains(#""notification_source":"\#(expected)""#))
         #expect(ControlStateEncoder.settings(from: store).notificationSource == expected)
     }
@@ -1677,7 +1678,30 @@ private func oneMoreTurn() async {
         #expect(value == ControlStateEncoder.settings(from: store))
     }
 
-    @Test func aSettingChangeAloneIsReportedAndEncodesTheSettingsPartAlone() async throws {
+    /// Each field the part encodes, set to a value that differs from `settingsStore()`'s.
+    private enum SettingsField: String, CaseIterable, CustomTestStringConvertible {
+        case scrollbackLines, fast, normal, slow, notificationSource, remoteEnabled, remotePort
+        case remoteStartupError, mcpPort, mcpStatus
+        var testDescription: String { rawValue }
+
+        @MainActor func change(_ store: ProjectStore) {
+            switch self {
+            case .scrollbackLines: store.scrollbackLines = 6000
+            case .fast: store.checkIntervals.fast = 9
+            case .normal: store.checkIntervals.normal = 50
+            case .slow: store.checkIntervals.slow = 400
+            case .notificationSource: store.notificationSource = .programStatus
+            case .remoteEnabled: store.remoteEnabled = false
+            case .remotePort: store.remotePort = 4101
+            case .remoteStartupError: store.remoteStartupError = "Port in use"
+            case .mcpPort: store.mcpPort = 4201
+            case .mcpStatus: store.mcpStatus = .running(port: 4200)
+            }
+        }
+    }
+
+    @Test(arguments: SettingsField.allCases)
+    private func aSettingChangeAloneIsReportedAndEncodesTheSettingsPartAlone(field: SettingsField) async throws {
         let store = settingsStore()
         let source = ControlStateSource(store: store)
         let heard = Heard()
@@ -1685,7 +1709,7 @@ private func oneMoreTurn() async {
         let before = source.parts()
         let counts = source.partEncodeCounts
 
-        store.mcpPort = 4400
+        field.change(store)
         await heard.next()
         let after = source.parts()
 

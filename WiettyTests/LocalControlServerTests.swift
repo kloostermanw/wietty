@@ -229,6 +229,7 @@ final class ControlServerFixture {
     var jobs: ControlMessage? {
         source.parts()[ControlPart.jobs].map { .state(part: ControlPart.jobs, value: $0) }
     }
+
     var settings: ControlMessage? {
         source.parts()[ControlPart.settings].map { .state(part: ControlPart.settings, value: $0) }
     }

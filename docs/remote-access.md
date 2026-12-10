@@ -569,8 +569,8 @@ treated as a frame that is no message.
 
 ### State
 
-State is divided into named parts: `agents`, `config`, `groups`, `jobs`, `settings` and `workspaces`. The `settings` part goes to a connection on the Unix socket only (see its entry below), so a WebSocket connection is sent the other five. A part is
-always sent whole, and a client replaces what it holds. There are no diffs.
+State is divided into named parts: `agents`, `config`, `groups`, `jobs`, `settings` and `workspaces`. The `settings` part goes to a connection on the Unix socket only (see its entry below), so a WebSocket connection is sent the other five.
+A part is always sent whole, and a client replaces what it holds. There are no diffs.
 
 - The server sends a part to a connection when its encoding differs from what that
   connection was last sent. A client that connects again therefore gets everything.
