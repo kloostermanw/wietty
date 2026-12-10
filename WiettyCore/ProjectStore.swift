@@ -254,6 +254,10 @@ package final class ProjectStore: SettingsPairSource {
     private var refreshTask: Task<Void, Never>?
     private var schedule = CheckSchedule()
 
+    /// While true, a setting's `didSet` does not write: `saveChange` makes one write for
+    /// the whole change and keeps it only when that write happened.
+    private var holdsSaves = false
+
     /// Cached owner/repo per workspace, set by the gitSync check and read by the
     /// pullRequest/ciChecks checks (and the issue/PR URL composition) so those
     /// checks do not need to re-derive it themselves.
@@ -355,6 +359,113 @@ package final class ProjectStore: SettingsPairSource {
 
     package func removeAgent(id: UUID) {
         agents.removeAll { $0.id == id }
+    }
+
+    // MARK: Changes that are saved before they are kept
+
+    /// What `saveChange` puts back when the file cannot be written.
+    private struct SettingsSnapshot: Equatable {
+        var scrollbackLines: Int
+        var checkIntervals: CheckIntervals
+        var notificationSource: NotificationSource
+        var remoteEnabled: Bool
+        var remotePort: Int
+        var mcpPort: Int
+        var agents: [AgentDefinition]
+    }
+
+    private var settingsSnapshot: SettingsSnapshot {
+        SettingsSnapshot(scrollbackLines: scrollbackLines, checkIntervals: checkIntervals,
+                         notificationSource: notificationSource, remoteEnabled: remoteEnabled,
+                         remotePort: remotePort, mcpPort: mcpPort, agents: agents)
+    }
+
+    /// Runs `mutate` through the properties (so their clamping holds), then writes the
+    /// file once. When nothing changed there is no write. When the write fails every
+    /// property goes back to what it was, `lastError` too, and `.writeFailed` is thrown:
+    /// the control channel answers a client, so a failure must not also be left on the
+    /// screen as a banner for a change that did not happen.
+    private func saveChange(_ mutate: () -> Void) throws {
+        let before = settingsSnapshot
+        let errorBefore = lastError
+        holdsSaves = true
+        defer { holdsSaves = false }
+        mutate()
+        guard settingsSnapshot != before else { return }
+        guard settingsWriter.write() else {
+            let s = before
+            scrollbackLines = s.scrollbackLines
+            checkIntervals = s.checkIntervals
+            notificationSource = s.notificationSource
+            remoteEnabled = s.remoteEnabled
+            remotePort = s.remotePort
+            mcpPort = s.mcpPort
+            agents = s.agents
+            lastError = errorBefore
+            throw SettingsEditError.writeFailed
+        }
+    }
+
+    /// Applies every field of `change` that is not nil and saves, or keeps nothing.
+    package func applySettings(_ change: SettingsChange) throws {
+        try saveChange {
+            if let v = change.scrollbackLines { scrollbackLines = v }
+            if change.fast != nil || change.normal != nil || change.slow != nil {
+                var intervals = checkIntervals
+                if let v = change.fast { intervals.fast = v }
+                if let v = change.normal { intervals.normal = v }
+                if let v = change.slow { intervals.slow = v }
+                checkIntervals = intervals
+            }
+            if let v = change.notificationSource { notificationSource = v }
+            if let v = change.remoteEnabled { remoteEnabled = v }
+            if let v = change.remotePort { remotePort = v }
+            if let v = change.mcpPort { mcpPort = v }
+        }
+    }
+
+    /// Appends an agent and answers its id. Trims nothing: the name and the command are
+    /// stored as given, and only an empty one (after trimming, as `isValid` reads it)
+    /// is refused.
+    @discardableResult
+    package func createAgent(name: String, command: String, defaultArguments: String) throws -> UUID {
+        let agent = AgentDefinition(name: name, command: command, defaultArguments: defaultArguments)
+        try Self.requireValid(agent)
+        try saveChange { agents.append(agent) }
+        return agent.id
+    }
+
+    /// Applies the fields that are not nil to the agent with `id`.
+    package func updateAgent(id: UUID, name: String?, command: String?, defaultArguments: String?) throws {
+        guard let index = agents.firstIndex(where: { $0.id == id }) else { throw SettingsEditError.unknownAgent }
+        var agent = agents[index]
+        if let name { agent.name = name }
+        if let command { agent.command = command }
+        if let defaultArguments { agent.defaultArguments = defaultArguments }
+        try Self.requireValid(agent)
+        try saveChange { agents[index] = agent }
+    }
+
+    /// Moves the agent so it stands at `to` after the move.
+    package func moveAgent(id: UUID, to: Int) throws {
+        guard let from = agents.firstIndex(where: { $0.id == id }) else { throw SettingsEditError.unknownAgent }
+        guard agents.indices.contains(to) else { throw SettingsEditError.badPosition }
+        guard from != to else { return }
+        try saveChange {
+            let agent = agents.remove(at: from)
+            agents.insert(agent, at: to)
+        }
+    }
+
+    package func deleteAgent(id: UUID) throws {
+        guard agents.contains(where: { $0.id == id }) else { throw SettingsEditError.unknownAgent }
+        try saveChange { agents.removeAll { $0.id == id } }
+    }
+
+    private static func requireValid(_ agent: AgentDefinition) throws {
+        // `isValid` is the rule; the name is looked at first only to say which half failed.
+        if agent.displayName.isEmpty { throw SettingsEditError.emptyName }
+        if !agent.isValid { throw SettingsEditError.emptyCommand }
     }
 
     /// The groups a workspace can be filed under, in the order they are shown.
@@ -2779,6 +2890,7 @@ package final class ProjectStore: SettingsPairSource {
     /// decide whether it is safe to drop the old `UserDefaults` keys.
     @discardableResult
     private func persistSettings() -> Bool {
+        if holdsSaves { return true }
         let wrote = settingsWriter.write()
         // Reported here rather than inside the writer, because this is the object
         // with somewhere to put it: `lastError` is what the UI shows.
