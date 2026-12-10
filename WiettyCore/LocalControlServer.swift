@@ -376,7 +376,7 @@ private final class ControlConnection: @unchecked Sendable {
             self.tally = tally
             tally.made += 1
             session = ControlSession(dispatcher: dispatcher, source: source,
-                                     events: events, showTerminal: true,
+                                     events: events, local: true,
                                      write: { [self] in write($0) },
                                      close: { [self] in closeAfterFlush() })
         }

@@ -167,6 +167,32 @@ package enum ControlStateEncoder {
         }
     }
 
+    /// The `settings` part: the server's settings, as the Settings window shows them. The
+    /// remote access token is read nowhere here. Optionals that are nil are left out of
+    /// the JSON by the model's own encoding.
+    package static func settings(from store: ProjectStore) -> ServerSettings {
+        let mcp: MCPState = switch store.mcpStatus {
+        case .stopped:
+            MCPState(port: store.mcpPort, status: MCPState.Status.stopped)
+        case let .starting(port):
+            MCPState(port: store.mcpPort, status: MCPState.Status.starting, statusPort: port)
+        case let .running(port):
+            MCPState(port: store.mcpPort, status: MCPState.Status.running, statusPort: port)
+        case let .failed(port, message):
+            MCPState(port: store.mcpPort, status: MCPState.Status.failed, statusPort: port,
+                     message: message)
+        }
+        let intervals = store.checkIntervals
+        return ServerSettings(
+            scrollbackLines: store.scrollbackLines,
+            checkIntervals: CheckIntervalsValue(fast: intervals.fast, normal: intervals.normal,
+                                                slow: intervals.slow),
+            notificationSource: store.notificationSource.rawValue,
+            remote: RemoteAccessState(enabled: store.remoteEnabled, port: store.remotePort,
+                                      error: store.remoteStartupError),
+            mcp: mcp)
+    }
+
     /// A row's program status summary, every field as it is. `idle` is sent too: the
     /// client draws nothing for it.
     package static func status(_ record: ProgramStatusRecord) -> ProgramStatus {
@@ -247,7 +273,8 @@ package enum ControlStateEncoder {
 package final class ControlStateSource {
     /// Every part, in the order they are encoded.
     private nonisolated static let partNames = [ControlPart.workspaces, ControlPart.agents,
-                                    ControlPart.config, ControlPart.groups, ControlPart.jobs]
+                                    ControlPart.config, ControlPart.groups, ControlPart.jobs,
+                                    ControlPart.settings]
 
     /// What `onChange` writes, which Observation may call from any thread and calls
     /// before the property has its new value.
@@ -393,6 +420,7 @@ package final class ControlStateSource {
         case ControlPart.workspaces: offer(part, ControlStateEncoder.workspaces(from: store))
         case ControlPart.agents: offer(part, ControlStateEncoder.agents(from: store))
         case ControlPart.groups: offer(part, ControlStateEncoder.groups(from: store))
+        case ControlPart.settings: offer(part, ControlStateEncoder.settings(from: store))
         default: nil
         }
     }

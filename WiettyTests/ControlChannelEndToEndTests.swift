@@ -508,6 +508,47 @@ private final class ChannelWorld {
         #expect(watching.workspaces == world.served)
     }
 
+    /// The `settings` part reaches the Unix socket's client with the values of the store, and again
+    /// when one changes.
+    @Test func aLocalStoreHasTheServersSettings() async throws {
+        let world = try await ChannelWorld(.unixSocket)
+        defer { world.shutDown() }
+        world.projects.scrollbackLines = 5000
+        world.projects.mcpStatus = .running(port: world.projects.mcpPort)
+        let store = await connected(world)
+        await controlUntil("the store having the settings") { store.supportsSettings }
+
+        #expect(store.supportsSettings)
+        #expect(store.settings == ControlStateEncoder.settings(from: world.projects))
+        #expect(store.settings?.scrollbackLines == 5000)
+        #expect(store.settings?.mcp.status == MCPState.Status.running)
+
+        world.projects.mcpPort = world.projects.mcpPort == 4999 ? 4998 : 4999
+        await controlUntil("the store seeing the new port") { store.settings?.mcp.port == world.projects.mcpPort }
+        #expect(store.settings == ControlStateEncoder.settings(from: world.projects))
+    }
+
+    /// A client of `WS /control` is sent no `settings` part, at connect or later. The absence is shown by
+    /// order: a setting changes, then a row is declared, and once the store shows the row
+    /// (the `workspaces` part came after the change) it still has no settings.
+    @Test func aWebSocketStoreIsNeverSentTheSettings() async throws {
+        let world = try await ChannelWorld(.webSocket)
+        defer { world.shutDown() }
+        let store = await connected(world)
+        #expect(!store.supportsSettings)
+
+        world.projects.mcpPort = world.projects.mcpPort == 4999 ? 4998 : 4999
+        world.projects.remoteStartupError = "Port in use"
+        let before = store.workspaces[0].terminals.count
+        world.projects.declareTerminalRow(slot: "after-the-setting", for: world.projects.projects[0].id)
+        await controlUntil("the store showing the row declared after the change") {
+            store.workspaces[0].terminals.count == before + 1
+        }
+
+        #expect(!store.supportsSettings)
+        #expect(store.settings == nil)
+    }
+
     /// Client one adds a folder whose `wietty.json` needs approval and is told so. Both
     /// stores show the pending lines, client two approves them, both show the
     /// definitions, and a definition client one sets shows in client two. Each wait is

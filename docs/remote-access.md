@@ -569,7 +569,7 @@ treated as a frame that is no message.
 
 ### State
 
-State is divided into named parts: `agents`, `config`, `groups`, `jobs` and `workspaces`. A part is
+State is divided into named parts: `agents`, `config`, `groups`, `jobs`, `settings` and `workspaces`. The `settings` part goes to a connection on the Unix socket only (see its entry below), so a WebSocket connection is sent the other five. A part is
 always sent whole, and a client replaces what it holds. There are no diffs.
 
 - The server sends a part to a connection when its encoding differs from what that
@@ -1001,6 +1001,23 @@ A 2.2.0 client ignores the part.
 | `pr_number` | integer, optional | |
 | `pr_url` | string, optional | as `issue_url` |
 | `checks` | object, optional | `passing`, `failing`, `cancelled`, `skipped`, `pending` (integers) and `summary` (a line worded by the serving Mac, shown as it is) |
+
+**The `settings` part** (2.5.0) is one JSON object with the server's settings, as its Settings
+window shows them. Only a connection on the Unix socket (`LocalControlServer`) is sent it. A
+`WS /control` connection never is, at connect or later, and a change of a setting alone writes
+nothing to it, so a client takes the part's arrival as "this is this Mac's own window and its
+settings can be shown and changed". Every field but those marked optional is always written. A
+part that is left out is not `null`: an optional that is nil is not in the JSON.
+
+| Field | Type | Notes |
+|---|---|---|
+| `scrollback_lines` | integer | lines of history each terminal's screen model keeps |
+| `check_intervals` | object | `fast`, `normal` and `slow` (integers, seconds) |
+| `notification_source` | string | `osc-9-777` or `osc-7501` |
+| `remote` | object | `enabled` (bool), `port` (integer) and optional `error` (string), the reason the remote server did not start |
+| `mcp` | object | `port` (integer, the configured one), `status` (`stopped`, `starting`, `running` or `failed`), optional `status_port` (integer, the port the status speaks of, left out for `stopped`) and optional `message` (string, the reason of `failed`) |
+
+The remote access token is not in the part, and neither is the URL that holds it.
 
 ### Errors
 

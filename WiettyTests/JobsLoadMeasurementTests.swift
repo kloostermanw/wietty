@@ -309,7 +309,8 @@ private final class JobsLoadWorld {
         let main = probe.stop()
         #expect(process.state == .finished, "the writer \(writer.name) ended \(process.state)")
 
-        let parts = [ControlPart.agents, ControlPart.config, ControlPart.groups, ControlPart.jobs, ControlPart.workspaces]
+        let parts = [ControlPart.agents, ControlPart.config, ControlPart.groups, ControlPart.jobs, ControlPart.settings,
+                     ControlPart.workspaces]
         let encodeList = parts.map { "\($0):\((source.partEncodeCounts[$0] ?? 0) - (encodes[$0] ?? 0))" }
         let now = tallies.map(\.snapshot)
         let jobsMessages = zip(now, tallied).map { "\($0.jobs - $1.jobs)" }
@@ -340,6 +341,7 @@ private final class JobsLoadWorld {
                 cost(ControlPart.config) { ControlStateEncoder.config(from: store) },
                 cost(ControlPart.groups) { ControlStateEncoder.groups(from: store) },
                 cost(ControlPart.jobs) { ControlStateEncoder.jobs(from: store) },
+                cost(ControlPart.settings) { ControlStateEncoder.settings(from: store) },
                 cost(ControlPart.workspaces) { ControlStateEncoder.workspaces(from: store) }]
             .joined(separator: " ")
     }

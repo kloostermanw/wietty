@@ -22,7 +22,7 @@ private final class Transport {
     /// Everything, in order, the `agents` part included.
     private(set) var everything: [Did] = []
     /// What the tests of the `workspaces` part read: `everything` less the `agents`,
-    /// `config`, `groups` and `jobs` parts, which a session writes first (parts go in sorted name order)
+    /// `config`, `groups`, `jobs` and `settings` parts, which a session writes first (parts go in sorted name order)
     /// and which have tests of their own.
     var did: [Did] {
         everything.filter {
@@ -30,6 +30,7 @@ private final class Transport {
             if case .wrote(.state(ControlPart.config, _)) = $0 { return false }
             if case .wrote(.state(ControlPart.groups, _)) = $0 { return false }
             if case .wrote(.state(ControlPart.jobs, _)) = $0 { return false }
+            if case .wrote(.state(ControlPart.settings, _)) = $0 { return false }
             return true
         }
     }
@@ -158,10 +159,10 @@ private func settle() async {
 
     /// A session that also takes the store's events from `hub`.
     private func makeSession(_ store: ProjectStore, _ source: ControlStateSource, _ hub: ControlEventHub,
-                             showTerminal: Bool = false) -> (session: ControlSession, transport: Transport) {
+                             local: Bool = false) -> (session: ControlSession, transport: Transport) {
         let transport = Transport()
         let session = ControlSession(dispatcher: ControlDispatcher(store: store), source: source,
-                                     events: hub, showTerminal: showTerminal, logEndInterval: .zero,
+                                     events: hub, local: local, logEndInterval: .zero,
                                      write: { transport.write($0) }, close: { transport.close() })
         return (session, transport)
     }
@@ -278,6 +279,77 @@ private func settle() async {
                                         value: try #require(source.parts()[ControlPart.jobs]))
         #expect(transport.everything == [.wrote(hello()), .wrote(agents), .wrote(config), .wrote(groups),
                                          .wrote(jobs), .wrote(try state(source))])
+    }
+
+    // MARK: The settings part, for a local session only
+
+    private func settingsMessages(_ transport: Transport) -> [ControlMessage] {
+        transport.everything.compactMap {
+            if case let .wrote(message) = $0, case .state(ControlPart.settings, _) = message { return message }
+            return nil
+        }
+    }
+
+    private func localSession(_ store: ProjectStore, _ source: ControlStateSource, local: Bool)
+        -> (session: ControlSession, transport: Transport) {
+        let transport = Transport()
+        let session = ControlSession(dispatcher: ControlDispatcher(store: store), source: source, local: local,
+                                     logEndInterval: .zero,
+                                     write: { transport.write($0) }, close: { transport.close() })
+        return (session, transport)
+    }
+
+    @Test func aLocalSessionsFirstRoundHoldsTheSettingsPartAndANonLocalOneDoesNot() async throws {
+        let (store, _) = try makeStore()
+        let source = ControlStateSource(store: store)
+        let (local, localTransport) = localSession(store, source, local: true)
+        let (remote, remoteTransport) = localSession(store, source, local: false)
+
+        await send(local, hello())
+        await send(remote, hello())
+
+        let settings = ControlMessage.state(part: ControlPart.settings,
+                                            value: try #require(source.parts()[ControlPart.settings]))
+        #expect(settingsMessages(localTransport) == [settings])
+        #expect(settingsMessages(remoteTransport).isEmpty)
+        // Parts go in sorted name order, so `settings` comes after `jobs` and before `workspaces`.
+        #expect(localTransport.everything.count == remoteTransport.everything.count + 1)
+        #expect(localTransport.everything.filter { $0 != .wrote(settings) } == remoteTransport.everything)
+        let names = localTransport.everything.compactMap { did -> String? in
+            if case let .wrote(.state(part, _)) = did { return part }
+            return nil
+        }
+        #expect(names == [ControlPart.agents, ControlPart.config, ControlPart.groups, ControlPart.jobs,
+                          ControlPart.settings, ControlPart.workspaces])
+    }
+
+    @Test func aSettingChangeIsWrittenToALocalSessionOnceAndToANonLocalOneNever() async throws {
+        let (store, _) = try makeStore()
+        let source = ControlStateSource(store: store)
+        let (local, localTransport) = localSession(store, source, local: true)
+        let (remote, remoteTransport) = localSession(store, source, local: false)
+        await send(local, hello())
+        await send(remote, hello())
+        local.writable()
+        remote.writable()
+        let localBefore = localTransport.everything.count
+        let remoteBefore = remoteTransport.everything.count
+        let heard = listen(to: source)
+        let told = heard.count
+
+        store.mcpPort = store.mcpPort == 4999 ? 4998 : 4999
+        await until("the source telling of the change") { heard.count > told }
+
+        let wrote = Array(localTransport.everything.dropFirst(localBefore))
+        #expect(wrote == [.wrote(.state(part: ControlPart.settings,
+                                        value: try #require(source.parts()[ControlPart.settings])))])
+        #expect(remoteTransport.everything.count == remoteBefore)
+        // Nothing is due for the non local session: a request is answered at once, not held
+        // behind state it will never write.
+        await send(remote, try stopOfNothing(id: 7))
+        #expect(code(remoteTransport.responses.last) == "not-found")
+        #expect(!remote.holdsResponse)
+        #expect(settingsMessages(remoteTransport).isEmpty)
     }
 
     /// A client that connects late gets the full state: the lines that wait for approval too.
@@ -1237,7 +1309,7 @@ private func settle() async {
 
     @Test func showTerminalReachesOnlyASessionMadeForIt() async throws {
         let (store, row, source, hub) = try await makeEventWorld()
-        let (local, localTransport) = makeSession(store, source, hub, showTerminal: true)
+        let (local, localTransport) = makeSession(store, source, hub, local: true)
         let (remote, remoteTransport) = makeSession(store, source, hub)
         await send(local, hello())
         await send(remote, hello())
@@ -1254,7 +1326,7 @@ private func settle() async {
 
     @Test func noEventBeforeHelloOrAfterEnd() async throws {
         let (store, row, source, hub) = try await makeEventWorld()
-        let (session, transport) = makeSession(store, source, hub, showTerminal: true)
+        let (session, transport) = makeSession(store, source, hub, local: true)
 
         store.events.emit(.bell(project: store.projects[0], ref: row))
         #expect(transport.did.isEmpty)
