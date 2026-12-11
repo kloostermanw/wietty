@@ -84,6 +84,23 @@ import WiettyShared
         }
     }
 
+    /// The editor opens on the agent as the state has it now: fields seeded from a newer
+    /// agent hold the newer values, and Save sends every field with the agent's id.
+    @Test func anEditorOpensOnTheCurrentAgentAndSendsEveryField() {
+        var newer = Self.codex
+        newer.name = "Codex 2"
+        newer.defaultArguments = ""
+        let fields = AgentFields(newer)
+        #expect(fields.name == "Codex 2")
+        #expect(fields.command == "codex")
+        #expect(fields.arguments == "")
+        #expect(fields.agent(id: Self.codex.id) == newer)
+        #expect(fields.isValid)
+        var blank = fields
+        blank.command = "  "
+        #expect(!blank.isValid)
+    }
+
     /// The tab is no longer one of the empty ones, which is the whole point of the
     /// space it was holding.
     @Test func theAgentsTabIsNoLongerAPlaceholder() {

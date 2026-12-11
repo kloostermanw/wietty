@@ -240,10 +240,12 @@ extension ServerSettingsEdits {
     /// A drop of a dragged agent, as the one `agent.move` the wire knows: `to` is where
     /// the drop puts it against the store's agents as they are now (`ConfigDraft.drop`).
     /// A drag that ends where it started, or an agent the state no longer has, sends
-    /// nothing.
-    static func moveAgent(_ agent: UUID, dropped: [UUID], on store: WorkspaceStore, requests: SectionRequests) {
-        guard let to = ConfigDraft.drop(agent, dropped: dropped, state: store.agents.map(\.id)) else { return }
-        requests.run { try await store.moveAgent(agent, to: to) }
+    /// nothing and answers true. Awaited, so the list keeps the drag's order until the
+    /// answer, by which time the state the move produced has arrived.
+    static func moveAgent(_ agent: UUID, dropped: [UUID], on store: WorkspaceStore,
+                          requests: SectionRequests) async -> Bool {
+        guard let to = ConfigDraft.drop(agent, dropped: dropped, state: store.agents.map(\.id)) else { return true }
+        return await requests.perform { try await store.moveAgent(agent, to: to) }
     }
 
     static func deleteAgent(_ agent: UUID, on store: WorkspaceStore, requests: SectionRequests) {
@@ -280,24 +282,46 @@ extension MCPServerStatus {
     /// Bumped by every refresh, so an answer that arrives after a newer refresh started
     /// is dropped.
     @ObservationIgnored private var generation = 0
+    /// The remote access state `url` was answered for, or nil when nothing answered is
+    /// drawn.
+    @ObservationIgnored private var answered: Key?
 
-    /// Clears the URL, then asks for it when `enabled`. Cleared first so that a URL for
-    /// a port no longer served is never drawn while the new answer is on its way. A
-    /// failed ask leaves it cleared and is the section's banner (`requests`), unless a
-    /// newer refresh started meanwhile.
-    func refresh(on store: WorkspaceStore, requests: SectionRequests, enabled: Bool) async {
+    /// What an answer is for: whether remote access is on, and its port.
+    private struct Key: Equatable {
+        let enabled: Bool
+        let port: Int
+    }
+
+    /// Asks for the URL when `enabled`, every time. The URL drawn stays while the ask is
+    /// on its way only when it was answered for this same `enabled` and `port` (the tab
+    /// shown again); otherwise it is cleared first, so that a URL for a port no longer
+    /// served is never drawn while the new answer is on its way, and turning remote
+    /// access off clears it. A failed ask clears it and is the section's banner
+    /// (`requests`), unless a newer refresh started meanwhile.
+    func refresh(on store: WorkspaceStore, requests: SectionRequests, enabled: Bool, port: Int) async {
         generation += 1
         let mine = generation
-        url = nil
-        asked = false
+        let key = Key(enabled: enabled, port: port)
+        if answered != key { clear() }
         guard enabled else { return }
         let answer = Answer()
         let succeeded = await requests.perform(reports: { [weak self] in self?.generation == mine }) {
             answer.url = try await store.remoteAccessURL()
         }
-        guard succeeded, mine == generation else { return }
+        guard mine == generation else { return }
+        guard succeeded else {
+            clear()
+            return
+        }
         url = answer.url
         asked = true
+        answered = key
+    }
+
+    private func clear() {
+        url = nil
+        asked = false
+        answered = nil
     }
 
     /// Where the request puts its answer, held for the one refresh only.
