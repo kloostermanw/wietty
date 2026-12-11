@@ -155,7 +155,15 @@ The app is split in two, and the split is enforced by the compiler rather than b
   approves. The Edit workspace page is addressed by a `WorkspaceAddress` (section and
   workspace) and edits through its section's store and `SectionRequests` (`ConfigEdits`), the
   same page for this Mac and another; a refusal is the section's banner, drawn on top of the
-  page too. Which workspaces each section lists reaches the router through
+  page too. The Settings page and the status bar are on the local section's store: the page is
+  handed that `WorkspaceStore` and its `SectionRequests`, and no `ProjectStore`. Its server
+  fields draw the `settings` part and send `settings.update` (`ServerSettingsEdits`,
+  `ServerSettingsField`, `SettingDraft`), and what they draw, or that the server is unreachable,
+  is `ServerSettingsContent`. The Remote tab's URL is `RemoteAccessLink`'s, held in the page
+  only. The Agents tab lists the store's `agents` part and acts on it with the four `agent.*`
+  requests, one awaited `agent.move` per drop. The status bar's MCP status and Restart are the
+  same part's `mcp` and `settings.restart_mcp`. The frontend reads no setting and no agent of
+  `ProjectStore`. Which workspaces each section lists reaches the router through
   `WorkspacePageWatcher`, so the window's body reads no store's `workspaces`. What a job's row draws and when a start is sent
   are in `JobRowRules.swift` (the `JobRow` extension with `isRunning`, `canStart` and
   `whenStartable`, and `JobRowMenus` for the buttons and menu items). A card compares only its
