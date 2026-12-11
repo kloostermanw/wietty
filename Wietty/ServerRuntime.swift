@@ -66,10 +66,4 @@ final class ServerRuntime {
         // Does nothing the second time.
         await servers.start()
     }
-
-    /// Restarts the MCP server on the port it already has. The status bar's and the
-    /// Settings tab's Restart, until they send `settings.restart_mcp` themselves.
-    func restartMCP() {
-        servers?.restartMCP()
-    }
 }

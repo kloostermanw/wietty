@@ -15,7 +15,10 @@ import WiettyShared
 /// for the tab control; these pin it for the tabs that hold fields.
 @MainActor
 @Suite struct SettingsFieldTests {
+    /// The page over a local store with a `settings` part (`ServedStore.local`), handed
+    /// in so a test can serve another part or read what was sent.
     private func settings(_ tab: SettingsTab,
+                          local served: ServedStore,
                           agents: [AgentDefinition] = [.claude],
                           connections: [RemoteConnection] = []) -> SettingsView {
         let defaults = UserDefaults(suiteName: UUID().uuidString)!
@@ -24,7 +27,8 @@ import WiettyShared
         store.agents = agents
         let connectionStore = RemoteConnectionsStore(defaults: defaults)
         for connection in connections { connectionStore.add(connection) }
-        return SettingsView(store: store, preferences: storeFx.preferences,
+        return SettingsView(store: store, local: served.store, requests: SectionRequests(),
+                            preferences: storeFx.preferences,
                             remoteConnections: connectionStore,
                             remoteWorkspaces: WorkspaceStoresController(connections: connectionStore),
                             bells: BellNotifier(sink: FakeNotificationSink()),
@@ -45,54 +49,77 @@ import WiettyShared
     /// The General tab holds the scrollback stepper. With its value at the ceiling,
     /// the longest it gets, the tab still asks for the floor's width and no more.
     /// That is all this shows: not that the value is drawn in full.
-    @Test func theGeneralTabDoesNotWidenThePaneFloorAtTheScrollbackCeiling() {
-        let view = settings(.general)
-        view.store.scrollbackLines = TerminalScrollback.range.upperBound
+    @Test func theGeneralTabDoesNotWidenThePaneFloorAtTheScrollbackCeiling() async {
+        var ceiling = ServerSettingsEditsTests.settings
+        ceiling.scrollbackLines = TerminalScrollback.range.upperBound
+        let served = await ServedStore.local(ceiling)
+        defer { served.store.stop() }
+        let view = settings(.general, local: served)
+        #expect(view.scrollbackStepper.lines == TerminalScrollback.range.upperBound)
         #expect(widthAtPaneFloor(view) == SidebarWidth.paneMinimum)
     }
 
-    /// The stepper the General tab draws is bound to the store: a click on it moves
-    /// the store's own value, by `ScrollbackControl`'s step and inside its range.
-    @Test func theGeneralTabsScrollbackStepperIsBoundToTheStore() {
-        let view = settings(.general)
-        #expect(view.store.scrollbackLines == TerminalScrollback.defaultLines)
+    /// The stepper the General tab draws is the server's field: it draws the
+    /// `settings` part's value, and a click sends `settings.update` with
+    /// `scrollback_lines` alone, by `ScrollbackControl`'s step and inside its range.
+    @Test func theGeneralTabsScrollbackStepperSendsScrollbackLines() async {
+        let served = await ServedStore.local()
+        defer { served.store.stop() }
+        let view = settings(.general, local: served)
+        #expect(view.scrollbackStepper.lines == TerminalScrollback.defaultLines)
 
         view.scrollbackStepper.increment()
-        #expect(view.store.scrollbackLines == TerminalScrollback.defaultLines + ScrollbackControl.step)
+        let up = await served.request(1)
+        #expect(up?.method == ControlMethod.settingsUpdate)
+        #expect(up?.params == #"{"scrollback_lines":\#(TerminalScrollback.defaultLines + ScrollbackControl.step)}"#)
+        served.answer(up)
 
-        view.store.scrollbackLines = ScrollbackControl.range.upperBound
-        #expect(!view.scrollbackStepper.canIncrement)
-        view.scrollbackStepper.decrement()
-        #expect(view.store.scrollbackLines == ScrollbackControl.range.upperBound - ScrollbackControl.step)
+        var ceiling = ServerSettingsEditsTests.settings
+        ceiling.scrollbackLines = ScrollbackControl.range.upperBound
+        await served.send(settings: ceiling)
+        let atCeiling = settings(.general, local: served)
+        #expect(!atCeiling.scrollbackStepper.canIncrement)
+        atCeiling.scrollbackStepper.decrement()
+        let down = await served.request(2)
+        #expect(down?.params == #"{"scrollback_lines":\#(ScrollbackControl.range.upperBound - ScrollbackControl.step)}"#)
+        served.answer(down)
     }
 
-    @Test func theAgentsTabFitsThePaneFloor() {
-        #expect(widthAtPaneFloor(settings(.agents)) == SidebarWidth.paneMinimum)
+    @Test func theAgentsTabFitsThePaneFloor() async {
+        let served = await ServedStore.local()
+        defer { served.store.stop() }
+        #expect(widthAtPaneFloor(settings(.agents, local: served)) == SidebarWidth.paneMinimum)
     }
 
-    @Test func theRemoteTabFitsThePaneFloor() {
+    @Test func theRemoteTabFitsThePaneFloor() async {
+        let served = await ServedStore.local()
+        defer { served.store.stop() }
         let connection = RemoteConnection(id: UUID(), name: "Office Mac",
                                           host: "192.168.1.20", port: 7434, token: "t")
-        #expect(widthAtPaneFloor(settings(.remote, connections: [connection]))
+        #expect(widthAtPaneFloor(settings(.remote, local: served, connections: [connection]))
             == SidebarWidth.paneMinimum)
     }
 
     /// The case in the report: a value longer than the pane is wide. A row that
     /// draws the value as plain text has the string's width as its ideal width; a
     /// field has a field's width, and what does not fit scrolls inside it.
-    @Test func aLongValueDoesNotWidenTheAgentsTab() {
+    @Test func aLongValueDoesNotWidenTheAgentsTab() async {
+        let served = await ServedStore.local()
+        defer { served.store.stop() }
         let long = String(repeating: "123456789abcdefghijklmnopq", count: 8)
         let agent = AgentDefinition(name: long, command: long, defaultArguments: long)
-        #expect(widthAtPaneFloor(settings(.agents, agents: [agent])) == SidebarWidth.paneMinimum)
+        #expect(widthAtPaneFloor(settings(.agents, local: served, agents: [agent])) == SidebarWidth.paneMinimum)
     }
 
     /// The same for a token, which is the longest thing anyone pastes into this
     /// panel and is on a tab with four fields in a row.
-    @Test func aLongTokenDoesNotWidenTheRemoteTab() {
+    @Test func aLongTokenDoesNotWidenTheRemoteTab() async {
+        let served = await ServedStore.local()
+        defer { served.store.stop() }
         let connection = RemoteConnection(id: UUID(), name: "Office Mac",
                                           host: "192.168.1.20", port: 7434,
                                           token: String(repeating: "a1b2c3d4", count: 24))
-        #expect(widthAtPaneFloor(settings(.remote, connections: [connection]))
+        #expect(widthAtPaneFloor(settings(.remote, local: served, connections: [connection]))
             == SidebarWidth.paneMinimum)
     }
 
@@ -110,8 +137,10 @@ import WiettyShared
 
     /// The Prompts tab carries a multi-line body editor and the longest captions in
     /// the panel, so it is the tab most likely to ask for more than the pane's floor.
-    @Test func thePromptsTabFitsThePaneFloor() {
-        #expect(widthAtPaneFloor(settings(.promptTemplates)) == SidebarWidth.paneMinimum)
+    @Test func thePromptsTabFitsThePaneFloor() async {
+        let served = await ServedStore.local()
+        defer { served.store.stop() }
+        #expect(widthAtPaneFloor(settings(.promptTemplates, local: served)) == SidebarWidth.paneMinimum)
     }
 
     /// A template row being edited is the state with the most fields on screen, and it

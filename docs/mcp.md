@@ -36,8 +36,10 @@ the port. The MCP tab of Settings shows the same line in full. Running means
 bound: `MCPServerHost` only reports it from Hummingbird's `onServerRunning`, so a
 port somebody else holds never shows green.
 
-Both places carry a Restart, which stops the server, waits for it to let go of its
-port, and starts it again on the same one. A port change goes through the same
+Both places read the status from the `settings` part of the window's local section
+(the control channel's local socket, see `docs/remote-access.md`), and both carry a
+Restart, which sends `settings.restart_mcp`: the server is stopped, its port let go,
+and started again on the same one. A port change goes through the same
 `MCPServerHost.restart(port:)`: `CoreServers`, in the core, follows `mcpPort` by
 observation, so the port takes effect whether the Settings page or a client's
 `settings.update` changed it. One host lives as long as the app, owned by

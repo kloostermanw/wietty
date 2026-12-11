@@ -1049,6 +1049,12 @@ part that is left out is not `null`: an optional that is nil is not in the JSON.
 
 The remote access token is not in the part, and neither is the URL that holds it.
 
+This app's Settings page and its status bar draw the part from the local section's store:
+each server field shows its value and sends `settings.update` with its one key, the MCP
+status and Restart are the part's `mcp` and `settings.restart_mcp`, and the Remote tab's URL
+is the answer to `settings.remote_access`, kept in the page's own state (see
+`docs/AsciiScreens/SettingsView.md`).
+
 ### Errors
 
 An `error` has a `code` and a `message`. The message is a sentence a person can read

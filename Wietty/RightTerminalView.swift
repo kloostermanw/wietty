@@ -61,11 +61,10 @@ struct RightTerminalView: View {
     /// The selected row of another Mac left its section: the row to select in its
     /// place, or nil for none (`PaneRouter.rowGone`).
     var onRemoteRowGone: (RowAddress, UUID?) -> Void = { _, _ in }
-    /// Settings' MCP Restart, handed up to `ContentView`, which owns the server.
-    var onRestartMCPServer: () -> Void = {}
     /// The management of a section's workspaces (its store, its requests, whether the
     /// store is still the section's), or nil for a section that is gone. What the Edit
-    /// workspace page of that section is built on.
+    /// workspace page of that section is built on, and, for the local section, the
+    /// Settings page's server fields.
     let workspaceManagement: (SectionSource) -> WorkspaceManagement?
     /// How many times a log was opened (`PaneRouter.logOpens`). Part of what the log
     /// pane follows, so Open log on the log already shown asks `logPane` again, which
@@ -129,13 +128,7 @@ struct RightTerminalView: View {
             // The same floor the pane carries. The window's minimum size is built
             // from it, so a panel that asked for its own size would change how small
             // the window can get depending on what is on screen.
-            SettingsView(store: store, preferences: preferences,
-                         remoteConnections: remoteConnections,
-                         remoteWorkspaces: remoteWorkspaces, bells: bells,
-                         desktopNotifications: desktopNotifications,
-                         ghosttyColors: ghosttyColors,
-                         promptTemplates: promptTemplates,
-                         onRestartMCPServer: onRestartMCPServer)
+            settings
                 .frame(minWidth: SidebarWidth.paneMinimum,
                        minHeight: SidebarWidth.paneMinimumHeight,
                        maxHeight: .infinity)
@@ -158,6 +151,23 @@ struct RightTerminalView: View {
             pane(row)
         case .none:
             pane(nil)
+        }
+    }
+
+    /// The Settings page, on the local section's store and requests. The window always
+    /// has a local section; only a view built without one draws the line the page draws
+    /// for an unreachable server, alone.
+    @ViewBuilder private var settings: some View {
+        if let local = workspaceManagement(.local) {
+            SettingsView(store: store, local: local.store, requests: local.requests,
+                         preferences: preferences,
+                         remoteConnections: remoteConnections,
+                         remoteWorkspaces: remoteWorkspaces, bells: bells,
+                         desktopNotifications: desktopNotifications,
+                         ghosttyColors: ghosttyColors,
+                         promptTemplates: promptTemplates)
+        } else {
+            ContentUnavailableView(ServerSettingsContent.unreachableText, systemImage: "bolt.horizontal.circle")
         }
     }
 

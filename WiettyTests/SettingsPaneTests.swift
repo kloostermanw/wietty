@@ -1,6 +1,7 @@
 import Testing
 import AppKit
 import SwiftUI
+import WiettyCore
 import WiettyShared
 @testable import Wietty
 
@@ -16,13 +17,17 @@ import WiettyShared
 /// needs neither a window nor a Metal device.
 @MainActor
 @Suite struct SettingsPaneTests {
-    /// A pane over an empty store: remote access off, no connections.
-    private func pane(_ selection: PaneSelection) -> RightTerminalView {
-        pane(selection, defaults: UserDefaults(suiteName: UUID().uuidString)!)
+    /// A pane over an empty store and no connections, whose local section is a
+    /// connected store with a `settings` part.
+    private func pane(_ selection: PaneSelection) async -> RightTerminalView {
+        let local = await ServedStore.local()
+        return pane(selection, local: local.store, defaults: UserDefaults(suiteName: UUID().uuidString)!)
     }
 
-    private func pane(_ selection: PaneSelection, defaults: UserDefaults) -> RightTerminalView {
+    private func pane(_ selection: PaneSelection, local: WorkspaceStore,
+                      defaults: UserDefaults) -> RightTerminalView {
         let connections = RemoteConnectionsStore(defaults: defaults)
+        let requests = SectionRequests()
         return RightTerminalView(
             store: SettingsFixture(defaults: defaults, service: FakeTerminalService()).store,
             preferences: SettingsFixture(defaults: defaults, service: FakeTerminalService()).preferences,
@@ -35,7 +40,29 @@ import WiettyShared
             promptTemplates: PromptTemplateStore(file: .temporary()),
             selection: selection,
             onRestartRow: { _ in },
-            workspaceManagement: { _ in nil })
+            workspaceManagement: { $0 == .local ? WorkspaceManagement(store: local, requests: requests) : nil })
+    }
+
+    /// The page over a local store, on `tab`.
+    private func settings(_ tab: SettingsTab, local: WorkspaceStore,
+                          requests: SectionRequests = SectionRequests(),
+                          remoteLink: RemoteAccessLink = RemoteAccessLink()) -> SettingsView {
+        let defaults = UserDefaults(suiteName: UUID().uuidString)!
+        let connections = RemoteConnectionsStore(defaults: defaults)
+        let fixture = SettingsFixture(defaults: defaults, service: FakeTerminalService())
+        return SettingsView(
+            store: fixture.store,
+            local: local,
+            requests: requests,
+            preferences: fixture.preferences,
+            remoteConnections: connections,
+            remoteWorkspaces: WorkspaceStoresController(connections: connections),
+            bells: notifier(),
+            desktopNotifications: setting(),
+            ghosttyColors: colors(),
+            promptTemplates: PromptTemplateStore(file: .temporary()),
+            tab: tab,
+            remoteLink: remoteLink)
     }
 
     /// A notifier over a fake centre. The real one needs an authorized bundle and
@@ -62,8 +89,8 @@ import WiettyShared
     /// The panel takes the width it is given. It was a fixed 380 points as a window,
     /// which in a column the user drags to any width would leave dead space beside
     /// it.
-    @Test func settingsFillsTheWidthItIsOffered() {
-        #expect(sizeOffered(pane(.settings), NSSize(width: 900, height: 800)).width == 900)
+    @Test func settingsFillsTheWidthItIsOffered() async {
+        #expect(sizeOffered(await pane(.settings), NSSize(width: 900, height: 800)).width == 900)
     }
 
     /// And the height, by accepting an offer smaller than its content rather than
@@ -75,17 +102,17 @@ import WiettyShared
     /// the content really is taller than the offer, so `== 300` is the panel yielding
     /// rather than the form happening to fit. It still cannot tell scrolling from
     /// clipping, which is a manual check.
-    @Test func settingsYieldsToAHeightSmallerThanItsContent() {
-        let unbounded = sizeOffered(pane(.settings),
+    @Test func settingsYieldsToAHeightSmallerThanItsContent() async {
+        let unbounded = sizeOffered(await pane(.settings),
                                     NSSize(width: 900, height: CGFloat.greatestFiniteMagnitude))
         #expect(unbounded.height > 300)
-        #expect(sizeOffered(pane(.settings), NSSize(width: 900, height: 300)).height == 300)
+        #expect(sizeOffered(await pane(.settings), NSSize(width: 900, height: 300)).height == 300)
     }
 
     /// The same floor the other things in the pane carry, so what is on screen cannot
     /// change how small the window can get.
-    @Test func settingsKeepsThePaneMinimumInAWindowSmallerThanIt() {
-        let size = sizeOffered(pane(.settings), NSSize(width: 100, height: 100))
+    @Test func settingsKeepsThePaneMinimumInAWindowSmallerThanIt() async {
+        let size = sizeOffered(await pane(.settings), NSSize(width: 100, height: 100))
         #expect(Double(size.width) == SidebarWidth.paneMinimum)
         #expect(Double(size.height) == SidebarWidth.paneMinimumHeight)
     }
@@ -95,9 +122,9 @@ import WiettyShared
     /// text rather than width. If it ever asks for its ideal width instead, the pane
     /// floor moves and the window's minimum width moves with it, which is a change
     /// to the whole window made by a control in one panel.
-    @Test func theTabControlDoesNotWidenThePaneFloor() {
+    @Test func theTabControlDoesNotWidenThePaneFloor() async {
         let width = SidebarWidth.paneMinimum
-        let size = sizeOffered(pane(.settings),
+        let size = sizeOffered(await pane(.settings),
                                NSSize(width: width, height: CGFloat.greatestFiniteMagnitude))
         #expect(Double(size.width) == width)
     }
@@ -125,8 +152,8 @@ import WiettyShared
 
     /// Forces a real render pass over the whole panel, so a construction or wiring
     /// crash anywhere in it surfaces here rather than the first time it is opened.
-    @Test func thePaneRendersSettings() {
-        let renderer = ImageRenderer(content: pane(.settings).frame(width: 600, height: 800))
+    @Test func thePaneRendersSettings() async {
+        let renderer = ImageRenderer(content: await pane(.settings).frame(width: 600, height: 800))
         #expect(renderer.nsImage != nil)
     }
 
@@ -137,21 +164,39 @@ import WiettyShared
     ///
     /// Rendered through `SettingsView` rather than the pane, because the tab is the
     /// thing being varied and `RightTerminalView` has no opinion on it.
-    @Test func everyTabRenders() {
+    @Test func everyTabRenders() async {
+        let local = await ServedStore.local()
+        defer { local.store.stop() }
         for tab in SettingsTab.allCases {
-            let defaults = UserDefaults(suiteName: UUID().uuidString)!
-            let connections = RemoteConnectionsStore(defaults: defaults)
-            let fixture = SettingsFixture(defaults: defaults, service: FakeTerminalService())
-            let view = SettingsView(
-                store: fixture.store,
-                preferences: fixture.preferences,
-                remoteConnections: connections,
-                remoteWorkspaces: WorkspaceStoresController(connections: connections),
-                bells: notifier(),
-                desktopNotifications: setting(),
-                ghosttyColors: colors(),
-                promptTemplates: PromptTemplateStore(file: .temporary()),
-                tab: tab)
+            let view = settings(tab, local: local.store)
+            let renderer = ImageRenderer(content: view.frame(width: 600, height: 800))
+            #expect(renderer.nsImage != nil, "\(tab.title) failed to render")
+        }
+    }
+
+    /// The same while the local store has no `settings` part: the server's fields are
+    /// disabled under the line that says the local server is not reachable.
+    @Test func everyTabRendersWhileUnreachable() {
+        let local = ServedStore()
+        #expect(local.store.settings == nil)
+        for tab in SettingsTab.allCases {
+            let view = settings(tab, local: local.store)
+            let renderer = ImageRenderer(content: view.frame(width: 600, height: 800))
+            #expect(renderer.nsImage != nil, "\(tab.title) failed to render")
+        }
+    }
+
+    /// And with the local section's banner, which every tab draws on top.
+    @Test func everyTabRendersTheSectionsBanner() async {
+        let local = await ServedStore.local()
+        defer { local.store.stop() }
+        let requests = SectionRequests()
+        await requests.perform {
+            throw ControlError(code: ControlErrorCode.failed, message: "The settings could not be saved.")
+        }
+        #expect(requests.message != nil)
+        for tab in SettingsTab.allCases {
+            let view = settings(tab, local: local.store, requests: requests)
             let renderer = ImageRenderer(content: view.frame(width: 600, height: 800))
             #expect(renderer.nsImage != nil, "\(tab.title) failed to render")
         }
@@ -161,7 +206,9 @@ import WiettyShared
     /// an empty store: the app colours draw their reset button only once a colour is
     /// set, and the terminal colours draw theirs only when the override file carries
     /// one. Both are set here so the render covers the wells and their reset buttons.
-    @Test func theGeneralTabRendersWithColoursSet() {
+    @Test func theGeneralTabRendersWithColoursSet() async {
+        let local = await ServedStore.local()
+        defer { local.store.stop() }
         let defaults = UserDefaults(suiteName: UUID().uuidString)!
         let connections = RemoteConnectionsStore(defaults: defaults)
         let storeFx = SettingsFixture(defaults: defaults, service: FakeTerminalService())
@@ -172,6 +219,8 @@ import WiettyShared
         colours.setColor(GhosttyOverrideFile.ColorKey.background, to: ColorHex.color(from: "#303446"))
         let view = SettingsView(
             store: store,
+            local: local.store,
+            requests: SectionRequests(),
             preferences: storeFx.preferences,
             remoteConnections: connections,
             remoteWorkspaces: WorkspaceStoresController(connections: connections),
@@ -191,7 +240,9 @@ import WiettyShared
     ///
     /// The permission button and the failure label are the two branches worth the
     /// trouble: one appears in exactly one state, the other only after a refusal.
-    @Test func theNotificationsTabRendersInEveryState() {
+    @Test func theNotificationsTabRendersInEveryState() async {
+        let local = await ServedStore.local()
+        defer { local.store.stop() }
         let refusal = "Notifications are not allowed for this application"
         let states: [(NotificationPermission?, BellNotifier.TestResult?, String?)] = [
             (nil, nil, nil),
@@ -206,8 +257,9 @@ import WiettyShared
             let defaults = UserDefaults(suiteName: UUID().uuidString)!
             let view = Form {
                 NotificationSettings(
-                    store: SettingsFixture(defaults: defaults, service: FakeTerminalService()).store,
-            preferences: SettingsFixture(defaults: defaults, service: FakeTerminalService()).preferences,
+                    local: local.store,
+                    requests: SectionRequests(),
+                    preferences: SettingsFixture(defaults: defaults, service: FakeTerminalService()).preferences,
                     bells: notifier(),
                     desktopNotifications: setting(),
                     permission: permission,
@@ -224,13 +276,15 @@ import WiettyShared
     /// file and the user's own Ghostty config disagree, which is a state no other
     /// render test reaches, so without this the notice would first be seen by
     /// somebody who had already been confused by the toggle.
-    @Test func theTabRendersTheOverrideNotice() {
+    @Test func theTabRendersTheOverrideNotice() async {
+        let local = await ServedStore.local()
+        defer { local.store.stop() }
         let defaults = UserDefaults(suiteName: UUID().uuidString)!
         let setting = setting(overriding: true)
         #expect(setting.overridesUserConfig)
         let view = Form {
-            NotificationSettings(store: SettingsFixture(defaults: defaults, service: FakeTerminalService()).store,
-            preferences: SettingsFixture(defaults: defaults, service: FakeTerminalService()).preferences,
+            NotificationSettings(local: local.store, requests: SectionRequests(),
+                                 preferences: SettingsFixture(defaults: defaults, service: FakeTerminalService()).preferences,
                                  bells: notifier(),
                                  desktopNotifications: setting, permission: .granted)
         }
@@ -250,37 +304,56 @@ import WiettyShared
 
     /// A sound the picker does not offer still has to select, or a macOS release that
     /// drops a sound leaves the control blank rather than saying which sound is gone.
-    @Test func theSoundPickerRendersASoundItDoesNotOffer() {
+    @Test func theSoundPickerRendersASoundItDoesNotOffer() async {
+        let local = await ServedStore.local()
+        defer { local.store.stop() }
         let defaults = UserDefaults(suiteName: UUID().uuidString)!
         let storeFx = SettingsFixture(defaults: defaults, service: FakeTerminalService())
-        let store = storeFx.store
         storeFx.preferences.bellSound = .named("SoundFromAnotherMac")
         let view = Form {
-            NotificationSettings(store: store, preferences: storeFx.preferences, bells: notifier(),
+            NotificationSettings(local: local.store, requests: SectionRequests(),
+                                 preferences: storeFx.preferences, bells: notifier(),
                                  desktopNotifications: setting(), permission: .granted)
         }
         .formStyle(.grouped)
         #expect(ImageRenderer(content: view.frame(width: 600, height: 900)).nsImage != nil)
     }
 
-    /// The same, for the two sub-trees an empty store never reaches: the URL and QR
-    /// block behind `remoteEnabled`, and `RemoteConnectionRow`. Both draw inside the
-    /// main window now, so a crash in either takes the window rather than a secondary
-    /// one. `LocalNetwork.primaryIPv4()` returning nil on a machine with no interface
-    /// picks the other branch of that block, which is also worth passing through.
+    /// The same, for the sub-trees an empty store never reaches: the URL and QR block
+    /// behind `remote.enabled`, "No active network interface found." in its place, the
+    /// startup error, and `RemoteConnectionRow`. All draw inside the main window, so a
+    /// crash in one takes the window rather than a secondary one.
     ///
-    /// On the Remote tab explicitly: both live there, and the panel opens on General,
-    /// so without naming the tab this would render neither and still pass.
-    @Test func settingsRendersWithRemoteAccessOnAndAConnection() {
+    /// On the Remote tab explicitly: they live there, and the panel opens on General,
+    /// so without naming the tab this would render none of them and still pass. The URL
+    /// is a throwaway one, answered to the link the page is handed, because the ask does
+    /// not run under `ImageRenderer`.
+    ///
+    /// The argument is whether the Mac has an address, not the URL, so that the URL is
+    /// in no test name or output.
+    @Test(arguments: [true, false])
+    func settingsRendersWithRemoteAccessOnAndAConnection(hasAddress: Bool) async {
+        let url = hasAddress ? "http://192.0.2.1:7434/?token=throwaway" : nil
+        var settings = ServerSettingsEditsTests.settings
+        settings.remote.error = "Address already in use"
+        let local = await ServedStore.local(settings)
+        defer { local.store.stop() }
+        let link = RemoteAccessLink()
+        async let asked: Void = link.refresh(on: local.store, enabled: true)
+        let answer = try! ControlJSON.encode(RemoteAccessResult(url: url))
+        local.answer(await local.request(1), String(decoding: answer, as: UTF8.self))
+        await asked
+        #expect(link.asked)
+
         let defaults = UserDefaults(suiteName: UUID().uuidString)!
         let connections = RemoteConnectionsStore(defaults: defaults)
         connections.add(RemoteConnection(id: UUID(), name: "Office Mac",
                                          host: "192.168.1.20", port: 7434, token: "t"))
         let storeFx = SettingsFixture(defaults: defaults, service: FakeTerminalService())
-        let store = storeFx.store
-        store.remoteEnabled = true
         let view = SettingsView(
-            store: store,
+            store: storeFx.store,
+            local: local.store,
+            requests: SectionRequests(),
             preferences: storeFx.preferences,
             remoteConnections: connections,
             remoteWorkspaces: WorkspaceStoresController(connections: connections),
@@ -288,7 +361,8 @@ import WiettyShared
             desktopNotifications: setting(),
             ghosttyColors: colors(),
             promptTemplates: PromptTemplateStore(file: .temporary()),
-            tab: .remote)
+            tab: .remote,
+            remoteLink: link)
         let renderer = ImageRenderer(content: view.frame(width: 600, height: 1200))
         #expect(renderer.nsImage != nil)
     }

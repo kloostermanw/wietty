@@ -9,8 +9,9 @@ Under both halves of the window, the sidebar and the right column alike. It repo
 on the app rather than on whatever the pane shows, so it does not belong to the right
 column the way `NavBarView` does. `ContentView` attaches it as a bottom safe area
 inset of the whole row, with a `Divider` along its top edge. It attaches it through
-`StatusBarContainer`, which reads the stores and the memory monitor in its own body,
-so a memory sample or a process starting redraws the bar and not the whole window.
+`StatusBarContainer`, which reads the local section's store and the memory monitor in
+its own body, so a memory sample or a process starting redraws the bar and not the
+whole window.
 
 ```
 ┌──────────────────────────────────┬──────────────────────────────────────────┐
@@ -33,14 +34,20 @@ stopped:    ⚠ MCP stopped ⟳               red triangle
 
 Legend:
 
+- The status is the local section's store's: the `mcp` of its `settings` part, read
+  as an `MCPServerStatus` (`MCPServerStatus(_:)`, through
+  `ServerSettingsContent.mcpStatus`). A status this build does not know reads as
+  stopped, and so does a store with no `settings` part yet (not connected, or no
+  local socket).
 - The symbol and its colour come from `MCPServerStatus.health`, through
   `StatusBarView.symbol(for:)` and `StatusBarView.color(for:)`. The MCP tab of
   Settings uses the same two functions, so both places say it the same way.
 - The text is `MCPServerStatus.summary`. Hovering the item shows
   `MCPServerStatus.detail`, which carries what the summary leaves out: the full URL
   when running, the reason when it failed (for example the port is already in use).
-- `⟳`: restarts the MCP server on the port it already has
-  (`MCPServerHost.restart()`, through `ContentView.restartMCPServer`).
+- `⟳`: restarts the MCP server on the port it already has, by sending
+  `settings.restart_mcp` on the local store (`ServerSettingsEdits.restartMCP`). The
+  outcome arrives as the part's `mcp`, and a refusal is the local section's banner.
 - Right click: "Restart MCP Server", and "Copy Endpoint URL" while the server is
   running.
 
