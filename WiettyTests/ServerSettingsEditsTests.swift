@@ -11,18 +11,13 @@ import WiettyShared
 /// (`SettingDraft`) and the Remote tab's URL (`RemoteAccessLink`).
 ///
 /// The URL holds the remote access token. Every URL here is a throwaway one made by the
-/// test, and each is compared through a Bool so that no failure prints it.
+/// test, and each is compared through a Bool so that no failure prints it. Every
+/// expectation on the link reads its value into a constant first: a failing
+/// expectation on `link.asked` would print the whole object, its URL included.
 @MainActor
 @Suite struct ServerSettingsEditsTests {
-    static let settings = ServerSettings(
-        scrollbackLines: 10_000,
-        checkIntervals: CheckIntervalsValue(fast: 15, normal: 60, slow: 300),
-        notificationSource: "osc-9-777",
-        remote: RemoteAccessState(enabled: true, port: 7434),
-        mcp: MCPState(port: 7433, status: MCPState.Status.running, statusPort: 7433))
-
     /// A connected local store with a `settings` part, and its section's requests.
-    private func served(_ settings: ServerSettings = settings) async -> (ServedStore, SectionRequests) {
+    private func served(_ settings: ServerSettings = .sample) async -> (ServedStore, SectionRequests) {
         (await ServedStore.local(settings), SectionRequests())
     }
 
@@ -53,8 +48,8 @@ import WiettyShared
     }
 
     @Test func aSettingsPartIsDrawn() {
-        #expect(ServerSettingsContent.resolve(Self.settings) == .settings(Self.settings))
-        #expect(ServerSettingsContent.resolve(Self.settings).shown == Self.settings)
+        #expect(ServerSettingsContent.resolve(ServerSettings.sample) == .settings(ServerSettings.sample))
+        #expect(ServerSettingsContent.resolve(ServerSettings.sample).shown == ServerSettings.sample)
     }
 
     /// While unreachable the disabled fields draw the server's defaults and the MCP
@@ -69,7 +64,7 @@ import WiettyShared
         #expect(shown.remote == RemoteAccessState(enabled: false, port: RemoteServer.defaultPort))
         #expect(shown.mcp.port == MCPServerHost.defaultPort)
         #expect(ServerSettingsContent.unreachable.mcpStatus == .stopped)
-        #expect(ServerSettingsContent.resolve(Self.settings).mcpStatus == .running(port: 7433))
+        #expect(ServerSettingsContent.resolve(ServerSettings.sample).mcpStatus == .running(port: 7433))
     }
 
     @Test func everyKnownMCPStatusMaps() {
@@ -97,43 +92,43 @@ import WiettyShared
     // MARK: Each field sends its one key
 
     @Test func theScrollbackFieldSendsScrollbackLines() async {
-        #expect(ServerSettingsField<Int>.scrollbackLines.read(Self.settings) == 10_000)
+        #expect(ServerSettingsField<Int>.scrollbackLines.read(ServerSettings.sample) == 10_000)
         await expectSent(ServerSettingsField<Int>.scrollbackLines.change(11_000), as: #"{"scrollback_lines":11000}"#)
     }
 
     @Test func theFastFieldSendsOnlyFast() async {
-        #expect(ServerSettingsField<Int>.fastInterval.read(Self.settings) == 15)
+        #expect(ServerSettingsField<Int>.fastInterval.read(ServerSettings.sample) == 15)
         await expectSent(ServerSettingsField<Int>.fastInterval.change(20), as: #"{"check_intervals":{"fast":20}}"#)
     }
 
     @Test func theNormalFieldSendsOnlyNormal() async {
-        #expect(ServerSettingsField<Int>.normalInterval.read(Self.settings) == 60)
+        #expect(ServerSettingsField<Int>.normalInterval.read(ServerSettings.sample) == 60)
         await expectSent(ServerSettingsField<Int>.normalInterval.change(65), as: #"{"check_intervals":{"normal":65}}"#)
     }
 
     @Test func theSlowFieldSendsOnlySlow() async {
-        #expect(ServerSettingsField<Int>.slowInterval.read(Self.settings) == 300)
+        #expect(ServerSettingsField<Int>.slowInterval.read(ServerSettings.sample) == 300)
         await expectSent(ServerSettingsField<Int>.slowInterval.change(305), as: #"{"check_intervals":{"slow":305}}"#)
     }
 
     @Test func theNotificationSourceFieldSendsNotificationSource() async {
-        #expect(ServerSettingsField<String>.notificationSource.read(Self.settings) == "osc-9-777")
+        #expect(ServerSettingsField<String>.notificationSource.read(ServerSettings.sample) == "osc-9-777")
         await expectSent(ServerSettingsField<String>.notificationSource.change("osc-7501"),
                          as: #"{"notification_source":"osc-7501"}"#)
     }
 
     @Test func theRemoteToggleSendsRemoteEnabled() async {
-        #expect(ServerSettingsField<Bool>.remoteEnabled.read(Self.settings) == true)
+        #expect(ServerSettingsField<Bool>.remoteEnabled.read(ServerSettings.sample) == true)
         await expectSent(ServerSettingsField<Bool>.remoteEnabled.change(false), as: #"{"remote_enabled":false}"#)
     }
 
     @Test func theRemotePortFieldSendsRemotePort() async {
-        #expect(ServerSettingsField<Int>.remotePort.read(Self.settings) == 7434)
+        #expect(ServerSettingsField<Int>.remotePort.read(ServerSettings.sample) == 7434)
         await expectSent(ServerSettingsField<Int>.remotePort.change(8000), as: #"{"remote_port":8000}"#)
     }
 
     @Test func theMCPPortFieldSendsMCPPort() async {
-        #expect(ServerSettingsField<Int>.mcpPort.read(Self.settings) == 7433)
+        #expect(ServerSettingsField<Int>.mcpPort.read(ServerSettings.sample) == 7433)
         await expectSent(ServerSettingsField<Int>.mcpPort.change(8001), as: #"{"mcp_port":8001}"#)
     }
 
@@ -225,7 +220,7 @@ import WiettyShared
 
     @Test func aCommittedFieldSendsItsKeyAndShowsTheStateAfterward() async {
         let (served, requests) = await served()
-        let box = DraftBox(Self.settings.scrollbackLines)
+        let box = DraftBox(ServerSettings.sample.scrollbackLines)
         let field = ServerSettingsEdits.field(.scrollbackLines, draft: box.binding,
                                               on: served.store, requests: requests)
         field.wrappedValue = 11_000
@@ -233,7 +228,7 @@ import WiettyShared
         let request = await served.request(1)
         #expect(request.flatMap { object($0.params) } == object(#"{"scrollback_lines":11000}"#))
         // As the server does: the part first, clamped, then the answer.
-        var kept = Self.settings
+        var kept = ServerSettings.sample
         kept.scrollbackLines = 12_000
         await served.send(settings: kept)
         served.answer(request)
@@ -243,7 +238,7 @@ import WiettyShared
 
     @Test func aRefusedFieldGoesBackToTheState() async {
         let (served, requests) = await served()
-        let box = DraftBox(Self.settings.checkIntervals.fast)
+        let box = DraftBox(ServerSettings.sample.checkIntervals.fast)
         let field = ServerSettingsEdits.field(.fastInterval, draft: box.binding,
                                               on: served.store, requests: requests)
         field.wrappedValue = 20
@@ -258,7 +253,7 @@ import WiettyShared
     /// sends is the commit after it.
     @Test func aCommitOfTheShownValueSendsNothing() async {
         let (served, requests) = await served()
-        let box = DraftBox(Self.settings.remote.port)
+        let box = DraftBox(ServerSettings.sample.remote.port)
         let field = ServerSettingsEdits.field(.remotePort, draft: box.binding,
                                               on: served.store, requests: requests)
         field.wrappedValue = 7434
@@ -280,40 +275,57 @@ import WiettyShared
     }
 
     @Test func theLinkIsAskedWhenRemoteAccessIsOn() async {
-        let (served, _) = await served()
+        let (served, requests) = await served()
         let link = RemoteAccessLink()
-        #expect(!link.asked)
-        async let done: Void = link.refresh(on: served.store, enabled: true)
+        let askedBefore = link.asked
+        #expect(!askedBefore)
+        async let done: Void = link.refresh(on: served.store, requests: requests, enabled: true)
         let request = await served.request(1)
         #expect(request?.method == ControlMethod.settingsRemoteAccess)
         served.answer(request, answerJSON(Self.firstURL))
         await done
         let isFirst = link.url == Self.firstURL
         #expect(isFirst)
-        #expect(link.asked)
+        let asked = link.asked
+        #expect(asked)
         served.store.stop()
     }
 
     @Test func theLinkIsNotAskedWhenRemoteAccessIsOffAndIsCleared() async {
-        let (served, _) = await served()
+        let (served, requests) = await served()
         let link = RemoteAccessLink()
-        async let first: Void = link.refresh(on: served.store, enabled: true)
+        async let first: Void = link.refresh(on: served.store, requests: requests, enabled: true)
         served.answer(await served.request(1), answerJSON(Self.firstURL))
         await first
-        await link.refresh(on: served.store, enabled: false)
-        #expect(link.url == nil)
-        #expect(!link.asked)
+        await link.refresh(on: served.store, requests: requests, enabled: false)
+        let cleared = link.url == nil
+        #expect(cleared)
+        let asked = link.asked
+        #expect(!asked)
         #expect(served.requests.count == 1)
         served.store.stop()
     }
 
-    @Test func theNewerOfTwoAnswersIsKept() async {
-        let (served, _) = await served()
+    /// A new ask (the port changed) clears the URL it replaces at once, so a URL for a
+    /// port no longer served is never drawn while the answer is on its way. Of two answers
+    /// that arrive out of order the newer is kept.
+    @Test func aNewAskClearsTheOldURLAndTheNewerOfTwoAnswersIsKept() async {
+        let (served, requests) = await served()
         let link = RemoteAccessLink()
-        let older = Task { await link.refresh(on: served.store, enabled: true) }
-        let olderRequest = await served.request(1)
-        let newer = Task { await link.refresh(on: served.store, enabled: true) }
-        let newerRequest = await served.request(2)
+        async let first: Void = link.refresh(on: served.store, requests: requests, enabled: true)
+        served.answer(await served.request(1), answerJSON(Self.firstURL))
+        await first
+        let hadFirst = link.url == Self.firstURL
+        #expect(hadFirst)
+
+        let older = Task { await link.refresh(on: served.store, requests: requests, enabled: true) }
+        let olderRequest = await served.request(2)
+        let clearedOnAsk = link.url == nil
+        #expect(clearedOnAsk)
+        let asked = link.asked
+        #expect(!asked)
+        let newer = Task { await link.refresh(on: served.store, requests: requests, enabled: true) }
+        let newerRequest = await served.request(3)
         served.answer(newerRequest, answerJSON(Self.secondURL))
         await newer.value
         served.answer(olderRequest, answerJSON(Self.firstURL))
@@ -324,13 +336,63 @@ import WiettyShared
     }
 
     @Test func aNullURLIsAskedWithNoAddress() async {
-        let (served, _) = await served()
+        let (served, requests) = await served()
         let link = RemoteAccessLink()
-        async let done: Void = link.refresh(on: served.store, enabled: true)
+        async let done: Void = link.refresh(on: served.store, requests: requests, enabled: true)
         served.answer(await served.request(1), answerJSON(nil))
         await done
-        #expect(link.url == nil)
-        #expect(link.asked)
+        let noURL = link.url == nil
+        #expect(noURL)
+        let asked = link.asked
+        #expect(asked)
         served.store.stop()
+    }
+
+    /// A failed ask leaves the URL cleared and is the section's banner, in the store's or
+    /// the server's words, which never hold the URL.
+    @Test func aFailedAskIsTheSectionsBannerAndLeavesNoURL() async {
+        let (served, requests) = await served()
+        let link = RemoteAccessLink()
+        async let first: Void = link.refresh(on: served.store, requests: requests, enabled: true)
+        served.answer(await served.request(1), answerJSON(Self.firstURL))
+        await first
+        async let second: Void = link.refresh(on: served.store, requests: requests, enabled: true)
+        served.fail(await served.request(2),
+                    ControlError(code: ControlErrorCode.failed, message: "The address could not be read."))
+        await second
+        let cleared = link.url == nil
+        #expect(cleared)
+        let asked = link.asked
+        #expect(!asked)
+        #expect(requests.message == "The address could not be read.")
+        served.store.stop()
+    }
+
+    /// The failure of an ask that a newer one replaced is not shown.
+    @Test func aFailureOfAReplacedAskIsNotTheBanner() async {
+        let (served, requests) = await served()
+        let link = RemoteAccessLink()
+        let older = Task { await link.refresh(on: served.store, requests: requests, enabled: true) }
+        let olderRequest = await served.request(1)
+        await link.refresh(on: served.store, requests: requests, enabled: false)
+        served.fail(olderRequest, ControlError(code: ControlErrorCode.failed, message: "late"))
+        await older.value
+        #expect(requests.message == nil)
+        served.store.stop()
+    }
+
+    // MARK: What a disabled page draws
+
+    /// The line on top of each tab, and whether the fields and Restart take input.
+    @Test func theUnreachableLineIsOnTheTabsWithAServerField() {
+        let unreachable = ServerSettingsContent.unreachable
+        #expect(!unreachable.acceptsChanges)
+        let withLine = SettingsTab.allCases.filter { unreachable.notice(on: $0) != nil }
+        #expect(withLine == [.general, .notifications, .remote, .mcp])
+        #expect(unreachable.notice(on: .mcp) == "The local server is not reachable.")
+
+        let reachable = ServerSettingsContent.resolve(.sample)
+        #expect(reachable.acceptsChanges)
+        #expect(SettingsTab.allCases.allSatisfy { reachable.notice(on: $0) == nil })
     }
 }

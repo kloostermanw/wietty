@@ -30,6 +30,20 @@ enum ServerSettingsContent: Equatable {
         }
     }
 
+    /// Whether the server's fields and the MCP Restart (the tab's and the status bar's)
+    /// take input: not while unreachable, when they are drawn disabled.
+    var acceptsChanges: Bool { self != .unreachable }
+
+    /// The line drawn at the top of `tab`: the unreachable line on a tab with a server
+    /// field while unreachable, else none.
+    func notice(on tab: SettingsTab) -> String? {
+        guard !acceptsChanges else { return nil }
+        switch tab {
+        case .general, .notifications, .remote, .mcp: return Self.unreachableText
+        case .agents, .promptTemplates: return nil
+        }
+    }
+
     /// The MCP status the MCP tab and the status bar draw: stopped while unreachable.
     var mcpStatus: MCPServerStatus {
         switch self {
@@ -217,7 +231,8 @@ extension MCPServerStatus {
 ///
 /// The URL holds the remote access token, so it lives here, in the view's state, and
 /// nowhere else: no preference, no log line. `settings.remote_access` is the only
-/// message that carries it.
+/// message that carries it. A failed ask is the section's banner; the store's and the
+/// server's messages never hold the URL.
 @MainActor @Observable final class RemoteAccessLink {
     private(set) var url: String?
     /// False until the first answer: until then nothing is drawn, and after it a nil
@@ -227,27 +242,27 @@ extension MCPServerStatus {
     /// is dropped.
     @ObservationIgnored private var generation = 0
 
-    /// Asks for the URL when `enabled`, and clears it when not. A failed ask clears it
-    /// too: a URL kept from before could name a port that is no longer served.
-    func refresh(on store: WorkspaceStore, enabled: Bool) async {
+    /// Clears the URL, then asks for it when `enabled`. Cleared first so that a URL for
+    /// a port no longer served is never drawn while the new answer is on its way. A
+    /// failed ask leaves it cleared and is the section's banner (`requests`), unless a
+    /// newer refresh started meanwhile.
+    func refresh(on store: WorkspaceStore, requests: SectionRequests, enabled: Bool) async {
         generation += 1
         let mine = generation
-        guard enabled else {
-            url = nil
-            asked = false
-            return
+        url = nil
+        asked = false
+        guard enabled else { return }
+        let answer = Answer()
+        let succeeded = await requests.perform(reports: { [weak self] in self?.generation == mine }) {
+            answer.url = try await store.remoteAccessURL()
         }
-        let answer: String?
-        do {
-            answer = try await store.remoteAccessURL()
-        } catch {
-            guard mine == generation else { return }
-            url = nil
-            asked = false
-            return
-        }
-        guard mine == generation else { return }
-        url = answer
+        guard succeeded, mine == generation else { return }
+        url = answer.url
         asked = true
+    }
+
+    /// Where the request puts its answer, held for the one refresh only.
+    @MainActor private final class Answer {
+        var url: String?
     }
 }

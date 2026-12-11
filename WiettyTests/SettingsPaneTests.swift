@@ -181,6 +181,14 @@ import WiettyShared
         #expect(local.store.settings == nil)
         for tab in SettingsTab.allCases {
             let view = settings(tab, local: local.store)
+            // What the page draws the fields and the line from (`acceptsChanges`,
+            // `notice(on:)`, tested in `ServerSettingsEditsTests`).
+            // Read into a value first: a failing expectation on `view` would print the
+            // whole page, its remote link included.
+            let server = view.server
+            #expect(server == .unreachable)
+            #expect(server.notice(on: tab) == (tab == .agents || tab == .promptTemplates
+                                                        ? nil : ServerSettingsContent.unreachableText))
             let renderer = ImageRenderer(content: view.frame(width: 600, height: 800))
             #expect(renderer.nsImage != nil, "\(tab.title) failed to render")
         }
@@ -334,16 +342,17 @@ import WiettyShared
     @Test(arguments: [true, false])
     func settingsRendersWithRemoteAccessOnAndAConnection(hasAddress: Bool) async {
         let url = hasAddress ? "http://192.0.2.1:7434/?token=throwaway" : nil
-        var settings = ServerSettingsEditsTests.settings
+        var settings = ServerSettings.sample
         settings.remote.error = "Address already in use"
         let local = await ServedStore.local(settings)
         defer { local.store.stop() }
         let link = RemoteAccessLink()
-        async let asked: Void = link.refresh(on: local.store, enabled: true)
+        async let asked: Void = link.refresh(on: local.store, requests: SectionRequests(), enabled: true)
         let answer = try! ControlJSON.encode(RemoteAccessResult(url: url))
         local.answer(await local.request(1), String(decoding: answer, as: UTF8.self))
         await asked
-        #expect(link.asked)
+        let didAsk = link.asked
+        #expect(didAsk)
 
         let defaults = UserDefaults(suiteName: UUID().uuidString)!
         let connections = RemoteConnectionsStore(defaults: defaults)

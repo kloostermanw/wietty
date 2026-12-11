@@ -48,6 +48,8 @@ Legend:
 - `⟳`: restarts the MCP server on the port it already has, by sending
   `settings.restart_mcp` on the local store (`ServerSettingsEdits.restartMCP`). The
   outcome arrives as the part's `mcp`, and a refusal is the local section's banner.
+  Drawn disabled, with the context menu's item, while the local store has no
+  `settings` part, as the MCP tab's Restart is (`ServerSettingsContent.acceptsChanges`).
 - Right click: "Restart MCP Server", and "Copy Endpoint URL" while the server is
   running.
 

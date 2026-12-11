@@ -16,10 +16,12 @@ struct StatusBarContainer: View {
     let memory: AppMemoryMonitor
 
     var body: some View {
-        StatusBarView(mcpStatus: ServerSettingsContent.resolve(local.settings).mcpStatus,
+        let server = ServerSettingsContent.resolve(local.settings)
+        StatusBarView(mcpStatus: server.mcpStatus,
                       runningProcesses: RunningProcessCounts.make(workspaces: local.workspaces,
                                                                  jobs: local.jobs ?? []),
                       memoryBytes: memory.footprintBytes,
+                      restartEnabled: server.acceptsChanges,
                       onRestartMCPServer: { [local, requests] in
                           ServerSettingsEdits.restartMCP(on: local, requests: requests)
                       })
@@ -44,6 +46,8 @@ struct StatusBarView: View {
     /// Nil until the first sample, or if the kernel would not report it; the item is
     /// left out rather than showing a made up number.
     let memoryBytes: UInt64?
+    /// False while the local store has no `settings` part, as the MCP tab's Restart.
+    var restartEnabled = true
     let onRestartMCPServer: () -> Void
 
     /// The bar's own height, which `SidebarWidth.windowMinimumHeight` adds in.
@@ -78,6 +82,7 @@ struct StatusBarView: View {
                     .imageScale(.small)
             }
             .buttonStyle(.borderless)
+            .disabled(!restartEnabled)
             .help("Restart the MCP server")
             .accessibilityLabel("Restart MCP server")
         }
@@ -85,6 +90,7 @@ struct StatusBarView: View {
         .help(mcpStatus.detail)
         .contextMenu {
             Button("Restart MCP Server", action: onRestartMCPServer)
+                .disabled(!restartEnabled)
             if let url = mcpStatus.endpointURL {
                 Button("Copy Endpoint URL") {
                     NSPasteboard.general.clearContents()

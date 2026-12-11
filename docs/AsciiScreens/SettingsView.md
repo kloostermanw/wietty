@@ -109,7 +109,9 @@ message the Local section's header shows.
 While the local store has no `settings` part (it has not connected yet, or the socket
 could not be bound) the server's fields are drawn disabled, with the server's defaults
 in them, and one line, "The local server is not reachable.", is drawn at the top of
-each tab that has one (General, Notifications, Remote and MCP). The frontend's own
+each tab that has one (General, Notifications, Remote and MCP); the MCP tab's Restart
+and the status bar's are disabled too. Which tab draws the line and whether the fields
+take input are `ServerSettingsContent.notice(on:)` and `acceptsChanges`. The frontend's own
 fields (the colours, the bell sound, the prompt templates, the remote connections, the
 notification permission) work as before. The Agents tab is still `ProjectStore`'s.
 
@@ -627,10 +629,13 @@ scheduler's next tick, no restart needed.
 - The URL line and QR block appear only while the part's `remote.enabled` is on. The
   URL is the answer to `settings.remote_access` (`RemoteAccessLink`), asked when the
   tab is shown with remote access on and again when the part's `remote.enabled` or
-  `remote.port` changes; an answer that arrives after a newer ask started is dropped,
-  and turning remote access off clears it. Nothing is drawn until the first answer,
-  and an answer with no URL (the Mac has no active network interface) draws "No
-  active network interface found.". The URL holds the token, so it lives in the
+  `remote.port` changes. Each ask clears the URL first, so a URL for a port that is no
+  longer served is never drawn while the new answer is on its way; an answer that
+  arrives after a newer ask started is dropped, and turning remote access off clears
+  it. Nothing is drawn until the answer, and an answer with no URL (the Mac has no
+  active network interface) draws "No active network interface found.". A failed ask
+  leaves the URL cleared and is the local section's banner on top of the page, in the
+  store's or the server's words, which never hold the URL. The URL holds the token, so it lives in the
   view's state only: never in `UIPreferences` or a log line. The QR encodes the same
   URL (`QRCode.image`). A change of network while the tab stays open leaves the old
   URL on screen until the tab is shown again.

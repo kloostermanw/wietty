@@ -95,7 +95,8 @@ struct SettingsView: View {
     }
 
     /// What the server's fields draw, read from the local store each time the body is.
-    private var server: ServerSettingsContent { .resolve(local.settings) }
+    /// Not private, so a test can see what a page over a store resolves to.
+    var server: ServerSettingsContent { .resolve(local.settings) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -128,7 +129,7 @@ struct SettingsView: View {
     @ViewBuilder private var content: some View {
         switch tab {
         case .general:
-            form(serverFields: true) {
+            form(notice: server.notice(on: .general)) {
                 scrollbackSection
                 periodicChecksSection
                 colorsSection
@@ -141,7 +142,7 @@ struct SettingsView: View {
             // about it.
             .task { ghosttyColors.refresh() }
         case .notifications:
-            form(serverFields: true) {
+            form(notice: server.notice(on: .notifications)) {
                 NotificationSettings(local: local, requests: requests, preferences: preferences,
                                      bells: bells, desktopNotifications: desktopNotifications)
             }
@@ -154,7 +155,7 @@ struct SettingsView: View {
                 // the user's to add or edit outside the app while the window is open.
                 .task { promptTemplates.reload() }
         case .remote:
-            form(serverFields: true) {
+            form(notice: server.notice(on: .remote)) {
                 remoteAccessSection
                 remoteConnectionsSection
             }
@@ -162,10 +163,10 @@ struct SettingsView: View {
             // `remote.port` changes. A newer ask drops an older answer
             // (`RemoteAccessLink`), and turning remote access off clears the URL.
             .task(id: remoteLinkKey) {
-                await remoteLink.refresh(on: local, enabled: remoteLinkKey.enabled)
+                await remoteLink.refresh(on: local, requests: requests, enabled: remoteLinkKey.enabled)
             }
         case .mcp:
-            form(serverFields: true) { mcpSection }
+            form(notice: server.notice(on: .mcp)) { mcpSection }
         }
     }
 
@@ -181,10 +182,11 @@ struct SettingsView: View {
     /// was invisible, indistinguishable from a caption.
     ///
     /// On top of every tab, the local section's banner, the last refusal in the
-    /// server's words, with a button that dismisses it. On top of each tab with a
-    /// server field (`serverFields`), while the local server is unreachable, the one
-    /// line that says so: those fields are disabled meanwhile.
-    private func form<Content: View>(serverFields: Bool = false,
+    /// server's words, with a button that dismisses it. Under it the tab's `notice`
+    /// (`ServerSettingsContent.notice(on:)`): on each tab with a server field, while the
+    /// local server is unreachable, the one line that says so; those fields are
+    /// disabled meanwhile.
+    private func form<Content: View>(notice: String? = nil,
                                      @ViewBuilder _ content: () -> Content) -> some View {
         Form {
             if let message = requests.message {
@@ -202,9 +204,9 @@ struct SettingsView: View {
                     }
                 }
             }
-            if serverFields, server == .unreachable {
+            if let notice {
                 Section {
-                    Label(ServerSettingsContent.unreachableText, systemImage: "bolt.horizontal.circle")
+                    Label(notice, systemImage: "bolt.horizontal.circle")
                         .foregroundStyle(.secondary)
                 }
             }
@@ -281,15 +283,15 @@ struct SettingsView: View {
     @ViewBuilder private var mcpSection: some View {
         let status = server.mcpStatus
         Section {
-            portField("MCP server", value: serverField(.mcpPort, draft: $drafts.mcpPort))
-                .disabled(server == .unreachable)
+            portField("MCP server", value: mcpPortValue)
+                .disabled(!server.acceptsChanges)
             HStack {
                 Label(status.detail, systemImage: StatusBarView.symbol(for: status.health))
                     .font(.caption)
                     .foregroundStyle(StatusBarView.color(for: status.health))
                 Spacer()
                 Button("Restart") { ServerSettingsEdits.restartMCP(on: local, requests: requests) }
-                    .disabled(server == .unreachable)
+                    .disabled(!server.acceptsChanges)
             }
             Text("The loopback TCP port the MCP server listens on. It restarts on the new port as soon as you change it. See docs/mcp.md.")
                 .font(.caption).foregroundStyle(.secondary)
@@ -303,11 +305,10 @@ struct SettingsView: View {
     @ViewBuilder private var remoteAccessSection: some View {
         let remote = server.shown.remote
         Section("Remote access (experimental)") {
-            Toggle("Enable LAN remote terminal",
-                   isOn: serverField(.remoteEnabled, draft: $drafts.remoteEnabled))
-                .disabled(server == .unreachable)
-            portField("Port", value: serverField(.remotePort, draft: $drafts.remotePort))
-                .disabled(server == .unreachable)
+            Toggle("Enable LAN remote terminal", isOn: remoteEnabledValue)
+                .disabled(!server.acceptsChanges)
+            portField("Port", value: remotePortValue)
+                .disabled(!server.acceptsChanges)
             if let error = remote.error {
                 Label("Server did not start: \(error)", systemImage: "exclamationmark.triangle.fill")
                     .font(.caption).foregroundStyle(.red)
@@ -338,7 +339,7 @@ struct SettingsView: View {
 
     private var remoteLinkKey: RemoteLinkKey {
         let remote = server.shown.remote
-        return RemoteLinkKey(enabled: server != .unreachable && remote.enabled, port: remote.port)
+        return RemoteLinkKey(enabled: server.acceptsChanges && remote.enabled, port: remote.port)
     }
 
     @ViewBuilder private var remoteConnectionsSection: some View {
@@ -381,7 +382,7 @@ struct SettingsView: View {
     @ViewBuilder private var scrollbackSection: some View {
         Section("Terminal history") {
             scrollbackStepper
-                .disabled(server == .unreachable)
+                .disabled(!server.acceptsChanges)
             Text(ScrollbackControl.caption())
                 .font(.caption).foregroundStyle(.secondary)
         }
@@ -398,14 +399,11 @@ struct SettingsView: View {
     @ViewBuilder private var periodicChecksSection: some View {
         Section("Periodic checks") {
             Group {
-                intervalStepper("Fast", value: serverField(.fastInterval, draft: $drafts.fastInterval),
-                                range: CheckIntervals.fastRange)
-                intervalStepper("Normal", value: serverField(.normalInterval, draft: $drafts.normalInterval),
-                                range: CheckIntervals.normalRange)
-                intervalStepper("Slow", value: serverField(.slowInterval, draft: $drafts.slowInterval),
-                                range: CheckIntervals.slowRange)
+                intervalStepper("Fast", value: fastIntervalValue, range: CheckIntervals.fastRange)
+                intervalStepper("Normal", value: normalIntervalValue, range: CheckIntervals.normalRange)
+                intervalStepper("Slow", value: slowIntervalValue, range: CheckIntervals.slowRange)
             }
-            .disabled(server == .unreachable)
+            .disabled(!server.acceptsChanges)
             Text("Seconds between checks for each tier. Which check runs at which tier depends on context (collapsed vs expanded workspace, pending CI, attention). See docs/periodic-checks.md.")
                 .font(.caption).foregroundStyle(.secondary)
         }
@@ -553,6 +551,15 @@ struct SettingsView: View {
         return true
     }
 
+    // Each server control's binding, one per control, so that which field a control is
+    // on is named once and a test can commit through each and see its one key sent.
+    var fastIntervalValue: Binding<Int> { serverField(.fastInterval, draft: $drafts.fastInterval) }
+    var normalIntervalValue: Binding<Int> { serverField(.normalInterval, draft: $drafts.normalInterval) }
+    var slowIntervalValue: Binding<Int> { serverField(.slowInterval, draft: $drafts.slowInterval) }
+    var remoteEnabledValue: Binding<Bool> { serverField(.remoteEnabled, draft: $drafts.remoteEnabled) }
+    var remotePortValue: Binding<Int> { serverField(.remotePort, draft: $drafts.remotePort) }
+    var mcpPortValue: Binding<Int> { serverField(.mcpPort, draft: $drafts.mcpPort) }
+
     /// A server field's binding on the local store (`ServerSettingsEdits.field`).
     private func serverField<Value: Equatable>(_ field: ServerSettingsField<Value>,
                                                draft: Binding<SettingDraft<Value>>) -> Binding<Value> {
@@ -637,7 +644,8 @@ struct NotificationSettings: View {
 
     /// The picker's selection: the draft, read as a `NotificationSource` (a value this
     /// build does not know reads as the default), and a choice sent as its raw value.
-    private var sourceSelection: Binding<NotificationSource> {
+    /// Not private, so a test can choose through it and see what is sent.
+    var sourceSelection: Binding<NotificationSource> {
         let field = ServerSettingsEdits.field(.notificationSource, draft: $source, on: local, requests: requests)
         return Binding(get: { NotificationSource(stored: field.wrappedValue) },
                        set: { field.wrappedValue = $0.rawValue })
@@ -710,7 +718,7 @@ struct NotificationSettings: View {
                     Text(source.title).tag(source)
                 }
             }
-            .disabled(local.settings == nil)
+            .disabled(!ServerSettingsContent.resolve(local.settings).acceptsChanges)
             Text("A program can also report what it is doing with OSC 7501: working, waiting on you, finished, or failed. Claude Code does from version 2.1.295. The terminal's row shows it either way, with the program's message when you hover over it.")
                 .font(.caption).foregroundStyle(.secondary)
             Text("Choose OSC 7501 to get a banner when a program starts waiting on you, finishes, or fails. A terminal that reports its status then has its OSC 9 and OSC 777 notifications dropped, because the same agent usually sends both and you would be told twice. A terminal that never reports a status keeps its OSC 9 and OSC 777 banners.")
