@@ -159,7 +159,7 @@ struct RightTerminalView: View {
     /// for an unreachable server, alone.
     @ViewBuilder private var settings: some View {
         if let local = workspaceManagement(.local) {
-            SettingsView(store: store, local: local.store, requests: local.requests,
+            SettingsView(local: local.store, requests: local.requests,
                          preferences: preferences,
                          remoteConnections: remoteConnections,
                          remoteWorkspaces: remoteWorkspaces, bells: bells,

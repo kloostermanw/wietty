@@ -130,6 +130,14 @@ final class ServedStore {
         }
     }
 
+    /// Serves an `agents` part, and returns when the store holds it.
+    func send(agents: [Agent], sourceLocation: SourceLocation = #_sourceLocation) async {
+        link.arrive(.state(part: ControlPart.agents, value: try! ControlJSON.encode(agents)))
+        await controlUntil("the agents arriving", sourceLocation: sourceLocation) { [store] in
+            store.agents == agents
+        }
+    }
+
     /// This Mac's own section's store as the window has it: connected, with a
     /// `settings` part.
     static func local(_ settings: ServerSettings = .sample) async -> ServedStore {

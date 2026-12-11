@@ -340,28 +340,6 @@ package final class ProjectStore: SettingsPairSource {
         }
     }
 
-    /// Appends an agent to the end of the menu.
-    package func addAgent(_ agent: AgentDefinition) {
-        agents.append(agent)
-    }
-
-    /// Reorders the agent menu (the Settings › Agents list is draggable).
-    package func moveAgent(fromOffsets: IndexSet, toOffset: Int) {
-        agents.move(fromOffsets: fromOffsets, toOffset: toOffset)
-    }
-
-    /// Replaces the agent with the same id, and does nothing when there is none:
-    /// the edit form is on screen while the list can change under it, and an edit
-    /// of a deleted agent must not put it back.
-    package func updateAgent(_ agent: AgentDefinition) {
-        guard let index = agents.firstIndex(where: { $0.id == agent.id }) else { return }
-        agents[index] = agent
-    }
-
-    package func removeAgent(id: UUID) {
-        agents.removeAll { $0.id == id }
-    }
-
     // MARK: Changes that are saved before they are kept
 
     /// What `saveChange` puts back when the file cannot be written.

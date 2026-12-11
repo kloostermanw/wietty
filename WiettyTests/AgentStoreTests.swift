@@ -22,11 +22,10 @@ import WiettyCore
         #expect(store(freshDefaults()).agents.map(\.name) == ["Claude"])
     }
 
-    @Test func anAddedAgentSurvivesARelaunch() {
+    @Test func anAddedAgentSurvivesARelaunch() throws {
         let defaults = freshDefaults()
         let first = store(defaults)
-        first.addAgent(AgentDefinition(name: "Codex", command: "codex",
-                                       defaultArguments: "--model o3"))
+        try first.createAgent(name: "Codex", command: "codex", defaultArguments: "--model o3")
         let second = store(defaults)
         #expect(second.agents.map(\.name) == ["Claude", "Codex"])
         #expect(second.agents.last?.defaultArguments == "--model o3")
@@ -35,10 +34,10 @@ import WiettyCore
     /// Deleting the last agent has to stick. Seeding on "the list is empty" rather
     /// than on "nothing has ever been stored" would put Claude back on the next
     /// launch, which reads as a delete that did not work.
-    @Test func anEmptiedListIsNotReseeded() {
+    @Test func anEmptiedListIsNotReseeded() throws {
         let defaults = freshDefaults()
         let first = store(defaults)
-        first.removeAgent(id: first.agents[0].id)
+        try first.deleteAgent(id: first.agents[0].id)
         #expect(first.agents.isEmpty)
         #expect(store(defaults).agents.isEmpty)
     }
@@ -77,32 +76,33 @@ import WiettyCore
         #expect(store(defaults).agents.isEmpty)
     }
 
-    @Test func updatingAnAgentReplacesTheOneWithThatId() {
+    @Test func updatingAnAgentReplacesTheOneWithThatId() throws {
         let store = store(freshDefaults())
-        var claude = store.agents[0]
-        claude.defaultArguments = "--resume"
-        store.updateAgent(claude)
+        try store.updateAgent(id: store.agents[0].id, name: nil, command: nil, defaultArguments: "--resume")
         #expect(store.agents.count == 1)
         #expect(store.agents[0].defaultArguments == "--resume")
     }
 
     /// An update for an agent that has been deleted in the meantime adds nothing
-    /// back: the edit form is on screen while the list can change under it.
+    /// back: the edit form is on screen while the list can change under it. It is
+    /// refused as an unknown agent.
     @Test func updatingAnUnknownAgentChangesNothing() {
         let store = store(freshDefaults())
-        store.updateAgent(AgentDefinition(name: "Ghost", command: "ghost"))
+        #expect(throws: SettingsEditError.unknownAgent) {
+            try store.updateAgent(id: UUID(), name: "Ghost", command: "ghost", defaultArguments: nil)
+        }
         #expect(store.agents.map(\.name) == ["Claude"])
     }
 
     /// Dragging a row to reorder the menu is a real reorder that survives a relaunch,
     /// the same as adding one.
-    @Test func movingAnAgentReordersAndPersists() {
+    @Test func movingAnAgentReordersAndPersists() throws {
         let defaults = freshDefaults()
         let first = store(defaults)
-        first.addAgent(AgentDefinition(name: "Codex", command: "codex"))
-        first.addAgent(AgentDefinition(name: "Aider", command: "aider"))
+        try first.createAgent(name: "Codex", command: "codex", defaultArguments: "")
+        let aider = try first.createAgent(name: "Aider", command: "aider", defaultArguments: "")
         // Claude, Codex, Aider -> move Aider (index 2) to the front.
-        first.moveAgent(fromOffsets: IndexSet(integer: 2), toOffset: 0)
+        try first.moveAgent(id: aider, to: 0)
         #expect(first.agents.map(\.name) == ["Aider", "Claude", "Codex"])
         #expect(store(defaults).agents.map(\.name) == ["Aider", "Claude", "Codex"])
     }

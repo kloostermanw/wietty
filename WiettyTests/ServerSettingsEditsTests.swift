@@ -381,6 +381,121 @@ import WiettyShared
         served.store.stop()
     }
 
+    // MARK: The Agents tab's requests
+
+    /// Three agents, served as the `agents` part of a connected local store.
+    private static let a = Agent(id: UUID(), name: "Claude", command: "claude", defaultArguments: "")
+    private static let b = Agent(id: UUID(), name: "Codex", command: "codex", defaultArguments: "--model o3")
+    private static let c = Agent(id: UUID(), name: "Aider", command: "aider", defaultArguments: "")
+
+    private func servedAgents() async -> (ServedStore, SectionRequests) {
+        let (served, requests) = await served()
+        await served.send(agents: [Self.a, Self.b, Self.c])
+        return (served, requests)
+    }
+
+    @Test func createAgentSendsItsMethodAndItsThreeFields() async {
+        let (served, requests) = await served()
+        async let outcome = ServerSettingsEdits.createAgent(name: "Codex", command: "codex",
+                                                            defaultArguments: "--model o3",
+                                                            on: served.store, requests: requests)
+        let request = await served.request(1)
+        served.answer(request, #"{"agent":"\#(UUID().uuidString)"}"#)
+        #expect(await outcome)
+        #expect(request?.method == ControlMethod.agentCreate)
+        #expect(request.flatMap { object($0.params) }
+                == object(#"{"name":"Codex","command":"codex","default_arguments":"--model o3"}"#))
+        #expect(requests.message == nil)
+        served.store.stop()
+    }
+
+    /// The add form stays filled on a refusal, which it learns from this false.
+    @Test func aRefusedCreateAnswersFalseAndIsTheSectionsBanner() async {
+        let (served, requests) = await served()
+        async let outcome = ServerSettingsEdits.createAgent(name: " ", command: "codex", defaultArguments: "",
+                                                            on: served.store, requests: requests)
+        served.fail(await served.request(1), ControlError(code: ControlErrorCode.invalid, message: "The name is empty."))
+        #expect(await outcome == false)
+        #expect(requests.message == "The name is empty.")
+        served.store.stop()
+    }
+
+    /// A Save sends what the row's three fields hold, each of them, so a field the
+    /// person cleared is cleared on the server too.
+    @Test func updateAgentSendsAllThreeFields() async {
+        let (served, requests) = await servedAgents()
+        let edited = Agent(id: Self.b.id, name: "Codex 2", command: "codex", defaultArguments: "")
+        async let outcome = ServerSettingsEdits.updateAgent(edited, on: served.store, requests: requests)
+        let request = await served.request(1)
+        served.answer(request)
+        #expect(await outcome)
+        #expect(request?.method == ControlMethod.agentUpdate)
+        #expect(request.flatMap { object($0.params) } == object(
+            #"{"agent":"\#(Self.b.id.uuidString)","name":"Codex 2","command":"codex","default_arguments":""}"#))
+        served.store.stop()
+    }
+
+    /// The row stays in edit mode on a refusal, which it learns from this false. (A
+    /// `not-found` answers false too but is no banner: the state already shows the
+    /// agent gone, as for every request of a section.)
+    @Test func aRefusedUpdateAnswersFalseAndIsTheSectionsBanner() async {
+        let (served, requests) = await servedAgents()
+        async let outcome = ServerSettingsEdits.updateAgent(Self.b, on: served.store, requests: requests)
+        served.fail(await served.request(1), ControlError(code: ControlErrorCode.invalid, message: "The command is empty."))
+        #expect(await outcome == false)
+        #expect(requests.message == "The command is empty.")
+        served.store.stop()
+    }
+
+    /// Drops `agent` in the order `dropped` and answers the one `agent.move` it must
+    /// send, with `to` the index after the move.
+    private func expectMove(_ agent: Agent, dropped: [Agent], to: Int,
+                            sourceLocation: SourceLocation = #_sourceLocation) async {
+        let (served, requests) = await servedAgents()
+        ServerSettingsEdits.moveAgent(agent.id, dropped: dropped.map(\.id), on: served.store, requests: requests)
+        let request = await served.request(1, sourceLocation: sourceLocation)
+        served.answer(request)
+        #expect(request?.method == ControlMethod.agentMove, sourceLocation: sourceLocation)
+        #expect(request.flatMap { object($0.params) }
+                == object(#"{"agent":"\#(agent.id.uuidString)","to":\#(to)}"#), sourceLocation: sourceLocation)
+        #expect(served.requests.count == 1, sourceLocation: sourceLocation)
+        served.store.stop()
+    }
+
+    @Test func aDropAtTheStartMovesToZero() async {
+        await expectMove(Self.c, dropped: [Self.c, Self.a, Self.b], to: 0)
+    }
+
+    @Test func aDropInTheMiddleMovesToOne() async {
+        await expectMove(Self.a, dropped: [Self.b, Self.a, Self.c], to: 1)
+    }
+
+    @Test func aDropAtTheEndMovesToTheLastIndex() async {
+        await expectMove(Self.a, dropped: [Self.b, Self.c, Self.a], to: 2)
+    }
+
+    /// A drag that ends where it started sends nothing: the next request the store sends
+    /// is the delete that follows it.
+    @Test func aDropBackInPlaceSendsNothing() async {
+        let (served, requests) = await servedAgents()
+        ServerSettingsEdits.moveAgent(Self.b.id, dropped: [Self.a, Self.b, Self.c].map(\.id),
+                                      on: served.store, requests: requests)
+        ServerSettingsEdits.deleteAgent(Self.c.id, on: served.store, requests: requests)
+        let first = await served.request(1)
+        #expect(first?.method == ControlMethod.agentDelete)
+        served.store.stop()
+    }
+
+    @Test func deleteAgentSendsItsMethodAndTheId() async {
+        let (served, requests) = await servedAgents()
+        ServerSettingsEdits.deleteAgent(Self.b.id, on: served.store, requests: requests)
+        let request = await served.request(1)
+        served.answer(request)
+        #expect(request?.method == ControlMethod.agentDelete)
+        #expect(request.flatMap { object($0.params) } == object(#"{"agent":"\#(Self.b.id.uuidString)"}"#))
+        served.store.stop()
+    }
+
     // MARK: What a disabled page draws
 
     /// The line on top of each tab, and whether the fields and Restart take input.
@@ -388,7 +503,8 @@ import WiettyShared
         let unreachable = ServerSettingsContent.unreachable
         #expect(!unreachable.acceptsChanges)
         let withLine = SettingsTab.allCases.filter { unreachable.notice(on: $0) != nil }
-        #expect(withLine == [.general, .notifications, .remote, .mcp])
+        #expect(withLine == [.general, .notifications, .agents, .remote, .mcp])
+        #expect(unreachable.notice(on: .agents) == "The local server is not reachable.")
         #expect(unreachable.notice(on: .mcp) == "The local server is not reachable.")
 
         let reachable = ServerSettingsContent.resolve(.sample)

@@ -3,11 +3,9 @@ import WiettyCore
 import WiettyShared
 
 struct SettingsView: View {
-    /// Only for the Agents tab, which is still the store's. Every other server setting
-    /// is the local section's (`local`).
-    let store: ProjectStore
     /// This Mac's own section's store: the server's fields draw its `settings` part and
-    /// send `settings.update` on it (`ServerSettingsEdits`).
+    /// send `settings.update` on it, and the Agents tab draws its `agents` part and
+    /// sends the `agent.*` requests on it (`ServerSettingsEdits`).
     let local: WorkspaceStore
     /// The local section's requests, whose message is the banner drawn on top of the
     /// page, as on the Edit workspace page.
@@ -52,6 +50,9 @@ struct SettingsView: View {
     @State private var newAgentName = ""
     @State private var newAgentCommand = ""
     @State private var newAgentArguments = ""
+    /// See `ReorderableForEach`'s `ends` and `stateMark`, for the agents' list.
+    @State private var agentDragEnds = 0
+    @State private var agentStateMark = 0
     // And for the template being added on the Prompt templates tab.
     @State private var newTemplateName = ""
     @State private var newTemplateSummary = ""
@@ -67,8 +68,7 @@ struct SettingsView: View {
     ///     tab is shown; only the tests pass one that has an answer, because the ask
     ///     does not run under `ImageRenderer` and the URL and QR block would otherwise
     ///     never be drawn there.
-    init(store: ProjectStore,
-         local: WorkspaceStore,
+    init(local: WorkspaceStore,
          requests: SectionRequests,
          preferences: UIPreferences,
          remoteConnections: RemoteConnectionsStore,
@@ -79,7 +79,6 @@ struct SettingsView: View {
          promptTemplates: PromptTemplateStore,
          tab: SettingsTab = .default,
          remoteLink: RemoteAccessLink = RemoteAccessLink()) {
-        self.store = store
         self.local = local
         self.requests = requests
         _preferences = Bindable(wrappedValue: preferences)
@@ -97,6 +96,10 @@ struct SettingsView: View {
     /// What the server's fields draw, read from the local store each time the body is.
     /// Not private, so a test can see what a page over a store resolves to.
     var server: ServerSettingsContent { .resolve(local.settings) }
+
+    /// The agents the Agents tab lists: the local store's `agents` part, and none while
+    /// the server is unreachable. Not private, for the same reason `server` is not.
+    var agents: [Agent] { server.acceptsChanges ? local.agents : [] }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -147,7 +150,14 @@ struct SettingsView: View {
                                      bells: bells, desktopNotifications: desktopNotifications)
             }
         case .agents:
-            form { agentsSection }
+            form(notice: server.notice(on: .agents)) { agentsSection }
+                // A row dropped on the tab but on no row: refused, so nothing is sent,
+                // and the dragged order goes. Every state of the list is a mark.
+                .onDrop(of: [.text], isTargeted: nil) { _ in
+                    agentDragEnds += 1
+                    return false
+                }
+                .onChange(of: local.agents) { agentStateMark += 1 }
         case .promptTemplates:
             form { promptTemplatesSection }
                 // Re-read the directory on the way into the tab, the same as the
@@ -217,13 +227,24 @@ struct SettingsView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    /// The list is the local store's `agents` part, and each change is a request on that
+    /// store (`ServerSettingsEdits`): nothing changes here ahead of the answer, and a
+    /// refusal is the section's banner. A drag sends one `agent.move` on the drop.
     @ViewBuilder private var agentsSection: some View {
-        ListSettingsSection(title: "Agents", isEmpty: store.agents.isEmpty) {
-            ReorderableForEach(items: store.agents,
-                               onMove: { store.moveAgent(fromOffsets: $0, toOffset: $1) }) { agent in
+        let agents = agents
+        ListSettingsSection(title: "Agents", isEmpty: agents.isEmpty) {
+            ReorderableForEach(items: agents, ends: agentDragEnds, stateMark: agentStateMark,
+                               onForeignDrop: { agentDragEnds += 1 },
+                               onDrop: { [local, requests] agent, dropped, _ in
+                                   ServerSettingsEdits.moveAgent(agent, dropped: dropped, on: local, requests: requests)
+                               }) { agent in
                 AgentRow(agent: agent,
-                         onUpdate: { store.updateAgent($0) },
-                         onDelete: { store.removeAgent(id: agent.id) })
+                         onUpdate: { [local, requests] in
+                             await ServerSettingsEdits.updateAgent($0, on: local, requests: requests)
+                         },
+                         onDelete: { [local, requests] in
+                             ServerSettingsEdits.deleteAgent(agent.id, on: local, requests: requests)
+                         })
             }
         } addForm: { collapse in
             VStack(alignment: .leading, spacing: 6) {
@@ -232,10 +253,11 @@ struct SettingsView: View {
                 TextField("Default Arguments", text: $newAgentArguments)
                 HStack {
                     Spacer()
-                    Button("Add Agent") { if addAgent() { collapse() } }
+                    Button("Add Agent") { Task { if await addAgent() { collapse() } } }
                         .disabled(!newAgent.isValid)
                 }
             }
+            .disabled(!server.acceptsChanges)
         } footer: {
             Text("Each agent is one entry in a workspace's \"Add Agent\" menu. Starting "
                  + "one opens a terminal in that workspace and types the command, "
@@ -501,10 +523,13 @@ struct SettingsView: View {
                         defaultArguments: newAgentArguments)
     }
 
-    @discardableResult
-    private func addAgent() -> Bool {
+    /// Sends `agent.create`, and clears the form only when the server took it: on a
+    /// refusal the form keeps what was typed under the section's banner.
+    private func addAgent() async -> Bool {
         guard newAgent.isValid else { return false }
-        store.addAgent(newAgent)
+        guard await ServerSettingsEdits.createAgent(name: newAgentName, command: newAgentCommand,
+                                                    defaultArguments: newAgentArguments,
+                                                    on: local, requests: requests) else { return false }
         newAgentName = ""
         newAgentCommand = ""
         newAgentArguments = ""
@@ -903,13 +928,16 @@ private struct ColorSettingRow: View {
 /// One row in the "Agents" section: a summary line with edit and delete buttons,
 /// or (while editing) an inline form for name, command and default arguments.
 ///
+/// Save hands the three fields to `onUpdate`, which answers whether the server took
+/// them: the row leaves edit mode only then, and on a refusal keeps what was typed.
+///
 /// Internal rather than private, and its `init` takes the editing state, for the
 /// same reason `NotificationSettings.init` takes a permission: the editing half is
 /// never on screen on the way into the tab, so a render of the tab alone would cover
 /// the reading half and look like it covered both.
 struct AgentRow: View {
-    let agent: AgentDefinition
-    let onUpdate: (AgentDefinition) -> Void
+    let agent: Agent
+    let onUpdate: @MainActor (Agent) async -> Bool
     let onDelete: () -> Void
 
     @State private var isEditing: Bool
@@ -917,8 +945,8 @@ struct AgentRow: View {
     @State private var command: String
     @State private var arguments: String
 
-    init(agent: AgentDefinition, isEditing: Bool = false,
-         onUpdate: @escaping (AgentDefinition) -> Void, onDelete: @escaping () -> Void) {
+    init(agent: Agent, isEditing: Bool = false,
+         onUpdate: @escaping @MainActor (Agent) async -> Bool, onDelete: @escaping () -> Void) {
         self.agent = agent
         self.onUpdate = onUpdate
         self.onDelete = onDelete
@@ -937,17 +965,17 @@ struct AgentRow: View {
                 HStack {
                     Button("Cancel") { cancelEditing() }
                     Spacer()
-                    Button("Save") { save() }.disabled(!edited.isValid)
+                    Button("Save") { Task { await save() } }.disabled(!edited.isValid)
                 }
             }
             .settingsFormBox()
         } else {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(agent.displayName)
+                    Text(shown.displayName)
                     // What starting it types, rather than the command and the
                     // arguments as two facts: the line is what actually runs.
-                    Text(agent.launchCommand())
+                    Text(shown.launchCommand())
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -965,7 +993,14 @@ struct AgentRow: View {
         }
     }
 
-    /// The agent the fields currently describe, keeping the id: an edit replaces the
+    /// The agent as the reading half draws it, with the core's rules for its name and
+    /// its line.
+    private var shown: AgentDefinition {
+        AgentDefinition(id: agent.id, name: agent.name, command: agent.command,
+                        defaultArguments: agent.defaultArguments)
+    }
+
+    /// What the fields currently describe, keeping the id: an edit replaces the
     /// entry it started from rather than adding a second one.
     private var edited: AgentDefinition {
         AgentDefinition(id: agent.id, name: name, command: command, defaultArguments: arguments)
@@ -978,10 +1013,10 @@ struct AgentRow: View {
         isEditing = false
     }
 
-    private func save() {
+    private func save() async {
         guard edited.isValid else { return }
-        onUpdate(edited)
-        isEditing = false
+        let sent = Agent(id: agent.id, name: name, command: command, defaultArguments: arguments)
+        if await onUpdate(sent) { isEditing = false }
     }
 }
 

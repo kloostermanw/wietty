@@ -7,20 +7,20 @@ import WiettyShared
 
 /// The Agents tab, which is where the list the workspace menu offers is edited.
 ///
-/// It is the tab that existed ahead of its settings, so filling it is what deletes
-/// its placeholder. Rendered here in the states the seeded list never reaches on its
-/// own: several agents, none at all, and a row being edited.
+/// The list is the local section's store's `agents` part. Rendered here in the states
+/// the seeded list never reaches on its own: several agents, none at all, a row being
+/// edited, and a server that is not reachable.
 @MainActor
 @Suite struct AgentSettingsTests {
-    private func settings(_ agents: [AgentDefinition]) -> SettingsView {
-        // The agents are still `ProjectStore`'s; the local store only has to exist.
-        let local = ServedStore()
+    private static let codex = Agent(id: UUID(), name: "Codex", command: "codex", defaultArguments: "--model o3")
+    private static let claude = Agent(id: UUID(), name: "Claude", command: "claude", defaultArguments: "")
+
+    /// The page on the Agents tab over `served`.
+    private func settings(_ served: ServedStore) -> SettingsView {
         let defaults = UserDefaults(suiteName: UUID().uuidString)!
         let connections = RemoteConnectionsStore(defaults: defaults)
         let fixture = SettingsFixture(defaults: defaults)
-        let store = fixture.store
-        store.agents = agents
-        return SettingsView(store: store, local: local.store, requests: SectionRequests(),
+        return SettingsView(local: served.store, requests: SectionRequests(),
                             preferences: fixture.preferences,
                             remoteConnections: connections,
                             remoteWorkspaces: WorkspaceStoresController(connections: connections),
@@ -31,18 +31,43 @@ import WiettyShared
                             tab: .agents)
     }
 
-    @Test func theTabRendersAListOfAgents() {
-        let view = settings([.claude,
-                             AgentDefinition(name: "Codex", command: "codex",
-                                             defaultArguments: "--model o3")])
+    /// A connected local store with a `settings` part and `agents`.
+    private func served(_ agents: [Agent]) async -> ServedStore {
+        let served = await ServedStore.local()
+        await served.send(agents: agents)
+        return served
+    }
+
+    @Test func theTabRendersAListOfAgents() async {
+        let served = await served([Self.claude, Self.codex])
+        defer { served.store.stop() }
+        let view = settings(served)
+        #expect(view.agents == [Self.claude, Self.codex])
         #expect(ImageRenderer(content: view.frame(width: 600, height: 800)).nsImage != nil)
     }
 
     /// The list can be emptied, and the tab has to say so rather than drawing a
     /// section with nothing in it.
-    @Test func theTabRendersAnEmptyList() {
-        #expect(ImageRenderer(content: settings([]).frame(width: 600, height: 800))
-            .nsImage != nil)
+    @Test func theTabRendersAnEmptyList() async {
+        let served = await served([])
+        defer { served.store.stop() }
+        let view = settings(served)
+        #expect(view.agents.isEmpty)
+        #expect(ImageRenderer(content: view.frame(width: 600, height: 800)).nsImage != nil)
+    }
+
+    /// No `settings` part: the list is empty though the store holds agents, the add
+    /// form is disabled, and the tab draws the unreachable line.
+    @Test func theTabRendersTheUnreachableState() async {
+        let served = ServedStore()
+        await served.connect()
+        await served.send(agents: [Self.claude])
+        defer { served.store.stop() }
+        let view = settings(served)
+        #expect(view.server == .unreachable)
+        #expect(view.agents.isEmpty)
+        #expect(view.server.notice(on: .agents) == ServerSettingsContent.unreachableText)
+        #expect(ImageRenderer(content: view.frame(width: 600, height: 800)).nsImage != nil)
     }
 
     /// The editing branch, which the tab never shows on the way in, so a render of
@@ -51,7 +76,7 @@ import WiettyShared
     @Test func anAgentRowRendersWhileBeingReadAndWhileBeingEdited() {
         for editing in [false, true] {
             let view = Form {
-                AgentRow(agent: .claude, isEditing: editing, onUpdate: { _ in }, onDelete: {})
+                AgentRow(agent: Self.codex, isEditing: editing, onUpdate: { _ in true }, onDelete: {})
             }
             .formStyle(.grouped)
             #expect(ImageRenderer(content: view.frame(width: 600, height: 400)).nsImage != nil,

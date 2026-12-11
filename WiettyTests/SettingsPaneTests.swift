@@ -51,7 +51,6 @@ import WiettyShared
         let connections = RemoteConnectionsStore(defaults: defaults)
         let fixture = SettingsFixture(defaults: defaults, service: FakeTerminalService())
         return SettingsView(
-            store: fixture.store,
             local: local,
             requests: requests,
             preferences: fixture.preferences,
@@ -187,7 +186,7 @@ import WiettyShared
             // whole page, its remote link included.
             let server = view.server
             #expect(server == .unreachable)
-            #expect(server.notice(on: tab) == (tab == .agents || tab == .promptTemplates
+            #expect(server.notice(on: tab) == (tab == .promptTemplates
                                                         ? nil : ServerSettingsContent.unreachableText))
             let renderer = ImageRenderer(content: view.frame(width: 600, height: 800))
             #expect(renderer.nsImage != nil, "\(tab.title) failed to render")
@@ -220,13 +219,11 @@ import WiettyShared
         let defaults = UserDefaults(suiteName: UUID().uuidString)!
         let connections = RemoteConnectionsStore(defaults: defaults)
         let storeFx = SettingsFixture(defaults: defaults, service: FakeTerminalService())
-        let store = storeFx.store
         storeFx.preferences.sidebarColors.background = ColorHex.color(from: "#303446")
         storeFx.preferences.sidebarColors.activeTerminalRowForeground = ColorHex.color(from: "#c6d0f5")
         let colours = GhosttyColorSettings(host: FakeSurfaceHost(), file: .temporary())
         colours.setColor(GhosttyOverrideFile.ColorKey.background, to: ColorHex.color(from: "#303446"))
         let view = SettingsView(
-            store: store,
             local: local.store,
             requests: SectionRequests(),
             preferences: storeFx.preferences,
@@ -360,7 +357,6 @@ import WiettyShared
                                          host: "192.168.1.20", port: 7434, token: "t"))
         let storeFx = SettingsFixture(defaults: defaults, service: FakeTerminalService())
         let view = SettingsView(
-            store: storeFx.store,
             local: local.store,
             requests: SectionRequests(),
             preferences: storeFx.preferences,

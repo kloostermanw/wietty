@@ -19,15 +19,12 @@ import WiettyShared
     /// in so a test can serve another part or read what was sent.
     private func settings(_ tab: SettingsTab,
                           local served: ServedStore,
-                          agents: [AgentDefinition] = [.claude],
                           connections: [RemoteConnection] = []) -> SettingsView {
         let defaults = UserDefaults(suiteName: UUID().uuidString)!
         let storeFx = SettingsFixture(defaults: defaults, service: FakeTerminalService())
-        let store = storeFx.store
-        store.agents = agents
         let connectionStore = RemoteConnectionsStore(defaults: defaults)
         for connection in connections { connectionStore.add(connection) }
-        return SettingsView(store: store, local: served.store, requests: SectionRequests(),
+        return SettingsView(local: served.store, requests: SectionRequests(),
                             preferences: storeFx.preferences,
                             remoteConnections: connectionStore,
                             remoteWorkspaces: WorkspaceStoresController(connections: connectionStore),
@@ -121,6 +118,7 @@ import WiettyShared
     @Test func theAgentsTabFitsThePaneFloor() async {
         let served = await ServedStore.local()
         defer { served.store.stop() }
+        await served.send(agents: [Agent(id: UUID(), name: "Claude", command: "claude", defaultArguments: "")])
         #expect(widthAtPaneFloor(settings(.agents, local: served)) == SidebarWidth.paneMinimum)
     }
 
@@ -140,8 +138,8 @@ import WiettyShared
         let served = await ServedStore.local()
         defer { served.store.stop() }
         let long = String(repeating: "123456789abcdefghijklmnopq", count: 8)
-        let agent = AgentDefinition(name: long, command: long, defaultArguments: long)
-        #expect(widthAtPaneFloor(settings(.agents, local: served, agents: [agent])) == SidebarWidth.paneMinimum)
+        await served.send(agents: [Agent(id: UUID(), name: long, command: long, defaultArguments: long)])
+        #expect(widthAtPaneFloor(settings(.agents, local: served)) == SidebarWidth.paneMinimum)
     }
 
     /// The same for a token, which is the longest thing anyone pastes into this
@@ -161,8 +159,8 @@ import WiettyShared
     @Test func anAgentRowBeingEditedFitsThePaneFloor() {
         let long = String(repeating: "123456789abcdefghijklmnopq", count: 8)
         let view = Form {
-            AgentRow(agent: AgentDefinition(name: long, command: long, defaultArguments: long),
-                     isEditing: true, onUpdate: { _ in }, onDelete: {})
+            AgentRow(agent: Agent(id: UUID(), name: long, command: long, defaultArguments: long),
+                     isEditing: true, onUpdate: { _ in true }, onDelete: {})
         }
         .formStyle(.grouped)
         #expect(widthAtPaneFloor(view) == SidebarWidth.paneMinimum)
