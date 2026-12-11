@@ -50,7 +50,7 @@ import WiettyShared
     /// the longest it gets, the tab still asks for the floor's width and no more.
     /// That is all this shows: not that the value is drawn in full.
     @Test func theGeneralTabDoesNotWidenThePaneFloorAtTheScrollbackCeiling() async {
-        var ceiling = ServerSettingsEditsTests.settings
+        var ceiling = ServerSettings.sample
         ceiling.scrollbackLines = TerminalScrollback.range.upperBound
         let served = await ServedStore.local(ceiling)
         defer { served.store.stop() }
@@ -74,7 +74,7 @@ import WiettyShared
         #expect(up?.params == #"{"scrollback_lines":\#(TerminalScrollback.defaultLines + ScrollbackControl.step)}"#)
         served.answer(up)
 
-        var ceiling = ServerSettingsEditsTests.settings
+        var ceiling = ServerSettings.sample
         ceiling.scrollbackLines = ScrollbackControl.range.upperBound
         await served.send(settings: ceiling)
         let atCeiling = settings(.general, local: served)
@@ -83,6 +83,39 @@ import WiettyShared
         let down = await served.request(2)
         #expect(down?.params == #"{"scrollback_lines":\#(ScrollbackControl.range.upperBound - ScrollbackControl.step)}"#)
         served.answer(down)
+    }
+
+    /// Every other server control is on its own field: a commit through each sends
+    /// `settings.update` with that field's one key and nothing else, so two controls
+    /// swapped onto each other's field fail here.
+    @Test func eachServerControlSendsItsOwnKey() async {
+        let served = await ServedStore.local()
+        defer { served.store.stop() }
+        let view = settings(.general, local: served)
+        let notifications = NotificationSettings(local: served.store, requests: SectionRequests(),
+                                                 preferences: SettingsFixture().preferences,
+                                                 bells: BellNotifier(sink: FakeNotificationSink()),
+                                                 desktopNotifications: .fake())
+        let commits: [(String, () -> Void)] = [
+            (#"{"check_intervals":{"fast":20}}"#, { view.fastIntervalValue.wrappedValue = 20 }),
+            (#"{"check_intervals":{"normal":65}}"#, { view.normalIntervalValue.wrappedValue = 65 }),
+            (#"{"check_intervals":{"slow":305}}"#, { view.slowIntervalValue.wrappedValue = 305 }),
+            (#"{"remote_enabled":false}"#, { view.remoteEnabledValue.wrappedValue = false }),
+            (#"{"remote_port":8000}"#, { view.remotePortValue.wrappedValue = 8000 }),
+            (#"{"mcp_port":8001}"#, { view.mcpPortValue.wrappedValue = 8001 }),
+            (#"{"notification_source":"osc-7501"}"#, { notifications.sourceSelection.wrappedValue = .programStatus }),
+        ]
+        for (index, (expected, commit)) in commits.enumerated() {
+            commit()
+            let request = await served.request(index + 1)
+            #expect(request?.method == ControlMethod.settingsUpdate)
+            #expect(request.flatMap { object($0.params) } == object(expected), "\(expected)")
+            served.answer(request)
+        }
+    }
+
+    private func object(_ json: String) -> NSDictionary? {
+        (try? JSONSerialization.jsonObject(with: Data(json.utf8))) as? NSDictionary
     }
 
     @Test func theAgentsTabFitsThePaneFloor() async {

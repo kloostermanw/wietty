@@ -132,7 +132,7 @@ final class ServedStore {
 
     /// This Mac's own section's store as the window has it: connected, with a
     /// `settings` part.
-    static func local(_ settings: ServerSettings = ServerSettingsEditsTests.settings) async -> ServedStore {
+    static func local(_ settings: ServerSettings = .sample) async -> ServedStore {
         let served = ServedStore()
         await served.connect()
         await served.send(settings: settings)
@@ -174,4 +174,15 @@ final class ServedStore {
     func drop() {
         link.stop()
     }
+}
+
+extension ServerSettings {
+    /// A `settings` part as the local socket sends it: the defaults, remote access on and
+    /// the MCP server running.
+    static let sample = ServerSettings(
+        scrollbackLines: 10_000,
+        checkIntervals: CheckIntervalsValue(fast: 15, normal: 60, slow: 300),
+        notificationSource: "osc-9-777",
+        remote: RemoteAccessState(enabled: true, port: 7434),
+        mcp: MCPState(port: 7433, status: MCPState.Status.running, statusPort: 7433))
 }
