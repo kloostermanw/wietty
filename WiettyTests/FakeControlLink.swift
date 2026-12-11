@@ -121,6 +121,24 @@ final class ServedStore {
         }
     }
 
+    /// Serves a `settings` part, which only the local socket sends, and returns when the
+    /// store holds it.
+    func send(settings: ServerSettings, sourceLocation: SourceLocation = #_sourceLocation) async {
+        link.arrive(.state(part: ControlPart.settings, value: try! ControlJSON.encode(settings)))
+        await controlUntil("the settings arriving", sourceLocation: sourceLocation) { [store] in
+            store.settings == settings
+        }
+    }
+
+    /// This Mac's own section's store as the window has it: connected, with a
+    /// `settings` part.
+    static func local(_ settings: ServerSettings = ServerSettingsEditsTests.settings) async -> ServedStore {
+        let served = ServedStore()
+        await served.connect()
+        await served.send(settings: settings)
+        return served
+    }
+
     /// The requests the store sent on its current link, in order.
     var requests: [SentRequest] {
         link.sent.compactMap { message in

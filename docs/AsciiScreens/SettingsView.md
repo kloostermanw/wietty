@@ -76,6 +76,53 @@ the panel unframed at the floor and `theTabControlDoesNotWidenThePaneFloor` meas
 it through the pane, and both pin the floor at 480. The section header and the app
 menu spell the feature out in full.
 
+## Where the values come from
+
+The server's settings are not read from `ProjectStore`. Every server field draws the
+local section's store (`WorkspaceStore`, the one the sidebar's Local section is drawn
+from), whose `settings` part only the local socket sends, and each change is a
+`settings.update` with that field's one key, sent on the same store through the local
+section's `SectionRequests` (`ServerSettingsEdits`). The server fields are Terminal
+history, the three periodic checks, "Program notifications come from", "Enable LAN
+remote terminal", the remote Port and the MCP port.
+
+| Field | Draws | Sends | When |
+|---|---|---|---|
+| Scrollback | `settings.scrollback_lines` | `scrollback_lines` | each click of an arrow |
+| Fast, Normal, Slow | `settings.check_intervals` | `check_intervals` with that one tier | each click of an arrow |
+| Program notifications come from | `settings.notification_source` | `notification_source` | a choice in the menu |
+| Enable LAN remote terminal | `settings.remote.enabled` | `remote_enabled` | each toggle |
+| Port (Remote) | `settings.remote.port` | `remote_port` | when the field commits its value |
+| MCP server (port) | `settings.mcp.port` | `mcp_port` | when the field commits its value |
+
+A field holds a draft (`SettingDraft`). State that arrives replaces a draft that was not
+edited and leaves an edited one, the rule of the Edit workspace page's editors
+(`ConfigDraft.next`). When the answer comes, the field shows the state's value: a
+refusal puts it back, and a success shows what the server kept, which for a number
+out of range is the clamped one rather than what was typed. A commit of the value
+already shown sends nothing.
+
+A refusal is the local section's banner, the server's own words, drawn on top of every
+tab as on the Edit workspace page, with a button (`✕`) that dismisses it. It is the same
+message the Local section's header shows.
+
+While the local store has no `settings` part (it has not connected yet, or the socket
+could not be bound) the server's fields are drawn disabled, with the server's defaults
+in them, and one line, "The local server is not reachable.", is drawn at the top of
+each tab that has one (General, Notifications, Remote and MCP). The frontend's own
+fields (the colours, the bell sound, the prompt templates, the remote connections, the
+notification permission) work as before. The Agents tab is still `ProjectStore`'s.
+
+```
+│ ────────────────────────────────────────────────  │
+│  (only after a refused request:)                  │
+│    ⚠ The settings could not be saved.        ✕    │
+│  (only while the local server is not reachable:)  │
+│    ⌁ The local server is not reachable.           │
+│  Terminal history                                 │
+│    …                                               │
+```
+
 ## General (the tab the panel opens on)
 
 ```
@@ -138,7 +185,8 @@ menu spell the feature out in full.
 ```
 
 The "Terminal history" section (`SettingsView.scrollbackSection`) is one stepper,
-`ScrollbackStepper`, bound to `store.scrollbackLines`, and a caption. The stepper's
+`ScrollbackStepper`, bound to the field's draft of the `settings` part's
+`scrollback_lines` (each click sends it), and a caption. The stepper's
 row is laid out as the interval steppers' rows are: the label, then the value in the
 secondary colour, then the arrows. Its bounds, its step, where a click lands, the
 value label and the caption are `ScrollbackControl`'s, outside `SettingsView` so
@@ -510,8 +558,9 @@ Legend:
   header was preserved too and prepended again, and nine toggles left nine copies of
   it. A file from that build is repaired by the next write.
 - `Program notifications come from`: a `Picker` over `NotificationSource.allCases`
-  bound to `$store.notificationSource`, persisted under `notification-source` (see
-  settings-storage.md). "OSC 9 and OSC 777" is the default and what the app did
+  drawing the `settings` part's `notification_source` (a value this build does not
+  know reads as the default), and a choice sends `notification_source`. The server
+  persists it under `notification-source` (see settings-storage.md). "OSC 9 and OSC 777" is the default and what the app did
   before the choice existed; "OSC 7501 (program status)" posts a banner when a
   program starts waiting on you, finishes or fails, and drops the `OSC 9` and
   `OSC 777` of a terminal that reports its status. The row shows program status
@@ -523,7 +572,7 @@ Legend:
   answers the opposite question from the one it was pressed to answer. The test notification's
   target matches no row, so tapping it reopens the window and activates nothing.
 - `Sound`: a `Picker` over `NotificationSettings.soundChoices` bound to
-  `$store.bellSound`: `BellSound.offered` ("None", "Default" for the system alert
+  `$preferences.bellSound`: `BellSound.offered` ("None", "Default" for the system alert
   sound, then every sound in `/System/Library/Sounds` by name), plus the stored sound
   when it is no longer installed, so the control names what is missing rather than
   showing a blank selection. Persisted to `~/.config/wietty/config` under
@@ -538,7 +587,8 @@ Legend:
   four of the branches drawn here, and a render test that could not set them would
   cover one (`SettingsPaneTests.theNotificationsTabRendersInEveryState`).
 - `Fast` / `Normal` / `Slow`: one `Stepper` row each (`SettingsView.intervalStepper`),
-  bound to `$store.checkIntervals.fast`, `.normal`, `.slow`.
+  drawing the `settings` part's `check_intervals.fast`, `.normal` and `.slow`. A click
+  sends `check_intervals` with that one tier.
 - `15 s` / `60 s` / `300 s`: the current value in seconds, shown next to each
   stepper (`CheckIntervals.default`, since these are the defaults before any
   change).
@@ -546,35 +596,44 @@ Legend:
   `step: 5`, clamped to the tier's range (`CheckIntervals.fastRange`,
   `.normalRange`, `.slowRange`).
 
-Changing a value updates `ProjectStore.checkIntervals` directly (the property
-clamps and persists on set), so the new interval takes effect on the
+The server clamps and persists the value, so the new interval takes effect on the
 scheduler's next tick, no restart needed.
 
 - `MCP server` / `Port`: two `TextField`s (`SettingsView.portField`, a
-  `NarrowFieldRow` around a number formatted field) bound to
-  `$store.mcpPort` and `$store.remotePort`. They sat together under one "Ports"
+  `NarrowFieldRow` around a number formatted field) drawing the `settings` part's
+  `mcp.port` and `remote.port`, and sending `mcp_port` and `remote_port` when the
+  field commits its value, which a number formatted field does on Return or when it
+  loses focus rather than on every keystroke. They sat together under one "Ports"
   section before the tabs, which is why each now carries its own caption instead
-  of sharing one. Each value is clamped to `ProjectStore.portRange` (1024 to
-  65535) and persisted on set. `CoreServers`, in the core, follows both by
-  observation and restarts the affected server when a port changes, whoever
-  changed it.
-- `● MCP server listening on …` / `Restart`: always shown. The line is
-  `store.mcpStatus.detail` with the same symbol and colour as the status bar (see
-  `StatusBarView.md`), so a failure reads `⚠ MCP server did not start on port
-  7433: <reason>` in red. `MCPServerHost` reports every status through its
-  `onStatusChange` callback. `Restart` calls `onRestartMCPServer`, handed down from
-  `ContentView` through `RightTerminalView`, which restarts the server on the port
-  it already has.
-- `☐ Enable LAN remote terminal`: `Toggle(isOn: $store.remoteEnabled)`. Off by
-  default. `CoreServers` starts or stops `RemoteServer` as the setting changes,
-  whoever changed it (this toggle or a client's `settings.update`).
-- `⚠ Server did not start`: shown only when `store.remoteStartupError` is set
-  (for example the port is already in use); it replaces the URL/QR until a
-  successful restart clears it.
-- The URL line and QR block appear only while the toggle is on and an active
-  network interface exists. The URL is
-  `http://<lan-ip>:<remotePort>/?token=<token>` (`LocalNetwork.primaryIPv4`,
-  `ProjectStore.remoteToken`); the QR encodes the same URL (`QRCode.image`).
+  of sharing one. The server clamps each value to `ProjectStore.portRange` (1024 to
+  65535) and persists it, and the field then shows the clamped value. `CoreServers`,
+  in the core, follows both by observation and restarts the affected server when a
+  port changes, whoever changed it.
+- `● MCP server listening on …` / `Restart`: always shown. The line is the detail
+  of the `settings` part's `mcp` (`MCPServerStatus(_:)`, a status this build does not
+  know reads as stopped, and stopped while the local server is not reachable) with
+  the same symbol and colour as the status bar (see `StatusBarView.md`), so a failure
+  reads `⚠ MCP server did not start on port 7433: <reason>` in red. `Restart` sends
+  `settings.restart_mcp` on the local store (`ServerSettingsEdits.restartMCP`), which
+  restarts the server on the port it already has; the outcome arrives as the part's
+  `mcp`.
+- `☐ Enable LAN remote terminal`: a `Toggle` drawing the `settings` part's
+  `remote.enabled`, each toggle sending `remote_enabled`. Off by default.
+  `CoreServers` starts or stops `RemoteServer` as the setting changes, whoever
+  changed it (this toggle or another client's `settings.update`).
+- `⚠ Server did not start`: shown only while the `settings` part has a
+  `remote.error` (for example the port is already in use), until a successful
+  restart clears it.
+- The URL line and QR block appear only while the part's `remote.enabled` is on. The
+  URL is the answer to `settings.remote_access` (`RemoteAccessLink`), asked when the
+  tab is shown with remote access on and again when the part's `remote.enabled` or
+  `remote.port` changes; an answer that arrives after a newer ask started is dropped,
+  and turning remote access off clears it. Nothing is drawn until the first answer,
+  and an answer with no URL (the Mac has no active network interface) draws "No
+  active network interface found.". The URL holds the token, so it lives in the
+  view's state only: never in `UIPreferences` or a log line. The QR encodes the same
+  URL (`QRCode.image`). A change of network while the tab stays open leaves the old
+  URL on screen until the tab is shown again.
 - "Remote connections": a `ListSettingsSection` (the title with an Add button on the
   right), one row per `remoteConnections.connections`
   (`SettingsView.RemoteConnectionRow`), each showing the connection's name and

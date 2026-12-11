@@ -3,23 +3,26 @@ import SwiftUI
 import WiettyCore
 import WiettyShared
 
-/// Reads the store and the memory monitor itself and hands `StatusBarView` plain
+/// Reads the local store and the memory monitor itself and hands `StatusBarView` plain
 /// values. Observation tracks what a body reads, so reading them here rather than in
 /// `ContentView.body` means a memory sample or a process starting redraws this bar,
 /// not the whole window.
 struct StatusBarContainer: View {
-    let store: ProjectStore
-    /// This Mac's section's store, whose channel state the counts are made from.
+    /// This Mac's section's store, whose channel state the counts are made from and
+    /// whose `settings` part carries the MCP status (stopped while it has none).
     let local: WorkspaceStore
+    /// The local section's requests: a refused Restart is the section's banner.
+    let requests: SectionRequests
     let memory: AppMemoryMonitor
-    let onRestartMCPServer: () -> Void
 
     var body: some View {
-        StatusBarView(mcpStatus: store.mcpStatus,
+        StatusBarView(mcpStatus: ServerSettingsContent.resolve(local.settings).mcpStatus,
                       runningProcesses: RunningProcessCounts.make(workspaces: local.workspaces,
                                                                  jobs: local.jobs ?? []),
                       memoryBytes: memory.footprintBytes,
-                      onRestartMCPServer: onRestartMCPServer)
+                      onRestartMCPServer: { [local, requests] in
+                          ServerSettingsEdits.restartMCP(on: local, requests: requests)
+                      })
     }
 }
 

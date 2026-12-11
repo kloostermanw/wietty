@@ -3,7 +3,15 @@ import WiettyCore
 import WiettyShared
 
 struct SettingsView: View {
-    @Bindable var store: ProjectStore
+    /// Only for the Agents tab, which is still the store's. Every other server setting
+    /// is the local section's (`local`).
+    let store: ProjectStore
+    /// This Mac's own section's store: the server's fields draw its `settings` part and
+    /// send `settings.update` on it (`ServerSettingsEdits`).
+    let local: WorkspaceStore
+    /// The local section's requests, whose message is the banner drawn on top of the
+    /// page, as on the Edit workspace page.
+    let requests: SectionRequests
     /// This Mac's own view of the settings. See `UIPreferences`.
     @Bindable var preferences: UIPreferences
     let remoteConnections: RemoteConnectionsStore
@@ -21,14 +29,17 @@ struct SettingsView: View {
     /// The prompt templates, the app's own store for the same reason the others are:
     /// the popup lists what this page edits, so both must read the one store.
     let promptTemplates: PromptTemplateStore
-    /// The MCP tab's Restart. `ContentView` owns the server, so it is handed down.
-    let onRestartMCPServer: () -> Void
 
     /// View state, not a preference. The panel is destroyed when the pane shows
     /// anything else, so this resets on the way back in, which is what a user who
     /// left through a terminal row expects. Persisting it would reopen settings on
     /// whatever they last touched, months later.
     @State private var tab = SettingsTab.default
+
+    /// The server fields' drafts against the `settings` part (`SettingDraft`).
+    @State private var drafts: ServerFieldDrafts
+    /// The Remote tab's URL, which holds the token: here and nowhere else.
+    @State private var remoteLink: RemoteAccessLink
 
     // Held here rather than inside the tab's own view, so a half typed connection
     // survives a look at another tab. Leaving the panel altogether still discards
@@ -47,11 +58,18 @@ struct SettingsView: View {
     @State private var newTemplateHint = ""
     @State private var newTemplateBody = ""
 
-    /// - Parameter tab: which tab is up. Defaults to the one the panel opens on;
-    ///   only the tests pass anything else, because only one tab's subtree is built
-    ///   at a time and a render test that could not choose would cover one fifth of
-    ///   the panel while looking like it covered all of it.
+    /// - Parameters:
+    ///   - tab: which tab is up. Defaults to the one the panel opens on; only the
+    ///     tests pass anything else, because only one tab's subtree is built at a time
+    ///     and a render test that could not choose would cover one fifth of the panel
+    ///     while looking like it covered all of it.
+    ///   - remoteLink: the Remote tab's URL. A new one by default, which asks when the
+    ///     tab is shown; only the tests pass one that has an answer, because the ask
+    ///     does not run under `ImageRenderer` and the URL and QR block would otherwise
+    ///     never be drawn there.
     init(store: ProjectStore,
+         local: WorkspaceStore,
+         requests: SectionRequests,
          preferences: UIPreferences,
          remoteConnections: RemoteConnectionsStore,
          remoteWorkspaces: WorkspaceStoresController,
@@ -59,9 +77,11 @@ struct SettingsView: View {
          desktopNotifications: DesktopNotificationSetting,
          ghosttyColors: GhosttyColorSettings,
          promptTemplates: PromptTemplateStore,
-         onRestartMCPServer: @escaping () -> Void = {},
-         tab: SettingsTab = .default) {
-        _store = Bindable(wrappedValue: store)
+         tab: SettingsTab = .default,
+         remoteLink: RemoteAccessLink = RemoteAccessLink()) {
+        self.store = store
+        self.local = local
+        self.requests = requests
         _preferences = Bindable(wrappedValue: preferences)
         self.remoteConnections = remoteConnections
         self.remoteWorkspaces = remoteWorkspaces
@@ -69,9 +89,13 @@ struct SettingsView: View {
         self.desktopNotifications = desktopNotifications
         self.ghosttyColors = ghosttyColors
         self.promptTemplates = promptTemplates
-        self.onRestartMCPServer = onRestartMCPServer
         _tab = State(initialValue: tab)
+        _remoteLink = State(initialValue: remoteLink)
+        _drafts = State(initialValue: ServerFieldDrafts(ServerSettingsContent.resolve(local.settings).shown))
     }
+
+    /// What the server's fields draw, read from the local store each time the body is.
+    private var server: ServerSettingsContent { .resolve(local.settings) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -95,12 +119,16 @@ struct SettingsView: View {
         // beside it. The grouped form scrolls, so the height it is offered is
         // whatever the window has left under the bar and the tab control.
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // State that arrives replaces a draft that was not edited (`SettingDraft`).
+        .onChange(of: local.settings) { _, settings in
+            if let settings { drafts.arrive(settings) }
+        }
     }
 
     @ViewBuilder private var content: some View {
         switch tab {
         case .general:
-            form {
+            form(serverFields: true) {
                 scrollbackSection
                 periodicChecksSection
                 colorsSection
@@ -113,8 +141,10 @@ struct SettingsView: View {
             // about it.
             .task { ghosttyColors.refresh() }
         case .notifications:
-            form { NotificationSettings(store: store, preferences: preferences, bells: bells,
-                                        desktopNotifications: desktopNotifications) }
+            form(serverFields: true) {
+                NotificationSettings(local: local, requests: requests, preferences: preferences,
+                                     bells: bells, desktopNotifications: desktopNotifications)
+            }
         case .agents:
             form { agentsSection }
         case .promptTemplates:
@@ -124,12 +154,18 @@ struct SettingsView: View {
                 // the user's to add or edit outside the app while the window is open.
                 .task { promptTemplates.reload() }
         case .remote:
-            form {
+            form(serverFields: true) {
                 remoteAccessSection
                 remoteConnectionsSection
             }
+            // On the way into the tab, and again when the part's `remote.enabled` or
+            // `remote.port` changes. A newer ask drops an older answer
+            // (`RemoteAccessLink`), and turning remote access off clears the URL.
+            .task(id: remoteLinkKey) {
+                await remoteLink.refresh(on: local, enabled: remoteLinkKey.enabled)
+            }
         case .mcp:
-            form { mcpSection }
+            form(serverFields: true) { mcpSection }
         }
     }
 
@@ -143,11 +179,40 @@ struct SettingsView: View {
     /// label and its value as plain right aligned text, with no border and no
     /// background of its own: nothing said the value was editable, and an empty field
     /// was invisible, indistinguishable from a caption.
-    private func form<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        Form(content: content)
-            .formStyle(.grouped)
-            .textFieldStyle(.roundedBorder)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+    ///
+    /// On top of every tab, the local section's banner, the last refusal in the
+    /// server's words, with a button that dismisses it. On top of each tab with a
+    /// server field (`serverFields`), while the local server is unreachable, the one
+    /// line that says so: those fields are disabled meanwhile.
+    private func form<Content: View>(serverFields: Bool = false,
+                                     @ViewBuilder _ content: () -> Content) -> some View {
+        Form {
+            if let message = requests.message {
+                Section {
+                    HStack(alignment: .firstTextBaseline) {
+                        Label(message, systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.red)
+                            .textSelection(.enabled)
+                        Spacer(minLength: 4)
+                        Button { [requests] in requests.dismiss() } label: {
+                            Image(systemName: "xmark")
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Dismiss")
+                    }
+                }
+            }
+            if serverFields, server == .unreachable {
+                Section {
+                    Label(ServerSettingsContent.unreachableText, systemImage: "bolt.horizontal.circle")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            content()
+        }
+        .formStyle(.grouped)
+        .textFieldStyle(.roundedBorder)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     @ViewBuilder private var agentsSection: some View {
@@ -214,37 +279,47 @@ struct SettingsView: View {
     }
 
     @ViewBuilder private var mcpSection: some View {
+        let status = server.mcpStatus
         Section {
-            portField("MCP server", value: $store.mcpPort)
+            portField("MCP server", value: serverField(.mcpPort, draft: $drafts.mcpPort))
+                .disabled(server == .unreachable)
             HStack {
-                Label(store.mcpStatus.detail, systemImage: StatusBarView.symbol(for: store.mcpStatus.health))
+                Label(status.detail, systemImage: StatusBarView.symbol(for: status.health))
                     .font(.caption)
-                    .foregroundStyle(StatusBarView.color(for: store.mcpStatus.health))
+                    .foregroundStyle(StatusBarView.color(for: status.health))
                 Spacer()
-                Button("Restart", action: onRestartMCPServer)
+                Button("Restart") { ServerSettingsEdits.restartMCP(on: local, requests: requests) }
+                    .disabled(server == .unreachable)
             }
             Text("The loopback TCP port the MCP server listens on. It restarts on the new port as soon as you change it. See docs/mcp.md.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
 
+    /// The toggle and the port are fields of the `settings` part. The URL and its QR
+    /// code are `remoteLink`'s, asked for when the tab is shown with remote access on
+    /// and again when the part's `remote.enabled` or `remote.port` changes; turning it
+    /// off clears them.
     @ViewBuilder private var remoteAccessSection: some View {
+        let remote = server.shown.remote
         Section("Remote access (experimental)") {
-            Toggle("Enable LAN remote terminal", isOn: $store.remoteEnabled)
-            portField("Port", value: $store.remotePort)
-            if let error = store.remoteStartupError {
+            Toggle("Enable LAN remote terminal",
+                   isOn: serverField(.remoteEnabled, draft: $drafts.remoteEnabled))
+                .disabled(server == .unreachable)
+            portField("Port", value: serverField(.remotePort, draft: $drafts.remotePort))
+                .disabled(server == .unreachable)
+            if let error = remote.error {
                 Label("Server did not start: \(error)", systemImage: "exclamationmark.triangle.fill")
                     .font(.caption).foregroundStyle(.red)
             }
-            if store.remoteEnabled {
-                if let ip = LocalNetwork.primaryIPv4() {
-                    let url = "http://\(ip):\(store.remotePort)/?token=\(store.remoteToken.value)"
+            if remote.enabled {
+                if let url = remoteLink.url {
                     Text(url).font(.caption).textSelection(.enabled)
                     if let qr = QRCode.image(from: url) {
                         Image(nsImage: qr).interpolation(.none).resizable()
                             .frame(width: 140, height: 140)
                     }
-                } else {
+                } else if remoteLink.asked {
                     Text("No active network interface found.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -252,6 +327,18 @@ struct SettingsView: View {
             Text("Serves a browser terminal to other devices on your local network, on the TCP port above. Anyone with this URL can read and type into your sessions. Traffic is unencrypted, so use it only on trusted networks.")
                 .font(.caption).foregroundStyle(.secondary)
         }
+    }
+
+    /// What the Remote tab's URL is asked again for: the part's `remote.enabled` and
+    /// `remote.port`. Not enabled while there is no part, which clears the URL.
+    private struct RemoteLinkKey: Equatable {
+        let enabled: Bool
+        let port: Int
+    }
+
+    private var remoteLinkKey: RemoteLinkKey {
+        let remote = server.shown.remote
+        return RemoteLinkKey(enabled: server != .unreachable && remote.enabled, port: remote.port)
     }
 
     @ViewBuilder private var remoteConnectionsSection: some View {
@@ -294,24 +381,31 @@ struct SettingsView: View {
     @ViewBuilder private var scrollbackSection: some View {
         Section("Terminal history") {
             scrollbackStepper
+                .disabled(server == .unreachable)
             Text(ScrollbackControl.caption())
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
 
-    /// The section's one control, bound to the store's own property so the
-    /// property's `didSet` is what clamps and persists. Not private, so a test can
-    /// click this stepper and see the store change. That the section draws it, and
-    /// that its arrows call the right method, no test proves.
+    /// The section's one control, bound to the field's draft, so a click sends
+    /// `settings.update` with `scrollback_lines` and the server clamps and persists.
+    /// Not private, so a test can click this stepper and see what is sent. That the
+    /// section draws it, and that its arrows call the right method, no test proves.
     var scrollbackStepper: ScrollbackStepper {
-        ScrollbackStepper(lines: $store.scrollbackLines)
+        ScrollbackStepper(lines: serverField(.scrollbackLines, draft: $drafts.scrollbackLines))
     }
 
     @ViewBuilder private var periodicChecksSection: some View {
         Section("Periodic checks") {
-            intervalStepper("Fast", value: $store.checkIntervals.fast, range: CheckIntervals.fastRange)
-            intervalStepper("Normal", value: $store.checkIntervals.normal, range: CheckIntervals.normalRange)
-            intervalStepper("Slow", value: $store.checkIntervals.slow, range: CheckIntervals.slowRange)
+            Group {
+                intervalStepper("Fast", value: serverField(.fastInterval, draft: $drafts.fastInterval),
+                                range: CheckIntervals.fastRange)
+                intervalStepper("Normal", value: serverField(.normalInterval, draft: $drafts.normalInterval),
+                                range: CheckIntervals.normalRange)
+                intervalStepper("Slow", value: serverField(.slowInterval, draft: $drafts.slowInterval),
+                                range: CheckIntervals.slowRange)
+            }
+            .disabled(server == .unreachable)
             Text("Seconds between checks for each tier. Which check runs at which tier depends on context (collapsed vs expanded workspace, pending CI, attention). See docs/periodic-checks.md.")
                 .font(.caption).foregroundStyle(.secondary)
         }
@@ -459,6 +553,12 @@ struct SettingsView: View {
         return true
     }
 
+    /// A server field's binding on the local store (`ServerSettingsEdits.field`).
+    private func serverField<Value: Equatable>(_ field: ServerSettingsField<Value>,
+                                               draft: Binding<SettingDraft<Value>>) -> Binding<Value> {
+        ServerSettingsEdits.field(field, draft: draft, on: local, requests: requests)
+    }
+
     private func portField(_ label: String, value: Binding<Int>) -> some View {
         NarrowFieldRow(label) {
             TextField(label, value: value, format: .number.grouping(.never))
@@ -484,7 +584,9 @@ struct SettingsView: View {
 /// verdict on the last test. Both are answers that arrive asynchronously and neither
 /// is a preference, so neither belongs on the store.
 struct NotificationSettings: View {
-    @Bindable var store: ProjectStore
+    /// The local section's store, whose `settings` part holds the notification source.
+    let local: WorkspaceStore
+    let requests: SectionRequests
     @Bindable var preferences: UIPreferences
     let bells: BellNotifier
     /// The `desktop-notifications` gate. Drawn on this tab because it is where
@@ -505,6 +607,8 @@ struct NotificationSettings: View {
     /// macOS no longer installs is otherwise a button that does nothing, which reads
     /// as broken rather than as a sound that is gone.
     @State private var soundPreviewFailed = false
+    /// The notification source's draft against the `settings` part (`SettingDraft`).
+    @State private var source: SettingDraft<String>
 
     /// - Parameters:
     ///   - permission: what the tab starts out believing,
@@ -514,18 +618,29 @@ struct NotificationSettings: View {
     ///     `task` below answers; only the tests pass anything else, because these
     ///     decide five of the branches drawn here and a render test that could not
     ///     set them would cover one.
-    init(store: ProjectStore, preferences: UIPreferences, bells: BellNotifier,
+    init(local: WorkspaceStore, requests: SectionRequests, preferences: UIPreferences, bells: BellNotifier,
          desktopNotifications: DesktopNotificationSetting,
          permission: NotificationPermission? = nil,
          testResult: BellNotifier.TestResult? = nil,
          requestFailure: String? = nil) {
-        _store = Bindable(wrappedValue: store)
+        self.local = local
+        self.requests = requests
         _preferences = Bindable(wrappedValue: preferences)
         self.bells = bells
         self.desktopNotifications = desktopNotifications
         _permission = State(initialValue: permission)
         _testResult = State(initialValue: testResult)
         _requestFailure = State(initialValue: requestFailure)
+        _source = State(initialValue: SettingDraft(
+            ServerSettingsContent.resolve(local.settings).shown.notificationSource))
+    }
+
+    /// The picker's selection: the draft, read as a `NotificationSource` (a value this
+    /// build does not know reads as the default), and a choice sent as its raw value.
+    private var sourceSelection: Binding<NotificationSource> {
+        let field = ServerSettingsEdits.field(.notificationSource, draft: $source, on: local, requests: requests)
+        return Binding(get: { NotificationSource(stored: field.wrappedValue) },
+                       set: { field.wrappedValue = $0.rawValue })
     }
 
     var body: some View {
@@ -590,11 +705,12 @@ struct NotificationSettings: View {
         }
 
         Section("Program status (OSC 7501)") {
-            Picker("Program notifications come from", selection: $store.notificationSource) {
+            Picker("Program notifications come from", selection: sourceSelection) {
                 ForEach(NotificationSource.allCases) { source in
                     Text(source.title).tag(source)
                 }
             }
+            .disabled(local.settings == nil)
             Text("A program can also report what it is doing with OSC 7501: working, waiting on you, finished, or failed. Claude Code does from version 2.1.295. The terminal's row shows it either way, with the program's message when you hover over it.")
                 .font(.caption).foregroundStyle(.secondary)
             Text("Choose OSC 7501 to get a banner when a program starts waiting on you, finishes, or fails. A terminal that reports its status then has its OSC 9 and OSC 777 notifications dropped, because the same agent usually sends both and you would be told twice. A terminal that never reports a status keeps its OSC 9 and OSC 777 banners.")
@@ -656,6 +772,9 @@ struct NotificationSettings: View {
         .task {
             permission = await bells.permission()
             desktopNotifications.refresh()
+        }
+        .onChange(of: local.settings?.notificationSource) { _, arrived in
+            if let arrived { source.arrive(arrived) }
         }
     }
 

@@ -145,7 +145,6 @@ struct ContentView: View {
                                       onRestartRow: { restartRow($0) },
                                       remoteBusy: remoteBusy,
                                       onRemoteRowGone: { router.rowGone($0, replacement: $1) },
-                                      onRestartMCPServer: { runtime.restartMCP() },
                                       workspaceManagement: { management(for: $0) },
                                       logOpens: router.logOpens)
                 }
@@ -155,8 +154,7 @@ struct ContentView: View {
         // Under both halves rather than the right column, because what it reports
         // belongs to the app, not to whatever the pane shows.
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            StatusBarContainer(store: store, local: localWorkspaces, memory: memory,
-                               onRestartMCPServer: { runtime.restartMCP() })
+            StatusBarContainer(local: localWorkspaces, requests: localRequests, memory: memory)
         }
         // Up under the hidden title bar, so the sidebar's buttons and the pane's bar
         // are the row the traffic lights sit in rather than a second row below an

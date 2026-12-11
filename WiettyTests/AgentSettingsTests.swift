@@ -13,12 +13,15 @@ import WiettyShared
 @MainActor
 @Suite struct AgentSettingsTests {
     private func settings(_ agents: [AgentDefinition]) -> SettingsView {
+        // The agents are still `ProjectStore`'s; the local store only has to exist.
+        let local = ServedStore()
         let defaults = UserDefaults(suiteName: UUID().uuidString)!
         let connections = RemoteConnectionsStore(defaults: defaults)
         let fixture = SettingsFixture(defaults: defaults)
         let store = fixture.store
         store.agents = agents
-        return SettingsView(store: store, preferences: fixture.preferences,
+        return SettingsView(store: store, local: local.store, requests: SectionRequests(),
+                            preferences: fixture.preferences,
                             remoteConnections: connections,
                             remoteWorkspaces: WorkspaceStoresController(connections: connections),
                             bells: BellNotifier(sink: FakeNotificationSink()),

@@ -1,0 +1,253 @@
+import Foundation
+import Observation
+import SwiftUI
+import WiettyCore
+import WiettyShared
+
+/// What the Settings page's server fields draw, from the local section's store. Pure.
+///
+/// The server's settings reach this window as the `settings` part, which only the
+/// local socket sends. Until it has arrived (the store is not connected yet, or the
+/// socket could not be bound) the fields are drawn disabled under one line saying so.
+enum ServerSettingsContent: Equatable {
+    /// No `settings` part: not connected, or no local socket.
+    case unreachable
+    case settings(ServerSettings)
+
+    /// The one line at the top of each tab with a server field while `unreachable`.
+    static let unreachableText = "The local server is not reachable."
+
+    static func resolve(_ settings: ServerSettings?) -> ServerSettingsContent {
+        settings.map { .settings($0) } ?? .unreachable
+    }
+
+    /// The values the fields draw: the state's, or while unreachable the server's
+    /// defaults, which the disabled fields show until the part arrives.
+    @MainActor var shown: ServerSettings {
+        switch self {
+        case let .settings(settings): settings
+        case .unreachable: Self.defaults
+        }
+    }
+
+    /// The MCP status the MCP tab and the status bar draw: stopped while unreachable.
+    var mcpStatus: MCPServerStatus {
+        switch self {
+        case let .settings(settings): MCPServerStatus(settings.mcp)
+        case .unreachable: .stopped
+        }
+    }
+
+    /// The default ports are those of the servers' own types, which are main actor's.
+    @MainActor private static let defaults = ServerSettings(
+        scrollbackLines: TerminalScrollback.defaultLines,
+        checkIntervals: CheckIntervalsValue(fast: CheckIntervals.default.fast,
+                                            normal: CheckIntervals.default.normal,
+                                            slow: CheckIntervals.default.slow),
+        notificationSource: NotificationSource.desktopNotifications.rawValue,
+        remote: RemoteAccessState(enabled: false, port: RemoteServer.defaultPort),
+        mcp: MCPState(port: MCPServerHost.defaultPort, status: MCPState.Status.stopped))
+}
+
+/// One server field: where its value is in the `settings` part, and the
+/// `settings.update` that carries a new one, with that one key and no other.
+struct ServerSettingsField<Value: Equatable> {
+    let read: (ServerSettings) -> Value
+    let change: (Value) -> SettingsUpdateParams
+}
+
+extension ServerSettingsField where Value == Int {
+    static var scrollbackLines: Self {
+        Self(read: \.scrollbackLines, change: { SettingsUpdateParams(scrollbackLines: $0) })
+    }
+    static var fastInterval: Self {
+        Self(read: \.checkIntervals.fast,
+             change: { SettingsUpdateParams(checkIntervals: CheckIntervalsChange(fast: $0)) })
+    }
+    static var normalInterval: Self {
+        Self(read: \.checkIntervals.normal,
+             change: { SettingsUpdateParams(checkIntervals: CheckIntervalsChange(normal: $0)) })
+    }
+    static var slowInterval: Self {
+        Self(read: \.checkIntervals.slow,
+             change: { SettingsUpdateParams(checkIntervals: CheckIntervalsChange(slow: $0)) })
+    }
+    static var remotePort: Self {
+        Self(read: \.remote.port, change: { SettingsUpdateParams(remotePort: $0) })
+    }
+    static var mcpPort: Self {
+        Self(read: \.mcp.port, change: { SettingsUpdateParams(mcpPort: $0) })
+    }
+}
+
+extension ServerSettingsField where Value == Bool {
+    static var remoteEnabled: Self {
+        Self(read: \.remote.enabled, change: { SettingsUpdateParams(remoteEnabled: $0) })
+    }
+}
+
+extension ServerSettingsField where Value == String {
+    /// Kept as the part has it, "osc-9-777" or "osc-7501".
+    static var notificationSource: Self {
+        Self(read: \.notificationSource, change: { SettingsUpdateParams(notificationSource: $0) })
+    }
+}
+
+/// A server field's draft: what the control draws, against the state it was last shown.
+///
+/// The rule of the Edit workspace page's editors (`ConfigDraft.next`): state that
+/// arrives replaces a draft that was not edited and leaves an edited one. A send's
+/// answer settles it: a refusal puts the state's value back, and so does a success
+/// when nothing was edited since, because the server clamps a value out of range and
+/// the field must show what it kept rather than what was typed.
+struct SettingDraft<Value: Equatable>: Equatable {
+    private(set) var value: Value
+    /// The state's value the draft was last matched with.
+    private(set) var shown: Value
+
+    init(_ value: Value) {
+        self.value = value
+        shown = value
+    }
+
+    /// The control committed `new`. False when that is what the field already draws,
+    /// which sends nothing.
+    mutating func edit(_ new: Value) -> Bool {
+        guard new != value else { return false }
+        value = new
+        return true
+    }
+
+    mutating func arrive(_ state: Value) {
+        value = ConfigDraft.next(draft: value, shown: shown, arrived: state)
+        shown = state
+    }
+
+    /// The answer to the send of `sent`, with the state's value now (nil while there is
+    /// no state, which keeps the last one shown).
+    mutating func answered(_ succeeded: Bool, sent: Value, state: Value?) {
+        let state = state ?? shown
+        if !succeeded || value == sent { value = state }
+        shown = state
+    }
+}
+
+/// The drafts of the server fields `SettingsView` draws. The notification source's is
+/// `NotificationSettings`' own.
+struct ServerFieldDrafts: Equatable {
+    var scrollbackLines: SettingDraft<Int>
+    var fastInterval: SettingDraft<Int>
+    var normalInterval: SettingDraft<Int>
+    var slowInterval: SettingDraft<Int>
+    var remoteEnabled: SettingDraft<Bool>
+    var remotePort: SettingDraft<Int>
+    var mcpPort: SettingDraft<Int>
+
+    init(_ settings: ServerSettings) {
+        scrollbackLines = SettingDraft(settings.scrollbackLines)
+        fastInterval = SettingDraft(settings.checkIntervals.fast)
+        normalInterval = SettingDraft(settings.checkIntervals.normal)
+        slowInterval = SettingDraft(settings.checkIntervals.slow)
+        remoteEnabled = SettingDraft(settings.remote.enabled)
+        remotePort = SettingDraft(settings.remote.port)
+        mcpPort = SettingDraft(settings.mcp.port)
+    }
+
+    mutating func arrive(_ settings: ServerSettings) {
+        scrollbackLines.arrive(settings.scrollbackLines)
+        fastInterval.arrive(settings.checkIntervals.fast)
+        normalInterval.arrive(settings.checkIntervals.normal)
+        slowInterval.arrive(settings.checkIntervals.slow)
+        remoteEnabled.arrive(settings.remote.enabled)
+        remotePort.arrive(settings.remote.port)
+        mcpPort.arrive(settings.mcp.port)
+    }
+}
+
+/// The Settings page's requests on the local section's store, each through the
+/// section's `SectionRequests`, so a refusal is the section's banner with the server's
+/// words. Nothing is changed ahead of the answer but the field's own draft.
+@MainActor
+enum ServerSettingsEdits {
+    /// Sends one change. True when the server took it; a refusal is the section's banner.
+    static func send(_ change: SettingsUpdateParams, on store: WorkspaceStore,
+                     requests: SectionRequests) async -> Bool {
+        await requests.perform { try await store.updateSettings(change) }
+    }
+
+    /// The status bar's and the MCP tab's Restart. The outcome arrives as the part's
+    /// `mcp` status.
+    static func restartMCP(on store: WorkspaceStore, requests: SectionRequests) {
+        requests.run { try await store.restartMCP() }
+    }
+
+    /// The binding a server field's control is handed: it draws the draft, and a set is
+    /// the moment the control commits, which sends the field's one key and settles the
+    /// draft with the answer (`SettingDraft`).
+    static func field<Value: Equatable>(_ field: ServerSettingsField<Value>, draft: Binding<SettingDraft<Value>>,
+                                        on store: WorkspaceStore, requests: SectionRequests) -> Binding<Value> {
+        Binding(
+            get: { draft.wrappedValue.value },
+            set: { new in
+                guard draft.wrappedValue.edit(new) else { return }
+                Task { @MainActor in
+                    let succeeded = await send(field.change(new), on: store, requests: requests)
+                    draft.wrappedValue.answered(succeeded, sent: new, state: store.settings.map(field.read))
+                }
+            })
+    }
+}
+
+extension MCPServerStatus {
+    /// The part's `mcp`, as the status bar and the MCP tab draw it. A status with no
+    /// `status_port` speaks of the configured port, and one this build does not know
+    /// reads as stopped.
+    init(_ state: MCPState) {
+        let port = state.statusPort ?? state.port
+        switch state.status {
+        case MCPState.Status.starting: self = .starting(port: port)
+        case MCPState.Status.running: self = .running(port: port)
+        case MCPState.Status.failed: self = .failed(port: port, message: state.message ?? "")
+        default: self = .stopped
+        }
+    }
+}
+
+/// The Remote tab's URL: asked when shown with remote access on, again when it changes.
+///
+/// The URL holds the remote access token, so it lives here, in the view's state, and
+/// nowhere else: no preference, no log line. `settings.remote_access` is the only
+/// message that carries it.
+@MainActor @Observable final class RemoteAccessLink {
+    private(set) var url: String?
+    /// False until the first answer: until then nothing is drawn, and after it a nil
+    /// `url` is "No active network interface found.".
+    private(set) var asked = false
+    /// Bumped by every refresh, so an answer that arrives after a newer refresh started
+    /// is dropped.
+    @ObservationIgnored private var generation = 0
+
+    /// Asks for the URL when `enabled`, and clears it when not. A failed ask clears it
+    /// too: a URL kept from before could name a port that is no longer served.
+    func refresh(on store: WorkspaceStore, enabled: Bool) async {
+        generation += 1
+        let mine = generation
+        guard enabled else {
+            url = nil
+            asked = false
+            return
+        }
+        let answer: String?
+        do {
+            answer = try await store.remoteAccessURL()
+        } catch {
+            guard mine == generation else { return }
+            url = nil
+            asked = false
+            return
+        }
+        guard mine == generation else { return }
+        url = answer
+        asked = true
+    }
+}
