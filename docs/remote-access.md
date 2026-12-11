@@ -1052,7 +1052,9 @@ The remote access token is not in the part, and neither is the URL that holds it
 This app's Settings page and its status bar draw the part from the local section's store:
 each server field shows its value and sends `settings.update` with its one key, the MCP
 status and Restart are the part's `mcp` and `settings.restart_mcp`, and the Remote tab's URL
-is the answer to `settings.remote_access`, kept in the page's own state (see
+is the answer to `settings.remote_access`, kept in the page's own state. Its Agents tab
+lists the same store's `agents` part and sends `agent.create`, `agent.update` (with all three
+fields), `agent.move` (one, on the drop of a drag) and `agent.delete` on it (see
 `docs/AsciiScreens/SettingsView.md`).
 
 ### Errors

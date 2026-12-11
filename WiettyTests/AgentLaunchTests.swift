@@ -61,9 +61,13 @@ import WiettyCore
     @Test func theRowRemembersTheLineItWasOpenedWith() async throws {
         let fake = FakeTerminalService()
         let store = try store(fake)
+        // In the list, so the delete below is one: an id the list does not hold is refused.
+        let id = try store.createAgent(name: codex.name, command: codex.command,
+                                       defaultArguments: codex.defaultArguments)
+        let listed = try #require(store.agents.first { $0.id == id })
 
-        try await store.openAgentThrowing(codex, for: store.projects[0])
-        store.removeAgent(id: codex.id)
+        try await store.openAgentThrowing(listed, for: store.projects[0])
+        try store.deleteAgent(id: id)
 
         #expect(store.projects[0].terminals[0].command == "codex --model o3")
     }

@@ -14,7 +14,8 @@ enum ServerSettingsContent: Equatable {
     case unreachable
     case settings(ServerSettings)
 
-    /// The one line at the top of each tab with a server field while `unreachable`.
+    /// The one line at the top of each tab with a server field, and of the Agents tab,
+    /// while `unreachable`.
     static let unreachableText = "The local server is not reachable."
 
     static func resolve(_ settings: ServerSettings?) -> ServerSettingsContent {
@@ -35,12 +36,13 @@ enum ServerSettingsContent: Equatable {
     var acceptsChanges: Bool { self != .unreachable }
 
     /// The line drawn at the top of `tab`: the unreachable line on a tab with a server
-    /// field while unreachable, else none.
+    /// field, and on the Agents tab (whose list is the server's), while unreachable,
+    /// else none.
     func notice(on tab: SettingsTab) -> String? {
         guard !acceptsChanges else { return nil }
         switch tab {
-        case .general, .notifications, .remote, .mcp: return Self.unreachableText
-        case .agents, .promptTemplates: return nil
+        case .general, .notifications, .agents, .remote, .mcp: return Self.unreachableText
+        case .promptTemplates: return nil
         }
     }
 
@@ -209,6 +211,43 @@ enum ServerSettingsEdits {
                     draft.wrappedValue.answered(succeeded, sent: new, state: store.settings.map(field.read))
                 }
             })
+    }
+}
+
+/// The Agents tab's requests. The list is the local store's `agents` part, so nothing
+/// changes in the tab ahead of the answer; the state the server writes before it
+/// answers is what the list draws next.
+extension ServerSettingsEdits {
+    /// Sends `agent.create`. True when the server took it, which is when the add form
+    /// clears; a refusal is the section's banner and the form keeps what was typed.
+    static func createAgent(name: String, command: String, defaultArguments: String,
+                            on store: WorkspaceStore, requests: SectionRequests) async -> Bool {
+        await requests.perform {
+            _ = try await store.createAgent(name: name, command: command, defaultArguments: defaultArguments)
+        }
+    }
+
+    /// Sends `agent.update` with all three fields as the row's editor holds them, so a
+    /// field cleared there is cleared on the server. True when the server took it,
+    /// which is when the row leaves edit mode.
+    static func updateAgent(_ agent: Agent, on store: WorkspaceStore, requests: SectionRequests) async -> Bool {
+        await requests.perform {
+            try await store.updateAgent(agent.id, name: agent.name, command: agent.command,
+                                        defaultArguments: agent.defaultArguments)
+        }
+    }
+
+    /// A drop of a dragged agent, as the one `agent.move` the wire knows: `to` is where
+    /// the drop puts it against the store's agents as they are now (`ConfigDraft.drop`).
+    /// A drag that ends where it started, or an agent the state no longer has, sends
+    /// nothing.
+    static func moveAgent(_ agent: UUID, dropped: [UUID], on store: WorkspaceStore, requests: SectionRequests) {
+        guard let to = ConfigDraft.drop(agent, dropped: dropped, state: store.agents.map(\.id)) else { return }
+        requests.run { try await store.moveAgent(agent, to: to) }
+    }
+
+    static func deleteAgent(_ agent: UUID, on store: WorkspaceStore, requests: SectionRequests) {
+        requests.run { try await store.deleteAgent(agent) }
     }
 }
 

@@ -78,7 +78,8 @@ menu spell the feature out in full.
 
 ## Where the values come from
 
-The server's settings are not read from `ProjectStore`. Every server field draws the
+The server's settings and agents are not read from `ProjectStore`, and the page is
+handed none. Every server field draws the
 local section's store (`WorkspaceStore`, the one the sidebar's Local section is drawn
 from), whose `settings` part only the local socket sends, and each change is a
 `settings.update` with that field's one key, sent on the same store through the local
@@ -109,11 +110,12 @@ message the Local section's header shows.
 While the local store has no `settings` part (it has not connected yet, or the socket
 could not be bound) the server's fields are drawn disabled, with the server's defaults
 in them, and one line, "The local server is not reachable.", is drawn at the top of
-each tab that has one (General, Notifications, Remote and MCP); the MCP tab's Restart
+each tab that has one (General, Notifications, Remote and MCP) and of the Agents tab,
+whose list is then empty and whose add form is disabled; the MCP tab's Restart
 and the status bar's are disabled too. Which tab draws the line and whether the fields
 take input are `ServerSettingsContent.notice(on:)` and `acceptsChanges`. The frontend's own
 fields (the colours, the bell sound, the prompt templates, the remote connections, the
-notification permission) work as before. The Agents tab is still `ProjectStore`'s.
+notification permission) work as before.
 
 ```
 │ ────────────────────────────────────────────────  │
@@ -247,7 +249,7 @@ The two colour sections are `SettingsView.colorsSection` and
 (`ColorPicker`, `labelsHidden`, opacity off). The reset sits between the label and
 the well so a grouped form does not push it past the well.
 
-The first section is Wietty's own sidebar colours, held on `ProjectStore`
+The first section is Wietty's own sidebar colours, held on `UIPreferences`
 (`SidebarColors`) and persisted to `~/.config/wietty/config` as `color-*` keys (see
 settings-storage.md). A well is empty (drawing the current default) until a colour is
 set; the reset clears it back to nil, which removes the line. The colours reach the
@@ -391,17 +393,29 @@ holds settings of its own.
 ```
 
 A `ListSettingsSection` (the title with an Add button on the right), then one row per
-`store.agents` (`AgentRow`), each showing the agent's name and, under it in secondary
-text, the line starting it types (`AgentDefinition.launchCommand`) rather than the
-command and the arguments as two separate facts. Editing (✎) swaps the row for an
-inline Name / Command / Default Arguments form with Cancel and Save; Save is disabled
-until both a name and a command are present (`AgentDefinition.isValid`). The add form
-is hidden until the list is empty or Add is pressed, and folds away again on a
-successful add; "Add Agent" is disabled by the same rule. The rows are draggable to
-reorder the menu (`ReorderableForEach` calling `store.moveAgent`).
+agent of the local section's store's `agents` part (`AgentRow`, on the package's
+`Agent`), each showing the agent's name and, under it in secondary text, the line
+starting it types (`AgentDefinition.launchCommand`) rather than the command and the
+arguments as two separate facts. Editing (✎) swaps the row for an inline Name /
+Command / Default Arguments form with Cancel and Save; Save is disabled until both a
+name and a command are present (`AgentDefinition.isValid`). The add form is hidden
+until the list is empty or Add is pressed; "Add Agent" is disabled by the same rule.
 
-The list is a preference like the ports and the bell sound: held on `ProjectStore`,
-persisted to `~/.config/wietty/config` as `agent.0.name`/`.command`/`.args` (see
+Every change is a request on the local store (`ServerSettingsEdits`), and the list is
+the state's, so nothing changes in the tab ahead of the answer. "Add Agent" sends
+`agent.create`; the form clears and folds away only when the server took it, and on a
+refusal keeps what was typed. Save sends `agent.update` with all three fields; the row
+leaves edit mode only when the server took it, and on a refusal keeps what was typed.
+🗑 sends `agent.delete`. The rows are draggable to reorder the menu
+(`ReorderableForEach`): the drag reorders the list in place while it goes on, and the
+drop sends one `agent.move` whose `to` is where the drop puts the agent against the
+state as it is then (`ConfigDraft.drop`). A drag that ends where it started sends
+nothing, and after the drop the list is the state's again. A refusal is the section's
+banner on top of the tab. While the local server is not reachable the list is empty,
+the add form is disabled and the tab draws the line that says so.
+
+The list is a preference like the ports and the bell sound: held on `ProjectStore` on
+the server's side, read over the control channel as the `agents` part, persisted to `~/.config/wietty/config` as `agent.0.name`/`.command`/`.args` (see
 settings-storage.md), and seeded with Claude on a fresh install so the workspace menu
 is not empty before anyone has been here. Seeding happens only when migrating an
 install that never stored a list, never on an empty file, so deleting the last agent
