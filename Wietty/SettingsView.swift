@@ -50,6 +50,8 @@ struct SettingsView: View {
     @State private var newAgentName = ""
     @State private var newAgentCommand = ""
     @State private var newAgentArguments = ""
+    /// True while "Add Agent"'s request is on its way, which disables the button.
+    @State private var addingAgent = false
     /// See `ReorderableForEach`'s `ends` and `stateMark`, for the agents' list.
     @State private var agentDragEnds = 0
     @State private var agentStateMark = 0
@@ -171,9 +173,11 @@ struct SettingsView: View {
             }
             // On the way into the tab, and again when the part's `remote.enabled` or
             // `remote.port` changes. A newer ask drops an older answer
-            // (`RemoteAccessLink`), and turning remote access off clears the URL.
+            // (`RemoteAccessLink`), a URL answered for the same key stays drawn until the
+            // new answer, and turning remote access off clears the URL.
             .task(id: remoteLinkKey) {
-                await remoteLink.refresh(on: local, requests: requests, enabled: remoteLinkKey.enabled)
+                await remoteLink.refresh(on: local, requests: requests, enabled: remoteLinkKey.enabled,
+                                         port: remoteLinkKey.port)
             }
         case .mcp:
             form(notice: server.notice(on: .mcp)) { mcpSection }
@@ -236,7 +240,10 @@ struct SettingsView: View {
             ReorderableForEach(items: agents, ends: agentDragEnds, stateMark: agentStateMark,
                                onForeignDrop: { agentDragEnds += 1 },
                                onDrop: { [local, requests] agent, dropped, _ in
-                                   ServerSettingsEdits.moveAgent(agent, dropped: dropped, on: local, requests: requests)
+                                   // Awaited, so the drag's order is drawn until the answer,
+                                   // by which time the state has the move.
+                                   _ = await ServerSettingsEdits.moveAgent(agent, dropped: dropped,
+                                                                           on: local, requests: requests)
                                }) { agent in
                 AgentRow(agent: agent,
                          onUpdate: { [local, requests] in
@@ -254,7 +261,7 @@ struct SettingsView: View {
                 HStack {
                     Spacer()
                     Button("Add Agent") { Task { if await addAgent() { collapse() } } }
-                        .disabled(!newAgent.isValid)
+                        .disabled(!newAgent.isValid || addingAgent)
                 }
             }
             .disabled(!server.acceptsChanges)
@@ -526,7 +533,9 @@ struct SettingsView: View {
     /// Sends `agent.create`, and clears the form only when the server took it: on a
     /// refusal the form keeps what was typed under the section's banner.
     private func addAgent() async -> Bool {
-        guard newAgent.isValid else { return false }
+        guard newAgent.isValid, !addingAgent else { return false }
+        addingAgent = true
+        defer { addingAgent = false }
         guard await ServerSettingsEdits.createAgent(name: newAgentName, command: newAgentCommand,
                                                     defaultArguments: newAgentArguments,
                                                     on: local, requests: requests) else { return false }
@@ -941,9 +950,9 @@ struct AgentRow: View {
     let onDelete: () -> Void
 
     @State private var isEditing: Bool
-    @State private var name: String
-    @State private var command: String
-    @State private var arguments: String
+    @State private var fields: AgentFields
+    /// True while a Save's request is on its way, which disables Save.
+    @State private var saving = false
 
     init(agent: Agent, isEditing: Bool = false,
          onUpdate: @escaping @MainActor (Agent) async -> Bool, onDelete: @escaping () -> Void) {
@@ -951,21 +960,19 @@ struct AgentRow: View {
         self.onUpdate = onUpdate
         self.onDelete = onDelete
         _isEditing = State(initialValue: isEditing)
-        _name = State(initialValue: agent.name)
-        _command = State(initialValue: agent.command)
-        _arguments = State(initialValue: agent.defaultArguments)
+        _fields = State(initialValue: AgentFields(agent))
     }
 
     var body: some View {
         if isEditing {
             VStack(alignment: .leading, spacing: 6) {
-                TextField("Name", text: $name)
-                TextField("Command", text: $command)
-                TextField("Default Arguments", text: $arguments)
+                TextField("Name", text: $fields.name)
+                TextField("Command", text: $fields.command)
+                TextField("Default Arguments", text: $fields.arguments)
                 HStack {
                     Button("Cancel") { cancelEditing() }
                     Spacer()
-                    Button("Save") { Task { await save() } }.disabled(!edited.isValid)
+                    Button("Save") { save() }.disabled(!fields.isValid || saving)
                 }
             }
             .settingsFormBox()
@@ -979,7 +986,7 @@ struct AgentRow: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button(action: { isEditing = true }) {
+                Button(action: beginEditing) {
                     Image(systemName: "pencil")
                 }
                 .buttonStyle(.borderless)
@@ -1000,23 +1007,52 @@ struct AgentRow: View {
                         defaultArguments: agent.defaultArguments)
     }
 
-    /// What the fields currently describe, keeping the id: an edit replaces the
-    /// entry it started from rather than adding a second one.
-    private var edited: AgentDefinition {
-        AgentDefinition(id: agent.id, name: name, command: command, defaultArguments: arguments)
+    /// The editor opens on the agent as the state has it now, not on what it held when
+    /// the row was made or last edited: Save sends all three fields, so a stale field
+    /// would overwrite a change made meanwhile.
+    private func beginEditing() {
+        fields = AgentFields(agent)
+        isEditing = true
     }
 
     private func cancelEditing() {
-        name = agent.name
-        command = agent.command
-        arguments = agent.defaultArguments
+        fields = AgentFields(agent)
         isEditing = false
     }
 
-    private func save() async {
-        guard edited.isValid else { return }
-        let sent = Agent(id: agent.id, name: name, command: command, defaultArguments: arguments)
-        if await onUpdate(sent) { isEditing = false }
+    private func save() {
+        guard fields.isValid, !saving else { return }
+        saving = true
+        let sent = fields.agent(id: agent.id)
+        Task {
+            if await onUpdate(sent) { isEditing = false }
+            saving = false
+        }
+    }
+}
+
+/// What an agent's editor holds: the three fields, seeded from an agent. Pure, so the
+/// rule that an editor opens on the current agent is testable without a render.
+struct AgentFields: Equatable {
+    var name: String
+    var command: String
+    var arguments: String
+
+    init(_ agent: Agent) {
+        name = agent.name
+        command = agent.command
+        arguments = agent.defaultArguments
+    }
+
+    /// The same rule as the add form's (`AgentDefinition.isValid`).
+    var isValid: Bool {
+        AgentDefinition(name: name, command: command, defaultArguments: arguments).isValid
+    }
+
+    /// The agent `agent.update` is sent with: the id it started from and every field,
+    /// so an edit replaces that entry rather than adding a second one.
+    func agent(id: UUID) -> Agent {
+        Agent(id: id, name: name, command: command, defaultArguments: arguments)
     }
 }
 

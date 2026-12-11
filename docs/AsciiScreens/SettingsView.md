@@ -404,13 +404,16 @@ until the list is empty or Add is pressed; "Add Agent" is disabled by the same r
 Every change is a request on the local store (`ServerSettingsEdits`), and the list is
 the state's, so nothing changes in the tab ahead of the answer. "Add Agent" sends
 `agent.create`; the form clears and folds away only when the server took it, and on a
-refusal keeps what was typed. Save sends `agent.update` with all three fields; the row
-leaves edit mode only when the server took it, and on a refusal keeps what was typed.
+refusal keeps what was typed. The pencil opens the editor on the agent as the state has
+it then. Save sends `agent.update` with all three fields; the row leaves edit mode only
+when the server took it, and on a refusal keeps what was typed. "Add Agent" and Save are
+disabled while their request is on its way, so a second press sends nothing.
 🗑 sends `agent.delete`. The rows are draggable to reorder the menu
 (`ReorderableForEach`): the drag reorders the list in place while it goes on, and the
 drop sends one `agent.move` whose `to` is where the drop puts the agent against the
-state as it is then (`ConfigDraft.drop`). A drag that ends where it started sends
-nothing, and after the drop the list is the state's again. A refusal is the section's
+state as it is then (`ConfigDraft.drop`). The dragged order is drawn until the answer,
+by which time the state has the move, and then the list is the state's again. A drag
+that ends where it started sends nothing. A refusal is the section's
 banner on top of the tab. While the local server is not reachable the list is empty,
 the add form is disabled and the tab draws the line that says so.
 
@@ -643,10 +646,12 @@ scheduler's next tick, no restart needed.
 - The URL line and QR block appear only while the part's `remote.enabled` is on. The
   URL is the answer to `settings.remote_access` (`RemoteAccessLink`), asked when the
   tab is shown with remote access on and again when the part's `remote.enabled` or
-  `remote.port` changes. Each ask clears the URL first, so a URL for a port that is no
-  longer served is never drawn while the new answer is on its way; an answer that
-  arrives after a newer ask started is dropped, and turning remote access off clears
-  it. Nothing is drawn until the answer, and an answer with no URL (the Mac has no
+  `remote.port` changes. An ask for the same `remote.enabled` and `remote.port` as the
+  URL drawn (the tab shown again) keeps that URL until the new answer replaces it. An ask
+  for another port clears the URL first, so a URL for a port that is no longer served is
+  never drawn while the new answer is on its way; an answer that arrives after a newer
+  ask started is dropped, and turning remote access off clears it. Nothing is drawn
+  until the first answer, and an answer with no URL (the Mac has no
   active network interface) draws "No active network interface found.". A failed ask
   leaves the URL cleared and is the local section's banner on top of the page, in the
   store's or the server's words, which never hold the URL. The URL holds the token, so it lives in the

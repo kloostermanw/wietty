@@ -279,7 +279,7 @@ import WiettyShared
         let link = RemoteAccessLink()
         let askedBefore = link.asked
         #expect(!askedBefore)
-        async let done: Void = link.refresh(on: served.store, requests: requests, enabled: true)
+        async let done: Void = link.refresh(on: served.store, requests: requests, enabled: true, port: 7434)
         let request = await served.request(1)
         #expect(request?.method == ControlMethod.settingsRemoteAccess)
         served.answer(request, answerJSON(Self.firstURL))
@@ -294,10 +294,10 @@ import WiettyShared
     @Test func theLinkIsNotAskedWhenRemoteAccessIsOffAndIsCleared() async {
         let (served, requests) = await served()
         let link = RemoteAccessLink()
-        async let first: Void = link.refresh(on: served.store, requests: requests, enabled: true)
+        async let first: Void = link.refresh(on: served.store, requests: requests, enabled: true, port: 7434)
         served.answer(await served.request(1), answerJSON(Self.firstURL))
         await first
-        await link.refresh(on: served.store, requests: requests, enabled: false)
+        await link.refresh(on: served.store, requests: requests, enabled: false, port: 7434)
         let cleared = link.url == nil
         #expect(cleared)
         let asked = link.asked
@@ -312,19 +312,19 @@ import WiettyShared
     @Test func aNewAskClearsTheOldURLAndTheNewerOfTwoAnswersIsKept() async {
         let (served, requests) = await served()
         let link = RemoteAccessLink()
-        async let first: Void = link.refresh(on: served.store, requests: requests, enabled: true)
+        async let first: Void = link.refresh(on: served.store, requests: requests, enabled: true, port: 7434)
         served.answer(await served.request(1), answerJSON(Self.firstURL))
         await first
         let hadFirst = link.url == Self.firstURL
         #expect(hadFirst)
 
-        let older = Task { await link.refresh(on: served.store, requests: requests, enabled: true) }
+        let older = Task { await link.refresh(on: served.store, requests: requests, enabled: true, port: 8000) }
         let olderRequest = await served.request(2)
         let clearedOnAsk = link.url == nil
         #expect(clearedOnAsk)
         let asked = link.asked
         #expect(!asked)
-        let newer = Task { await link.refresh(on: served.store, requests: requests, enabled: true) }
+        let newer = Task { await link.refresh(on: served.store, requests: requests, enabled: true, port: 8000) }
         let newerRequest = await served.request(3)
         served.answer(newerRequest, answerJSON(Self.secondURL))
         await newer.value
@@ -335,10 +335,33 @@ import WiettyShared
         served.store.stop()
     }
 
+    /// The tab shown again, with remote access still on at the same port: the URL drawn
+    /// stays until the new answer replaces it, so the block does not blink, and the URL
+    /// is still asked again.
+    @Test func aRefreshForTheSameKeyKeepsTheURLUntilTheNewAnswer() async {
+        let (served, requests) = await served()
+        let link = RemoteAccessLink()
+        async let first: Void = link.refresh(on: served.store, requests: requests, enabled: true, port: 7434)
+        served.answer(await served.request(1), answerJSON(Self.firstURL))
+        await first
+
+        async let second: Void = link.refresh(on: served.store, requests: requests, enabled: true, port: 7434)
+        let request = await served.request(2)
+        let keptWhileAsking = link.url == Self.firstURL
+        #expect(keptWhileAsking)
+        let stillAsked = link.asked
+        #expect(stillAsked)
+        served.answer(request, answerJSON(Self.secondURL))
+        await second
+        let isSecond = link.url == Self.secondURL
+        #expect(isSecond)
+        served.store.stop()
+    }
+
     @Test func aNullURLIsAskedWithNoAddress() async {
         let (served, requests) = await served()
         let link = RemoteAccessLink()
-        async let done: Void = link.refresh(on: served.store, requests: requests, enabled: true)
+        async let done: Void = link.refresh(on: served.store, requests: requests, enabled: true, port: 7434)
         served.answer(await served.request(1), answerJSON(nil))
         await done
         let noURL = link.url == nil
@@ -353,10 +376,10 @@ import WiettyShared
     @Test func aFailedAskIsTheSectionsBannerAndLeavesNoURL() async {
         let (served, requests) = await served()
         let link = RemoteAccessLink()
-        async let first: Void = link.refresh(on: served.store, requests: requests, enabled: true)
+        async let first: Void = link.refresh(on: served.store, requests: requests, enabled: true, port: 7434)
         served.answer(await served.request(1), answerJSON(Self.firstURL))
         await first
-        async let second: Void = link.refresh(on: served.store, requests: requests, enabled: true)
+        async let second: Void = link.refresh(on: served.store, requests: requests, enabled: true, port: 7434)
         served.fail(await served.request(2),
                     ControlError(code: ControlErrorCode.failed, message: "The address could not be read."))
         await second
@@ -372,9 +395,9 @@ import WiettyShared
     @Test func aFailureOfAReplacedAskIsNotTheBanner() async {
         let (served, requests) = await served()
         let link = RemoteAccessLink()
-        let older = Task { await link.refresh(on: served.store, requests: requests, enabled: true) }
+        let older = Task { await link.refresh(on: served.store, requests: requests, enabled: true, port: 7434) }
         let olderRequest = await served.request(1)
-        await link.refresh(on: served.store, requests: requests, enabled: false)
+        await link.refresh(on: served.store, requests: requests, enabled: false, port: 7434)
         served.fail(olderRequest, ControlError(code: ControlErrorCode.failed, message: "late"))
         await older.value
         #expect(requests.message == nil)
@@ -452,14 +475,31 @@ import WiettyShared
     private func expectMove(_ agent: Agent, dropped: [Agent], to: Int,
                             sourceLocation: SourceLocation = #_sourceLocation) async {
         let (served, requests) = await servedAgents()
-        ServerSettingsEdits.moveAgent(agent.id, dropped: dropped.map(\.id), on: served.store, requests: requests)
+        let finished = Finished()
+        let move = Task { @MainActor in
+            let outcome = await ServerSettingsEdits.moveAgent(agent.id, dropped: dropped.map(\.id),
+                                                              on: served.store, requests: requests)
+            finished.value = true
+            return outcome
+        }
         let request = await served.request(1, sourceLocation: sourceLocation)
+        // The move answers only once the server has: the list keeps the drag's order
+        // until then. The request is sent from a task the move starts, so a move that did
+        // not wait for the answer would have finished by now.
+        let waitsForTheAnswer = !finished.value
+        #expect(waitsForTheAnswer, sourceLocation: sourceLocation)
         served.answer(request)
+        #expect(await move.value, sourceLocation: sourceLocation)
         #expect(request?.method == ControlMethod.agentMove, sourceLocation: sourceLocation)
         #expect(request.flatMap { object($0.params) }
                 == object(#"{"agent":"\#(agent.id.uuidString)","to":\#(to)}"#), sourceLocation: sourceLocation)
         #expect(served.requests.count == 1, sourceLocation: sourceLocation)
         served.store.stop()
+    }
+
+    /// Set by a move's task when the move has answered.
+    @MainActor private final class Finished {
+        var value = false
     }
 
     @Test func aDropAtTheStartMovesToZero() async {
@@ -470,6 +510,11 @@ import WiettyShared
         await expectMove(Self.a, dropped: [Self.b, Self.a, Self.c], to: 1)
     }
 
+    /// The middle again, from below.
+    @Test func aDropUpwardInTheMiddleMovesToOne() async {
+        await expectMove(Self.c, dropped: [Self.a, Self.c, Self.b], to: 1)
+    }
+
     @Test func aDropAtTheEndMovesToTheLastIndex() async {
         await expectMove(Self.a, dropped: [Self.b, Self.c, Self.a], to: 2)
     }
@@ -478,8 +523,9 @@ import WiettyShared
     /// is the delete that follows it.
     @Test func aDropBackInPlaceSendsNothing() async {
         let (served, requests) = await servedAgents()
-        ServerSettingsEdits.moveAgent(Self.b.id, dropped: [Self.a, Self.b, Self.c].map(\.id),
-                                      on: served.store, requests: requests)
+        let moved = await ServerSettingsEdits.moveAgent(Self.b.id, dropped: [Self.a, Self.b, Self.c].map(\.id),
+                                                        on: served.store, requests: requests)
+        #expect(moved)
         ServerSettingsEdits.deleteAgent(Self.c.id, on: served.store, requests: requests)
         let first = await served.request(1)
         #expect(first?.method == ControlMethod.agentDelete)

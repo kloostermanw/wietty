@@ -344,7 +344,7 @@ import WiettyShared
         let local = await ServedStore.local(settings)
         defer { local.store.stop() }
         let link = RemoteAccessLink()
-        async let asked: Void = link.refresh(on: local.store, requests: SectionRequests(), enabled: true)
+        async let asked: Void = link.refresh(on: local.store, requests: SectionRequests(), enabled: true, port: 7434)
         let answer = try! ControlJSON.encode(RemoteAccessResult(url: url))
         local.answer(await local.request(1), String(decoding: answer, as: UTF8.self))
         await asked
