@@ -25,9 +25,10 @@ package extension ControlLog {
 /// that window on the row it showed, with whatever covered it (Settings, a log, a
 /// row of another Mac) still in front.
 ///
-/// A failure goes back to the client that asked and nowhere else: this type never
-/// raises one of `store.notices`, which are the alerts of the Mac that serves, and calls
-/// only the store's throwing variants. What the store itself leaves as state is
+/// A request's failure goes back to the client that asked and nowhere else: this type
+/// calls only the store's throwing variants and raises no notice of the store (the
+/// alerts of the Mac that serves). A save that fails after a request succeeded is the
+/// store's to raise, as `docs/remote-access.md` says under "Known limit". What the store itself leaves as state is
 /// every client's to read, not a failure of the one that asked: `workspace.create`
 /// on a folder that holds a `wietty.json` reconciles with it, as adding the folder in
 /// the window does, so a file that cannot be read is that workspace's `error` and
