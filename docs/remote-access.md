@@ -569,7 +569,7 @@ treated as a frame that is no message.
 
 ### State
 
-State is divided into named parts: `agents`, `config`, `groups`, `jobs`, `settings` and `workspaces`. The `settings` part goes to a connection on the Unix socket only (see its entry below), so a WebSocket connection is sent the other five.
+State is divided into named parts: `agents`, `config`, `groups`, `jobs`, `notices`, `settings` and `workspaces`. The `notices` and `settings` parts go to a connection on the Unix socket only (see their entries below), so a WebSocket connection is sent the other five.
 A part is always sent whole, and a client replaces what it holds. There are no diffs.
 
 - The server sends a part to a connection when its encoding differs from what that
@@ -917,6 +917,16 @@ Errors, with the server's own words, which never repeat what the client sent:
 
 `settings.remote_access` is the only message that carries the remote access token: its URL holds it. The token is in no state part, no log line and no error message.
 
+### Notices
+
+One method dismisses one of the server's notices (2.6.0). Like the seven above it is served on the Unix socket only: a WebSocket connection is answered `unknown-method`, as by a server that does not have it, and nothing changes. The `notices` part, which shows the result, goes to the same connections only.
+
+| Method | Params | Result | Errors |
+|---|---|---|---|
+| `notice.dismiss` | `notice` (the notice's id) | `{}` | `invalid` "The parameters are missing or malformed." for params that do not decode |
+
+An id that is not in the list is answered `{}` too: the notice is gone, which is what was asked. The `notices` part a dismissal causes is sent before the answer, so a client that has been answered no longer holds the notice.
+
 ### The `workspaces` part
 
 A list of workspaces, in sidebar order. A field that is not marked optional is always
@@ -951,14 +961,15 @@ false (`customName` in Swift). A 2.1.0 client ignores them in a 2.2.0 server's p
 | `running` | bool | a job is known to run in the row. Drives the green glyph. |
 | `exited` | bool | the row's program has ended. Drives the stopped look. Not the opposite of `running`: a row no job is known for is neither. |
 | `needs_attention` | bool | the row rang its bell and nobody has looked |
-| `job_name` | string, optional | absent when unknown |
+| `job_name` | string, optional | absent when unknown. The empty string means the row's terminal has ended (`ended` in the package's `TerminalRow`). That is not `exited`, which is also true for an agent back at its shell, whose `job_name` is the shell's name. |
 | `local_only` | bool, optional | the row runs but is no longer in the workspace's `wietty.json` (it was dropped from the file and kept because it was running). Written only when true, and a client reads an absent key as false. A 2.3.0 client ignores it. |
 | `status` | object, optional | the summary of the row's program status: `state` (`idle`, `working`, `done`, `blocked`, `error`), and optional `kind` (`permission`, `question`, `auth`, only for `blocked`), `progress`, `app`, `title`, `msg`. `idle` is sent; the client draws nothing for it. Absent for a row with no status, and after `done` or `error` is acknowledged. A 2.0.0 client ignores the field. |
 
 **The `agents` part** is a JSON array of the agents of the Settings menu, in menu order. Each has
 `id` (UUID), `name` (the trimmed display name), `command` and `default_arguments` (a string, empty
 for none). A session writes its parts in alphabetical order of their names after `hello`:
-`agents`, `config`, `groups`, `jobs`, `workspaces` (`ControlSession` sorts the names, whatever order the
+`agents`, `config`, `groups`, `jobs`, `workspaces`, and on the Unix socket `notices` and `settings`
+between `jobs` and `workspaces` (`ControlSession` sorts the names, whatever order the
 encoder offers them in, so a part added later is placed by its name). `groups` comes
 before `workspaces` so that a client that knows management is offered, by the part's arrival, has it by the
 time it holds the workspaces. A 2.0.0 client ignores the part.
@@ -1057,6 +1068,27 @@ lists the same store's `agents` part and sends `agent.create`, `agent.update` (w
 fields), `agent.move` (one, on the drop of a drag) and `agent.delete` on it (see
 `docs/AsciiScreens/SettingsView.md`).
 
+**The `notices` part** (2.6.0) is a JSON array of the server's open notices: the failures it
+reports that nobody waits for (such as a settings file that could not be read at launch, or a save that
+failed with no request to answer). Only a connection on the Unix socket (`LocalControlServer`)
+is sent it, by the rule the `settings` part follows: a `WS /control` connection never is, at
+connect or later, and a notice raised or dismissed writes nothing to it.
+
+```json
+[{"id": "6F1C…", "message": "Could not save settings: …"}]
+```
+
+| Field | Type | Notes |
+|---|---|---|
+| `id` | UUID | made by the server when the notice is raised, and what `notice.dismiss` names |
+| `message` | string | the sentence, in the server's own words, as the alert shows it |
+
+The list is in the order the notices were raised, oldest first, and holds at most 20 (raising
+one more drops the oldest). With no notice open it is sent as `[]`. The part is encoded only when
+the list changes, so a logging process or a live title encodes nothing of it. Nothing is
+persisted: a notice lives as long as the serving process. A 2.5.0 client ignores the part, and
+a 2.6.0 client of an older server gets none, so it has no notices to show (`supportsNotices`).
+
 ### Errors
 
 An `error` has a `code` and a `message`. The message is a sentence a person can read
@@ -1067,7 +1099,7 @@ and safe to show.
 | `not-found` | server | no workspace, group or row has that id, no job has that name, no log subscription has that id, or no agent has that id |
 | `invalid` | server | params that are missing or malformed, a kind this Mac cannot open, a folder that cannot be added (missing, not a folder, already a workspace), a blank name, a path `fs.list` cannot list, a job that is already running, a restart of a test or a check, a ninth log subscription, an unknown `notification_source`, an empty agent name or command, an agent position outside the list, or a message that could not be read (also one that is too large) |
 | `failed` | server | the store refused. The message is the store's own, the words a local failure shows. |
-| `unknown-method` | server | a method the server does not have, or one of the seven local only methods asked over a WebSocket |
+| `unknown-method` | server | a method the server does not have, or one of the eight local only methods (the seven of "Settings and agents" and `notice.dismiss`) asked over a WebSocket |
 | `timeout` | client | no response within the request timeout |
 | `connection-lost` | client | the link closed before the response, or there is none |
 | `invalid` | client | a request too large to send, or an answer that could not be read |
@@ -1085,8 +1117,9 @@ lines and can approve them (`config.approve`). Neither is raised as a notice.
 Known limit: a save that fails is not a failure of the request. When an action (an
 open or a close, for one) did what was asked and the serving Mac then cannot write its settings file, or
 the workspace's `wietty.json`, the client is answered success, and the sentence is raised
-as one of the serving Mac's notices (`ServerNotices`, owned by `ProjectStore`), which its
-window shows as an alert until it is dismissed.
+as one of the serving Mac's notices (`ServerNotices`, owned by `ProjectStore`), which reach
+its window as the `notices` part and are shown there as an alert until one is dismissed
+(`notice.dismiss`).
 
 A version mismatch is not an error response but the handshake above.
 
@@ -1557,6 +1590,11 @@ the URL that holds the token. MCP gives none of that. It is no new power over th
 user's data: the same user can already read the token from the app's preferences and
 rewrite the settings file. A WebSocket connection can do none of it, whatever token it
 holds: those seven methods are answered `unknown-method` there.
+
+Since 2.6.0 such a process can also read the server's notices (the `notices` part) and
+dismiss one (`notice.dismiss`). Both are for the local socket only, like the settings: a
+WebSocket connection is never sent the part and is answered `unknown-method` to the method.
+A notice's sentence never holds the remote access token.
 
 The serving Mac's own panes use the local socket, which takes no token. It is
 reachable only by this user: its file has mode 0600 and the server closes any
