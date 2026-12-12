@@ -1117,9 +1117,8 @@ lines and can approve them (`config.approve`). Neither is raised as a notice.
 Known limit: a save that fails is not a failure of the request. When an action (an
 open or a close, for one) did what was asked and the serving Mac then cannot write its settings file, or
 the workspace's `wietty.json`, the client is answered success, and the sentence is raised
-as one of the serving Mac's notices (`ServerNotices`, owned by `ProjectStore`), which reach
-its window as the `notices` part and are shown there as an alert until one is dismissed
-(`notice.dismiss`).
+as one of the serving Mac's notices (`ServerNotices`, owned by `ProjectStore`), which are
+sent to its window as the `notices` part. The window shows the newest as an alert.
 
 A version mismatch is not an error response but the handshake above.
 
