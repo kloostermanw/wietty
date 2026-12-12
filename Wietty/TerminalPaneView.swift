@@ -80,8 +80,9 @@ enum TerminalPaneContent: Equatable {
     /// - Parameter row: the selected row, or nil when nothing is selected.
     /// - Parameter state: the row in its section's state, or nil when no state has it.
     /// - Parameter lastSession: the session the row had in the last state that had it.
-    /// - Parameter exited: whether the row's session has exited as this Mac knows it
-    ///   (`ProjectStore.isSessionExited`; false for a row of another Mac).
+    /// - Parameter exited: whether the row's session ended, as its section's state says
+    ///   for a row of this Mac (`TerminalPaneInputs.ended`); false for a row of another
+    ///   Mac.
     /// - Parameter acting: whether an action of this window on the selected row is
     ///   awaited (`SectionBusy.actingOn`). An action on any other row, or on none, says
     ///   nothing about this one.
@@ -161,7 +162,8 @@ struct TerminalPaneInputs: Equatable {
     /// Whether an awaited action of this window is for this row. An action for another
     /// row, or for none (an open, a tapped notification), is not.
     let acting: Bool
-    /// Whether the session shown has exited as this Mac knows it.
+    /// Whether the session shown ended, as the state of this Mac's section says
+    /// (`ended`). Never for a row of another Mac.
     let exited: Bool
     /// The session whose pane is opened, or nil: none for a setup error, no row, no
     /// session, or a session that exited, which the stopped screen replaces.
@@ -170,14 +172,12 @@ struct TerminalPaneInputs: Equatable {
     /// - Parameter workspaces: the row's section's state.
     /// - Parameter actingOn: the row an awaited action of the row's section is for
     ///   (`SectionBusy.actingOn`), or nil.
-    /// - Parameter exited: whether a session has exited (`ProjectStore.isSessionExited`
-    ///   for a row of this Mac; never for a row of another).
     static func make(setupError: String?, row: RowAddress?, workspaces: [Workspace],
-                     lastSession: String?, actingOn: UUID?,
-                     exited: (String) -> Bool) -> TerminalPaneInputs {
+                     lastSession: String?, actingOn: UUID?) -> TerminalPaneInputs {
         let state = row.flatMap { SelectedRow.find($0.terminal, in: workspaces)?.row }
         let session = TerminalPaneContent.session(state: state, lastSession: lastSession)
-        let hasExited = session.map(exited) ?? false
+        var hasExited = false
+        if let row, let session { hasExited = ended(session, of: row.source, in: workspaces) }
         let acting = row.map { actingOn == $0.terminal } ?? false
         var opens: PaneSessionRef?
         if setupError == nil, !hasExited, let row, let session {
@@ -185,6 +185,21 @@ struct TerminalPaneInputs: Equatable {
         }
         return TerminalPaneInputs(setupError: setupError, row: row, state: state, lastSession: lastSession,
                                   session: session, acting: acting, exited: hasExited, opens: opens)
+    }
+
+    /// Whether a session ended, as the state of the row's section says: for a row of
+    /// this Mac, a row of that state has the session and is `ended` (the empty job
+    /// name, which the core sends once the terminal is gone). Not `exited`, which is
+    /// also true for an agent back at its shell while the terminal lives. A session no
+    /// row has is not taken for ended. A row of another Mac never: its pane learns the
+    /// end from its link, and draws the stopped screen at once then.
+    ///
+    /// The state follows the link's end by a few milliseconds when a terminal ends by
+    /// itself (the core ends the stream first, `GhosttyService.reap`), so a pane of this
+    /// Mac draws its held back screen, empty, for that moment before the stopped one.
+    static func ended(_ session: String, of source: SectionSource, in workspaces: [Workspace]) -> Bool {
+        guard case .local = source else { return false }
+        return LocalRows.find(session: session, in: workspaces)?.row.ended ?? false
     }
 
     /// What the pane draws, with `pane` the state of the session's pane (nil while
@@ -321,9 +336,6 @@ struct TerminalPaneView: View {
     /// The row's section's store. Nil when there is none for it, which draws the
     /// session the row last had, or the stopped screen with no Restart.
     var store: WorkspaceStore?
-    /// Whether a session has exited, as this Mac knows it
-    /// (`ProjectStore.isSessionExited`). Never for a row of another Mac.
-    var exited: (String) -> Bool = { _ in false }
     /// The row's section's busy state: an action on the row (`actingOn`) holds back a
     /// stopped screen of a pane whose policy does so, and any action holds the stopped
     /// screen's Restart, since a press would not be started. Nil holds nothing.
@@ -389,7 +401,7 @@ private struct TerminalPaneRow: View {
         let seen = Seen(workspaces: view.store?.workspaces ?? [], connected: view.store?.state == .connected)
         let inputs = TerminalPaneInputs.make(setupError: view.setupError, row: view.row,
                                              workspaces: seen.workspaces, lastSession: memory.track.session,
-                                             actingOn: view.busy?.actingOn, exited: view.exited)
+                                             actingOn: view.busy?.actingOn)
         let content = { (pane: RemoteReconnectPolicy.State?) in
             inputs.content(pane: pane)
         }

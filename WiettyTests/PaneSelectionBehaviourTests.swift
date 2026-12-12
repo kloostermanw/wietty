@@ -111,8 +111,7 @@ final class LocalWindow {
     func drawn(pane state: RemoteReconnectPolicy.State? = nil) -> TerminalPaneContent {
         TerminalPaneInputs.make(
             setupError: terminals.setupError, row: pane.localRow.map(RowAddress.local),
-            workspaces: local.workspaces, lastSession: selection.current, actingOn: busy.actingOn,
-            exited: { [store] in store.isSessionExited(sessionId: $0) })
+            workspaces: local.workspaces, lastSession: selection.current, actingOn: busy.actingOn)
             .content(pane: state)
     }
 
@@ -574,6 +573,32 @@ private final class SentRows {
         #expect(app.drawn() == .surface(bar: nil))
         model.update()
         #expect(app.drawn(model) == .ended(isAgent: false, canRestart: true))
+    }
+
+    /// A terminal of this Mac that ends by itself (its shell exits). The core records
+    /// the end, the `workspaces` part carries the row with the empty job name, and the
+    /// pane draws the stopped screen with Restart from that state and opens no pane.
+    /// The monitor is started here as `ContentView` starts it, since only it tells
+    /// the core that a terminal ended.
+    @Test func aTerminalThatEndsByItselfIsStoppedOnceTheStateSaysSo() async throws {
+        let app = try await LocalWindow()
+        defer { app.end() }
+        let core = app.store
+        app.terminals.monitor.start { core.handle($0) }
+        let shown = try await app.openQuietly()
+        app.selection.select(row: shown.id)
+        let model = app.paneModel(session: shown.sessionId)
+        await controlUntil("the pane live") { model.pane?.state == .live }
+        #expect(app.drawn(model) == .surface(bar: nil))
+
+        try await app.store.sendText("exit\n", toSessionId: shown.sessionId)
+        await controlUntil("the state saying the terminal ended") {
+            SelectedRow.find(shown.id, in: app.local.workspaces)?.row.ended == true
+        }
+        #expect(app.drawn(model) == .stopped(isAgent: false, canRestart: true))
+        #expect(app.drawn(pane: .live) == .stopped(isAgent: false, canRestart: true))
+        #expect(TerminalPaneInputs.make(setupError: nil, row: .local(shown.id), workspaces: app.local.workspaces,
+                                        lastSession: app.selection.current, actingOn: nil).opens == nil)
     }
 
     /// This window's own restart of the row on screen, seen from the pane: while it

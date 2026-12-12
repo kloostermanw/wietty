@@ -14,7 +14,6 @@ import WiettyShared
 /// the seam, and it holds nothing itself: for a terminal it chooses the row, and the
 /// pane decides the rest.
 struct RightTerminalView: View {
-    let store: ProjectStore
     let preferences: UIPreferences
     let terminals: TerminalStack
     /// For resolving a selected remote row to the connection that serves it.
@@ -192,8 +191,6 @@ struct RightTerminalView: View {
             setupError: terminals.setupError,
             row: row,
             store: row.flatMap { row in row.connection.map { remoteWorkspaces.stores[$0] } ?? localWorkspaces },
-            // Only this Mac knows that one of its sessions exited.
-            exited: local ? { store.isSessionExited(sessionId: $0) } : { _ in false },
             busy: row.flatMap { row in row.connection.map { remoteBusy?.state(for: $0) } ?? localBusy },
             onRestart: { if let row { onRestartRow(row) } },
             // A row of this Mac that left is replaced by `TerminalSelection`, by the

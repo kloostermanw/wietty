@@ -179,7 +179,6 @@ import WiettyShared
         let fixture = SettingsFixture(defaults: defaults)
         let management = WorkspaceManagement(store: served.store, requests: SectionRequests())
         let pane = RightTerminalView(
-            store: fixture.store,
             preferences: fixture.preferences,
             terminals: TerminalStack.testing(),
             remoteConnections: connections,

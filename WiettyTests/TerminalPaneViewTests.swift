@@ -20,9 +20,15 @@ private let sources: [SectionSource] = [.local, .connection(otherMac)]
     private let selected = UUID()
     private let other = UUID()
 
-    private func row(session: String, kind: String = RowKind.terminal, running: Bool = true) -> TerminalRow {
+    private func row(session: String, kind: String = RowKind.terminal, running: Bool = true,
+                     jobName: String? = nil) -> TerminalRow {
         TerminalRow(id: selected, session: session, label: "zsh", kind: kind, running: running,
-                    exited: !running, needsAttention: false)
+                    exited: !running, needsAttention: false, jobName: jobName)
+    }
+
+    /// A row whose terminal ended: the serving Mac sends it with the empty job name.
+    private func endedRow(session: String) -> TerminalRow {
+        row(session: session, running: false, jobName: "")
     }
 
     /// A state with the selected row, when there is one, among others.
@@ -283,10 +289,49 @@ private let sources: [SectionSource] = [.local, .connection(otherMac)]
     /// What the window knows, turned into the pane's input as the view does it
     /// (`TerminalPaneInputs.make`), with this window's action for `actingOn`.
     private func inputs(_ source: SectionSource, row: TerminalRow?, last: String? = nil,
-                        actingOn: UUID?, exited: Set<String> = []) -> TerminalPaneInputs {
+                        actingOn: UUID?) -> TerminalPaneInputs {
         TerminalPaneInputs.make(setupError: nil, row: RowAddress(source: source, terminal: selected),
-                                workspaces: state(of: row), lastSession: last, actingOn: actingOn,
-                                exited: { exited.contains($0) })
+                                workspaces: state(of: row), lastSession: last, actingOn: actingOn)
+    }
+
+    /// A row of this Mac whose state row has `ended` (its terminal is gone): the stopped
+    /// screen at once, and no pane opens. The state says it, not the core.
+    @Test func aLocalRowWhoseStateRowEndedIsStopped() {
+        let ended = inputs(.local, row: endedRow(session: "s1"), last: "s1", actingOn: nil)
+        #expect(ended.exited)
+        #expect(ended.opens == nil)
+        for pane in [nil, .live, .ended] as [RemoteReconnectPolicy.State?] {
+            #expect(ended.content(pane: pane) == .stopped(isAgent: false, canRestart: true))
+        }
+    }
+
+    /// `exited` on the wire is not the end of the terminal: an agent that quit back to
+    /// its shell is `exited` with a job name (the shell), and its terminal lives. The
+    /// pane shows the surface, not the stopped screen.
+    @Test func aLocalRowExitedBackToItsShellShowsTheSurface() {
+        let atShell = row(session: "s1", kind: RowKind.claude, running: false, jobName: "zsh")
+        #expect(atShell.exited)
+        let inputs = inputs(.local, row: atShell, last: "s1", actingOn: nil)
+        #expect(!inputs.exited)
+        #expect(inputs.opens == PaneSessionRef(source: .local, session: "s1"))
+        #expect(inputs.content(pane: .live) == .surface(bar: nil))
+    }
+
+    /// A session no row of the state has (the row left, the pane still on the session
+    /// it last had) is not taken for ended: nothing says it is.
+    @Test func aLocalSessionNoRowHasIsNotStopped() {
+        let gone = inputs(.local, row: nil, last: "s1", actingOn: nil)
+        #expect(!gone.exited)
+        #expect(gone.opens == PaneSessionRef(source: .local, session: "s1"))
+        #expect(gone.content(pane: .live) == .surface(bar: nil))
+    }
+
+    /// A row of another Mac is never `exited` here, also with the empty job name: its
+    /// pane learns the end from its link, and draws the stopped screen at once then.
+    @Test func aRowOfAnotherMacIsNeverExitedByItsState() {
+        let ended = inputs(.connection(otherMac), row: endedRow(session: "s1"), last: "s1", actingOn: nil)
+        #expect(!ended.exited)
+        #expect(ended.opens == PaneSessionRef(source: .connection(otherMac), session: "s1"))
     }
 
     /// An awaited action on another row, or one that is for no row (an open, a tap
@@ -301,8 +346,7 @@ private let sources: [SectionSource] = [.local, .connection(otherMac)]
             #expect(noSession.content(pane: nil) == .stopped(isAgent: false, canRestart: true))
             let ended = inputs(source, row: row(session: "s1"), last: "s1", actingOn: actingOn)
             #expect(ended.content(pane: .ended) == endedScreen(source, canRestart: true))
-            let exited = inputs(.local, row: row(session: "s1"), last: "s1", actingOn: actingOn,
-                                exited: ["s1"])
+            let exited = inputs(.local, row: endedRow(session: "s1"), last: "s1", actingOn: actingOn)
             #expect(exited.content(pane: nil) == .stopped(isAgent: false, canRestart: true))
         }
         // The selected row itself is acted on.
@@ -324,17 +368,18 @@ private let sources: [SectionSource] = [.local, .connection(otherMac)]
         // A row no state has: the session it last had.
         #expect(inputs(source, row: nil, last: "last", actingOn: nil).opens
                 == PaneSessionRef(source: source, session: "last"))
-        let exited = inputs(source, row: row(session: "s1"), actingOn: nil, exited: ["s1"])
-        #expect(exited.exited)
-        #expect(exited.opens == nil)
+        // A session that ended, which only a row of this Mac is told by its state.
+        let exited = inputs(source, row: endedRow(session: "s1"), actingOn: nil)
+        #expect(exited.exited == (source == .local))
+        #expect(exited.opens == (source == .local ? nil : PaneSessionRef(source: source, session: "s1")))
         #expect(inputs(source, row: row(session: ""), last: "old", actingOn: nil).opens == nil)
         #expect(inputs(source, row: nil, actingOn: nil).opens == nil)
         #expect(TerminalPaneInputs.make(setupError: "no libghostty",
                                         row: RowAddress(source: source, terminal: selected),
                                         workspaces: state(of: row(session: "s1")), lastSession: nil,
-                                        actingOn: nil, exited: { _ in false }).opens == nil)
-        let none = TerminalPaneInputs.make(setupError: nil, row: nil, workspaces: state(of: row(session: "s1")),
-                                           lastSession: "s1", actingOn: selected, exited: { _ in true })
+                                        actingOn: nil).opens == nil)
+        let none = TerminalPaneInputs.make(setupError: nil, row: nil, workspaces: state(of: endedRow(session: "s1")),
+                                           lastSession: "s1", actingOn: selected)
         #expect(none.opens == nil)
         #expect(!none.acting)
         #expect(none.content(pane: nil) == .empty)

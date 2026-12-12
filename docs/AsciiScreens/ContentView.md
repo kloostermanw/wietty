@@ -304,8 +304,12 @@ A terminal that has ended (stopped from its row, or its shell exited) is not sho
 through a pane: all its surface could add is libghostty's "Process exited. Press any
 key to close the terminal." line, and that key does nothing useful here. The stopped
 screen replaces it (issue #70). It shows
-while `ProjectStore.isSessionExited` is true, which only the `.terminated` event
-sets, so an agent that quit back to its live shell keeps its terminal on screen.
+while the local store's state has the row with that session and `ended` (the empty job
+name, which the core sends only once the `.terminated` event has reached it), so an agent
+that quit back to its live shell, which is `exited` with a job name, keeps its terminal on
+screen. A terminal that ends by itself can show an empty pane for a moment before its
+stopped screen: the core ends the stream a few milliseconds before that state arrives, and
+the pane holds its stopped screen back meanwhile.
 
 ```
 ┌────────────────────────────────────────┐
