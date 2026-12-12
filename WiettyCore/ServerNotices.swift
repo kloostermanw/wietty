@@ -44,10 +44,4 @@ package final class ServerNotices {
         guard notices.contains(where: { $0.id == id }) else { return }
         notices.removeAll { $0.id == id }
     }
-
-    /// Removes every open notice, in one change of `notices`.
-    package func dismissAll() {
-        guard !notices.isEmpty else { return }
-        notices = []
-    }
 }

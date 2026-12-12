@@ -1,5 +1,4 @@
 import Foundation
-import Observation
 import Testing
 import WiettyCore
 import WiettyShared
@@ -66,29 +65,4 @@ import WiettyShared
         notices.dismiss(id: UUID())
         #expect(notices.notices == before)
     }
-
-    @Test func dismissAllRemovesEveryOpenNoticeInOneChange() throws {
-        let notices = ServerNotices()
-        _ = try #require(notices.raise("one"))
-        _ = try #require(notices.raise("two"))
-        let changes = ChangeCount()
-        func observe() {
-            withObservationTracking { _ = notices.notices } onChange: { changes.add() }
-        }
-        observe()
-        notices.dismissAll()
-        #expect(notices.notices.isEmpty)
-        #expect(changes.value == 1)
-        // With none open it writes nothing.
-        observe()
-        notices.dismissAll()
-        #expect(changes.value == 1)
-    }
-}
-
-/// How often an observation was told of a change. Told synchronously, on the main
-/// actor that made the change.
-private final class ChangeCount: @unchecked Sendable {
-    private(set) var value = 0
-    func add() { value += 1 }
 }

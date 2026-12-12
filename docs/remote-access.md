@@ -1119,7 +1119,9 @@ open or a close, for one) did what was asked and the serving Mac then cannot wri
 the workspace's `wietty.json`, the client is answered success, and the sentence is raised
 as one of the serving Mac's notices (`ServerNotices`, owned by `ProjectStore`), which are
 sent to its window as the `notices` part. The window shows them in its alert one at a time,
-the oldest first, and its OK sends `notice.dismiss` for the notice shown.
+the oldest first, and its OK sends `notice.dismiss` for the notice shown. A dismissal the server never
+received leaves the notice open on the server, where it still counts toward the 20, while that
+window keeps it hidden.
 
 A version mismatch is not an error response but the handshake above.
 
