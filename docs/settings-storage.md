@@ -172,7 +172,9 @@ which is the same "delete to reset" the `ghostty.cfg` override already had.
 If the file is present but cannot be read (a bad encoding, a half-written file, a
 permission problem), Wietty does not treat that as "no settings": it loads the
 defaults so the app still opens, leaves the file exactly as it is instead of
-overwriting it, and reports the problem. Fix or remove the file, then relaunch.
+overwriting it, and raises the problem as a notice the window shows until it is
+dismissed. Dismissing it does not make the file writable: nothing is saved until the
+next launch reads it cleanly. Fix or remove the file, then relaunch.
 
 ## Editing the file by hand
 
@@ -189,9 +191,11 @@ Two things to keep in mind when editing directly:
 
 A change to the settings or to the agent list that arrives over the control channel
 is saved before it is kept. `ProjectStore` makes the change, writes the file once, and
-if that write fails it puts every value back, leaves `lastError` as it was and refuses
-the request. A change that equals what the store already holds writes nothing. The
-views that still set the properties directly save in each property's `didSet`, as before.
+if that write fails it puts every value back, leaves the server's notices as they were
+and refuses the request. A change that equals what the store already holds writes
+nothing. The views that still set the properties directly save in each property's
+`didSet`, as before, and a save there that fails is raised as a notice the window shows
+until it is dismissed. While that notice is open, the same failure again raises nothing.
 
 ## The test suite never touches this file
 

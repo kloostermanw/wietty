@@ -281,6 +281,47 @@ import WiettyCore
         #expect(store.lastError != nil)
     }
 
+    /// An unreadable file is raised once, at launch, as one notice with the sentence
+    /// `lastError` held for it.
+    @Test func anUnreadableConfigRaisesOneNoticeWithItsSentence() throws {
+        let config = WiettyConfigFile.temporary()
+        try FileManager.default.createDirectory(at: config.url.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        try Data([0xFF, 0xFE, 0x00, 0x01]).write(to: config.url)
+        var readError: Error?
+        do { _ = try config.read() } catch { readError = error }
+        let error = try #require(readError)
+        let expected = "Could not read \(config.url.path): \(error.localizedDescription). "
+            + "The file was left untouched; fix or remove it, then relaunch."
+
+        let store = SettingsFixture(defaults: makeDefaults(), config: config, service: FakeTerminalService()).store
+        #expect(store.notices.messages == [expected])
+
+        // A change that would save is not attempted, and raises nothing more.
+        store.remotePort = 7000
+        #expect(store.notices.messages == [expected])
+    }
+
+    /// A save on the `didSet` path that fails raises one notice, and a second failed
+    /// save with the same sentence raises none.
+    @Test func aFailedSaveRaisesOneNoticeAndTheSameFailureNoSecond() throws {
+        let unwritable = WiettyConfigFile(url: URL(fileURLWithPath: "/dev/null/wietty/config"))
+        let store = SettingsFixture(defaults: makeDefaults(), config: unwritable, service: FakeTerminalService()).store
+        // The first launch's seed write has failed already; start from no notice.
+        for notice in store.notices.notices { store.notices.dismiss(id: notice.id) }
+        #expect(store.notices.notices.isEmpty)
+
+        store.remotePort = 7000
+        let words = try #require(store.settingsWriter.lastError)
+        #expect(words.hasPrefix("Could not save settings: "))
+        #expect(store.notices.messages == [words])
+        let raised = store.notices.notices
+
+        store.remotePort = 7001
+        #expect(store.settingsWriter.lastError == words)
+        #expect(store.notices.notices == raised)
+    }
+
     /// Deleting the file resets these settings to their defaults on the next launch,
     /// because the migrated `UserDefaults` keys are gone and the file-absent path falls
     /// back to true defaults. Workspaces are emptied for the same reason.

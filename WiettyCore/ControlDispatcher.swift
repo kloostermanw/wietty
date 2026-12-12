@@ -26,7 +26,7 @@ package extension ControlLog {
 /// row of another Mac) still in front.
 ///
 /// A failure goes back to the client that asked and nowhere else: this type never
-/// writes `store.lastError`, which is the alert of the Mac that serves, and calls
+/// raises one of `store.notices`, which are the alerts of the Mac that serves, and calls
 /// only the store's throwing variants. What the store itself leaves as state is
 /// every client's to read, not a failure of the one that asked: `workspace.create`
 /// on a folder that holds a `wietty.json` reconciles with it, as adding the folder in
@@ -296,8 +296,8 @@ package final class ControlDispatcher {
         return ControlJSON.emptyObject
     }
 
-    /// Runs a store mutator and turns its refusal into the wire's. Writes no `lastError`:
-    /// the writer's may be stale after a rolled back write.
+    /// Runs a store mutator and turns its refusal into the wire's. Raises no notice:
+    /// the writer's `lastError` may be stale after a rolled back write.
     private func applying<T>(_ work: () throws -> T) throws -> T {
         do { return try work() } catch let error as SettingsEditError { throw Self.refusal(error) }
     }
