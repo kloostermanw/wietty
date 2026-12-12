@@ -549,6 +549,44 @@ private final class ChannelWorld {
         #expect(store.settings == nil)
     }
 
+    /// The `notices` part reaches the Unix socket's client, and a dismissal there has the
+    /// list without the notice by the time the call returns.
+    @Test func aLocalStoreHasTheServersNoticesAndDismissesOne() async throws {
+        let world = try await ChannelWorld(.unixSocket)
+        defer { world.shutDown() }
+        let id = try #require(world.projects.notices.raise("The settings could not be saved."))
+        let store = await connected(world)
+        await controlUntil("the store having the notices") { store.supportsNotices }
+
+        #expect(store.notices == world.projects.notices.notices)
+
+        try await store.dismissNotice(id)
+
+        #expect(store.notices == [])
+        #expect(world.projects.notices.notices.isEmpty)
+    }
+
+    /// A client of `WS /control` is sent no `notices` part, at connect or later. The absence is
+    /// shown by order, as for the settings: a notice is raised, then a row is declared, and once the
+    /// store shows the row it still has no notices.
+    @Test func aWebSocketStoreIsNeverSentTheNotices() async throws {
+        let world = try await ChannelWorld(.webSocket)
+        defer { world.shutDown() }
+        world.projects.notices.raise("before the connect")
+        let store = await connected(world)
+        #expect(!store.supportsNotices)
+
+        world.projects.notices.raise("after the connect")
+        let before = store.workspaces[0].terminals.count
+        world.projects.declareTerminalRow(slot: "after-the-notice", for: world.projects.projects[0].id)
+        await controlUntil("the store showing the row declared after the notice") {
+            store.workspaces[0].terminals.count == before + 1
+        }
+
+        #expect(!store.supportsNotices)
+        #expect(store.notices == nil)
+    }
+
     /// The state before the response: when `updateSettings` returns, the store already has the new port.
     @Test func aLocalStoreChangesTheSettingsAndHasThemWhenTheCallReturns() async throws {
         let world = try await ChannelWorld(.unixSocket)

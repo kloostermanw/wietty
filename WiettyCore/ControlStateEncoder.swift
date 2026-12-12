@@ -193,6 +193,13 @@ package enum ControlStateEncoder {
             mcp: mcp)
     }
 
+    /// The `notices` part: the server's open notices, oldest first, `[]` with none. Only a
+    /// session of the local socket is sent it. `store.notices.notices` is a stored property of
+    /// an `@Observable` type, so a raise or a dismissal alone is reported.
+    package static func notices(from store: ProjectStore) -> [ServerNotice] {
+        store.notices.notices
+    }
+
     /// A row's program status summary, every field as it is. `idle` is sent too: the
     /// client draws nothing for it.
     package static func status(_ record: ProgramStatusRecord) -> ProgramStatus {
@@ -230,7 +237,7 @@ package enum ControlStateEncoder {
 /// `withObservationTracking` of its own, so the next change to any property its
 /// encoder read marks that part stale, and only that part is encoded again. A log
 /// line moves a row's `log_end`, which only the `jobs` part reads, so a logging
-/// process costs the encode of `jobs` alone and not of all six. A registration
+/// process costs the encode of `jobs` alone and not of all seven. A registration
 /// fires once, so every encode of a part makes a new one for it. The `jobs` part has
 /// one scope for the order of the workspaces and one per workspace's entry, and each
 /// of them is read again only after its own registration fired (or when it has none
@@ -238,7 +245,7 @@ package enum ControlStateEncoder {
 /// has one scope for the whole part, read only when that registration fired, because
 /// every input of its entries is a property of the store as a whole. So between an
 /// encode and the first change after it there is exactly one live registration for
-/// each of `workspaces`, `agents`, `config`, `groups` and `settings`, one for the order of the
+/// each of `workspaces`, `agents`, `config`, `groups`, `settings` and `notices`, one for the order of the
 /// `jobs` part and one per entry of it, and once a registration fired there is none for what it
 /// watched until that is read again. Observation removes a registration only when it
 /// fires, so reading again on a mark some other scope raised would add one more each
@@ -274,7 +281,7 @@ package final class ControlStateSource {
     /// Every part, in the order they are encoded.
     private nonisolated static let partNames = [ControlPart.workspaces, ControlPart.agents,
                                     ControlPart.config, ControlPart.groups, ControlPart.jobs,
-                                    ControlPart.settings]
+                                    ControlPart.settings, ControlPart.notices]
 
     /// What `onChange` writes, which Observation may call from any thread and calls
     /// before the property has its new value.
@@ -421,6 +428,7 @@ package final class ControlStateSource {
         case ControlPart.agents: offer(part, ControlStateEncoder.agents(from: store))
         case ControlPart.groups: offer(part, ControlStateEncoder.groups(from: store))
         case ControlPart.settings: offer(part, ControlStateEncoder.settings(from: store))
+        case ControlPart.notices: offer(part, ControlStateEncoder.notices(from: store))
         default: nil
         }
     }

@@ -86,8 +86,8 @@ package extension ControlLog {
 /// that queue. A response that comes while an event waits waits behind it, also one
 /// whose action changed nothing. `show_terminal` reaches a session made with
 /// `local` only, which is a session of `LocalControlServer`. That session alone is also
-/// sent the `settings` part: the source offers it like any part and this session decides
-/// not to write it when it is not local.
+/// sent the `settings` and `notices` parts: the source offers them like any part and this
+/// session decides not to write them when it is not local.
 ///
 /// **At most 256 events per connection.** At most `maxWaitingEvents` wait in the
 /// session, and as many handed to the transport since its last `writable()` count
@@ -247,7 +247,7 @@ package final class ControlSession {
     /// - Parameter events: where the store's events come from, or nil for a session
     ///   that is sent none.
     /// - Parameter local: whether this is a session of the local socket. Only such a
-    ///   session is sent `show_terminal` and the `settings` part.
+    ///   session is sent `show_terminal` and the `settings` and `notices` parts.
     /// - Parameters logEndInterval, now, schedule: how long a `jobs` part that only
     ///   moved its `log_end` is held, and the clock and the timer that hold it. A test
     ///   passes its own, or a zero interval for no hold.
@@ -412,12 +412,15 @@ package final class ControlSession {
     }
 
     /// Whether this session is sent the part. The source offers every part to every
-    /// session and knows no transport, so `settings`, which is for the local socket only,
-    /// is left out here, in both places that walk the parts: a session that skipped it
-    /// only when writing would see state that differs for ever and never settle.
+    /// session and knows no transport, so `settings` and `notices`, which are for the local
+    /// socket only, are left out here, in both places that walk the parts: a session that
+    /// skipped one only when writing would see state that differs for ever and never settle.
     private func isSent(_ part: String) -> Bool {
-        part != ControlPart.settings || local
+        local || !Self.localOnlyParts.contains(part)
     }
+
+    /// The parts only a session of the local socket is sent.
+    private static let localOnlyParts: Set<String> = [ControlPart.settings, ControlPart.notices]
 
     /// When a `jobs` part that differs from the last one written may be written, if
     /// that is later than now: it differs only in `log_end` (the shape is the one

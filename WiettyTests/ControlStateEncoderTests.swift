@@ -375,7 +375,7 @@ private func oneMoreTurn() async {
     @Test func partsAreTheEncodedWorkspaces() throws {
         let (store, _) = makeSmallStore()
         let source = ControlStateSource(store: store)
-        #expect(Set(source.parts().keys) == [ControlPart.workspaces, ControlPart.agents, ControlPart.config, ControlPart.groups, ControlPart.jobs, ControlPart.settings])
+        #expect(Set(source.parts().keys) == [ControlPart.workspaces, ControlPart.agents, ControlPart.config, ControlPart.groups, ControlPart.jobs, ControlPart.notices, ControlPart.settings])
         #expect(try decoded(source) == ControlStateEncoder.workspaces(from: store))
     }
 
@@ -1753,5 +1753,120 @@ private func oneMoreTurn() async {
         _ = source.parts()
 
         #expect(source.partEncodeCounts[ControlPart.settings] == encodes)
+    }
+
+    // MARK: The notices part
+
+    private func noticesText(_ store: ProjectStore) throws -> String {
+        String(decoding: try ControlJSON.encode(ControlStateEncoder.notices(from: store)), as: UTF8.self)
+    }
+
+    @Test func theNoticesPartOfAStoreWithNoneIsAnEmptyList() throws {
+        let (store, _) = makeSmallStore()
+        #expect(ControlStateEncoder.notices(from: store).isEmpty)
+        #expect(try noticesText(store) == "[]")
+    }
+
+    @Test func theNoticesPartOfOneNoticeCarriesItsIdAndSentence() throws {
+        let (store, _) = makeSmallStore()
+        let sentence = "Could not save settings: the disk is full."
+        let id = try #require(store.notices.raise(sentence))
+        #expect(ControlStateEncoder.notices(from: store) == [ServerNotice(id: id, message: sentence)])
+        #expect(try noticesText(store) == #"[{"id":"\#(id.uuidString)","message":"\#(sentence)"}]"#)
+    }
+
+    @Test func theNoticesPartOfTwoNoticesIsInTheOrderTheyWereRaised() throws {
+        let (store, _) = makeSmallStore()
+        let first = try #require(store.notices.raise("first"))
+        let second = try #require(store.notices.raise("second"))
+        #expect(ControlStateEncoder.notices(from: store).map(\.id) == [first, second])
+        #expect(try noticesText(store) == #"[{"id":"\#(first.uuidString)","message":"first"},"#
+                + #"{"id":"\#(second.uuidString)","message":"second"}]"#)
+    }
+
+    @Test func theSourceOffersTheNoticesPartLikeAnyOther() throws {
+        let (store, _) = makeSmallStore()
+        store.notices.raise("one")
+        let source = ControlStateSource(store: store)
+        let value = try ControlJSON.decode([ServerNotice].self, from: try #require(source.parts()[ControlPart.notices]))
+        #expect(value == ControlStateEncoder.notices(from: store))
+    }
+
+    @Test func aNoticeRaisedAndOneDismissedAreReportedAndEncodeTheNoticesPartAlone() async throws {
+        let (store, _) = makeSmallStore()
+        let source = ControlStateSource(store: store)
+        let heard = Heard()
+        _ = source.subscribe { heard.call() }
+        let before = source.parts()
+        let counts = source.partEncodeCounts
+
+        let id = try #require(store.notices.raise("one"))
+        await heard.next()
+        let raised = source.parts()
+        store.notices.dismiss(id: id)
+        await heard.next()
+        let dismissed = source.parts()
+
+        #expect(raised[ControlPart.notices] != before[ControlPart.notices])
+        #expect(dismissed[ControlPart.notices] == before[ControlPart.notices])
+        #expect(source.partEncodeCounts[ControlPart.notices] == (counts[ControlPart.notices] ?? 0) + 2)
+        for part in [ControlPart.workspaces, ControlPart.agents, ControlPart.groups, ControlPart.config,
+                     ControlPart.jobs, ControlPart.settings] {
+            #expect(source.partEncodeCounts[part] == counts[part], "\(part) was encoded again")
+        }
+    }
+
+    @Test func aJobsLogLineAndARowAddedDoNotEncodeTheNoticesPart() async throws {
+        let (store, launcher) = makeJobStore()
+        applyJobs(store, processes: ["web": ProcessConfig(command: "serve")])
+        _ = store.processes.process(projectId: store.projects[0].id, name: "web")?.start()
+        let source = ControlStateSource(store: store)
+        let heard = Heard()
+        _ = source.subscribe { heard.call() }
+        _ = source.parts()
+        let encodes = source.partEncodeCounts[ControlPart.notices]
+        #expect(encodes != nil)
+
+        launcher.last.onOutput("hello\n")
+        await heard.next()
+        _ = source.parts()
+        #expect(store.declareTerminalRow(slot: UUID().uuidString, for: store.projects[0].id))
+        await heard.next()
+        _ = source.parts()
+
+        #expect(source.partEncodeCounts[ControlPart.notices] == encodes)
+    }
+
+    // MARK: job_name on the wire
+
+    /// The three meanings of `job_name`, as the bytes carry them: the empty string for a row
+    /// whose terminal ended, no key for a row no job is known for, and a name for an agent back
+    /// at its shell, which is `exited` too. So an empty `job_name` is not the same as `exited`.
+    @Test func jobNameIsEmptyForAnEndedTerminalAbsentWhenUnknownAndANameForAnAgentAtItsShell() throws {
+        let (store, _) = makeStore([("alpha", [
+            TerminalRef(label: "Claude 1", sessionId: "sess-A", kind: .claude),
+            TerminalRef(label: "Terminal 1", sessionId: "", kind: .terminal),
+            TerminalRef(label: "Terminal 2", sessionId: "sess-E", kind: .terminal),
+        ])])
+        store.handle(.job(sessionId: "sess-A", jobName: "zsh"))
+        store.handle(.terminated(sessionId: "sess-E"))
+        let refs = store.projects[0].terminals
+
+        func text(_ index: Int) throws -> String {
+            String(decoding: try ControlJSON.encode(ControlStateEncoder.row(refs[index], in: store)), as: UTF8.self)
+        }
+
+        let agent = try text(0)
+        #expect(agent.contains(#""job_name":"zsh""#))
+        #expect(agent.contains(#""exited":true"#))
+        let unknown = try text(1)
+        #expect(!unknown.contains("job_name"))
+        #expect(unknown.contains(#""exited":false"#))
+        let ended = try text(2)
+        #expect(ended.contains(#""job_name":"""#))
+        #expect(ended.contains(#""exited":true"#))
+        let rows = ControlStateEncoder.workspaces(from: store)[0].terminals
+        #expect(rows.map(\.ended) == [false, false, true])
+        #expect(rows.map(\.exited) == [true, false, true])
     }
 }
