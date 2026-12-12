@@ -29,7 +29,6 @@ import WiettyShared
         let connections = RemoteConnectionsStore(defaults: defaults)
         let requests = SectionRequests()
         return RightTerminalView(
-            store: SettingsFixture(defaults: defaults, service: FakeTerminalService()).store,
             preferences: SettingsFixture(defaults: defaults, service: FakeTerminalService()).preferences,
             terminals: TerminalStack.testing(),
             remoteConnections: connections,

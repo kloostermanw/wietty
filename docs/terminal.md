@@ -1927,7 +1927,13 @@ a socket that then stays silent forever.
 - **An exited shell leaves a notice on its surface.** libghostty draws "Process exited. Press any key to
   close the terminal." and its close request only arrives with that next key. The pane never shows it:
   once the session has ended, `TerminalPaneView` draws a stopped screen with Restart instead of a
-  pane (`TerminalPaneContent.stopped`, issue #70). Wietty does not set
+  pane (`TerminalPaneContent.stopped`, issue #70). A pane of this Mac knows the session ended from
+  the local store's `workspaces` part, whose row then has the empty job name (`TerminalRow.ended`,
+  read by `TerminalPaneInputs.ended`), not from the core: `exited` on the wire is also true for an
+  agent back at its shell. `GhosttyService.reap` ends the stream before the core records the end,
+  so the pane's link ends a few milliseconds before that state arrives, and a terminal that ends by
+  itself can show an empty pane for that moment (the held back stopped screen) before its stopped
+  screen. This is a known difference from reading the core directly, accepted. Wietty does not set
   `ghostty_surface_config_s.wait_after_command`, so this is `ghostty_surface_config_new`'s default
   rather than a choice made here. It costs nothing: the row's own state comes from the pty's read
   noticing the child's exit, through `GhosttyService.reap`, which is the one path that knows whether

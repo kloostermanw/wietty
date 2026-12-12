@@ -138,7 +138,7 @@ struct ContentView: View {
                                localWorkspaces: localWorkspaces,
                                onOpenSettings: { router.toggleSettings() })
                     Divider()
-                    RightTerminalView(store: store, preferences: preferences, terminals: terminals,
+                    RightTerminalView(preferences: preferences, terminals: terminals,
                                       remoteConnections: remoteConnections,
                                       remoteWorkspaces: remoteWorkspaces,
                                       bells: bells,

@@ -3,7 +3,7 @@
 The main window's pane for the selected terminal row, of this Mac or of another
 (`Wietty/TerminalPaneView.swift`). `RightTerminalView` shows it for a selected row of any
 section and, with no row, for the placeholder; it chooses only where the row's store, its
-busy state, its Restart and, for a row of this Mac, its exited sessions come from. Whether
+busy state and its Restart come from. Whether
 the stopped screen speaks of an agent is the kind of the row in its section's state, for a
 row of either Mac; a row no state has is worded as a terminal. There is
 one pane view for every terminal: what differs by the row's source is its pane's policy
@@ -88,7 +88,7 @@ of the first row; they are drawn on two lines above only for width. "Agent stopp
 | `unavailable(error)` | "The internal terminal is unavailable" and the stack's setup error | the stack could not be built (`TerminalStack.setupError`: libghostty, the bundled helper or the local socket); it wins over every other state |
 | `surface(bar: nil)` | the surface, in a `SurfaceContainer` (nothing for the one main turn before it exists) | the session's pane is connecting or live, and for a pane of this Mac also while its link is made again |
 | `surface(bar:)` | the surface with the bar over its top | a pane of another Mac whose link is down: `reconnecting` or `waiting` |
-| `stopped(isAgent:canRestart:)` | `TerminalStoppedView`, at once | the row has no session; the session exited as this Mac knows it; a pane of another Mac whose link ended, or a row of another Mac no state has and no session it last had |
+| `stopped(isAgent:canRestart:)` | `TerminalStoppedView`, at once | the row has no session; the state of this Mac's section says the session ended; a pane of another Mac whose link ended, or a row of another Mac no state has and no session it last had |
 | `ended(isAgent:canRestart:)` | the same stopped screen, held back for `TerminalPaneView.endedDelay` (250 ms) by `HeldBack` | a pane of this Mac whose link ended, or a row of this Mac no state has and no session it last had |
 | `transit` | nothing | a pane of this Mac while this window's own action on its row is awaited and the row has nothing to show, or while a pane whose helper went is made again |
 | `refused(message)` | "Cannot show this terminal" and the message, with Reconnect for a pane of this Mac | the pane could not be made, its link was refused, or its helper went |
@@ -105,7 +105,7 @@ on the channel.
 | a lost link (`retriesForever`, `showsReconnectBar`) | made again for ever, with no bar | the bar, two minutes of attempts, then its button |
 | an ended link (`holdsBackStoppedScreen`) | the stopped screen held back 250 ms, and nothing while this window acts on the row | the stopped screen at once |
 | a refusal (`reopensRefused`) | Reconnect, and the pane is made again once by itself after its helper went | the message only |
-| exited sessions | the core's (`ProjectStore.isSessionExited`): an exited session is stopped at once and opens no pane | never known here |
+| exited sessions | the local store's state (`TerminalPaneInputs.ended`: a row has the session and is `ended`, the empty job name): an ended session is stopped at once and opens no pane. A terminal that ends by itself can show an empty pane for a moment first, since the stream ends a few milliseconds before that state arrives | never known here: the link's end, and the stopped screen at once |
 | a row that left | `TerminalSelection` chooses its replacement | `PaneRouter.rowGone` selects the row `SelectionAfterRemoval` chose |
 
 A row of this Mac holds its stopped screen back because the state that settles the pane (a
