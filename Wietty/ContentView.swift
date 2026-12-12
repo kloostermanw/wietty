@@ -105,8 +105,14 @@ struct ContentView: View {
     /// The alert that is up, for a dismissal that names none. See `dismissAlert`.
     @State private var presentedAlert = PresentedAlert()
     /// One of the awaited requests threw, and this is what the alert says of it.
-    /// The alert is the one `store.lastError` is shown in. See `ActionAlert`.
+    /// The alert is the one the window's own sentence and the server's notices are
+    /// shown in. See `ActionAlert`.
     @State private var actionFailure: ActionAlert?
+    /// The window's own sentence for the alert (`WindowNotice`).
+    @State private var windowNotice = WindowNotice()
+    /// The local store's notices this window has dismissed, kept until the state no
+    /// longer lists them (`ActionAlert.pruned`).
+    @State private var dismissedNotices: Set<UUID> = []
 
     var body: some View {
         // Not `HSplitView`. It handed the surplus to the sidebar as the window
@@ -176,7 +182,7 @@ struct ContentView: View {
             // way a failed terminal action is, so the message is visible on launch
             // rather than only after the first click that fails. There is nothing to
             // fall back to, so this message is all the user gets.
-            if let setupError = terminals.setupError { store.lastError = setupError }
+            if let setupError = terminals.setupError { windowNotice.sentence = setupError }
             // PTYs die with the app, so every stored
             // session id is dead. Cleared before the monitor starts, so no event
             // can arrive for an id that is about to be wiped.
@@ -221,6 +227,12 @@ struct ContentView: View {
         // while a view is drawn.
         .onChange(of: shownAlert, initial: true) { _, shown in
             presentedAlert.alert = shown
+        }
+        // A dismissed notice the state no longer lists is forgotten, so the set
+        // does not grow.
+        .onChange(of: localWorkspaces.notices) { _, notices in
+            let kept = ActionAlert.pruned(dismissedNotices, to: notices)
+            if kept != dismissedNotices { dismissedNotices = kept }
         }
         // The same for a workspace removed while its own page is on screen: the card
         // went with it, so the page would be left with nothing in the sidebar to
@@ -315,23 +327,22 @@ struct ContentView: View {
             Text("Typed after the agent's command. Clear the field to run it with no "
                  + "arguments at all.")
         }
-        // The one alert for an action that failed, whichever section it was for and
-        // whichever way it reported: a sentence in `store.lastError`, or an error one
-        // of the awaited actions threw. See `ActionAlert`.
+        // The one alert for the window's own sentence, the server's notices and an
+        // action that failed, whichever section it was for. See `ActionAlert`.
         .alert(
-            shownAlert?.title ?? "",
+            shownAlert?.alert.title ?? "",
             isPresented: Binding(
                 get: { shownAlert != nil },
                 set: { presented in if !presented { dismissAlert(presentedAlert.take()) } }
             ),
             presenting: shownAlert
-        ) { alert in
+        ) { shown in
             Button("OK", role: .cancel) {
                 presentedAlert.alert = nil
-                dismissAlert(alert)
+                dismissAlert(shown)
             }
-        } message: { alert in
-            if let message = alert.message {
+        } message: { shown in
+            if let message = shown.alert.message {
                 Text(message)
             }
         }
@@ -372,7 +383,7 @@ struct ContentView: View {
         guard let address = TemplateTarget.row(in: paneSelection),
               let actions = sectionActions(for: address.source),
               let found = SelectedRow.find(address.terminal, in: workspaces(of: address.source)) else {
-            store.lastError = "Select a terminal first, then pick a prompt template."
+            windowNotice.sentence = "Select a terminal first, then pick a prompt template."
             return
         }
         Task { try? await actions.sendText(found.row, found.workspace, text) }
@@ -488,13 +499,15 @@ struct ContentView: View {
         Task { _ = try? await actions.openAgent(target.agent, arguments, target.workspace) }
     }
 
-    /// What the alert shows now, or nil for no alert.
-    private var shownAlert: ActionAlert? {
-        .shown(lastError: store.lastError, failure: actionFailure)
+    /// What the alert shows now, or nil for no alert. The local store's notices
+    /// count for none while it has no `notices` part.
+    private var shownAlert: ShownAlert? {
+        ActionAlert.shown(window: windowNotice.sentence, notices: localWorkspaces.notices ?? [],
+                          dismissed: dismissedNotices, failure: actionFailure)
     }
 
-    /// Takes away the alert that was dismissed, and only that one: a failure waiting
-    /// behind a sentence of `store.lastError` is shown next.
+    /// Takes away the alert that was dismissed, and only that one: whatever waited
+    /// behind it is shown next.
     ///
     /// One press of OK arrives here twice, from the button and from `isPresented`
     /// being set to false. The button names the alert it belongs to and empties
@@ -502,12 +515,30 @@ struct ContentView: View {
     /// dismissal with no button press (if the system makes one) names the alert that
     /// was up. Either way `ActionAlert.afterDismissing` changes nothing when it is
     /// asked twice for the same alert.
-    private func dismissAlert(_ dismissed: ActionAlert?) {
-        guard let dismissed else { return }
-        let left = ActionAlert.afterDismissing(dismissed, lastError: store.lastError,
-                                               failure: actionFailure)
-        if store.lastError != left.lastError { store.lastError = left.lastError }
-        if actionFailure != left.failure { actionFailure = left.failure }
+    private func dismissAlert(_ dismissed: ShownAlert?) {
+        Self.dismissAlert(dismissed, window: windowNotice, dismissedNotices: &dismissedNotices,
+                          failure: &actionFailure, local: localWorkspaces, requests: localRequests)
+    }
+
+    /// What one dismissal does, apart from the view so a test can run it: the
+    /// source is emptied by `ActionAlert.afterDismissing`, and a notice it took is
+    /// sent once as `notice.dismiss` on the local store, through the local section's
+    /// requests with no banner for a refusal. A refused dismissal leaves the notice in
+    /// the state and its id in `dismissedNotices`, so this window does not show it
+    /// again. Answers the request's task, which only a test awaits, or nil when
+    /// nothing was sent.
+    @discardableResult
+    static func dismissAlert(_ dismissed: ShownAlert?, window: WindowNotice, dismissedNotices: inout Set<UUID>,
+                             failure: inout ActionAlert?, local: WorkspaceStore,
+                             requests: SectionRequests) -> Task<Void, Never>? {
+        guard let dismissed else { return nil }
+        let left = ActionAlert.afterDismissing(dismissed, window: window.sentence,
+                                               dismissedNotices: dismissedNotices, failure: failure)
+        if window.sentence != left.window { window.sentence = left.window }
+        if dismissedNotices != left.dismissedNotices { dismissedNotices = left.dismissedNotices }
+        if failure != left.failure { failure = left.failure }
+        guard let notice = left.dismissNotice else { return nil }
+        return requests.run(reports: { false }) { try await local.dismissNotice(notice) }
     }
 
     /// What the pane shows and which row is marked, from the two pieces of state that
@@ -693,8 +724,8 @@ struct ContentView: View {
     /// The nine requests of the control channel are requests on the local store, as a
     /// remote section's are on its own (`SectionActions.local`): awaited one at a time,
     /// with the sidebar busy meanwhile, and a thrown `ControlError` put in the
-    /// window's alert. `ProjectStore` is not called for them, and `store.lastError`
-    /// is not where they report.
+    /// window's alert. `ProjectStore` is not called for them, and they raise no
+    /// notice of the server.
     ///
     /// What they mean for the pane is this window's to carry out, since the channel
     /// shows nothing on the Mac that serves, and it is what they mean in a section of

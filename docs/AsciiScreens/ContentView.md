@@ -785,22 +785,34 @@ started (`RemoteActivation.shows`). A revival can take
 seconds, and the rest of the sidebar stays usable meanwhile, so a user who has
 selected something else by then keeps it. The row is started all the same.
 
-`ContentView` also hosts six alerts. The error alert is the one alert for a
-failed action (`ActionAlert`); the management of a workspace is not one of those,
-and says a failure in its section instead (`SectionRequests`). A local action that
-has no method on the control channel yet (config, processes, tests, checks) reports a
-sentence in `store.lastError`, drawn as the title alone, as before. An action that
+`ContentView` also hosts six alerts. The error alert is the one alert for the
+window's own sentence, the server's notices and a failed action (`ActionAlert`); the
+management of a workspace is not one of those, and says a failure in its section
+instead (`SectionRequests`). The window's own sentence (`WindowNotice`) is libghostty's
+setup error or "Select a terminal first, then pick a prompt template.", held in the
+frontend and sent nowhere. A notice is one of the server's failures that nobody waits
+for (a settings file unreadable at launch, a save that failed, a `wietty.json` that
+could not be rewritten), read from the local section's store (its `notices` part, which
+only the local socket sends; while that store has none, there are no notices to show).
+Both are a sentence, drawn as the title alone, as before. An action that
 has a method throws, in the Local section as in a remote one: open terminal, open
 Claude, open an agent, activate, restart, stop, close, rename, type text, and the
 refresh of git state. It is drawn
 with a title that says what was tried, and on which connection when it was another
 Mac's, and under it the reason in the words it came with:
 the serving Mac's for its own errors, the store's for a request that got no answer
-or lost its connection. When both are waiting, the local sentence is shown first
-and the other when that one has been dismissed: an alert is dismissed by the alert
-it was (`ActionAlert.afterDismissing`), because one press of OK dismisses twice, and
-the second must not take the alert that waited. One failed action waits at most: a
-second one that fails before the first was shown takes its place.
+or lost its connection. They are shown one at a time, in this order: the window's
+own sentence, the oldest notice this window has not dismissed, then the failed action
+(`ActionAlert.shown`). Each is shown once the ones before it have been dismissed: an
+alert is dismissed by the alert it was (`ActionAlert.afterDismissing`), because one
+press of OK dismisses twice, and the second must not take the alert that waited. OK on
+the window's sentence or a failure empties it. OK on a notice adds its id to the
+window's dismissed set and sends `notice.dismiss` once, through the local section's
+`SectionRequests` with no banner for a refusal. A notice whose dismissal is slow or
+refused stays in the state, but its id stays dismissed, so the same alert does not come
+up again; the set drops every id the state no longer lists (`ActionAlert.pruned`). One
+failed action waits at most: a second one that fails before the first was shown takes
+its place.
 
 No alert is raised for a failure the user brought about themselves
 (`ActionAlert.reports`): an action that was under way when its connection was
@@ -813,7 +825,7 @@ connection and nothing is said.
 │                              │        │                              │
 │  [ Name________________ ]    │        │                    [  OK  ]  │
 │                              │        └──────────────────────────────┘
-│        [ Cancel ] [ Rename ] │          (store.lastError)
+│        [ Cancel ] [ Rename ] │          (ActionAlert.shown)
 └──────────────────────────────┘
   (renameTarget != nil)
 ```
@@ -923,8 +935,9 @@ with the id the server answered, so the workspace lands in the new group
 (`WorkspaceManagement.createGroup`). A name the server refuses is the section's
 message, and the workspace stays where it was.
 
-The `store.lastError` alert can appear on launch, before the user has clicked
-anything, and one thing sets it from the `.task`: `terminals.setupError`, which is
+The error alert can appear on launch, before the user has clicked anything: a notice
+the server raised at launch (an unreadable settings file), and the window's own
+sentence, which one thing sets from the `.task`: `terminals.setupError`, which is
 libghostty or the bundled helper failing to start, or the local stream socket that
 every pane connects to failing to bind. There is nothing to fall back
 to, so that message is all the user gets and it has to say what they can do about
@@ -952,10 +965,10 @@ It reloads the templates as it appears, and its `onInject` calls
 `ContentView.injectTemplate`, which writes the rendered prompt to the
 row the pane shows, of any section, through that section's `sendText` (`terminal.send`) on
 `TemplateTarget.row`, with no trailing newline so the cursor is left in the prompt. With no
-row shown it reports through `store.lastError` rather than dropping the text. See `PromptTemplatePickerView.md`.
+row shown it reports through the window's own sentence (`WindowNotice`) rather than dropping the text. See `PromptTemplatePickerView.md`.
 
 The `.task` also calls `store.clearDeadSessions()`, before the monitor starts. It
-never sets `store.lastError`: a PTY the app spawned cannot survive the app
+raises no notice: a PTY the app spawned cannot survive the app
 quitting, so a `gt:` session id is dead on every single launch, and a notice for
 that every time would be noise rather than news. The rows survive; only the ids
 this build could have minted are cleared. See `ProjectStore.clearDeadSessions()`.

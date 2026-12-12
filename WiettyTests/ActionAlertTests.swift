@@ -113,56 +113,19 @@ import WiettyShared
         #expect(ActionAlert.reports(refused, storeIsCurrent: true, abandoned: true))
     }
 
-    // MARK: Dismissing
+    // MARK: The three sources
 
-    /// One press of OK dismisses twice: the button's action, and `isPresented` set
-    /// to false. The second call must not take the failure that waited behind the
-    /// local sentence, which is then the alert that appears.
-    @Test func dismissingTwiceLeavesTheAlertThatWaited() {
-        let failure = ActionAlert(title: "Could not close the terminal on Studio", message: "No.")
-        let shown = ActionAlert.shown(lastError: "The folder is gone.", failure: failure)
-        #expect(shown == .local("The folder is gone."))
+    private let failure = ActionAlert(title: "Could not close the terminal on Studio", message: "No.")
+    private let first = ServerNotice(id: UUID(), message: "The settings file could not be read.")
+    private let second = ServerNotice(id: UUID(), message: "The folder is gone.")
+    private let sentence = "Select a terminal first, then pick a prompt template."
 
-        var left = ActionAlert.afterDismissing(shown!, lastError: "The folder is gone.", failure: failure)
-        #expect(left.lastError == nil)
-        #expect(left.failure == failure)
-        left = ActionAlert.afterDismissing(shown!, lastError: left.lastError, failure: left.failure)
-        #expect(left.lastError == nil)
-        #expect(left.failure == failure)
-        // The failure is the alert now, and dismissing it, twice, leaves nothing.
-        let next = ActionAlert.shown(lastError: left.lastError, failure: left.failure)
-        #expect(next == failure)
-        left = ActionAlert.afterDismissing(failure, lastError: left.lastError, failure: left.failure)
-        left = ActionAlert.afterDismissing(failure, lastError: left.lastError, failure: left.failure)
-        #expect(left.lastError == nil)
-        #expect(left.failure == nil)
-        #expect(ActionAlert.shown(lastError: left.lastError, failure: left.failure) == nil)
+    private func shown(window: String? = nil, notices: [ServerNotice] = [],
+                       dismissed: Set<UUID> = [], failure: ActionAlert? = nil) -> ShownAlert? {
+        ActionAlert.shown(window: window, notices: notices, dismissed: dismissed, failure: failure)
     }
 
-    /// A sentence that arrived after the alert that is being dismissed is not taken
-    /// with it.
-    @Test func dismissingOneAlertLeavesANewerSentence() {
-        let failure = ActionAlert(title: "Could not close the terminal on Studio", message: "No.")
-        let left = ActionAlert.afterDismissing(failure, lastError: "The folder is gone.", failure: failure)
-        #expect(left.lastError == "The folder is gone.")
-        #expect(left.failure == nil)
-        let other = ActionAlert.afterDismissing(.local("An older sentence."),
-                                                lastError: "The folder is gone.", failure: failure)
-        #expect(other.lastError == "The folder is gone.")
-        #expect(other.failure == failure)
-    }
-
-    /// The box the window keeps the alert that is up in hands it out once.
-    @MainActor @Test func theAlertThatIsUpIsTakenOnce() {
-        let presented = PresentedAlert()
-        presented.alert = .local("The folder is gone.")
-        #expect(presented.take() == .local("The folder is gone."))
-        #expect(presented.take() == nil)
-    }
-
-    // MARK: One alert for both sources
-
-    /// A sentence of `ProjectStore.lastError` is drawn as it always was: as the
+    /// A sentence, of the window or of a notice, is drawn as it always was: as the
     /// title, with nothing under it.
     @Test func aLocalSentenceIsTheTitleAlone() {
         #expect(ActionAlert.local("The folder is gone.")
@@ -170,21 +133,197 @@ import WiettyShared
     }
 
     @Test func nothingToSayShowsNoAlert() {
-        #expect(ActionAlert.shown(lastError: nil, failure: nil) == nil)
+        #expect(shown() == nil)
     }
 
     @Test func eitherSourceAloneIsShown() {
-        let failure = ActionAlert(title: "Could not close the terminal on Studio", message: "No.")
-        #expect(ActionAlert.shown(lastError: nil, failure: failure) == failure)
-        #expect(ActionAlert.shown(lastError: "The folder is gone.", failure: nil)
-                == .local("The folder is gone."))
+        #expect(shown(window: sentence) == ShownAlert(alert: .local(sentence), source: .window))
+        #expect(shown(notices: [first])
+                == ShownAlert(alert: .local(first.message), source: .notice(first.id)))
+        #expect(shown(failure: failure) == ShownAlert(alert: failure, source: .failure))
     }
 
-    /// With both waiting, the local sentence goes first, and the failure is still
-    /// there when it has been dismissed.
+    /// The state lists the oldest notice first, and that one is shown first.
+    @Test func theOldestNoticeIsShownFirst() {
+        #expect(shown(notices: [first, second])?.source == .notice(first.id))
+    }
+
+    /// With two waiting, the window's sentence goes before a notice and a failure, and
+    /// a notice before a failure.
     @Test func theLocalSentenceGoesFirst() {
-        let failure = ActionAlert(title: "Could not close the terminal on Studio", message: "No.")
-        #expect(ActionAlert.shown(lastError: "The folder is gone.", failure: failure)
-                == .local("The folder is gone."))
+        #expect(shown(window: sentence, notices: [first])?.source == .window)
+        #expect(shown(window: sentence, failure: failure)?.source == .window)
+        #expect(shown(notices: [first], failure: failure)?.source == .notice(first.id))
+    }
+
+    @Test func withAllThreeTheWindowsSentenceGoesFirst() {
+        #expect(shown(window: sentence, notices: [first, second], failure: failure)?.source == .window)
+    }
+
+    /// A notice dismissed in this window is not shown again while the state still
+    /// lists it: the next one is, and then the failure.
+    @Test func aDismissedNoticeGivesWayToTheNextThenToTheFailure() {
+        let notices = [first, second]
+        #expect(shown(notices: notices, dismissed: [first.id], failure: failure)
+                == ShownAlert(alert: .local(second.message), source: .notice(second.id)))
+        #expect(shown(notices: notices, dismissed: [first.id, second.id], failure: failure)
+                == ShownAlert(alert: failure, source: .failure))
+        #expect(shown(notices: notices, dismissed: [first.id, second.id]) == nil)
+    }
+
+    // MARK: Dismissing
+
+    private func left(_ dismissed: ShownAlert, window: String? = nil, notices: Set<UUID> = [],
+                      failure: ActionAlert? = nil) -> AlertDismissal {
+        ActionAlert.afterDismissing(dismissed, window: window, dismissedNotices: notices, failure: failure)
+    }
+
+    /// The window's sentence is emptied, and a notice and a failure are left.
+    @Test func dismissingTheWindowsSentenceLeavesTheOthers() {
+        let after = left(ShownAlert(alert: .local(sentence), source: .window),
+                         window: sentence, failure: failure)
+        #expect(after == AlertDismissal(window: nil, dismissedNotices: [], failure: failure, dismissNotice: nil))
+    }
+
+    /// A notice's id joins the window's set, and is to be sent once; the window's
+    /// sentence (one that arrived after the alert) and the failure are left.
+    @Test func dismissingANoticeLeavesTheOthers() {
+        let after = left(ShownAlert(alert: .local(first.message), source: .notice(first.id)),
+                         window: sentence, failure: failure)
+        #expect(after == AlertDismissal(window: sentence, dismissedNotices: [first.id], failure: failure,
+                                        dismissNotice: first.id))
+    }
+
+    @Test func dismissingTheFailureLeavesTheOthers() {
+        let after = left(ShownAlert(alert: failure, source: .failure),
+                         window: sentence, notices: [second.id], failure: failure)
+        #expect(after == AlertDismissal(window: sentence, dismissedNotices: [second.id], failure: nil,
+                                        dismissNotice: nil))
+    }
+
+    /// One press of OK dismisses twice: the button's action, and `isPresented` set
+    /// to false. The second call must not take what waited behind the alert, which is
+    /// then the alert that appears, and must not send a notice's dismissal again.
+    @Test func dismissingTwiceLeavesTheAlertThatWaited() {
+        let notices = [first]
+        let windowAlert = shown(window: sentence, notices: notices, failure: failure)!
+        var after = left(windowAlert, window: sentence, failure: failure)
+        after = left(windowAlert, window: after.window, notices: after.dismissedNotices, failure: after.failure)
+        #expect(after == AlertDismissal(window: nil, dismissedNotices: [], failure: failure, dismissNotice: nil))
+
+        let noticeAlert = shown(notices: notices, failure: failure)!
+        #expect(noticeAlert.source == .notice(first.id))
+        after = left(noticeAlert, notices: after.dismissedNotices, failure: after.failure)
+        #expect(after.dismissNotice == first.id)
+        after = left(noticeAlert, notices: after.dismissedNotices, failure: after.failure)
+        #expect(after == AlertDismissal(window: nil, dismissedNotices: [first.id], failure: failure,
+                                        dismissNotice: nil))
+
+        let failureAlert = shown(notices: notices, dismissed: after.dismissedNotices, failure: after.failure)!
+        #expect(failureAlert == ShownAlert(alert: failure, source: .failure))
+        after = left(failureAlert, notices: after.dismissedNotices, failure: after.failure)
+        after = left(failureAlert, notices: after.dismissedNotices, failure: after.failure)
+        #expect(after.failure == nil)
+        #expect(shown(notices: notices, dismissed: after.dismissedNotices, failure: after.failure) == nil)
+    }
+
+    /// A sentence that replaced the one being dismissed is not taken with it.
+    @Test func dismissingOneAlertLeavesANewerSentence() {
+        let after = left(ShownAlert(alert: .local("An older sentence."), source: .window),
+                         window: sentence, failure: failure)
+        #expect(after.window == sentence)
+        #expect(after.failure == failure)
+    }
+
+    /// The box the window keeps the alert that is up in hands it out once.
+    @MainActor @Test func theAlertThatIsUpIsTakenOnce() {
+        let presented = PresentedAlert()
+        presented.alert = ShownAlert(alert: .local("The folder is gone."), source: .window)
+        #expect(presented.take() == ShownAlert(alert: .local("The folder is gone."), source: .window))
+        #expect(presented.take() == nil)
+    }
+
+    // MARK: The dismissed set
+
+    /// An id the state no longer lists is dropped, so the set does not grow.
+    @Test func theDismissedSetKeepsOnlyWhatTheStateLists() {
+        let gone = UUID()
+        #expect(ActionAlert.pruned([first.id, gone], to: [first, second]) == [first.id])
+        #expect(ActionAlert.pruned([first.id, gone], to: []) == [])
+    }
+
+    /// With no `notices` part (the local store has not had its first state), nothing
+    /// is listed and nothing is known to be gone.
+    @Test func withNoNoticesPartTheDismissedSetIsKept() {
+        #expect(ActionAlert.pruned([first.id], to: nil) == [first.id])
+    }
+
+    // MARK: In the window
+
+    /// A dismissal of a notice, twice as SwiftUI makes it, sends one `notice.dismiss`
+    /// on the local store, for that notice.
+    @MainActor @Test func dismissingANoticeSendsNoticeDismissOnce() async throws {
+        let served = await ServedStore.local()
+        await served.send(notices: [first, second])
+        let requests = SectionRequests()
+        let window = WindowNotice()
+        var dismissed: Set<UUID> = []
+        var failure: ActionAlert? = nil
+        let alert = try #require(ActionAlert.shown(window: window.sentence, notices: served.store.notices ?? [],
+                                                   dismissed: dismissed, failure: failure))
+        let task = ContentView.dismissAlert(alert, window: window, dismissedNotices: &dismissed,
+                                            failure: &failure, local: served.store, requests: requests)
+        let again = ContentView.dismissAlert(alert, window: window, dismissedNotices: &dismissed,
+                                             failure: &failure, local: served.store, requests: requests)
+        #expect(again == nil)
+        let request = await served.request(1)
+        served.answer(request)
+        await task?.value
+        let sent = served.requests.filter { $0.method == ControlMethod.noticeDismiss }
+        #expect(sent.count == 1)
+        #expect(sent.first?.params == String(decoding: try ControlJSON.encode(NoticeParams(notice: first.id)),
+                                             as: UTF8.self))
+        #expect(dismissed == [first.id])
+    }
+
+    /// A refused `notice.dismiss` shows no banner: the notice stays in the state, and
+    /// its id stays dismissed in this window, so the alert does not come back.
+    @MainActor @Test func aRefusedDismissalShowsNoBanner() async throws {
+        let served = await ServedStore.local()
+        await served.send(notices: [first])
+        let requests = SectionRequests()
+        var dismissed: Set<UUID> = []
+        var failure: ActionAlert? = nil
+        let alert = ShownAlert(alert: .local(first.message), source: .notice(first.id))
+        let task = ContentView.dismissAlert(alert, window: WindowNotice(), dismissedNotices: &dismissed,
+                                            failure: &failure, local: served.store, requests: requests)
+        served.fail(await served.request(1), ControlError(code: "failed", message: "No."))
+        await task?.value
+        #expect(requests.message == nil)
+        #expect(dismissed == [first.id])
+        #expect(ActionAlert.shown(window: nil, notices: served.store.notices ?? [], dismissed: dismissed,
+                                  failure: nil) == nil)
+    }
+
+    /// The window's sentence and a failure are the window's own: dismissing them
+    /// sends nothing.
+    @MainActor @Test func dismissingTheWindowsOwnSourcesSendsNothing() async {
+        let served = await ServedStore.local()
+        let requests = SectionRequests()
+        let window = WindowNotice()
+        window.sentence = sentence
+        var dismissed: Set<UUID> = []
+        var failure: ActionAlert? = self.failure
+        let byWindow = ContentView.dismissAlert(ShownAlert(alert: .local(sentence), source: .window),
+                                                window: window, dismissedNotices: &dismissed,
+                                                failure: &failure, local: served.store, requests: requests)
+        #expect(byWindow == nil)
+        #expect(window.sentence == nil)
+        let byFailure = ContentView.dismissAlert(ShownAlert(alert: self.failure, source: .failure),
+                                                 window: window, dismissedNotices: &dismissed,
+                                                 failure: &failure, local: served.store, requests: requests)
+        #expect(byFailure == nil)
+        #expect(failure == nil)
+        #expect(served.requests.isEmpty)
     }
 }

@@ -152,7 +152,7 @@ import WiettyShared
         try await ok(w, ControlMethod.configEnableSync, WorkspaceParams(workspace: w.id))
         #expect(ConfigFile.exists(in: w.folder))
         #expect(try entry(w).sync)
-        #expect(w.store.lastError == nil)
+        #expect(w.store.notices.messages.last == nil)
     }
 
     @Test func enableSyncAdoptsAFileFoundOnDiskAndAnswersSuccess() async throws {
@@ -164,7 +164,7 @@ import WiettyShared
         #expect(try entry(w).sync)
         #expect(try entry(w).pending == ["echo hi"])
         #expect(ConfigFile.rawData(in: w.folder) == written)
-        #expect(w.store.lastError == nil)
+        #expect(w.store.notices.messages.last == nil)
     }
 
     @Test func applyReadsTheFileAgain() async throws {
@@ -423,7 +423,7 @@ import WiettyShared
         let w = try make()
         try await refused(w, ControlMethod.configEnableSync, WorkspaceParams(workspace: w.id),
                           invalid, "Config sync is already on.")
-        #expect(w.store.lastError == nil)
+        #expect(w.store.notices.messages.last == nil)
     }
 
     @Test func aTakenAndAnEmptyNameAreRefused() async throws {
@@ -486,7 +486,7 @@ import WiettyShared
         }()
         #expect(words != nil)
         #expect(error.message == words)
-        #expect(w.store.lastError == nil)
+        #expect(w.store.notices.messages.last == nil)
     }
 
     // MARK: malformed params
@@ -527,7 +527,7 @@ import WiettyShared
         let created = try ControlJSON.decode(WorkspaceCreateResult.self, from: data)
         #expect(created.needsApproval)
         #expect(store.pendingConfigApprovals[created.workspace] != nil)
-        #expect(store.lastError == nil)
+        #expect(store.notices.messages.last == nil)
     }
 
     @Test func createOnAPlainFolderDoesNotNeedApproval() async throws {

@@ -138,6 +138,15 @@ final class ServedStore {
         }
     }
 
+    /// Serves a `notices` part, which only the local socket sends, and returns when the
+    /// store holds it.
+    func send(notices: [ServerNotice], sourceLocation: SourceLocation = #_sourceLocation) async {
+        link.arrive(.state(part: ControlPart.notices, value: try! ControlJSON.encode(notices)))
+        await controlUntil("the notices arriving", sourceLocation: sourceLocation) { [store] in
+            store.notices == notices
+        }
+    }
+
     /// This Mac's own section's store as the window has it: connected, with a
     /// `settings` part.
     static func local(_ settings: ServerSettings = .sample) async -> ServedStore {

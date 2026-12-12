@@ -260,7 +260,7 @@ import WiettyCore
 
         let storeFx = SettingsFixture(defaults: makeDefaults(), config: config, service: FakeTerminalService())
         let store = storeFx.store
-        #expect(store.lastError != nil)
+        #expect(store.notices.messages.last != nil)
 
         // A change that would normally persist must be a no-op against the bad file.
         store.remotePort = 7000
@@ -278,11 +278,11 @@ import WiettyCore
         let store = storeFx.store
 
         #expect(defaults.object(forKey: "wietty.remotePort") as? Int == 9100)
-        #expect(store.lastError != nil)
+        #expect(store.notices.messages.last != nil)
     }
 
     /// An unreadable file is raised once, at launch, as one notice with the sentence
-    /// `lastError` held for it.
+    /// the alert has always shown for it.
     @Test func anUnreadableConfigRaisesOneNoticeWithItsSentence() throws {
         let config = WiettyConfigFile.temporary()
         try FileManager.default.createDirectory(at: config.url.deletingLastPathComponent(),

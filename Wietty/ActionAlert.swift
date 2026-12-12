@@ -1,21 +1,21 @@
 import Foundation
 import WiettyShared
 
-/// What the window's one alert for a failed action says.
+/// What the window's one alert says.
 ///
-/// Two things reach it. A local action that has no method on the control channel yet
-/// reports in `ProjectStore.lastError`, a sentence, which is the alert's title with
-/// nothing under it, as it always was. An action that has a method (one of a
-/// section's six, or the refresh of git state) throws a `ControlError`, whichever
-/// section it was for, and the alert then names what was tried and where as its
-/// title, with the reason under it in the words of whoever gave it: the Mac that
+/// Three things reach it. The window's own sentence (`WindowNotice`) and a notice of
+/// the server (one of the local store's `notices`) are a sentence each, which is the
+/// alert's title with nothing under it, as it always was. An action that has a method
+/// (one of a section's six, or the refresh of git state) throws a `ControlError`,
+/// whichever section it was for, and the alert then names what was tried and where as
+/// its title, with the reason under it in the words of whoever gave it: the Mac that
 /// serves, or the store for a request that timed out or lost its connection.
 struct ActionAlert: Equatable {
     let title: String
     /// Nil draws the title alone.
     let message: String?
 
-    /// A sentence from `ProjectStore.lastError`.
+    /// A sentence: the window's own, or a notice's.
     static func local(_ text: String) -> ActionAlert {
         ActionAlert(title: text, message: nil)
     }
@@ -62,32 +62,60 @@ struct ActionAlert: Equatable {
         return error.code.isEmpty ? "No reason was given." : "No reason was given (\(error.code))."
     }
 
-    /// The alert to show, or nil for none. A sentence in `lastError` goes first, as
-    /// it did when it was the only source. The failure of an awaited action waits
-    /// behind it and is shown once that sentence has been dismissed
-    /// (`afterDismissing`).
+    /// The alert to show and where it came from, or nil for none. In this order: the
+    /// window's own sentence, the first of the local store's notices (the oldest, as
+    /// the state lists them) whose id is not in `dismissed`, and the failure of an
+    /// awaited action. Each waits behind the ones before it and is shown once they
+    /// have been dismissed (`afterDismissing`).
     ///
     /// One failure waits at most: a second awaited action that fails before the
     /// first one's alert was shown or dismissed takes its place, and the first is
     /// never shown.
-    static func shown(lastError: String?, failure: ActionAlert?) -> ActionAlert? {
-        lastError.map(local) ?? failure
+    ///
+    /// - Parameter notices: the local store's `notices`, empty while it has none.
+    /// - Parameter dismissed: the notices this window has dismissed and the state
+    ///   still lists, so a slow or refused `notice.dismiss` does not put the same
+    ///   alert up again.
+    static func shown(window: String?, notices: [ServerNotice], dismissed: Set<UUID>,
+                      failure: ActionAlert?) -> ShownAlert? {
+        if let window { return ShownAlert(alert: local(window), source: .window) }
+        if let notice = notices.first(where: { !dismissed.contains($0.id) }) {
+            return ShownAlert(alert: local(notice.message), source: .notice(notice.id))
+        }
+        return failure.map { ShownAlert(alert: $0, source: .failure) }
     }
 
-    /// What is left of the two sources once the alert `dismissed` has been
-    /// dismissed: the source it came from is emptied, and the other is left as it
-    /// is.
+    /// What is left of the three sources once the alert `dismissed` has been
+    /// dismissed: the source it came from is emptied, and the others are left as they
+    /// are. A notice is emptied by adding its id to the window's set, and the answer
+    /// names it in `dismissNotice`, to be sent to the server once.
     ///
     /// By the alert that was shown and not by "whatever is showing", because
     /// SwiftUI dismisses an alert twice for one press of OK: the button's action
     /// runs, and `isPresented` is set to false as well. The second call finds the
-    /// source of `dismissed` empty already and changes nothing, so a failure that
-    /// waited behind a local sentence is still there to be shown.
-    static func afterDismissing(_ dismissed: ActionAlert, lastError: String?,
-                                failure: ActionAlert?) -> (lastError: String?, failure: ActionAlert?) {
-        if let lastError, local(lastError) == dismissed { return (nil, failure) }
-        if failure == dismissed { return (lastError, nil) }
-        return (lastError, failure)
+    /// source of `dismissed` empty already and changes nothing (and names no notice
+    /// to send), so what waited behind it is still there to be shown.
+    static func afterDismissing(_ dismissed: ShownAlert, window: String?, dismissedNotices: Set<UUID>,
+                                failure: ActionAlert?) -> AlertDismissal {
+        var left = AlertDismissal(window: window, dismissedNotices: dismissedNotices, failure: failure,
+                                  dismissNotice: nil)
+        switch dismissed.source {
+        case .window:
+            if let window, local(window) == dismissed.alert { left.window = nil }
+        case .notice(let id):
+            if left.dismissedNotices.insert(id).inserted { left.dismissNotice = id }
+        case .failure:
+            if failure == dismissed.alert { left.failure = nil }
+        }
+        return left
+    }
+
+    /// The window's dismissed notices, less every id the state no longer lists, so
+    /// the set does not grow. Kept as it is with no `notices` part, which lists
+    /// nothing and so says nothing of what is gone.
+    static func pruned(_ dismissed: Set<UUID>, to notices: [ServerNotice]?) -> Set<UUID> {
+        guard let notices else { return dismissed }
+        return dismissed.intersection(notices.map(\.id))
     }
 
     /// Whether the failure of an awaited action is worth an alert. Not when the user
@@ -105,14 +133,37 @@ struct ActionAlert: Equatable {
     }
 }
 
+/// Which of the three sources an alert on screen came from.
+enum AlertSource: Equatable {
+    case window
+    case notice(UUID)
+    case failure
+}
+
+/// An alert to show, with the source a dismissal empties.
+struct ShownAlert: Equatable {
+    let alert: ActionAlert
+    let source: AlertSource
+}
+
+/// The three sources after a dismissal (`ActionAlert.afterDismissing`).
+struct AlertDismissal: Equatable {
+    var window: String?
+    var dismissedNotices: Set<UUID>
+    var failure: ActionAlert?
+    /// The notice this dismissal took, to be sent as `notice.dismiss`. Nil for any
+    /// other source, and for a notice this window had dismissed already.
+    var dismissNotice: UUID?
+}
+
 /// The alert that is up, remembered for a dismissal that does not say which alert it
 /// dismisses (`isPresented` set to false). A plain box: nothing is drawn from it.
 @MainActor
 final class PresentedAlert {
-    var alert: ActionAlert?
+    var alert: ShownAlert?
 
     /// The alert that is up, once: a second dismissal finds none.
-    func take() -> ActionAlert? {
+    func take() -> ShownAlert? {
         defer { alert = nil }
         return alert
     }

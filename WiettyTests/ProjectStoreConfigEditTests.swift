@@ -649,7 +649,7 @@ import WiettyCore
         #expect(store.approvedCommands == approved, "\(name): nothing was approved")
         #expect(world.launcher.launches.isEmpty, "\(name): nothing was started")
         #expect(ConfigFile.rawData(in: world.folder) == bytes, "\(name): the file is as it was")
-        #expect(store.lastError == nil, "\(name): no alert")
+        #expect(store.notices.messages.last == nil, "\(name): no alert")
         // The session is not released: give a close every chance to run.
         for _ in 0..<50 { await Task.yield() }
         #expect(world.fake.closeCalls.isEmpty, "\(name): the session is still open")
@@ -703,7 +703,7 @@ import WiettyCore
     // MARK: a write that fails
 
     /// A rewrite for a caller with nobody to tell (`emitConfig`, here after a rename)
-    /// that fails raises one notice, with the sentence `lastError` held for it.
+    /// that fails raises one notice, with the sentence the alert has always shown for it.
     @Test func aFailedRewriteForNobodyRaisesOneNotice() throws {
         let (store, _, folder) = try makeStore(config: WorkspaceConfig(name: nil, agents: [], terminals: ["one"]))
         let project = try #require(store.projects.first)
@@ -737,7 +737,7 @@ import WiettyCore
             }
             #expect(!words.isEmpty)
         }
-        #expect(store.lastError == nil)
+        #expect(store.notices.messages.last == nil)
     }
 
     @Test func aFileThatIsGoneWhenTheEditIsWrittenIsNotAGoodWrite() throws {

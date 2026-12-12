@@ -62,8 +62,8 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
 
 @MainActor
 @Suite struct ControlDispatcherTests {
-    /// What `lastError` holds before every call here, so "untouched" means the very
-    /// value and not merely nil.
+    /// The newest open notice before every call here, so "untouched" means the very
+    /// value and not merely none.
     private let sentinel = "the alert of the Mac that serves"
 
     private func makeFolder(named name: String = "proj") -> URL {
@@ -77,7 +77,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         let store = ProjectStore(defaults: UserDefaults(suiteName: "test.\(UUID().uuidString)")!,
                                  service: service, gitProvider: gitProvider)
         try store.addProject(url: makeFolder())
-        store.lastError = sentinel
+        store.notices.raise(sentinel)
         return store
     }
 
@@ -168,7 +168,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         #expect(error(of: result)?.code == "invalid")
         #expect(fake.openCalls.isEmpty)
         #expect(store.projects[0].terminals.isEmpty)
-        #expect(store.lastError == sentinel)
+        #expect(store.notices.messages.last == sentinel)
     }
 
     @Test func openInAnUnknownWorkspaceIsNotFound() async throws {
@@ -179,7 +179,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
 
         #expect(error(of: result)?.code == "not-found")
         #expect(fake.openCalls.isEmpty)
-        #expect(store.lastError == sentinel)
+        #expect(store.notices.messages.last == sentinel)
     }
 
     @Test func aRefusedOpenIsFailedWithTheStoresWords() async throws {
@@ -191,7 +191,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
 
         #expect(error(of: result) == ControlError(code: "failed", message: "no pty left"))
         #expect(store.projects[0].terminals.isEmpty)
-        #expect(store.lastError == sentinel)
+        #expect(store.notices.messages.last == sentinel)
     }
 
     /// The workspace is removed while its shell is opening: by the time the store
@@ -205,7 +205,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
             params: try params(TerminalOpenParams(workspace: project.id, kind: "terminal")))
 
         #expect(error(of: result)?.code == "not-found")
-        #expect(store.lastError == sentinel)
+        #expect(store.notices.messages.last == sentinel)
     }
 
     // MARK: - Params that do not decode
@@ -238,7 +238,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         #expect(fake.closeCalls.isEmpty)
         #expect(fake.stopCalls.isEmpty)
         #expect(store.projects[0].terminals.map(\.id) == [row.id])
-        #expect(store.lastError == sentinel)
+        #expect(store.notices.messages.last == sentinel)
     }
 
     /// A session id is not a row id, even when it is all a client has.
@@ -248,7 +248,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         let result = await dispatcher.handle(method: ControlMethod.terminalStop,
                                              params: json(#"{"terminal":"\#(row.sessionId)"}"#))
         #expect(error(of: result)?.code == "invalid")
-        #expect(store.lastError == sentinel)
+        #expect(store.notices.messages.last == sentinel)
     }
 
     @Test(arguments: [
@@ -265,7 +265,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         #expect(fake.closeCalls.isEmpty)
         #expect(fake.stopCalls.isEmpty)
         #expect(store.projects[0].terminals == [row])
-        #expect(store.lastError == sentinel)
+        #expect(store.notices.messages.last == sentinel)
     }
 
     @Test(arguments: ["", "Terminal.Rename", "Terminal.Open", "git.refresh ", "workspaces"])
@@ -275,7 +275,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
 
         #expect(error(of: result)?.code == "unknown-method")
         #expect(fake.openCalls.isEmpty)
-        #expect(store.lastError == sentinel)
+        #expect(store.notices.messages.last == sentinel)
     }
 
     // MARK: - terminal.open with an agent
@@ -309,7 +309,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         #expect(fake.sendCalls.map(\.text) == ["helper --fast\n"])
         #expect(fake.opens == 1)
         #expect(shown.events.isEmpty)
-        #expect(store.lastError == sentinel)
+        #expect(store.notices.messages.last == sentinel)
     }
 
     @Test func openOfAnAgentWithArgumentsTypesThem() async throws {
@@ -334,7 +334,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         #expect(error(of: result) == ControlError(code: "not-found", message: "No agent has that id."))
         #expect(fake.openCalls.isEmpty)
         #expect(store.projects[0].terminals.isEmpty)
-        #expect(store.lastError == sentinel)
+        #expect(store.notices.messages.last == sentinel)
     }
 
     @Test func openOfAnAgentWithAKindOtherThanClaudeIsInvalid() async throws {
@@ -343,7 +343,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         let result = await openAgent(dispatcher, store, agent: agent.id, kind: "terminal")
         #expect(error(of: result)?.code == "invalid")
         #expect(fake.openCalls.isEmpty)
-        #expect(store.lastError == sentinel)
+        #expect(store.notices.messages.last == sentinel)
     }
 
     @Test func aRefusedAgentOpenIsFailed() async throws {
@@ -352,7 +352,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         fake.openErrorToThrow = .failed("no pty left")
         let result = await openAgent(dispatcher, store, agent: agent.id)
         #expect(error(of: result) == ControlError(code: "failed", message: "no pty left"))
-        #expect(store.lastError == sentinel)
+        #expect(store.notices.messages.last == sentinel)
     }
 
     // MARK: - terminal.rename
@@ -367,7 +367,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         #expect(isEmptyObject(result))
         #expect(store.projects[0].terminals.first?.label == "Build")
         #expect(store.projects[0].terminals.first?.slot == "Build")
-        #expect(store.lastError == sentinel)
+        #expect(store.notices.messages.last == sentinel)
     }
 
     @Test(arguments: ["", "   ", "\n\t "])
@@ -380,7 +380,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
 
         #expect(error(of: result)?.code == "invalid")
         #expect(store.projects[0].terminals.first?.label == row.label)
-        #expect(store.lastError == sentinel)
+        #expect(store.notices.messages.last == sentinel)
     }
 
     @Test func renameOfAnAgentRowIsInvalid() async throws {
@@ -392,7 +392,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
 
         #expect(error(of: result) == ControlError(code: "invalid", message: "An agent row cannot be renamed."))
         #expect(store.projects[0].terminals.first?.label == row.label)
-        #expect(store.lastError == sentinel)
+        #expect(store.notices.messages.last == sentinel)
     }
 
     @Test func renameOfAnUnknownRowIsNotFound() async throws {
@@ -401,7 +401,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
             method: ControlMethod.terminalRename,
             params: try params(TerminalRenameParams(terminal: UUID(), name: "x")))
         #expect(error(of: result)?.code == "not-found")
-        #expect(store.lastError == sentinel)
+        #expect(store.notices.messages.last == sentinel)
     }
 
     // MARK: - terminal.send
@@ -416,7 +416,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         #expect(isEmptyObject(result))
         #expect(fake.sendCalls.map(\.text) == ["ls -l"])
         #expect(fake.sendCalls.map(\.sessionId) == [row.sessionId])
-        #expect(store.lastError == sentinel)
+        #expect(store.notices.messages.last == sentinel)
     }
 
     @Test func sendOfEmptyTextIsInvalid() async throws {
@@ -428,7 +428,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
 
         #expect(error(of: result)?.code == "invalid")
         #expect(fake.sendCalls.isEmpty)
-        #expect(store.lastError == sentinel)
+        #expect(store.notices.messages.last == sentinel)
     }
 
     @Test func sendToARowWithNoSessionIsFailed() async throws {
@@ -440,7 +440,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
 
         #expect(error(of: result) == ControlError(code: "failed", message: "The terminal is not running."))
         #expect(fake.sendCalls.isEmpty)
-        #expect(store.lastError == sentinel)
+        #expect(store.notices.messages.last == sentinel)
     }
 
     @Test func sendToARowWhoseProgramEndedIsFailed() async throws {
@@ -453,7 +453,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
 
         #expect(error(of: result) == ControlError(code: "failed", message: "The terminal is not running."))
         #expect(fake.sendCalls.isEmpty)
-        #expect(store.lastError == sentinel)
+        #expect(store.notices.messages.last == sentinel)
     }
 
     @Test func sendToAnUnknownRowIsNotFound() async throws {
@@ -463,7 +463,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
             params: try params(TerminalSendParams(terminal: UUID(), text: "x")))
         #expect(error(of: result)?.code == "not-found")
         #expect(fake.sendCalls.isEmpty)
-        #expect(store.lastError == sentinel)
+        #expect(store.notices.messages.last == sentinel)
     }
 
     @Test func aRefusedSendIsFailedWithTheStoresWords() async throws {
@@ -474,7 +474,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
             method: ControlMethod.terminalSend,
             params: try params(TerminalSendParams(terminal: row.id, text: "x")))
         #expect(error(of: result) == ControlError(code: "failed", message: "pty gone"))
-        #expect(store.lastError == sentinel)
+        #expect(store.notices.messages.last == sentinel)
     }
 
     // MARK: - terminal.clear_attention
@@ -493,7 +493,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         #expect(isEmptyObject(result))
         #expect(!store.attention.contains(row.id))
         #expect(store.programStatusSummary(for: row) == nil)
-        #expect(store.lastError == sentinel)
+        #expect(store.notices.messages.last == sentinel)
     }
 
     @Test func clearAttentionOnAQuietRowAnswersSuccess() async throws {
@@ -502,7 +502,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         let result = await dispatcher.handle(method: ControlMethod.terminalClearAttention,
                                              params: try params(TerminalParams(terminal: row.id)))
         #expect(isEmptyObject(result))
-        #expect(store.lastError == sentinel)
+        #expect(store.notices.messages.last == sentinel)
     }
 
     @Test func clearAttentionOfAnUnknownRowIsNotFound() async throws {
@@ -510,7 +510,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         let result = await dispatcher.handle(method: ControlMethod.terminalClearAttention,
                                              params: try params(TerminalParams(terminal: UUID())))
         #expect(error(of: result)?.code == "not-found")
-        #expect(store.lastError == sentinel)
+        #expect(store.notices.messages.last == sentinel)
     }
 
     // MARK: - terminal.activate
@@ -565,7 +565,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
 
         #expect(error(of: result) == ControlError(code: "failed", message: "the shell would not start"))
         #expect(store.projects[0].terminals[0].sessionId.isEmpty)
-        #expect(store.lastError == sentinel)
+        #expect(store.notices.messages.last == sentinel)
     }
 
     /// The session is gone and its replacement cannot be opened. The reason goes
@@ -582,7 +582,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         #expect(error(of: result) == ControlError(code: "failed", message: "no terminal"))
         #expect(store.projects[0].terminals[0].sessionId == row.sessionId)
         #expect(fake.discardCalls == [row.sessionId])
-        #expect(store.lastError == sentinel)
+        #expect(store.notices.messages.last == sentinel)
     }
 
     /// A service that refuses before any reopen is tried: the question about the
@@ -596,7 +596,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
 
         #expect(error(of: result) == ControlError(code: "failed", message: "terminal is not answering"))
         #expect(store.projects[0].terminals == [row])
-        #expect(store.lastError == sentinel)
+        #expect(store.notices.messages.last == sentinel)
     }
 
     /// The store reports success and the row still has nothing to attach to, which is
@@ -609,7 +609,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
                                              params: try params(TerminalParams(terminal: row.id)))
 
         #expect(error(of: result)?.code == "failed")
-        #expect(store.lastError == sentinel)
+        #expect(store.notices.messages.last == sentinel)
     }
 
     /// The row is removed while its shell is opening.
@@ -624,7 +624,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         #expect(error(of: result)?.code == "not-found")
         // The shell that was opening is not left behind.
         #expect(fake.closeCalls == ["sess-orphan"])
-        #expect(store.lastError == sentinel)
+        #expect(store.notices.messages.last == sentinel)
     }
 
     /// Two clients start one idle row at once. Both are answered the row's one
@@ -648,7 +648,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         #expect(fake.closeCalls.count == 1)
         #expect(fake.closeCalls != [session])
         #expect(shown.events.isEmpty)
-        #expect(store.lastError == sentinel)
+        #expect(store.notices.messages.last == sentinel)
     }
 
     // MARK: - terminal.restart
@@ -680,7 +680,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         #expect(fake.closeCalls.isEmpty)
         #expect(fake.openCalls.count == 1)
         #expect(store.projects[0].terminals[0].sessionId == "sess-started")
-        #expect(store.lastError == sentinel)
+        #expect(store.notices.messages.last == sentinel)
     }
 
     @Test func aRestartThatCannotCloseIsFailedAndKeepsTheSession() async throws {
@@ -693,7 +693,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         #expect(error(of: result) == ControlError(code: "failed", message: "it would not die"))
         #expect(fake.openCalls.count == 1)
         #expect(store.projects[0].terminals == [row])
-        #expect(store.lastError == sentinel)
+        #expect(store.notices.messages.last == sentinel)
     }
 
     @Test func aRestartThatCannotOpenIsFailed() async throws {
@@ -704,7 +704,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
                                              params: try params(TerminalParams(terminal: row.id)))
 
         #expect(error(of: result) == ControlError(code: "failed", message: "no pty left"))
-        #expect(store.lastError == sentinel)
+        #expect(store.notices.messages.last == sentinel)
     }
 
     /// The row is removed while its replacement is opening: the store's own
@@ -717,7 +717,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
                                              params: try params(TerminalParams(terminal: row.id)))
 
         #expect(error(of: result)?.code == "not-found")
-        #expect(store.lastError == sentinel)
+        #expect(store.notices.messages.last == sentinel)
     }
 
     // MARK: - terminal.stop
@@ -747,7 +747,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         #expect(isEmptyObject(first))
         #expect(isEmptyObject(second))
         #expect(store.projects[0].terminals == [row])
-        #expect(store.lastError == sentinel)
+        #expect(store.notices.messages.last == sentinel)
     }
 
     /// A stop is the user dealing with the row, from whichever client (issue #80),
@@ -773,7 +773,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         #expect(isEmptyObject(result))
         #expect(fake.stopCalls.isEmpty)
         #expect(store.projects[0].terminals.map(\.id) == [row.id])
-        #expect(store.lastError == sentinel)
+        #expect(store.notices.messages.last == sentinel)
     }
 
     // MARK: - terminal.close
@@ -799,7 +799,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         #expect(isEmptyObject(result))
         #expect(fake.closeCalls.isEmpty)
         #expect(store.projects[0].terminals.isEmpty)
-        #expect(store.lastError == sentinel)
+        #expect(store.notices.messages.last == sentinel)
     }
 
     @Test func aRefusedCloseIsFailedAndKeepsTheRow() async throws {
@@ -811,7 +811,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
 
         #expect(error(of: result) == ControlError(code: "failed", message: "it would not die"))
         #expect(store.projects[0].terminals == [row])
-        #expect(store.lastError == sentinel)
+        #expect(store.notices.messages.last == sentinel)
     }
 
     @Test func closeTwiceIsNotFoundTheSecondTime() async throws {
@@ -823,7 +823,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
 
         #expect(isEmptyObject(first))
         #expect(error(of: second)?.code == "not-found")
-        #expect(store.lastError == sentinel)
+        #expect(store.notices.messages.last == sentinel)
     }
 
     // MARK: - git.refresh
@@ -847,7 +847,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         gate.release()
         await controlUntil("the refresh ending") { !dispatcher.isRefreshing }
         #expect(store.gitInfo[store.projects[0].id]?.ahead == 4)
-        #expect(store.lastError == sentinel)
+        #expect(store.notices.messages.last == sentinel)
     }
 
     /// Requests that arrive while a pass runs start none and are answered all the
@@ -1039,7 +1039,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         #expect(revived != restarted)
 
         #expect(shown.events.isEmpty)
-        #expect(store.lastError == sentinel)
+        #expect(store.notices.messages.last == sentinel)
 
         // The same store through MCP: the pane is asked to move, by the store once the
         // row has the session.
@@ -1089,7 +1089,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
             method: ControlMethod.terminalRestart, params: try params(TerminalParams(terminal: a.id)))).session
         #expect(session != a.sessionId)
         #expect(shown.events.isEmpty)
-        #expect(store.lastError == sentinel)
+        #expect(store.notices.messages.last == sentinel)
     }
 
     /// The serving Mac shows A, whose program has ended. Starting it again through
@@ -1106,7 +1106,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
             method: ControlMethod.terminalActivate, params: row)).session
         #expect(session != a.sessionId)
         #expect(shown.events.isEmpty)
-        #expect(store.lastError == sentinel)
+        #expect(store.notices.messages.last == sentinel)
     }
 
     /// The serving Mac shows B. Whatever is done to A's row, nothing is asked.
@@ -1184,7 +1184,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         #expect(error(of: result) == noTerminal)
         #expect(shown.events.isEmpty)
         #expect(store.session(withRefId: a.id)?.ref.sessionId == a.sessionId)
-        #expect(store.lastError == sentinel)
+        #expect(store.notices.messages.last == sentinel)
     }
 
     @Test func aFailedRevivalOfTheDisplayedTerminalAsksNothing() async throws {
@@ -1199,6 +1199,6 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
         let result = await dispatcher.handle(method: ControlMethod.terminalActivate, params: row)
         #expect(error(of: result) == noTerminal)
         #expect(shown.events.isEmpty)
-        #expect(store.lastError == sentinel)
+        #expect(store.notices.messages.last == sentinel)
     }
 }

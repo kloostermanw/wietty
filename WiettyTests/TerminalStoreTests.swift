@@ -238,7 +238,7 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
 
         await store.openTerminal(for: store.projects[0])
         #expect(store.projects[0].terminals.isEmpty)
-        #expect(store.lastError == TerminalError.failed("boom").errorDescription)
+        #expect(store.notices.messages.last == TerminalError.failed("boom").errorDescription)
     }
 
     @Test func activateLiveSessionOnlyFocuses() async throws {
@@ -380,7 +380,7 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
         fake.openGate = { store.remove(store.projects[0]) }
         await store.restartTerminal(sessionId: "sess-A")
 
-        #expect(store.lastError == "No tracked terminal has that session id.")
+        #expect(store.notices.messages.last == "No tracked terminal has that session id.")
         #expect(fake.closeCalls.contains("sess-B"))
     }
 
@@ -399,7 +399,7 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
         fake.closeErrorToThrow = .failed("still running")
         await store.restartTerminal(sessionId: "sess-A")
 
-        #expect(store.lastError == "still running")
+        #expect(store.notices.messages.last == "still running")
         // No replacement was opened, so there is no second session to orphan, and the
         // row still points at the one that is genuinely running.
         #expect(fake.openCalls.count == opensAfterOpening)
@@ -421,7 +421,7 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
         fake.errorToThrow = .failed("boom")
         await store.restartTerminal(sessionId: "sess-A")
 
-        #expect(store.lastError == "boom")
+        #expect(store.notices.messages.last == "boom")
         // The row survives a restart that could not open the replacement, so there
         // is still something to click once whatever broke is fixed.
         #expect(store.projects[0].terminals.count == 1)
@@ -435,7 +435,7 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
 
         await store.restartTerminal(sessionId: "sess-gone")
 
-        #expect(store.lastError == StoreError.unknownSession.errorDescription)
+        #expect(store.notices.messages.last == StoreError.unknownSession.errorDescription)
     }
 
     @Test func activateDeadTerminalReopensPlainShell() async throws {
@@ -503,7 +503,7 @@ final class FakeTerminalService: TerminalService, @unchecked Sendable {
         fake.errorToThrow = .failed("boom")
         await store.closeTerminal(store.projects[0].terminals[0], in: store.projects[0])
         #expect(store.projects[0].terminals.count == 1)
-        #expect(store.lastError == "boom")
+        #expect(store.notices.messages.last == "boom")
     }
 
     @Test func renameToNonEmptyLabelUpdatesRef() async throws {

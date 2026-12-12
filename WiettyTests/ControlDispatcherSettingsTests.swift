@@ -133,9 +133,9 @@ import WiettyShared
 
     @Test func aFailedWriteLeavesTheStoresLastErrorAlone() async throws {
         let rig = Rig(config: Self.unwritable())
-        rig.store.lastError = "an earlier message"
+        rig.store.notices.raise("an earlier message")
         _ = try await rig.ask(ControlMethod.settingsUpdate, SettingsUpdateParams(mcpPort: 4999))
-        #expect(rig.store.lastError == "an earlier message")
+        #expect(rig.store.notices.messages.last == "an earlier message")
     }
 
     @Test func emptyParamsAnswerAnEmptyObject() async throws {
