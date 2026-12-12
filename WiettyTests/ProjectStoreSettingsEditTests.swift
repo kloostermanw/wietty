@@ -128,8 +128,8 @@ import WiettyShared
     @Test func anUnwritableFileRefusesAndKeepsEverything() throws {
         let rig = Rig(config: Self.unwritable())
         let store = rig.store
-        store.lastError = "an earlier message"
-        let errorBefore = store.lastError
+        store.notices.raise("an earlier message")
+        let errorBefore = store.notices.messages.last
         #expect(errorBefore == "an earlier message")
         let before = (store.scrollbackLines, store.checkIntervals, store.notificationSource,
                       store.remoteEnabled, store.remotePort, store.mcpPort)
@@ -144,7 +144,7 @@ import WiettyShared
         #expect(store.remoteEnabled == before.3)
         #expect(store.remotePort == before.4)
         #expect(store.mcpPort == before.5)
-        #expect(store.lastError == errorBefore)
+        #expect(store.notices.messages.last == errorBefore)
     }
 
     // MARK: Agents
@@ -247,8 +247,8 @@ import WiettyShared
         let store = rig.store
         store.agents = [AgentDefinition(name: "A", command: "a"), AgentDefinition(name: "B", command: "b")]
         let before = store.agents
-        store.lastError = "an earlier message"
-        let errorBefore = store.lastError
+        store.notices.raise("an earlier message")
+        let errorBefore = store.notices.messages.last
         let ids = before.map(\.id)
         #expect(throws: SettingsEditError.writeFailed) {
             try store.createAgent(name: "N", command: "n", defaultArguments: "")
@@ -259,7 +259,7 @@ import WiettyShared
         #expect(throws: SettingsEditError.writeFailed) { try store.moveAgent(id: ids[0], to: 1) }
         #expect(throws: SettingsEditError.writeFailed) { try store.deleteAgent(id: ids[0]) }
         #expect(store.agents == before)
-        #expect(store.lastError == "an earlier message")
+        #expect(store.notices.messages.last == "an earlier message")
     }
 
     // MARK: Notices

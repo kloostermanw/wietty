@@ -89,7 +89,7 @@ said by the action alert.
 The target is the row on screen, not merely selected: the popup is reachable from the
 app menu while the pane shows settings or a log, and the local selection still names a
 terminal underneath that cover. With no row on screen, `ContentView` reports through
-`store.lastError` "Select a terminal first, then pick a prompt template."
+the window's own sentence (`WindowNotice`) "Select a terminal first, then pick a prompt template."
 
 Legend:
 

@@ -212,7 +212,7 @@ private final class ChannelWorld {
             #expect(error.code == "invalid")
         }
         // The failure went to the client that asked, not into the serving Mac's alert.
-        #expect(world.projects.lastError == nil)
+        #expect(world.projects.notices.messages.last == nil)
         #expect(store.state == .connected)
         #expect(store.workspaces == world.served)
     }
@@ -682,7 +682,7 @@ private final class ChannelWorld {
                 && two.config(of: created.workspace)?.pending.isEmpty == false
         }
         let pending = try #require(two.config(of: created.workspace)).pending
-        #expect(world.projects.lastError == nil)
+        #expect(world.projects.notices.messages.last == nil)
 
         try await two.approveConfig(of: created.workspace, commands: pending)
         await controlUntil("both stores showing the approved definitions") {

@@ -259,8 +259,8 @@ import WiettyShared
     }
 
     /// A failure is the server's `ControlError`, handed to the window's alert with
-    /// the core's words. The core's own alert sentence (`lastError`), which is where
-    /// these actions reported while they called `ProjectStore`, stays empty.
+    /// the core's words. The core's notices, where these actions reported (as the
+    /// sentence `lastError` held) while they called `ProjectStore`, stay empty.
     @Test func aFailureComesBackAsAControlErrorAndNotInLastError() async throws {
         let world = try await world()
         defer { end(world) }
@@ -272,7 +272,7 @@ import WiettyShared
         #expect(world.window.failures.first?.action == .openTerminal)
         #expect(world.window.failures.first?.error?.code == "failed")
         #expect(world.window.failures.first?.error?.message == "no pty left")
-        #expect(world.fixture.store.lastError == nil)
+        #expect(world.fixture.store.notices.messages.last == nil)
         #expect(world.window.shown.isEmpty)
         #expect(!world.busy.isBusy)
         // What the alert then says, with no section named.
@@ -306,7 +306,7 @@ import WiettyShared
         gate.release()
         await controlUntil("the git state arriving") { world.store.workspaces.first?.git?.ahead == 4 }
         #expect(world.store.workspaces == ControlStateEncoder.workspaces(from: world.fixture.store))
-        #expect(world.fixture.store.lastError == nil)
+        #expect(world.fixture.store.notices.messages.last == nil)
         #expect(world.window.failures.isEmpty)
         await controlUntil("the refresh ending") { !world.fixture.dispatcher.isRefreshing }
     }

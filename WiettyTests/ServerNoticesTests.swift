@@ -5,8 +5,7 @@ import WiettyCore
 import WiettyShared
 @testable import Wietty
 
-/// The server's failures that nobody waits for, kept as a list of notices, and the
-/// `lastError` bridge the window reads until piece 3.
+/// The server's failures that nobody waits for, kept as a list of notices.
 @MainActor
 @Suite struct ServerNoticesTests {
     // MARK: The list
@@ -84,42 +83,6 @@ import WiettyShared
         observe()
         notices.dismissAll()
         #expect(changes.value == 1)
-    }
-
-    // MARK: The bridge
-
-    private func makeStore() -> ProjectStore {
-        SettingsFixture(config: .temporary()).store
-    }
-
-    @Test func theBridgeAnswersNilWithNoneOpenAndTheNewestSentenceOtherwise() {
-        let store = makeStore()
-        #expect(store.notices.notices.isEmpty)
-        #expect(store.lastError == nil)
-        store.notices.raise("one")
-        #expect(store.lastError == "one")
-        store.notices.raise("two")
-        #expect(store.lastError == "two")
-    }
-
-    @Test func settingASentenceThroughTheBridgeRaisesIt() {
-        let store = makeStore()
-        store.lastError = "one"
-        #expect(store.notices.messages == ["one"])
-        store.lastError = "two"
-        #expect(store.notices.messages == ["one", "two"])
-        store.lastError = "one"
-        #expect(store.notices.messages == ["one", "two"])
-        #expect(store.lastError == "two")
-    }
-
-    @Test func settingNilThroughTheBridgeDismissesEveryOpenNotice() {
-        let store = makeStore()
-        store.notices.raise("one")
-        store.notices.raise("two")
-        store.lastError = nil
-        #expect(store.notices.notices.isEmpty)
-        #expect(store.lastError == nil)
     }
 }
 

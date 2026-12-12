@@ -67,7 +67,7 @@ import WiettyShared
 
         #expect(!store.configSyncEnabled.contains(id))
         #expect(!ConfigFile.exists(in: folder))
-        #expect(store.lastError == nil)
+        #expect(store.notices.messages.last == nil)
     }
 
     @Test func noFileMeansNoWrite() async throws {
@@ -154,7 +154,7 @@ import WiettyShared
 
         await store.activate(store.projects[0].terminals[0], in: store.projects[0])
         #expect(fake.focusCalls.isEmpty)
-        #expect(store.lastError == nil)
+        #expect(store.notices.messages.last == nil)
         #expect(store.projects[0].terminals[0].sessionId == "opened-1")
     }
 
@@ -239,7 +239,7 @@ import WiettyShared
 
         await store.closeTerminal(store.projects[0].terminals[0], in: store.projects[0])
         #expect(fake.closeCalls.isEmpty)
-        #expect(store.lastError == nil)
+        #expect(store.notices.messages.last == nil)
         #expect(store.projects[0].terminals.isEmpty)
     }
 
@@ -411,10 +411,10 @@ import WiettyShared
         try store.applyConfigChanges(for: store.projects[0].id)
         #expect(store.configChangedOnDisk.contains(id))
         #expect(store.configReadErrors[id] != nil)
-        #expect(store.lastError == nil)
+        #expect(store.notices.messages.last == nil)
     }
 
-    /// The alert shows `lastError` alone, with nothing around it to say which
+    /// The alert shows a notice's sentence alone, with nothing around it to say which
     /// workspace it came from, and a watcher can fire it for a workspace the user
     /// is not looking at. So the folder has to be named in the message itself.
     @Test func aBadConfigFileNamesItsWorkspaceAndTheMissingKey() throws {
@@ -428,7 +428,7 @@ import WiettyShared
         #expect(store.reconcileWithFile(store.projects[0].id) == false)
 
         let message = try #require(store.configReadErrors[store.projects[0].id])
-        #expect(store.lastError == nil)
+        #expect(store.notices.messages.last == nil)
         #expect(message.contains(folder.lastPathComponent))
         #expect(message.contains("terminals"))
     }

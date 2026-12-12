@@ -48,7 +48,7 @@ import WiettyCore
         let config = try config(badge: badge)
         let fixture = SettingsFixture(config: config)
 
-        #expect(fixture.store.lastError == nil)
+        #expect(fixture.store.notices.messages.last == nil)
         #expect(fixture.store.remoteEnabled)
         #expect(fixture.store.remotePort == 9100)
         #expect(fixture.store.mcpPort == 4100)

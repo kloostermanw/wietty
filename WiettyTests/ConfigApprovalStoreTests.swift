@@ -319,7 +319,7 @@ import WiettyCore
         let message = try #require(store.configReadErrors[id])
         #expect(message.contains(url.lastPathComponent))
         #expect(message.contains("terminals"))
-        #expect(store.lastError == nil)
+        #expect(store.notices.messages.last == nil)
         #expect(store.isSyncEnabled(store.projects[0]))
 
         _ = try ConfigFile.write(WorkspaceConfig(name: nil, agents: [], terminals: ["Terminal 1"]), in: url)
@@ -387,7 +387,7 @@ import WiettyCore
             guard case .writeFailed(let words) = error else { Issue.record("wrong error \(error)"); return }
             #expect(!words.isEmpty)
         }
-        #expect(store.lastError == nil)
+        #expect(store.notices.messages.last == nil)
         #expect(!store.isSyncEnabled(store.projects[0]))
     }
 
