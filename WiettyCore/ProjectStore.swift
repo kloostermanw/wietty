@@ -4,7 +4,7 @@ import os
 
 /// Logging for the store.
 ///
-/// `lastError` is how the store normally reports a failure, and it is the better
+/// `notices` is how the store normally reports a failure, and it is the better
 /// channel whenever there is still a row or a click for the message to belong to.
 /// This is for the work that outlives what it belonged to, where an alert would
 /// name something the user can no longer see.
@@ -61,7 +61,26 @@ package enum AddWorkspaceError: Error, Equatable {
 @Observable
 package final class ProjectStore: SettingsPairSource {
     package private(set) var projects: [Project] = []
-    package var lastError: String?
+    /// The failures nobody waits for: the settings file unreadable at launch, a save on
+    /// the `didSet` path that failed, a `wietty.json` that could not be rewritten for a
+    /// caller with nobody to tell, and the reporting entry points (`openTerminal`,
+    /// `activate`, `closeTerminal`, `restartTerminal`).
+    package let notices = ServerNotices()
+
+    /// The window's until piece 3, a bridge onto `notices`: task 4 of phase 4 step 7a
+    /// ("The alert on the local store's notices") removes it. Reads the newest
+    /// open notice's sentence, or nil with none open. Setting nil dismisses every open
+    /// notice, setting a sentence raises it.
+    package var lastError: String? {
+        get { notices.messages.last }
+        set {
+            if let newValue {
+                notices.raise(newValue)
+            } else {
+                for id in notices.notices.map(\.id) { notices.dismiss(id: id) }
+            }
+        }
+    }
     package private(set) var gitInfo: [UUID: GitInfo] = [:]
     /// Per-workspace freshness cache: the passing results a `watch` check remembers
     /// against its file's hash, so an unchanged file skips re-running the command.
@@ -361,12 +380,12 @@ package final class ProjectStore: SettingsPairSource {
 
     /// Runs `mutate` through the properties (so their clamping holds), then writes the
     /// file once. When nothing changed there is no write. When the write fails every
-    /// property goes back to what it was, `lastError` too, and `.writeFailed` is thrown:
+    /// property goes back to what it was, `notices` too, and `.writeFailed` is thrown:
     /// the control channel answers a client, so a failure must not also be left on the
-    /// screen as a banner for a change that did not happen.
+    /// screen as a notice for a change that did not happen.
     private func saveChange(_ mutate: () -> Void) throws {
         let before = settingsSnapshot
-        let errorBefore = lastError
+        let noticesBefore = notices.notices
         holdsSaves = true
         defer { holdsSaves = false }
         mutate()
@@ -380,7 +399,7 @@ package final class ProjectStore: SettingsPairSource {
             remotePort = s.remotePort
             mcpPort = s.mcpPort
             agents = s.agents
-            lastError = errorBefore
+            notices.restore(noticesBefore)
             throw SettingsEditError.writeFailed
         }
     }
@@ -799,11 +818,11 @@ package final class ProjectStore: SettingsPairSource {
 
         if let readError {
             // Present but unreadable: refuse to write until the next launch reads it
-            // cleanly, and say so. `lastError` is the store's usual channel and is
+            // cleanly, and say so. A notice is the store's usual channel and is
             // shown as an alert by `ContentView`.
             settingsWriter.isPersistable = false
-            lastError = "Could not read \(configFile.url.path): \(readError.localizedDescription). "
-                + "The file was left untouched; fix or remove it, then relaunch."
+            notices.raise("Could not read \(configFile.url.path): \(readError.localizedDescription). "
+                + "The file was left untouched; fix or remove it, then relaunch.")
         } else if migrating {
             // Seed the file from the migrated values on the first launch, then drop the
             // old keys so nothing reads them again. Done after `load()` so the seed
@@ -1115,14 +1134,14 @@ package final class ProjectStore: SettingsPairSource {
         do {
             _ = try await openSessionThrowing(for: project, kind: kind, agent: agent)
         } catch {
-            lastError = (error as? TerminalError)?.errorDescription
+            notices.raise((error as? TerminalError)?.errorDescription
                 ?? (error as? StoreError)?.errorDescription
-                ?? error.localizedDescription
+                ?? error.localizedDescription)
         }
     }
 
     /// Opens a session and returns the new terminal ref, propagating failures
-    /// instead of routing them to `lastError`. The UI paths use
+    /// instead of raising them as notices. The UI paths use
     /// `openSession`; the MCP router uses this.
     ///
     /// - Parameter agent: the entry from the agent list this row is for, if it came
@@ -1220,14 +1239,14 @@ package final class ProjectStore: SettingsPairSource {
     /// that asks to show.
     ///
     /// The same split `restart`/`restartTerminal` has, for the same reason: a click has
-    /// nobody to answer, so it reports into `lastError` and the alert shows it, while
+    /// nobody to answer, so it raises a notice and the alert shows it, while
     /// the control channel's dispatcher turns the throw into an error for the client
     /// that asked.
     package func activate(_ ref: TerminalRef, in project: Project) async {
         do {
             try await activateThrowing(ref, in: project)
         } catch {
-            lastError = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            notices.raise((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
         }
     }
 
@@ -1838,12 +1857,12 @@ package final class ProjectStore: SettingsPairSource {
     }
 
     /// The window's entry point to closing a row, reporting rather than throwing: a
-    /// click has nobody to answer, so a refusal goes into `lastError`.
+    /// click has nobody to answer, so a refusal is raised as a notice.
     package func closeTerminal(_ ref: TerminalRef, in project: Project) async {
         do {
             try await closeTerminalThrowing(ref, in: project)
         } catch {
-            lastError = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            notices.raise((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
         }
     }
 
@@ -1980,7 +1999,7 @@ package final class ProjectStore: SettingsPairSource {
     ///
     /// `restart(sessionId:)` throws because the MCP server and the control channel's
     /// dispatcher turn its error into a response for whoever asked. A click has
-    /// nobody to answer, so it reports into `lastError` and the alert shows it, which is what
+    /// nobody to answer, so it raises a notice and the alert shows it, which is what
     /// `openTerminal`, `activate` and `closeTerminal` already do for the same reason.
     /// Swallowing it instead left a restart that could not open its replacement
     /// looking like a restart that worked.
@@ -1988,7 +2007,7 @@ package final class ProjectStore: SettingsPairSource {
         do {
             _ = try await restart(sessionId: sessionId)
         } catch {
-            lastError = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            notices.raise((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
         }
     }
 
@@ -2291,7 +2310,7 @@ package final class ProjectStore: SettingsPairSource {
         do {
             try writeConfigFile(for: projectId)
         } catch {
-            if case .writeFailed(let words) = error { lastError = words }
+            if case .writeFailed(let words) = error { notices.raise(words) }
             // A file that is gone is the state sync off describes, as the watcher takes it.
             if error == .syncOff { configFileDidChange(projectId) }
         }
@@ -2872,8 +2891,8 @@ package final class ProjectStore: SettingsPairSource {
         if holdsSaves { return true }
         let wrote = settingsWriter.write()
         // Reported here rather than inside the writer, because this is the object
-        // with somewhere to put it: `lastError` is what the UI shows.
-        if let failure = settingsWriter.lastError { lastError = failure }
+        // with somewhere to put it: a notice is what the UI shows.
+        if let failure = settingsWriter.lastError { notices.raise(failure) }
         return wrote
     }
 

@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import WiettyCore
+import WiettyShared
 @testable import Wietty
 
 /// The mutators the control channel calls: each saves before it keeps a change and
@@ -259,5 +260,44 @@ import WiettyCore
         #expect(throws: SettingsEditError.writeFailed) { try store.deleteAgent(id: ids[0]) }
         #expect(store.agents == before)
         #expect(store.lastError == "an earlier message")
+    }
+
+    // MARK: Notices
+
+    /// The list as it stands before a refused change, with a notice of its own open.
+    private static func noticesWithOneOpen(_ store: ProjectStore) -> [ServerNotice] {
+        store.notices.raise("an earlier notice")
+        #expect(store.notices.messages.contains("an earlier notice"))
+        return store.notices.notices
+    }
+
+    @Test func aRefusedApplySettingsLeavesTheNoticesAsTheyWere() throws {
+        let rig = Rig(config: Self.unwritable())
+        let store = rig.store
+        let before = Self.noticesWithOneOpen(store)
+        #expect(throws: SettingsEditError.writeFailed) {
+            try store.applySettings(SettingsChange(scrollbackLines: 4000, remotePort: 9200))
+        }
+        #expect(store.notices.notices == before)
+    }
+
+    @Test func eachRefusedAgentMutatorLeavesTheNoticesAsTheyWere() throws {
+        let rig = Rig(config: Self.unwritable())
+        let store = rig.store
+        store.agents = [AgentDefinition(name: "A", command: "a"), AgentDefinition(name: "B", command: "b")]
+        let ids = store.agents.map(\.id)
+        let before = Self.noticesWithOneOpen(store)
+        #expect(throws: SettingsEditError.writeFailed) {
+            try store.createAgent(name: "N", command: "n", defaultArguments: "")
+        }
+        #expect(store.notices.notices == before, "createAgent")
+        #expect(throws: SettingsEditError.writeFailed) {
+            try store.updateAgent(id: ids[0], name: "Z", command: nil, defaultArguments: nil)
+        }
+        #expect(store.notices.notices == before, "updateAgent")
+        #expect(throws: SettingsEditError.writeFailed) { try store.moveAgent(id: ids[0], to: 1) }
+        #expect(store.notices.notices == before, "moveAgent")
+        #expect(throws: SettingsEditError.writeFailed) { try store.deleteAgent(id: ids[0]) }
+        #expect(store.notices.notices == before, "deleteAgent")
     }
 }

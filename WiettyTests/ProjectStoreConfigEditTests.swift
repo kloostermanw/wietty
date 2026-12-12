@@ -702,6 +702,27 @@ import WiettyCore
 
     // MARK: a write that fails
 
+    /// A rewrite for a caller with nobody to tell (`emitConfig`, here after a rename)
+    /// that fails raises one notice, with the sentence `lastError` held for it.
+    @Test func aFailedRewriteForNobodyRaisesOneNotice() throws {
+        let (store, _, folder) = try makeStore(config: WorkspaceConfig(name: nil, agents: [], terminals: ["one"]))
+        let project = try #require(store.projects.first)
+        let row = try #require(project.terminals.first)
+        #expect(store.notices.notices.isEmpty)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path) }
+        var expected: String?
+        do {
+            _ = try ConfigFile.write(WorkspaceConfig(name: nil, agents: [], terminals: ["x"]), in: folder)
+        } catch {
+            expected = error.localizedDescription
+        }
+        let words = try #require(expected)
+
+        store.rename(row, in: project, to: "two")
+        #expect(store.notices.messages == [words])
+    }
+
     @Test func aFileThatCannotBeWrittenThrowsWriteFailedAndNoAlert() throws {
         let (store, id, folder) = try makeStore()
         try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.path)

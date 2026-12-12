@@ -846,7 +846,7 @@ state. A client offers these only when a `config` part has arrived, because a 2.
 server answers `unknown-method` to all of them. Every method answers `{}`. A workspace
 is named by its id, a row by the row's id, and an item by its kind and name. Each error
 message is the server's own sentence and none repeats a name, a slot or a line the client
-sent. These methods never write the serving Mac's `lastError`. The lines of a file that waits for approval (after a client's `workspace.create`, `config.apply`, an adopting `config.enable_sync` or a partial `config.approve`, as after a launch) wait in the `config` part's `pending`, and the serving Mac raises no sheet of its own for them. Every client marks the workspace's card from that part. A client opens its approval sheet when its user presses the marker, and by itself only on the client that asked for the file: the client that added the workspace, right after its folder browser closes on an answer with `needs_approval`, and the client whose `config.apply` or `config.enable_sync` succeeded while lines then wait. The server writes the state an action produced before its response, so that client finds the lines in the `config` part when it reads the answer. Every other client marks the card only.
+sent. These methods never raise a notice on the serving Mac. The lines of a file that waits for approval (after a client's `workspace.create`, `config.apply`, an adopting `config.enable_sync` or a partial `config.approve`, as after a launch) wait in the `config` part's `pending`, and the serving Mac raises no sheet of its own for them. Every client marks the workspace's card from that part. A client opens its approval sheet when its user presses the marker, and by itself only on the client that asked for the file: the client that added the workspace, right after its folder browser closes on an answer with `needs_approval`, and the client whose `config.apply` or `config.enable_sync` succeeded while lines then wait. The server writes the state an action produced before its response, so that client finds the lines in the `config` part when it reads the answer. Every other client marks the card only.
 
 | Method | Params | Notes |
 |---|---|---|
@@ -1080,12 +1080,13 @@ What `workspace.create` leaves behind is state and not a failure: a folder that 
 `wietty.json` is reconciled with it, so a file that cannot be read is that workspace's
 `error` in the `config` part, and command lines nobody approved are its `pending`. The
 client that asked is answered success with `needs_approval`, and every client sees the
-lines and can approve them (`config.approve`). Neither is written to `lastError`.
+lines and can approve them (`config.approve`). Neither is raised as a notice.
 
 Known limit: a save that fails is not a failure of the request. When an action (an
 open or a close, for one) did what was asked and the serving Mac then cannot write its settings file, or
-the workspace's `wietty.json`, the client is answered success, and the sentence goes
-into `ProjectStore.lastError`, which is the alert of the Mac that serves.
+the workspace's `wietty.json`, the client is answered success, and the sentence is raised
+as one of the serving Mac's notices (`ServerNotices`, owned by `ProjectStore`), which its
+window shows as an alert until it is dismissed.
 
 A version mismatch is not an error response but the handshake above.
 
