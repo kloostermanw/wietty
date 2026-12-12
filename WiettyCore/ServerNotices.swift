@@ -45,9 +45,9 @@ package final class ServerNotices {
         notices.removeAll { $0.id == id }
     }
 
-    /// Puts the list back to an earlier value of `notices` (a refused change).
-    package func restore(_ earlier: [ServerNotice]) {
-        guard earlier != notices else { return }
-        notices = earlier
+    /// Removes every open notice, in one change of `notices`.
+    package func dismissAll() {
+        guard !notices.isEmpty else { return }
+        notices = []
     }
 }

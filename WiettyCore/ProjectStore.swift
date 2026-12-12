@@ -77,7 +77,7 @@ package final class ProjectStore: SettingsPairSource {
             if let newValue {
                 notices.raise(newValue)
             } else {
-                for id in notices.notices.map(\.id) { notices.dismiss(id: id) }
+                notices.dismissAll()
             }
         }
     }
@@ -380,12 +380,14 @@ package final class ProjectStore: SettingsPairSource {
 
     /// Runs `mutate` through the properties (so their clamping holds), then writes the
     /// file once. When nothing changed there is no write. When the write fails every
-    /// property goes back to what it was, `notices` too, and `.writeFailed` is thrown:
-    /// the control channel answers a client, so a failure must not also be left on the
-    /// screen as a notice for a change that did not happen.
+    /// property goes back to what it was and `.writeFailed` is thrown: the control
+    /// channel answers a client, so a failure must not also be left on the screen as a
+    /// notice for a change that did not happen. Nothing here raises one: while
+    /// `holdsSaves` is true a property's `didSet` does not reach `persistSettings`'s
+    /// write, and the one write made here reports only by its result, so `notices` is
+    /// left as it was without being restored.
     private func saveChange(_ mutate: () -> Void) throws {
         let before = settingsSnapshot
-        let noticesBefore = notices.notices
         holdsSaves = true
         defer { holdsSaves = false }
         mutate()
@@ -399,7 +401,6 @@ package final class ProjectStore: SettingsPairSource {
             remotePort = s.remotePort
             mcpPort = s.mcpPort
             agents = s.agents
-            notices.restore(noticesBefore)
             throw SettingsEditError.writeFailed
         }
     }

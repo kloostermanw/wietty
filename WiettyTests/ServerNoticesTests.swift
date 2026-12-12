@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import Testing
 import WiettyCore
 import WiettyShared
@@ -67,15 +68,22 @@ import WiettyShared
         #expect(notices.notices == before)
     }
 
-    @Test func restoreSetsTheListToTheValueGiven() throws {
+    @Test func dismissAllRemovesEveryOpenNoticeInOneChange() throws {
         let notices = ServerNotices()
         _ = try #require(notices.raise("one"))
-        let earlier = notices.notices
         _ = try #require(notices.raise("two"))
-        notices.restore(earlier)
-        #expect(notices.notices == earlier)
-        notices.restore([])
+        let changes = ChangeCount()
+        func observe() {
+            withObservationTracking { _ = notices.notices } onChange: { changes.add() }
+        }
+        observe()
+        notices.dismissAll()
         #expect(notices.notices.isEmpty)
+        #expect(changes.value == 1)
+        // With none open it writes nothing.
+        observe()
+        notices.dismissAll()
+        #expect(changes.value == 1)
     }
 
     // MARK: The bridge
@@ -113,4 +121,11 @@ import WiettyShared
         #expect(store.notices.notices.isEmpty)
         #expect(store.lastError == nil)
     }
+}
+
+/// How often an observation was told of a change. Told synchronously, on the main
+/// actor that made the change.
+private final class ChangeCount: @unchecked Sendable {
+    private(set) var value = 0
+    func add() { value += 1 }
 }
