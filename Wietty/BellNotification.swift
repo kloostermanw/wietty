@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import WiettyCore
 import WiettyShared
 
@@ -232,22 +233,41 @@ enum BellTap {
 
     /// The row of this Mac a tap activates, as a click on it would, or nil to do
     /// nothing: the row is gone. Asked when the tap is carried out, which is after
-    /// any action it had to wait for, so a row that action closed is nothing to
-    /// activate and nothing to report.
+    /// the local store's first state (`firstState(of:)`) and after any action it had
+    /// to wait for, so a row that action closed is nothing to activate and nothing to
+    /// report.
     ///
-    /// - Parameter known: the row's workspace as the core has it now, its id and
-    ///   its name, or nil when the core has no such row (`ProjectStore.session`).
-    ///   The core is asked because a notification can be tapped before the local
-    ///   store has a state at all: a tap can launch the app.
-    /// - Parameter workspaces: the local store's state. The row as it has it, or,
-    ///   when no state has carried it yet, a row that says only which one
-    ///   (`LocalRows.unseen`): that one is activated first and shown when that has
-    ///   answered.
-    static func local(_ terminal: UUID, known: (workspace: UUID, name: String)?,
-                      workspaces: [Workspace]) -> (row: TerminalRow, workspace: Workspace)? {
-        guard let known else { return nil }
-        return SelectedRow.find(terminal, in: workspaces)
-            ?? LocalRows.unseen(terminal, workspace: known.workspace, name: known.name)
+    /// - Parameter workspaces: the local store's state. Empty when the store could
+    ///   not connect, which finds nothing.
+    static func local(_ terminal: UUID, workspaces: [Workspace]) -> (row: TerminalRow, workspace: Workspace)? {
+        SelectedRow.find(terminal, in: workspaces)
+    }
+
+    /// Whether a state of the local store ends a tap's wait: the store has had its
+    /// first state (`connected`), or says it cannot connect. Only `connecting` waits.
+    static func endsWait(_ state: WorkspaceStoreState) -> Bool {
+        state != .connecting
+    }
+
+    /// Returns once the local store has had its first state, or says it cannot
+    /// connect (`endsWait`). A tap can launch the app, and is then handled before the
+    /// store has received anything; the row it names is looked up after this.
+    ///
+    /// Not a poll: the store's `state` is observed, and the wait is woken by its next
+    /// change and looks again, until a state ends it.
+    @MainActor
+    static func firstState(of store: WorkspaceStore) async {
+        while !endsWait(store.state) {
+            await withCheckedContinuation { (woken: CheckedContinuation<Void, Never>) in
+                // Registered in the same turn as the look above, so no change can
+                // fall between the two. `onChange` is called once, before the change.
+                withObservationTracking {
+                    _ = store.state
+                } onChange: {
+                    woken.resume()
+                }
+            }
+        }
     }
 
     /// Whether a failed activation that a tap made is said. Not when the row was

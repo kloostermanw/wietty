@@ -133,7 +133,7 @@ struct ContentView: View {
                 // The bar belongs to the right column, not to the window: only the
                 // divider is to its left, so the sidebar keeps the full height.
                 VStack(spacing: 0) {
-                    NavBarView(store: store, remoteWorkspaces: remoteWorkspaces,
+                    NavBarView(remoteWorkspaces: remoteWorkspaces,
                                selection: paneSelection,
                                localWorkspaces: localWorkspaces,
                                onOpenSettings: { router.toggleSettings() })
@@ -999,24 +999,26 @@ struct ContentView: View {
             // click has (`RowTap`): a row with a running session is selected at once,
             // any other when its activation has answered.
             //
+            // A tap can launch the app, and is then handled before the local store
+            // has a state: it waits for the first one, or for the store to say it
+            // cannot connect (`BellTap.firstState`).
+            //
             // A tap that comes while another local action is awaited waits for that
             // one to end. A tap always activated its row, and one made at a bad
             // moment must not be lost: the banner is gone once it was tapped. The
-            // row is looked up after the wait, as it is by then: a notification
-            // outlives the row it is about, also a row the awaited action closed,
-            // and a row that is gone is nothing to activate and nothing to report
-            // (`BellTap.local`, `BellTap.reports`).
+            // row is looked up in the local store's state after both waits, as it is
+            // by then: a notification outlives the row it is about, also a row the
+            // awaited action closed, and a row that is gone is nothing to activate
+            // and nothing to report (`BellTap.local`, `BellTap.reports`).
             //
-            // Nothing suspends between the wait and the activation's own claim of the
-            // section, so two taps that waited are sent one after the other.
+            // Nothing suspends between the second wait and the activation's own claim
+            // of the section, so two taps that waited are sent one after the other.
             let activate = localActions(reports: BellTap.reports).activate
+            let local = localWorkspaces
             Task {
+                await BellTap.firstState(of: local)
                 await localBusy.whenIdle()
-                let known = store.session(withRefId: row.terminal).map {
-                    (workspace: $0.project.id, name: $0.project.name)
-                }
-                guard let found = BellTap.local(row.terminal, known: known,
-                                                workspaces: localWorkspaces.workspaces) else { return }
+                guard let found = BellTap.local(row.terminal, workspaces: local.workspaces) else { return }
                 _ = try? await activate(found.row, found.workspace)
             }
         case .connection(let connection):

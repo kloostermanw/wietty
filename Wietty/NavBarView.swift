@@ -16,12 +16,12 @@ import WiettyShared
 /// disappeared would move the whole pane height with it, which is a jump for the
 /// terminal underneath every time a selection is cleared.
 struct NavBarView: View {
-    let store: ProjectStore
     /// `@Observable`, as its stores are, so the bar is drawn again when a remote
     /// workspace's name arrives or changes while one of its rows is on screen.
     let remoteWorkspaces: WorkspaceStoresController
     let selection: PaneSelection
-    /// This Mac's section store, which names the workspace of a local page.
+    /// This Mac's section store, which names the workspace of a local row, log or
+    /// page. Nil, or a store with no state, names none of them.
     var localWorkspaces: WorkspaceStore?
     let onOpenSettings: () -> Void
 
@@ -40,7 +40,7 @@ struct NavBarView: View {
     }
 
     private var title: String? {
-        NavBarTitle.line(for: selection, projects: store.projects, remote: remoteOrigin,
+        NavBarTitle.line(for: selection, local: localWorkspaces?.workspaces ?? [], remote: remoteOrigin,
                          workspace: workspaceOrigin)
     }
 

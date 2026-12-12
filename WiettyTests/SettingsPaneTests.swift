@@ -447,7 +447,6 @@ import WiettyShared
             let defaults = UserDefaults(suiteName: UUID().uuidString)!
             let connections = RemoteConnectionsStore(defaults: defaults)
             let bar = NavBarView(
-                store: SettingsFixture(defaults: defaults, service: FakeTerminalService()).store,
                 remoteWorkspaces: WorkspaceStoresController(connections: connections),
                 selection: selection,
                 onOpenSettings: {})

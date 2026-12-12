@@ -455,16 +455,6 @@ import WiettyShared
         #expect(LocalRows.find(session: "sess-A", in: []) == nil)
     }
 
-    /// A row no state has carried yet is activated first and shown after.
-    @Test func aRowNotSeenYetIsActivatedBeforeItIsShown() {
-        let id = UUID()
-        let workspace = UUID()
-        let unseen = LocalRows.unseen(id, workspace: workspace, name: "one")
-        #expect(unseen.row.id == id)
-        #expect(unseen.workspace.id == workspace)
-        #expect(RowTap.rule(for: unseen.row) == .activateThenShow)
-    }
-
     /// What the stopped screen's Restart says when its row is in no state.
     @Test func aRestartOfARowNoStateHasSaysSo() {
         let alert = ActionAlert.failed(.restart, on: nil, error: LocalRows.noRow)

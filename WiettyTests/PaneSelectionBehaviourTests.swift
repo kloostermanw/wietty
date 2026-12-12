@@ -113,8 +113,7 @@ final class LocalWindow {
             setupError: terminals.setupError, row: pane.localRow.map(RowAddress.local),
             workspaces: local.workspaces, lastSession: selection.current, actingOn: busy.actingOn,
             exited: { [store] in store.isSessionExited(sessionId: $0) })
-            .content(pane: state,
-                     agentOfSession: { [store] in store.terminal(paneId: $0)?.ref.kind == .claude })
+            .content(pane: state)
     }
 
     /// What the pane draws for the selected row, with the state of `model`'s pane.

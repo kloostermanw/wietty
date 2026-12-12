@@ -267,11 +267,15 @@ The tap reopens the main window through `openWindow` (so it works even if that
 window was closed), brings the app forward, and then does exactly what clicking the
 row does. For a row of this Mac that is the local section's `activate` on the control
 channel, by the rule a click has: a row with a running session is selected at once, any
-other when its activation has answered. A tap that comes while another local action is
-awaited waits for that one to end, and the row is looked up after the wait: one that is
-gone by then (closed by that action, or by anyone) is not activated, and an activation
+other when its activation has answered. A tap can launch the app, and is then handled
+before the local store has received anything, so it first waits for that store's first
+state, or for the store to say it cannot connect (`BellTap.firstState`, which observes the
+store's `state` and does not poll). A tap that comes while another local action is
+awaited then waits for that one to end, and the row is looked up in the local store's
+state after both waits: one that is not there (closed by that action, or by anyone, or a
+store that could not connect) is not activated and nothing is reported, and an activation
 that fails because the row was not found is not put in an alert (`BellTap.local`,
-`BellTap.reports`). For a remote one it selects the row into the same pane (`BellTap.selection`),
+`BellTap.reports`). The core is not asked. For a remote one it selects the row into the same pane (`BellTap.selection`),
 with whatever session the row has by then, so a row restarted since the bell is shown
 as it is now. A row that is in no workspace of its connection's last state (closed
 since, or its connection removed) selects nothing and the pane stays as it is.

@@ -88,12 +88,9 @@ enum TerminalPaneContent: Equatable {
     /// - Parameter pane: the state of the pane of the row's session, nil while there is
     ///   none (before the registry has handed the view its pane), which is drawn as
     ///   `connecting`.
-    /// - Parameter agentOfSession: whether a session is an agent's, asked only for a
-    ///   row no state has, whose kind the state cannot say.
     static func resolve(setupError: String?, row: RowAddress?, state: TerminalRow?,
                         lastSession: String?, exited: Bool, acting: Bool,
-                        pane: RemoteReconnectPolicy.State?,
-                        agentOfSession: (String) -> Bool = { _ in false }) -> TerminalPaneContent {
+                        pane: RemoteReconnectPolicy.State?) -> TerminalPaneContent {
         // The setup error wins over everything: a stack that could not be built has no
         // surfaces, so a selection would only ever reach the stopped screen and the user
         // would be offered a restart of a substrate that is broken.
@@ -101,7 +98,9 @@ enum TerminalPaneContent: Equatable {
         guard let row else { return .empty }
         let policy = TerminalPanePolicy.of(row.source)
         let session = session(state: state, lastSession: lastSession)
-        let isAgent = state.map { $0.kind == RowKind.claude } ?? session.map(agentOfSession) ?? false
+        // The row's kind, from its state. A row no state has has none to say, for a
+        // row of this Mac as for one of another, and is worded as a terminal.
+        let isAgent = state.map { $0.kind == RowKind.claude } ?? false
         // A row no state has cannot be named on the channel, so nothing can restart it.
         let canRestart = state != nil
         // The stopped screen of a row with nothing to show, by its pane's policy.
@@ -190,10 +189,9 @@ struct TerminalPaneInputs: Equatable {
 
     /// What the pane draws, with `pane` the state of the session's pane (nil while
     /// there is none).
-    func content(pane: RemoteReconnectPolicy.State?,
-                 agentOfSession: (String) -> Bool = { _ in false }) -> TerminalPaneContent {
+    func content(pane: RemoteReconnectPolicy.State?) -> TerminalPaneContent {
         TerminalPaneContent.resolve(setupError: setupError, row: row, state: state, lastSession: lastSession,
-                                    exited: exited, acting: acting, pane: pane, agentOfSession: agentOfSession)
+                                    exited: exited, acting: acting, pane: pane)
     }
 }
 
@@ -330,9 +328,6 @@ struct TerminalPaneView: View {
     /// stopped screen of a pane whose policy does so, and any action holds the stopped
     /// screen's Restart, since a press would not be started. Nil holds nothing.
     var busy: SectionBusy?
-    /// Whether a session is an agent's, for the wording of the stopped screen of a row
-    /// no state has.
-    var agentOfSession: (String) -> Bool = { _ in false }
     /// The stopped screen's Restart. Handed up rather than calling a store here, so it
     /// goes through the section's own awaited restart, which refuses a second press
     /// while the first is not answered (`SectionBusy`).
@@ -396,7 +391,7 @@ private struct TerminalPaneRow: View {
                                              workspaces: seen.workspaces, lastSession: memory.track.session,
                                              actingOn: view.busy?.actingOn, exited: view.exited)
         let content = { (pane: RemoteReconnectPolicy.State?) in
-            inputs.content(pane: pane, agentOfSession: view.agentOfSession)
+            inputs.content(pane: pane)
         }
         Group {
             if let ref = inputs.opens, let panes = view.panes {

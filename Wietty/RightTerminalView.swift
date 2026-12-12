@@ -195,7 +195,6 @@ struct RightTerminalView: View {
             // Only this Mac knows that one of its sessions exited.
             exited: local ? { store.isSessionExited(sessionId: $0) } : { _ in false },
             busy: row.flatMap { row in row.connection.map { remoteBusy?.state(for: $0) } ?? localBusy },
-            agentOfSession: local ? { store.terminal(paneId: $0)?.ref.kind == .claude } : { _ in false },
             onRestart: { if let row { onRestartRow(row) } },
             // A row of this Mac that left is replaced by `TerminalSelection`, by the
             // same rule, also while something covers the pane.

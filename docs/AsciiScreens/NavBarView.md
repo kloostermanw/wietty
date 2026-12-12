@@ -91,12 +91,15 @@ the window.
 Two pure steps in `NavBarTitle`, plus the composition the view calls, all tested
 without SwiftUI in `NavBarTitleTests`. The two steps can be wrong in different ways:
 
-- `NavBarTitle.origin(for:projects:remote:)` finds the workspace, returning a
+- `NavBarTitle.origin(for:local:remote:workspace:)` finds the workspace, returning a
   `PaneOrigin` (a workspace name, and a connection name for anything on another
-  Mac). A terminal row of this Mac is found by the row's id, so the bar keeps its
-  line through a restart and while the row has no session, a log of this
-  Mac by its job's workspace id (a log of another Mac gets no line yet), and a row of another Mac through the `remote` closure, which is a
-  closure because that answer lives in a live state this function has no
+  Mac). `local` is the local section's store's state (`localWorkspaces`), and the name
+  is the one that state gives the workspace. A terminal row of this Mac is found in it
+  by the row's id, so the bar keeps its line through a restart and while the row has no
+  session, a log of this Mac by its job's workspace id (a log of another Mac gets no
+  line yet). With no state, or a state that lacks the row's workspace, the bar is empty,
+  as it is for a row of another Mac whose connection has no state. A row of another
+  Mac is found through the `remote` closure, which is a closure because that answer lives in a live state this function has no
   business knowing about.
 - `NavBarTitle.text(for:)` turns that into the line, which is where the
   `connection / workspace` shape lives.
@@ -105,7 +108,7 @@ without SwiftUI in `NavBarTitleTests`. The two steps can be wrong in different w
   store of the page's section (`localWorkspaces` for this Mac's, the connection's store
   for another's, with the connection's name in front, as `Mac B / api settings`).
   Nil while that store lacks the workspace.
-`NavBarTitle.line(for:projects:remote:workspace:)` is what the view calls. It composes those
+`NavBarTitle.line(for:local:remote:workspace:)` is what the view calls. It composes those
 two, and answers two selections before them. `Settings` is answered outright, since
 the panel belongs to no workspace, so there is nothing for the lookup to find and an
 empty bar over it would be a worse answer than naming it. A workspace's own page
