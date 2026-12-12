@@ -37,9 +37,12 @@ packages:
   # 2.5.0 adds the server's settings and agent list over the channel: the
   # `settings` part (`ServerSettings`), the seven `settings.*` and `agent.*`
   # methods with their params, and the matching calls of `WorkspaceStore`.
+  # 2.6.0 adds the server's notices over the channel: `ServerNotice`, the
+  # `notices` part, the `notice.dismiss` method (`NoticeParams`), a row's `ended`
+  # and `WorkspaceStore`'s `notices` and `dismissNotice`.
   WiettyShared:
     url: https://github.com/kloostermanw/wietty-shared
-    exactVersion: "2.5.0"
+    exactVersion: "2.6.0-beta.1"
   # The libghostty embedding API is explicitly unstable: pin exactly, never a range.
   #
   # Unconditional on the app target on purpose, even though it is the largest
