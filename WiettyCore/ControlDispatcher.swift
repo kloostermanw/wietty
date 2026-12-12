@@ -25,9 +25,10 @@ package extension ControlLog {
 /// that window on the row it showed, with whatever covered it (Settings, a log, a
 /// row of another Mac) still in front.
 ///
-/// A failure goes back to the client that asked and nowhere else: this type never
-/// writes `store.lastError`, which is the alert of the Mac that serves, and calls
-/// only the store's throwing variants. What the store itself leaves as state is
+/// A request's failure goes back to the client that asked and nowhere else: this type
+/// calls only the store's throwing variants and raises no notice of the store (the
+/// alerts of the Mac that serves). A save that fails after a request succeeded is the
+/// store's to raise, as `docs/remote-access.md` says under "Known limit". What the store itself leaves as state is
 /// every client's to read, not a failure of the one that asked: `workspace.create`
 /// on a folder that holds a `wietty.json` reconciles with it, as adding the folder in
 /// the window does, so a file that cannot be read is that workspace's `error` and
@@ -62,11 +63,13 @@ package final class ControlDispatcher {
         self.primaryAddress = primaryAddress
     }
 
-    /// The seven methods that change the server's settings and agent list. Only a session of
-    /// the local socket may call them: any other is answered as for a method that does not exist.
+    /// The seven methods that change the server's settings and agent list, and `notice.dismiss`.
+    /// Only a session of the local socket may call them: any other is answered as for a method
+    /// that does not exist.
     package static let localOnlyMethods: Set<String> = [
         ControlMethod.settingsUpdate, ControlMethod.settingsRestartMCP, ControlMethod.settingsRemoteAccess,
         ControlMethod.agentCreate, ControlMethod.agentUpdate, ControlMethod.agentMove, ControlMethod.agentDelete,
+        ControlMethod.noticeDismiss,
     ]
 
     /// What `settings.restart_mcp` does. Set by whoever owns the MCP host.
@@ -115,7 +118,7 @@ package final class ControlDispatcher {
 
     /// A JSON object on success. Never throws: every failure is a `ControlError`.
     ///
-    /// - Parameter local: whether the asking session is one of the local socket. The seven
+    /// - Parameter local: whether the asking session is one of the local socket. The eight
     ///   methods of `localOnlyMethods` are answered for those only.
     package func handle(method: String, params: Data, local: Bool = false) async -> Result<Data, ControlError> {
         if !local, Self.localOnlyMethods.contains(method) { return .failure(Self.unknownMethod) }
@@ -213,6 +216,10 @@ package final class ControlDispatcher {
                 return .success(try moveAgent(try decode(AgentMoveParams.self, from: params)))
             case ControlMethod.agentDelete:
                 return .success(try deleteAgent(try decode(AgentParams.self, from: params)))
+            case ControlMethod.noticeDismiss:
+                // An id that is not open is answered the same: the notice is gone, as asked.
+                store.notices.dismiss(id: try decode(NoticeParams.self, from: params).notice)
+                return .success(ControlJSON.emptyObject)
             default:
                 return .failure(Self.unknownMethod)
             }
@@ -296,8 +303,8 @@ package final class ControlDispatcher {
         return ControlJSON.emptyObject
     }
 
-    /// Runs a store mutator and turns its refusal into the wire's. Writes no `lastError`:
-    /// the writer's may be stale after a rolled back write.
+    /// Runs a store mutator and turns its refusal into the wire's. Raises no notice:
+    /// the writer's `lastError` may be stale after a rolled back write.
     private func applying<T>(_ work: () throws -> T) throws -> T {
         do { return try work() } catch let error as SettingsEditError { throw Self.refusal(error) }
     }

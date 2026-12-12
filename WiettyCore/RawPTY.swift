@@ -13,8 +13,8 @@ package enum RawPTYError: Error, Equatable {
 
 /// The terminal stack's diagnostic channel.
 ///
-/// The app surfaces a failure to the user through `ProjectStore.lastError`, which is
-/// an alert, and that is the better channel whenever there is still a row or a click
+/// The app surfaces a failure to the user through `ProjectStore.notices`, each shown
+/// as an alert, and that is the better channel whenever there is still a row or a click
 /// for the message to belong to. This is for the work that outlives what it belonged
 /// to, where an alert would name something the user can no longer see: a keystroke
 /// that never reached the pty, a resize that failed halfway, a repaint that could not

@@ -22,7 +22,7 @@ private final class Transport {
     /// Everything, in order, the `agents` part included.
     private(set) var everything: [Did] = []
     /// What the tests of the `workspaces` part read: `everything` less the `agents`,
-    /// `config`, `groups`, `jobs` and `settings` parts, which a session writes first (parts go in sorted name order)
+    /// `config`, `groups`, `jobs`, `notices` and `settings` parts, which a session writes first (parts go in sorted name order)
     /// and which have tests of their own.
     var did: [Did] {
         everything.filter {
@@ -30,6 +30,7 @@ private final class Transport {
             if case .wrote(.state(ControlPart.config, _)) = $0 { return false }
             if case .wrote(.state(ControlPart.groups, _)) = $0 { return false }
             if case .wrote(.state(ControlPart.jobs, _)) = $0 { return false }
+            if case .wrote(.state(ControlPart.notices, _)) = $0 { return false }
             if case .wrote(.state(ControlPart.settings, _)) = $0 { return false }
             return true
         }
@@ -312,15 +313,19 @@ private func settle() async {
                                             value: try #require(source.parts()[ControlPart.settings]))
         #expect(settingsMessages(localTransport) == [settings])
         #expect(settingsMessages(remoteTransport).isEmpty)
-        // Parts go in sorted name order, so `settings` comes after `jobs` and before `workspaces`.
-        #expect(localTransport.everything.count == remoteTransport.everything.count + 1)
-        #expect(localTransport.everything.filter { $0 != .wrote(settings) } == remoteTransport.everything)
+        // Parts go in sorted name order, so `notices` and `settings` come after `jobs` and before
+        // `workspaces`. The `notices` part, the other local only one, has tests of its own below.
+        let notices = ControlMessage.state(part: ControlPart.notices,
+                                           value: try #require(source.parts()[ControlPart.notices]))
+        #expect(localTransport.everything.count == remoteTransport.everything.count + 2)
+        #expect(localTransport.everything.filter { $0 != .wrote(settings) && $0 != .wrote(notices) }
+                == remoteTransport.everything)
         let names = localTransport.everything.compactMap { did -> String? in
             if case let .wrote(.state(part, _)) = did { return part }
             return nil
         }
         #expect(names == [ControlPart.agents, ControlPart.config, ControlPart.groups, ControlPart.jobs,
-                          ControlPart.settings, ControlPart.workspaces])
+                          ControlPart.notices, ControlPart.settings, ControlPart.workspaces])
     }
 
     @Test func aSettingChangeIsWrittenToALocalSessionOnceAndToANonLocalOneNever() async throws {
@@ -350,6 +355,162 @@ private func settle() async {
         #expect(code(remoteTransport.responses.last) == "not-found")
         #expect(!remote.holdsResponse)
         #expect(settingsMessages(remoteTransport).isEmpty)
+    }
+
+    // MARK: The notices part, for a local session only
+
+    private func noticesMessages(_ transport: Transport) -> [ControlMessage] {
+        transport.everything.compactMap {
+            if case let .wrote(message) = $0, case .state(ControlPart.notices, _) = message { return message }
+            return nil
+        }
+    }
+
+    private func noticesState(_ source: ControlStateSource,
+                              sourceLocation: SourceLocation = #_sourceLocation) throws -> ControlMessage {
+        .state(part: ControlPart.notices,
+               value: try #require(source.parts()[ControlPart.notices], sourceLocation: sourceLocation))
+    }
+
+    private func dismissal(id: Int, _ notice: UUID) throws -> ControlMessage {
+        .request(id: id, method: ControlMethod.noticeDismiss, params: try ControlJSON.encode(NoticeParams(notice: notice)))
+    }
+
+    /// Two sessions past their first round, each told it may write.
+    private func connectedPair(_ store: ProjectStore, _ source: ControlStateSource) async
+        -> (local: ControlSession, localTransport: Transport, remote: ControlSession, remoteTransport: Transport) {
+        let (local, localTransport) = localSession(store, source, local: true)
+        let (remote, remoteTransport) = localSession(store, source, local: false)
+        await send(local, hello())
+        await send(remote, hello())
+        local.writable()
+        remote.writable()
+        return (local, localTransport, remote, remoteTransport)
+    }
+
+    @Test func aLocalSessionsFirstRoundHoldsTheNoticesPartAndANonLocalOneDoesNot() async throws {
+        let (store, _) = try makeStore()
+        store.notices.raise("Could not save settings.")
+        let source = ControlStateSource(store: store)
+        let (local, localTransport) = localSession(store, source, local: true)
+        let (remote, remoteTransport) = localSession(store, source, local: false)
+
+        await send(local, hello())
+        await send(remote, hello())
+
+        let notices = try noticesState(source)
+        #expect(noticesMessages(localTransport) == [notices])
+        let held = try ControlJSON.decode([ServerNotice].self, from: try #require(source.parts()[ControlPart.notices]))
+        #expect(held.map(\.message) == ["Could not save settings."])
+        // Nothing of the part, in anything the WebSocket's session wrote.
+        let remoteParts = remoteTransport.everything.compactMap { did -> String? in
+            if case let .wrote(.state(part, _)) = did { return part }
+            return nil
+        }
+        #expect(!remoteParts.contains(ControlPart.notices))
+        #expect(noticesMessages(remoteTransport).isEmpty)
+    }
+
+    @Test func aNoticeRaisedIsWrittenToALocalSessionOnceAndToANonLocalOneNever() async throws {
+        let (store, _) = try makeStore()
+        let source = ControlStateSource(store: store)
+        let (local, localTransport, remote, remoteTransport) = await connectedPair(store, source)
+        let localBefore = localTransport.everything.count
+        let remoteBefore = remoteTransport.everything.count
+        let heard = listen(to: source)
+        let told = heard.count
+
+        store.notices.raise("The settings could not be saved.")
+        await until("the source telling of the notice") { heard.count > told }
+
+        let wrote = Array(localTransport.everything.dropFirst(localBefore))
+        #expect(wrote == [.wrote(try noticesState(source))])
+        #expect(remoteTransport.everything.count == remoteBefore)
+        // Nothing is due for the non local session: a request is answered at once.
+        await send(remote, try stopOfNothing(id: 7))
+        #expect(code(remoteTransport.responses.last) == "not-found")
+        #expect(!remote.holdsResponse)
+        #expect(noticesMessages(remoteTransport).isEmpty)
+        withExtendedLifetime(local) {}
+    }
+
+    /// A notice raised and dismissed in one turn leaves a list equal to the one last written:
+    /// the source tells of a change, and neither session writes anything.
+    @Test func anEqualListOfNoticesIsWrittenToNobody() async throws {
+        let (store, _) = try makeStore()
+        let source = ControlStateSource(store: store)
+        let (local, localTransport, remote, remoteTransport) = await connectedPair(store, source)
+        let localBefore = localTransport.everything
+        let remoteBefore = remoteTransport.everything
+        let heard = listen(to: source)
+        let told = heard.count
+
+        let id = try #require(store.notices.raise("gone at once"))
+        store.notices.dismiss(id: id)
+        await until("the source telling of the change") { heard.count > told }
+
+        #expect(localTransport.everything == localBefore)
+        #expect(remoteTransport.everything == remoteBefore)
+
+        // The control: a list that differs is written to the same local session.
+        let toldAgain = heard.count
+        store.notices.raise("stays")
+        await until("the source telling of the second notice") { heard.count > toldAgain }
+        #expect(Array(localTransport.everything.dropFirst(localBefore.count)) == [.wrote(try noticesState(source))])
+        #expect(remoteTransport.everything == remoteBefore)
+        withExtendedLifetime((local, remote)) {}
+    }
+
+    @Test func aDismissalOnALocalSessionWritesThePartBeforeItsAnswerAndAgainAnswersEmpty() async throws {
+        let (store, _) = try makeStore()
+        let source = ControlStateSource(store: store)
+        let (local, localTransport, remote, _) = await connectedPair(store, source)
+        let heard = listen(to: source)
+        let told = heard.count
+        let id = try #require(store.notices.raise("one"))
+        await until("the source telling of the notice") { heard.count > told }
+        local.writable()
+        let before = localTransport.everything.count
+
+        await send(local, try dismissal(id: 7, id))
+
+        #expect(store.notices.notices.isEmpty)
+        let after = Array(localTransport.everything.dropFirst(before))
+        #expect(after == [.wrote(try noticesState(source)),
+                          .wrote(.response(id: 7, outcome: .success(ControlJSON.emptyObject)))])
+        guard case let .wrote(.state(_, value))? = after.first else { return }
+        #expect(try ControlJSON.decode([ServerNotice].self, from: value).isEmpty)
+
+        // Twice: the notice is gone, which is what was asked, and nothing more is written.
+        local.writable()
+        let again = localTransport.everything.count
+        await send(local, try dismissal(id: 8, id))
+        #expect(Array(localTransport.everything.dropFirst(again))
+                == [.wrote(.response(id: 8, outcome: .success(ControlJSON.emptyObject)))])
+        withExtendedLifetime(remote) {}
+    }
+
+    @Test func aDismissalOnANonLocalSessionIsAnUnknownMethodAndChangesNothing() async throws {
+        let (store, _) = try makeStore()
+        let source = ControlStateSource(store: store)
+        let (local, localTransport, remote, remoteTransport) = await connectedPair(store, source)
+        let heard = listen(to: source)
+        let told = heard.count
+        let id = try #require(store.notices.raise("stays"))
+        await until("the source telling of the notice") { heard.count > told }
+        let open = store.notices.notices
+        let localBefore = localTransport.everything.count
+        let remoteBefore = remoteTransport.everything.count
+
+        await send(remote, try dismissal(id: 9, id))
+
+        #expect(store.notices.notices == open)
+        #expect(Array(remoteTransport.everything.dropFirst(remoteBefore))
+                == [.wrote(.response(id: 9, outcome: .failure(ControlError(code: "unknown-method",
+                                                                           message: "Unknown method."))))])
+        #expect(localTransport.everything.count == localBefore)
+        #expect(noticesMessages(remoteTransport).isEmpty)
+        withExtendedLifetime(local) {}
     }
 
     /// A client that connects late gets the full state: the lines that wait for approval too.
