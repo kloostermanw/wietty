@@ -86,6 +86,13 @@ final class ServedStore {
         }
     }
 
+    /// Starts the store and says hello, with no state: the store stays connecting
+    /// until a state is served (`send`) or the link drops (`drop`).
+    func greet() {
+        store.start()
+        link.arrive(.hello(protocolVersion: ControlProtocol.version))
+    }
+
     /// Serves a state, and returns when the store holds it.
     func send(_ workspaces: [Workspace], sourceLocation: SourceLocation = #_sourceLocation) async {
         link.arrive(.state(part: ControlPart.workspaces, value: try! ControlJSON.encode(workspaces)))

@@ -36,12 +36,11 @@ private let sources: [SectionSource] = [.local, .connection(otherMac)]
     /// `workspaces`, and the session it shows resolved from that and `last`.
     private func drawn(_ source: SectionSource, in workspaces: [Workspace], last: String? = nil,
                        exited: Bool = false, acting: Bool = false,
-                       pane: RemoteReconnectPolicy.State? = nil, setupError: String? = nil,
-                       agentOfSession: (String) -> Bool = { _ in false }) -> TerminalPaneContent {
+                       pane: RemoteReconnectPolicy.State? = nil,
+                       setupError: String? = nil) -> TerminalPaneContent {
         TerminalPaneContent.resolve(setupError: setupError, row: RowAddress(source: source, terminal: selected),
                                     state: SelectedRow.find(selected, in: workspaces)?.row,
-                                    lastSession: last, exited: exited, acting: acting, pane: pane,
-                                    agentOfSession: agentOfSession)
+                                    lastSession: last, exited: exited, acting: acting, pane: pane)
     }
 
     private func drawn(_ source: SectionSource, row: TerminalRow?, last: String? = nil,
@@ -148,26 +147,21 @@ private let sources: [SectionSource] = [.local, .connection(otherMac)]
     }
 
     /// The stopped screen is worded by the kind of its row, and a row that is there can
-    /// be restarted. A row no state has is worded by what the core says of the session
-    /// it last had, which the window asks of this Mac only.
+    /// be restarted. A row no state has has no kind to word it by, for a row of this
+    /// Mac as for one of another: it is a terminal's screen, with no Restart.
     @Test(arguments: sources)
     func theStoppedScreenIsWordedByItsRowAndOffersRestart(source: SectionSource) {
         let agent = row(session: "", kind: RowKind.claude)
         #expect(drawn(source, row: agent) == .stopped(isAgent: true, canRestart: true))
         #expect(drawn(source, row: row(session: "")) == .stopped(isAgent: false, canRestart: true))
-        // The row's kind wins over what the core says of its session.
-        #expect(drawn(source, in: state(of: row(session: "s1")), pane: .ended, agentOfSession: { _ in true })
+        #expect(drawn(source, in: state(of: row(session: "s1")), pane: .ended)
                 == endedScreen(source, isAgent: false, canRestart: true))
         #expect(drawn(source, in: state(of: row(session: "s1", kind: RowKind.claude)), pane: .ended)
                 == endedScreen(source, isAgent: true, canRestart: true))
-        // No state has the row: what the core says of the session it last had, and
-        // nothing with no session at all.
-        for core in [true, false] {
-            #expect(drawn(source, in: state(of: nil), last: "last", pane: .ended, agentOfSession: { _ in core })
-                    == endedScreen(source, isAgent: core, canRestart: false))
-            #expect(drawn(source, in: state(of: nil), agentOfSession: { _ in core })
-                    == endedScreen(source, isAgent: false, canRestart: false))
-        }
+        // No state has the row: the session it last had, and none at all.
+        #expect(drawn(source, in: state(of: nil), last: "last", pane: .ended)
+                == endedScreen(source, isAgent: false, canRestart: false))
+        #expect(drawn(source, in: state(of: nil)) == endedScreen(source, isAgent: false, canRestart: false))
     }
 
     /// The stopped screen is the one view the pane draws for every source, worded by
@@ -350,8 +344,7 @@ private let sources: [SectionSource] = [.local, .connection(otherMac)]
     @Test func nothingSelectedIsThePlaceholderWhateverElseIsTrue() {
         for pane in [nil, .live, .ended] as [RemoteReconnectPolicy.State?] {
             #expect(TerminalPaneContent.resolve(setupError: nil, row: nil, state: row(session: "s1"),
-                                                lastSession: "s1", exited: true, acting: true, pane: pane,
-                                                agentOfSession: { _ in true }) == .empty)
+                                                lastSession: "s1", exited: true, acting: true, pane: pane) == .empty)
         }
     }
 

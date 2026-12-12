@@ -17,10 +17,6 @@ import WiettyShared
 
     private var page: WorkspaceAddress { WorkspaceAddress(section: .local, workspace: workspace) }
 
-    private func project(_ id: UUID, named name: String) -> Project {
-        Project(id: id, url: URL(fileURLWithPath: "/tmp/\(name)"))
-    }
-
     @Test func theWorkspacePageCoversTheLocalTerminal() {
         #expect(PaneSelection.resolve(local: UUID(), override: .workspaceSettings(page))
             == .workspaceSettings(page))
@@ -46,7 +42,7 @@ import WiettyShared
     /// empty over a page that says only "No workspace settings yet", which names
     /// neither the workspace nor what is on screen.
     @Test func theBarNamesTheWorkspaceThePageBelongsTo() {
-        let line = NavBarTitle.line(for: .workspaceSettings(page), projects: [], remote: { _ in nil },
+        let line = NavBarTitle.line(for: .workspaceSettings(page), local: [], remote: { _ in nil },
                                     workspace: { $0 == page ? PaneOrigin(workspace: "wietty") : nil })
         #expect(line == "wietty settings")
     }
@@ -54,17 +50,17 @@ import WiettyShared
     /// A page of another Mac's workspace names the connection first, as a row does.
     @Test func theBarNamesAnotherMacsWorkspaceWithItsConnection() {
         let remote = WorkspaceAddress(section: .connection(connection), workspace: workspace)
-        let line = NavBarTitle.line(for: .workspaceSettings(remote), projects: [], remote: { _ in nil },
+        let line = NavBarTitle.line(for: .workspaceSettings(remote), local: [], remote: { _ in nil },
                                     workspace: { $0 == remote ? PaneOrigin(workspace: "api", connection: "Mac B") : nil })
         #expect(line == "Mac B / api settings")
     }
 
     /// The name comes from the lookup of the page's section and not from this Mac's
-    /// projects, which may hold a workspace of that id of their own.
-    @Test func theBarDoesNotTakeAPagesNameFromThisMacsProjects() {
+    /// workspaces, which may hold a workspace of that id of their own.
+    @Test func theBarDoesNotTakeAPagesNameFromThisMacsWorkspaces() {
         let remote = WorkspaceAddress(section: .connection(connection), workspace: workspace)
         let line = NavBarTitle.line(for: .workspaceSettings(remote),
-                                    projects: [project(workspace, named: "local-name")],
+                                    local: [Workspace(id: workspace, name: "local-name", terminals: [])],
                                     remote: { _ in nil }, workspace: { _ in nil })
         #expect(line == nil)
     }
@@ -73,7 +69,7 @@ import WiettyShared
     /// name would be worse than none. The same rule every other branch of the lookup
     /// follows.
     @Test func theBarSaysNothingForAWorkspaceThatIsGone() {
-        #expect(NavBarTitle.line(for: .workspaceSettings(page), projects: [],
+        #expect(NavBarTitle.line(for: .workspaceSettings(page), local: [],
                                  remote: { _ in nil }, workspace: { _ in nil }) == nil)
     }
 

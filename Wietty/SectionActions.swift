@@ -627,8 +627,8 @@ extension SectionActions {
 }
 
 /// Rows of this Mac's own section, for what reaches a row from outside its card: a
-/// request from the core to show a session (`TerminalSelection.show`), the pane's
-/// stopped screen, and a tapped notification.
+/// request from the core to show a session (`TerminalSelection.show`), and the pane's
+/// stopped screen.
 enum LocalRows {
     /// The row that has a session, and its workspace, or nil when no row of the
     /// state has it. Never for an empty session, which is every row that was not
@@ -655,16 +655,6 @@ enum LocalRows {
                   let found = find(session: ref.session, in: workspaces()) else { return }
             Task { try? await close(found.row, found.workspace) }
         }
-    }
-
-    /// A row the core has and no state of the local store has carried yet, as far as
-    /// an action needs it: its id. It has no session to show, so a tap on it is one
-    /// that activates first (`RowTap.rule`).
-    static func unseen(_ terminal: UUID, workspace: UUID,
-                       name: String) -> (row: TerminalRow, workspace: Workspace) {
-        (TerminalRow(id: terminal, session: "", label: "", kind: RowKind.terminal,
-                     running: false, exited: false, needsAttention: false),
-         Workspace(id: workspace, name: name, terminals: []))
     }
 
     /// What the stopped screen's Restart says when the row it is for is in no state

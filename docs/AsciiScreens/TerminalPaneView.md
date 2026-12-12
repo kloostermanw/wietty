@@ -3,8 +3,9 @@
 The main window's pane for the selected terminal row, of this Mac or of another
 (`Wietty/TerminalPaneView.swift`). `RightTerminalView` shows it for a selected row of any
 section and, with no row, for the placeholder; it chooses only where the row's store, its
-busy state, its Restart, whether a session is an agent's (`agentOfSession`) and, for a row of
-this Mac, its exited sessions come from. There is
+busy state, its Restart and, for a row of this Mac, its exited sessions come from. Whether
+the stopped screen speaks of an agent is the kind of the row in its section's state, for a
+row of either Mac; a row no state has is worded as a terminal. There is
 one pane view for every terminal: what differs by the row's source is its pane's policy
 (`TerminalPanePolicy`), never a second view.
 

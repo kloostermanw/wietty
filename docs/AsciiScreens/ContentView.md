@@ -764,8 +764,11 @@ started, so nothing is busy while the refresh runs, a terminal action made meanw
 does not wait for it, and the cards change as the states come in. No view shows that
 a refresh is under way, and none did before.
 
-A tapped notification for a local row that arrives while a local action is awaited
-waits for that action to end and then activates its row (`SectionBusy.whenIdle`). Any
+A tapped notification for a local row first waits for the local store's first state, or
+for that store to say it cannot connect (`BellTap.firstState`). One that arrives while a
+local action is awaited then waits for that action to end and activates its row as the
+local store's state has it (`SectionBusy.whenIdle`); a row that state lacks is gone, and
+the tap does nothing. Any
 other tap on a busy section does nothing at all.
 
 An action of a remote section does not disable the sidebar. Each connection has its own

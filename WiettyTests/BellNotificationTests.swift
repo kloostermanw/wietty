@@ -335,33 +335,108 @@ import WiettyShared
 
     // MARK: A row of this Mac
 
-    private let known = (workspace: UUID(), name: "api")
-
     /// The row as the local store has it is what the tap activates, as a click on
     /// its card would.
     @Test func aLocalRowThatIsThereIsActivatedAsItIs() throws {
-        let found = try #require(BellTap.local(terminal, known: known, workspaces: state(session: "%3")))
+        let found = try #require(BellTap.local(terminal, workspaces: state(session: "%3")))
         #expect(found.row.id == terminal)
         #expect(found.row.session == "%3")
         #expect(RowTap.rule(for: found.row) == .showThenActivate)
     }
 
-    /// The core has the row and no state of the local store has carried it yet (a
-    /// tap that launched the app): it is activated first, and shown when that has
-    /// answered.
-    @Test func aLocalRowNoStateHasCarriedYetIsActivatedFirst() throws {
-        let found = try #require(BellTap.local(terminal, known: known, workspaces: []))
-        #expect(found.row.id == terminal)
-        #expect(found.workspace.id == known.workspace)
-        #expect(RowTap.rule(for: found.row) == .activateThenShow)
+    /// A row the local store's state lacks is gone: closed by the action the tap
+    /// waited for, or by anyone. Nothing is activated, so nothing can fail as not
+    /// found, and nothing is reported.
+    @Test func aLocalRowTheStateLacksActivatesNothing() {
+        let others = [Workspace(id: UUID(), name: "api", terminals: [
+            TerminalRow(id: UUID(), session: "%3", label: "zsh", kind: RowKind.terminal,
+                        running: true, exited: false, needsAttention: false),
+        ])]
+        #expect(BellTap.local(terminal, workspaces: others) == nil)
+        #expect(BellTap.local(terminal, workspaces: []) == nil)
     }
 
-    /// The row is gone by the time the tap is carried out, which is after the action
-    /// it waited for: closed by that action, or by anyone. Nothing is activated,
-    /// whatever the local store's state still says, so nothing can fail as not found.
-    @Test func aLocalRowTheCoreNoLongerHasActivatesNothing() {
-        #expect(BellTap.local(terminal, known: nil, workspaces: state(session: "%3")) == nil)
-        #expect(BellTap.local(terminal, known: nil, workspaces: []) == nil)
+    /// Which states of the local store end the wait of a tap: the first state, or
+    /// one that says the store cannot connect. Only `connecting` waits.
+    @Test func onlyAConnectingStoreKeepsATapWaiting() {
+        #expect(!BellTap.endsWait(.connecting))
+        #expect(BellTap.endsWait(.connected))
+        #expect(BellTap.endsWait(.unreachable))
+        #expect(BellTap.endsWait(.unauthorized))
+        #expect(BellTap.endsWait(.incompatible(server: 0, client: ControlProtocol.version)))
+    }
+
+    /// A tap carried out with a state already there: the wait ends at once, and the
+    /// row is looked up in that state.
+    @MainActor
+    @Test func aTapWithAStateAlreadyThereFindsItsRowInIt() async throws {
+        let served = ServedStore()
+        await served.connect(state(session: "%3"))
+        defer { served.store.stop() }
+        await BellTap.firstState(of: served.store)
+        let found = try #require(BellTap.local(terminal, workspaces: served.store.workspaces))
+        #expect(found.row.session == "%3")
+    }
+
+    /// A tap that launched the app comes before the local store has a state. It
+    /// waits for the state, and looks the row up in it. The tap began waiting while
+    /// the store was connecting, so a tap that looked at once would have found
+    /// nothing: finding the row is the proof that it waited.
+    @MainActor
+    @Test func aTapBeforeAnyStateWaitsForTheFirstAndFindsItsRowInIt() async throws {
+        let served = ServedStore()
+        served.greet()
+        defer { served.store.stop() }
+        let terminal = terminal
+        let tap = TapProbe()
+        let task = Task { @MainActor in
+            tap.stateAtStart = served.store.state
+            await BellTap.firstState(of: served.store)
+            return BellTap.local(terminal, workspaces: served.store.workspaces)?.row.session
+        }
+        await controlUntil("the tap waiting") { tap.stateAtStart != nil }
+        #expect(tap.stateAtStart == .connecting)
+        #expect(served.store.workspaces.isEmpty)
+        await served.send(state(session: "%3"))
+        #expect(await task.value == "%3")
+    }
+
+    /// A store that cannot connect ends the wait when it says so, and a tap then
+    /// finds no row and does nothing.
+    @MainActor
+    @Test func aTapEndsItsWaitWhenTheStoreCannotConnect() async {
+        let served = ServedStore()
+        served.greet()
+        defer { served.store.stop() }
+        let terminal = terminal
+        let tap = TapProbe()
+        let task = Task { @MainActor in
+            tap.stateAtStart = served.store.state
+            await BellTap.firstState(of: served.store)
+            return (served.store.state, BellTap.local(terminal, workspaces: served.store.workspaces) == nil)
+        }
+        await controlUntil("the tap waiting") { tap.stateAtStart != nil }
+        #expect(tap.stateAtStart == .connecting)
+        served.drop()
+        let (state, foundNothing) = await task.value
+        #expect(state == .unreachable)
+        #expect(foundNothing)
+    }
+
+    /// The first state does not have the row: it is gone, and the tap does nothing.
+    @MainActor
+    @Test func aTapForARowTheFirstStateLacksFindsNothing() async {
+        let served = ServedStore()
+        served.greet()
+        defer { served.store.stop() }
+        let terminal = terminal
+        let task = Task { @MainActor in
+            await BellTap.firstState(of: served.store)
+            return BellTap.local(terminal, workspaces: served.store.workspaces) == nil
+        }
+        let others = [Workspace(id: UUID(), name: "api", terminals: [])]
+        await served.send(others)
+        #expect(await task.value)
     }
 
     /// And a row closed in the moment between that look and the core's own answers
@@ -893,4 +968,10 @@ import WiettyShared
         #expect(found?.project.name == "proj")
         #expect(store.session(withRefId: UUID()) == nil)
     }
+}
+
+/// What a waiting tap saw when it began, read by the test that started it.
+@MainActor
+private final class TapProbe {
+    var stateAtStart: WorkspaceStoreState?
 }
