@@ -70,7 +70,9 @@ package final class ProjectStore: SettingsPairSource {
     /// The window's until piece 3, a bridge onto `notices`: task 4 of phase 4 step 7a
     /// ("The alert on the local store's notices") removes it. Reads the newest
     /// open notice's sentence, or nil with none open. Setting nil dismisses every open
-    /// notice, setting a sentence raises it.
+    /// notice, setting a sentence raises it. Until then the window's own two sentences
+    /// (libghostty's setup error, "Select a terminal first, …") pass through here too,
+    /// and so go out in the `notices` part like the server's.
     package var lastError: String? {
         get { notices.messages.last }
         set {

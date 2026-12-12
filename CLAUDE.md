@@ -27,7 +27,8 @@ Which side of the remote protocol lives where decides which repo a bug belongs i
   only and answered `unknown-method` to any WebSocket session, as a method that does not exist,
   through `ProjectStore`'s throwing mutators, which save before they keep, with each
   `SettingsEditError` mapped to a code in one place; `settings.remote_access` is the only
-  message that carries the remote access token),
+  message that carries the remote access token) and dismisses one of the server's notices
+  (`notice.dismiss`, local only in the same way, answering `{}` also for an id that is not open),
   `ControlStateSource`, whose `jobs` part lists them and whose `config` part carries, per
   workspace, what its `wietty.json` holds as applied, its sync, the lines that wait for approval
   and its read error (one observation scope for the whole part, entries told apart by comparing
@@ -37,9 +38,9 @@ Which side of the remote protocol lives where decides which repo a bug belongs i
   itself and streams each subscribed log through its `LogSubscriptions` (a `LogCursor` per
   subscription) and holds a `jobs` part in which only a `log_end` moved, so that one goes out at
   most four times a second, and whose `local` flag (true only for `LocalControlServer`'s
-  sessions) decides whether it is sent `show_terminal` and the `settings` part, which the source
-  encodes like any part and a session that is not local never writes, and its two transports, which share one source, one
-  dispatcher and one hub:
+  sessions) decides whether it is sent `show_terminal` and the `settings` and `notices` parts,
+  which the source encodes like any part and a session that is not local never writes, and its
+  two transports, which share one source, one dispatcher and one hub:
   `LocalControlServer`, which serves it on a Unix socket of its own whether or not remote access
   is on, and `ControlWebSocket`, which serves it on `RemoteServer`'s `WS /control?protocol=1`,
   with `GET /api/hello` as its client's probe), and the terminal itself: `GhosttyService`, `RawPTY`, `TerminalRelay` (which
@@ -68,7 +69,7 @@ Which side of the remote protocol lives where decides which repo a bug belongs i
   package's 1.x releases had a client of routes this app no longer serves (`GET /api/workspaces`,
   the `POST` routes, `WS /control` with no `protocol`): `RemoteWorkspaceStore`,
   `RemoteWorkspacesController` and `RemoteSnapshotDecoder`. They left the package in 2.0.0, so an
-  app built on them cannot list this Mac's workspaces. The version pinned here is 2.5.0.
+  app built on them cannot list this Mac's workspaces. The version pinned here is 2.6.0-beta.1.
   The package's `RemoteTerminalConnection` is the iPad's, and this app no longer uses it. The
   store is the control channel's client (`WorkspaceStore` over a `ControlLink`, with
   `WebSocketControlLink` for another Mac). Every section is on it. The local section's store is
@@ -124,7 +125,12 @@ The app is split in two, and the split is enforced by the compiler rather than b
   `ControlEventHub`) and follows the store's `remoteEnabled`, `remotePort` and `mcpPort` by
   observation, one change at a time and in order, so a setting takes effect whoever changed it.
   The local control server is not a setting and no change of one stops it. The core imports
-  neither SwiftUI nor AppKit, and must not start. That is the point: phase 5 of issue #84 makes
+  neither SwiftUI nor AppKit, and must not start. A failure nobody waits for (the settings file
+  unreadable at launch, a failed save on a `didSet`, a `wietty.json` that could not be rewritten
+  for a caller with nobody to tell) is raised as a notice of `ProjectStore.notices`
+  (`ServerNotices`, at most 20, an equal open sentence raises nothing), which the `notices` part
+  carries to this Mac's own window. `ProjectStore.lastError` is a bridge onto them that the
+  window reads until it draws the part. That is the point: phase 5 of issue #84 makes
   it a separate process, and the boundary is being held years before the process is cut.
 - **`Wietty/`** is the frontend: every view, `WiettyApp`, `GhosttySurfaceHost` (with
   `GhosttyConfiguring`, what Settings and the stack read of the ghostty configuration),
@@ -418,9 +424,10 @@ bytes, the messages of every other part, how often an observer of the client's `
 a change, the main thread's CPU time over the wall time (`main-busy`) and how late a main actor
 task that sleeps 5 ms wakes. An `idle` line comes first, an `encode-cost` line gives one encode of
 each part and its size, and a `frontend` line last gives what a section's body and its job leaves
-do per `jobs` part. The parts are `agents`, `config`, `groups`, `jobs`, `settings` and
-`workspaces`, and `config` and `settings` must each read 0 in `encodes=` on every writer line,
-because a logging process changes nothing either part reads. The clients run in the test host, so with 3 clients their decoding is in
+do per `jobs` part. The parts are `agents`, `config`, `groups`, `jobs`, `notices`,
+`settings` and `workspaces`, and `config`, `notices` and `settings` must each read 0 in
+`encodes=` on every writer line, because a logging process changes nothing any of them reads.
+The clients run in the test host, so with 3 clients their decoding is in
 `main-busy` too, and no view is drawn. It fails when a writer does not finish, when the clients
 never connect, or when the run prints fewer than nine `JOBSLOAD` lines, never on the timings. A
 steady writer's `jobs-msgs` well above about 4 a second (41 in a run of 10 seconds) means the
