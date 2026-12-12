@@ -1560,8 +1560,9 @@ package final class ProjectStore: SettingsPairSource {
         return ref.kind == .claude ? claudeIsRunning(jobName: job) : true
     }
 
-    /// Whether this session's terminal itself has ended, which is what puts the
-    /// pane's stopped screen up (issue #70). Not the negation of `isSessionRunning`:
+    /// Whether this session's terminal itself has ended (issue #70), which the server
+    /// asks before it acts on a session. The pane's stopped screen reads the same fact
+    /// from the state (the row's empty job name). Not the negation of `isSessionRunning`:
     /// an agent that quit back to its shell is not running but its terminal is live,
     /// and a row with no job reported yet is unknown. Only `.terminated` writes the
     /// empty job this reads (`GhosttyService.jobEvents` never reports an empty name),
@@ -1582,10 +1583,9 @@ package final class ProjectStore: SettingsPairSource {
 
     /// The workspace and row with this row id.
     ///
-    /// By row id rather than session id because it answers a notification tap, and a
-    /// notification can outlive the session it was posted about: a terminal restarted
-    /// in the meantime keeps its row and gets a new session. The row is what the tap
-    /// wants, and `activate` reopens whatever is no longer running.
+    /// By row id rather than session id because a request names a row, and a row can
+    /// outlive the session it had when the client last saw it: a terminal restarted in
+    /// the meantime keeps its row and gets a new session.
     package func session(withRefId refId: UUID) -> (project: Project, ref: TerminalRef)? {
         for project in projects {
             if let ref = project.terminals.first(where: { $0.id == refId }) {

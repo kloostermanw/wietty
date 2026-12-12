@@ -129,9 +129,9 @@ The app is split in two, and the split is enforced by the compiler rather than b
   unreadable at launch, a failed save on a `didSet`, a `wietty.json` that could not be rewritten
   for a caller with nobody to tell) is raised as a notice of `ProjectStore.notices`
   (`ServerNotices`, at most 20, an equal open sentence raises nothing), which the `notices` part
-  carries to this Mac's own window. `ProjectStore.lastError` is a bridge onto them that the
-  window reads until it draws the part. That is the point: phase 5 of issue #84 makes
-  it a separate process, and the boundary is being held years before the process is cut.
+  carries to this Mac's own window, which draws them in its one alert. That is the point: phase
+  5 of issue #84 makes it a separate process, and the boundary is being held years before the
+  process is cut.
 - **`Wietty/`** is the frontend: every view, `WiettyApp`, `GhosttySurfaceHost` (with
   `GhosttyConfiguring`, what Settings and the stack read of the ghostty configuration),
   `UIPreferences` (not the selected group, which is the store's), `ServerRuntime` (composition
@@ -168,8 +168,14 @@ The app is split in two, and the split is enforced by the compiler rather than b
   is `ServerSettingsContent`. The Remote tab's URL is `RemoteAccessLink`'s, held in the page
   only. The Agents tab lists the store's `agents` part and acts on it with the four `agent.*`
   requests, one awaited `agent.move` per drop. The status bar's MCP status and Restart are the
-  same part's `mcp` and `settings.restart_mcp`. The frontend reads no setting and no agent of
-  `ProjectStore`. Which workspaces each section lists reaches the router through
+  same part's `mcp` and `settings.restart_mcp`. The bar above the pane names a row, log or page
+  of this Mac from the local store's workspaces (`NavBarTitle`), empty while it has no state. A
+  tapped notification of this Mac waits for the local store's first state, or for the store to
+  say it cannot connect (`BellTap.firstState`, by observation, no poll), then for the section
+  to be idle, and does nothing for a row that state lacks. The frontend reads no setting, no
+  agent, no workspace and no terminal of `ProjectStore`; it is named only by `WiettyApp` and
+  `ServerRuntime` (composition) and by `ContentView`, for the start sequence (the periodic
+  refresh, clearing dead sessions, the monitor's `handle`). Which workspaces each section lists reaches the router through
   `WorkspacePageWatcher`, so the window's body reads no store's `workspaces`. What a job's row draws and when a start is sent
   are in `JobRowRules.swift` (the `JobRow` extension with `isRunning`, `canStart` and
   `whenStartable`, and `JobRowMenus` for the buttons and menu items). A card compares only its
@@ -187,11 +193,24 @@ The app is split in two, and the split is enforced by the compiler rather than b
   for MCP, by the `show_terminal` event it sends the local store once the row is in the state;
   the window selects that row at once, with no hold. One `ControlEventRouter` reads the events
   of every section's store (banners, withdrawals, `show_terminal`), and `TypedKeyAttention`
-  sends `terminal.clear_attention` once per bell for a key typed in either pane. A row is put in
+  sends `terminal.clear_attention` once per bell for a key typed in either pane. The window's
+  one alert shows, in this order, its own sentence (`WindowNotice`: libghostty's setup error,
+  "Select a terminal first, then pick a prompt template."), the oldest notice of the local
+  store it has not dismissed, and a failed action (`ActionAlert.shown`). OK on a notice sends
+  `notice.dismiss` once through the local section's `SectionRequests`, with no banner for a
+  refusal, and the window keeps the id dismissed until the state no longer lists it.
+  `PresentedAlert` pairs the two halves of one press of OK (SwiftUI dismisses twice), so a late
+  half never dismisses the next alert. A row is put in
   the pane through `PaneRouter.show(_:local:)`. A session that goes reaches the local pane through
   its link's end, as it reaches a pane of another Mac. What the pane draws for a selected row is
   `TerminalPaneContent.resolve`, never the placeholder; what differs by source (the reconnect bar,
-  the held back stopped screen, Reconnect on a refusal) is `TerminalPanePolicy`'s. A second press
+  the held back stopped screen, Reconnect on a refusal) is `TerminalPanePolicy`'s. A pane of this Mac
+  learns that its session ended from the local store's state (a row with that session and
+  `ended`, the empty job name, `TerminalPaneInputs.ended`), never from the core; `exited` on
+  the wire is also true for an agent back at its shell. The core ends the stream a few
+  milliseconds before that state arrives, so a terminal that ends by itself can show the held
+  back, empty pane for that moment before its stopped screen, an accepted difference. A second
+  press
   of the stopped screen's Restart is refused by the section's busy state (`SectionBusy`), and the
   button is drawn disabled while it is busy, for a row of either Mac.
 
