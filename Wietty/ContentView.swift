@@ -226,7 +226,7 @@ struct ContentView: View {
         // Remembered here and not where the alert is built, so nothing is written
         // while a view is drawn.
         .onChange(of: shownAlert, initial: true) { _, shown in
-            presentedAlert.alert = shown
+            presentedAlert.show(shown)
         }
         // A dismissed notice the state no longer lists is forgotten, so the set
         // does not grow.
@@ -333,13 +333,12 @@ struct ContentView: View {
             shownAlert?.alert.title ?? "",
             isPresented: Binding(
                 get: { shownAlert != nil },
-                set: { presented in if !presented { dismissAlert(presentedAlert.take()) } }
+                set: { presented in if !presented { dismissAlert(presentedAlert.dismissedByBinding()) } }
             ),
             presenting: shownAlert
         ) { shown in
             Button("OK", role: .cancel) {
-                presentedAlert.alert = nil
-                dismissAlert(shown)
+                dismissAlert(presentedAlert.dismissedByButton(shown))
             }
         } message: { shown in
             if let message = shown.alert.message {
@@ -510,11 +509,11 @@ struct ContentView: View {
     /// behind it is shown next.
     ///
     /// One press of OK arrives here twice, from the button and from `isPresented`
-    /// being set to false. The button names the alert it belongs to and empties
-    /// `presentedAlert`, so the second arrival names none and does nothing. A
-    /// dismissal with no button press (if the system makes one) names the alert that
-    /// was up. Either way `ActionAlert.afterDismissing` changes nothing when it is
-    /// asked twice for the same alert.
+    /// being set to false, in either order. `presentedAlert` pairs the two halves:
+    /// the second names no alert and does nothing, even when the next alert was put
+    /// up between them. A dismissal with no button press (if the system makes one)
+    /// names the alert that was up. And `ActionAlert.afterDismissing` changes nothing
+    /// when it is asked twice for the same alert.
     private func dismissAlert(_ dismissed: ShownAlert?) {
         Self.dismissAlert(dismissed, window: windowNotice, dismissedNotices: &dismissedNotices,
                           failure: &actionFailure, local: localWorkspaces, requests: localRequests)

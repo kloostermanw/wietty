@@ -156,15 +156,51 @@ struct AlertDismissal: Equatable {
     var dismissNotice: UUID?
 }
 
-/// The alert that is up, remembered for a dismissal that does not say which alert it
-/// dismisses (`isPresented` set to false). A plain box: nothing is drawn from it.
+/// The alert that is up, and the two halves of one press of OK.
+///
+/// SwiftUI dismisses an alert twice for one press: the button's action runs, and
+/// `isPresented` is set to false as well, in either order. Between the two the window
+/// may already have put up the next alert (`show`), so the half that arrives second
+/// must not be taken for a dismissal of that one, which nobody has seen. Each half
+/// answers the alert to dismiss, or nil when it is the second half of a press the
+/// other half already answered. A plain box: nothing is drawn from it.
 @MainActor
 final class PresentedAlert {
-    var alert: ShownAlert?
+    private enum Half { case button, binding }
 
-    /// The alert that is up, once: a second dismissal finds none.
-    func take() -> ShownAlert? {
-        defer { alert = nil }
-        return alert
+    /// The alert that is up, as the window last put it up.
+    private(set) var alert: ShownAlert?
+    /// The first half of a press, waiting for the second.
+    private var firstHalf: (alert: ShownAlert, by: Half)?
+
+    /// The window puts `shown` up, or nil for none.
+    func show(_ shown: ShownAlert?) {
+        alert = shown
+    }
+
+    /// The OK button of `shown` was pressed. Nil when the binding's half of the same
+    /// press came first and dismissed it already.
+    func dismissedByButton(_ shown: ShownAlert) -> ShownAlert? {
+        if let first = firstHalf, first.by == .binding, first.alert == shown {
+            firstHalf = nil
+            return nil
+        }
+        firstHalf = (shown, .button)
+        if alert == shown { alert = nil }
+        return shown
+    }
+
+    /// `isPresented` was set to false, which names no alert. Nil when it is the second
+    /// half of a press whose button came first, whatever is up by now; otherwise the
+    /// alert that is up.
+    func dismissedByBinding() -> ShownAlert? {
+        if let first = firstHalf, first.by == .button {
+            firstHalf = nil
+            return nil
+        }
+        guard let shown = alert else { return nil }
+        alert = nil
+        firstHalf = (shown, .binding)
+        return shown
     }
 }

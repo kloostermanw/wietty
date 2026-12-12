@@ -805,7 +805,10 @@ or lost its connection. They are shown one at a time, in this order: the window'
 own sentence, the oldest notice this window has not dismissed, then the failed action
 (`ActionAlert.shown`). Each is shown once the ones before it have been dismissed: an
 alert is dismissed by the alert it was (`ActionAlert.afterDismissing`), because one
-press of OK dismisses twice, and the second must not take the alert that waited. OK on
+press of OK dismisses twice, and the second must not take the alert that waited. The
+two halves of a press (the button, and `isPresented` set to false) are paired by
+`PresentedAlert`, so the second does nothing even when the next alert was put up
+between them. OK on
 the window's sentence or a failure empties it. OK on a notice adds its id to the
 window's dismissed set and sends `notice.dismiss` once, through the local section's
 `SectionRequests` with no banner for a refusal. A notice whose dismissal is slow or

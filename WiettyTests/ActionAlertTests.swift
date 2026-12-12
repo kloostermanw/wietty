@@ -235,12 +235,56 @@ import WiettyShared
         #expect(after.failure == failure)
     }
 
-    /// The box the window keeps the alert that is up in hands it out once.
-    @MainActor @Test func theAlertThatIsUpIsTakenOnce() {
+    /// One press of OK, the button first: the button's half names its alert, and the
+    /// binding's half that follows names none.
+    @MainActor @Test func aPressIsTakenOnceWhenTheButtonComesFirst() {
         let presented = PresentedAlert()
-        presented.alert = ShownAlert(alert: .local("The folder is gone."), source: .window)
-        #expect(presented.take() == ShownAlert(alert: .local("The folder is gone."), source: .window))
-        #expect(presented.take() == nil)
+        let shown = ShownAlert(alert: .local("The folder is gone."), source: .window)
+        presented.show(shown)
+        #expect(presented.dismissedByButton(shown) == shown)
+        #expect(presented.dismissedByBinding() == nil)
+    }
+
+    /// The binding's half first: it names the alert that is up, and the button's half
+    /// that follows names none.
+    @MainActor @Test func aPressIsTakenOnceWhenTheBindingComesFirst() {
+        let presented = PresentedAlert()
+        let shown = ShownAlert(alert: .local("The folder is gone."), source: .window)
+        presented.show(shown)
+        #expect(presented.dismissedByBinding() == shown)
+        #expect(presented.dismissedByButton(shown) == nil)
+    }
+
+    /// A dismissal with no button press (if the system makes one) names the alert that
+    /// is up, and does not swallow the next press.
+    @MainActor @Test func aDismissalByTheBindingAloneNamesTheAlertThatIsUp() {
+        let presented = PresentedAlert()
+        let a = ShownAlert(alert: .local("A."), source: .window)
+        let b = ShownAlert(alert: .local("B."), source: .window)
+        presented.show(a)
+        #expect(presented.dismissedByBinding() == a)
+        presented.show(b)
+        #expect(presented.dismissedByButton(b) == b)
+        #expect(presented.dismissedByBinding() == nil)
+    }
+
+    /// The button dismissed A, the next alert B was put up, and only then did the
+    /// binding's half of the same press arrive. It must not dismiss B, which nobody
+    /// has seen, for every source B can be.
+    @MainActor @Test(arguments: [0, 1, 2])
+    func theBindingsLateHalfLeavesTheNextAlert(_ kind: Int) {
+        let presented = PresentedAlert()
+        let a = ShownAlert(alert: .local("A."), source: .window)
+        let b: ShownAlert = switch kind {
+        case 0: ShownAlert(alert: .local("B."), source: .window)
+        case 1: ShownAlert(alert: .local(first.message), source: .notice(first.id))
+        default: ShownAlert(alert: failure, source: .failure)
+        }
+        presented.show(a)
+        #expect(presented.dismissedByButton(a) == a)
+        presented.show(b)
+        #expect(presented.dismissedByBinding() == nil)
+        #expect(presented.alert == b)
     }
 
     // MARK: The dismissed set
@@ -284,6 +328,42 @@ import WiettyShared
         #expect(sent.first?.params == String(decoding: try ControlJSON.encode(NoticeParams(notice: first.id)),
                                              as: UTF8.self))
         #expect(dismissed == [first.id])
+    }
+
+    /// The race of one press in the window: OK on notice A, notice B put up before
+    /// the binding's half arrives, then that half. B stays: its id is not dismissed,
+    /// and A's `notice.dismiss` is the only one sent.
+    @MainActor @Test func aLateDismissalLeavesTheNextNoticeAlone() async throws {
+        let served = await ServedStore.local()
+        await served.send(notices: [first, second])
+        let requests = SectionRequests()
+        let window = WindowNotice()
+        let presented = PresentedAlert()
+        var dismissed: Set<UUID> = []
+        var failure: ActionAlert? = nil
+        func current() -> ShownAlert? {
+            ActionAlert.shown(window: window.sentence, notices: served.store.notices ?? [],
+                              dismissed: dismissed, failure: failure)
+        }
+        let a = try #require(current())
+        presented.show(a)
+        let task = ContentView.dismissAlert(presented.dismissedByButton(a), window: window,
+                                            dismissedNotices: &dismissed, failure: &failure,
+                                            local: served.store, requests: requests)
+        let b = try #require(current())
+        #expect(b.source == .notice(second.id))
+        presented.show(b)
+        let late = ContentView.dismissAlert(presented.dismissedByBinding(), window: window,
+                                            dismissedNotices: &dismissed, failure: &failure,
+                                            local: served.store, requests: requests)
+        #expect(late == nil)
+        served.answer(await served.request(1))
+        await task?.value
+        #expect(dismissed == [first.id])
+        #expect(current() == b)
+        let sent = served.requests.filter { $0.method == ControlMethod.noticeDismiss }
+        #expect(sent.map(\.params) == [String(decoding: try ControlJSON.encode(NoticeParams(notice: first.id)),
+                                               as: UTF8.self)])
     }
 
     /// A refused `notice.dismiss` shows no banner: the notice stays in the state, and
