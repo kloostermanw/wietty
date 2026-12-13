@@ -42,7 +42,7 @@ packages:
   # and `WorkspaceStore`'s `notices` and `dismissNotice`.
   WiettyShared:
     url: https://github.com/kloostermanw/wietty-shared
-    exactVersion: "2.6.0-beta.1"
+    exactVersion: "2.6.0"
   # The libghostty embedding API is explicitly unstable: pin exactly, never a range.
   #
   # Unconditional on the app target on purpose, even though it is the largest
