@@ -8,7 +8,8 @@ that stream and its two transports.
 
 **Terminals do not survive quitting Wietty.** A PTY is this process's child, so it dies with the
 process, and every session id the app minted is therefore wiped at launch by
-`ProjectStore.clearDeadSessions()`. The rows survive and can be reopened; only the ids go. That wipe
+`ProjectStore.clearDeadSessions()`, which `ServerRuntime.start` calls before the session monitor
+starts, so no event can arrive for an id that is about to be wiped. The rows survive and can be reopened; only the ids go. That wipe
 is deliberately not reported to the user: nothing is lost that they did not choose by quitting, it
 happens on every launch, and a notice each time would be noise.
 
@@ -782,7 +783,8 @@ one page under it, depending on where in a page the last line fell: with short l
 actor, and builds the model with it, so a change applies to terminals opened afterwards and one that
 is already open keeps what it started with. Neither the pty's read queue nor the hub's ever reads the
 setting. The service is built before the store that holds it, so `GhosttyStack.followScrollbackSetting(of:)`
-is what points one at the other. A restart or a reopen of a row builds a new model, so that is how an
+is what points one at the other, called by `ServerRuntime.init(terminals:)` as it makes the store,
+before any terminal can be opened. A restart or a reopen of a row builds a new model, so that is how an
 open terminal takes a changed limit. Below the floor of 1,000 lines there is under a megabyte per
 terminal to save, less than one terminal's surface already costs, and an MCP read, which may ask for
 200 lines, would come back short more and more often (see "Reading a terminal's output" for when it

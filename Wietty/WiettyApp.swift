@@ -6,17 +6,18 @@ import WiettyShared
 @main
 struct WiettyApp: App {
     @State private var terminals: TerminalStack
-    @State private var store: ProjectStore
     /// The settings that are this Mac's view of the data rather than part of it.
-    /// Owned here, beside the store whose settings writer it shares.
+    /// Owned here, and made from the runtime's settings writer, which it shares with
+    /// the core's store.
     @State private var preferences: UIPreferences
-    /// The MCP and LAN servers, and the teardown that closes every terminal when
-    /// the app quits. Owned here rather than by `ContentView`, because what runs
-    /// is the app's business and phase 5 makes it outlive any window.
     /// Which row of this Mac the pane shows. Owned here rather than by `ContentView`
     /// for the reason `router` is. See `TerminalSelection`.
     @State private var selection: TerminalSelection
-    @State private var runtime = ServerRuntime()
+    /// The core: its store, the MCP and LAN servers, and the teardown that closes every
+    /// terminal when the app quits. Owned here rather than by `ContentView`, because
+    /// what runs is the app's business and phase 5 makes it outlive any window. The one
+    /// thing of the frontend that holds the core's store (see `ServerRuntime`).
+    @State private var runtime: ServerRuntime
     @State private var updates = UpdateService()
     @State private var remoteConnections: RemoteConnectionsStore
     @State private var remoteWorkspaces: WorkspaceStoresController
@@ -66,16 +67,10 @@ struct WiettyApp: App {
         let connections = RemoteConnectionsStore()
         let stack = TerminalStack(remoteConnections: connections)
         _terminals = State(wrappedValue: stack)
-        // The job poll needs the live service, which only exists once the stack is
-        // built, so the store is handed a closure rather than the service itself.
-        let projects = ProjectStore(service: stack.service,
-                                    jobEvents: stack.ghostty.pollJobs)
-        _store = State(wrappedValue: projects)
-        // The stack is built first and the scrollback limit is the store's, so the
-        // two are introduced here. Before any terminal can be opened.
-        stack.ghostty.followScrollbackSetting(of: projects)
-        // Shares the store's writer, so both halves of the settings still land in one
-        // file in one order, and reads the groups from it to resolve the selection.
+        // Makes the core's store on the stack and introduces its scrollback setting to
+        // the stack, before any terminal can be opened.
+        let core = ServerRuntime(terminals: stack)
+        _runtime = State(wrappedValue: core)
         let paneSelection = TerminalSelection()
         let paneRouter = PaneRouter()
         _selection = State(wrappedValue: paneSelection)
@@ -89,16 +84,18 @@ struct WiettyApp: App {
         _localWorkspaces = State(wrappedValue: local)
         TerminalSelectionWiring.connect(selection: paneSelection, terminals: stack,
                                         router: paneRouter, local: local)
+        // Shares the store's writer, so both halves of the settings still land in one
+        // file in one order.
         _preferences = State(wrappedValue: UIPreferences(
-            launch: projects.launch,
-            writer: projects.settingsWriter))
+            launch: core.settingsLaunch,
+            writer: core.settingsWriter))
         _remoteConnections = State(wrappedValue: connections)
         _remoteWorkspaces = State(wrappedValue: WorkspaceStoresController(connections: connections))
     }
 
     var body: some Scene {
         Window("Wietty", id: Self.mainWindowID) {
-            ContentView(store: store, runtime: runtime, selection: selection,
+            ContentView(runtime: runtime, selection: selection,
                         preferences: preferences, terminals: terminals,
                         remoteConnections: remoteConnections, remoteWorkspaces: remoteWorkspaces,
                         localWorkspaces: localWorkspaces, localRequests: localRequests, bells: bells, router: router, promptTemplates: promptTemplates,

@@ -16,8 +16,9 @@ import WiettyCore
 /// otherwise drag SwiftUI and AppKit across the boundary: `SidebarColors` holds
 /// SwiftUI `Color`s and `BellSound` reaches `NSSound`.
 ///
-/// It shares `ProjectStore`'s `SettingsWriter`, so both still write one file in one
-/// order. See `SettingsKeys.fileOrder` for why that order is declared rather than
+/// It shares `ProjectStore`'s `SettingsWriter`, handed it by `ServerRuntime`
+/// (`settingsWriter`, with the launch's `settingsLaunch`), so both still write one file
+/// in one order. See `SettingsKeys.fileOrder` for why that order is declared rather than
 /// left to whichever source was registered first.
 @MainActor
 @Observable
