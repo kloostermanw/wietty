@@ -135,9 +135,13 @@ The app is split in two, and the split is enforced by the compiler rather than b
 - **`Wietty/`** is the frontend: every view, `WiettyApp`, `GhosttySurfaceHost` (with
   `GhosttyConfiguring`, what Settings and the stack read of the ghostty configuration),
   `UIPreferences` (not the selected group, which is the store's), `ServerRuntime` (composition
-  only: it makes and starts the core's `CoreServers`, calls `whenControlIsUp` once the local
-  socket listens and before anything is awaited, and owns the quit teardown, which needs AppKit
-  and stops only the control channel),
+  only: it makes the core's `ProjectStore` with the stack's service and job poll and
+  introduces its scrollback setting to the stack, hands `UIPreferences` its `SettingsLaunch`
+  and `SettingsWriter`, and in `start` runs the core's launch in order (the periodic refresh,
+  clearing dead sessions, the monitor handed the store's `handle`, then makes and starts
+  `CoreServers`), calls `whenControlIsUp` once the local socket listens and before anything
+  is awaited, and owns the quit teardown, which needs AppKit and stops only the control
+  channel),
   `TerminalSelection`, and the pane's side of the terminal stream:
   the bridge each surface's helper connects to (`TerminalBridge`, made per pane by `TerminalPanes`),
   its link to `LocalStreamServer` (`LocalSocketLink`, behind `TerminalStreamLink`), and what decides
@@ -173,9 +177,13 @@ The app is split in two, and the split is enforced by the compiler rather than b
   tapped notification of this Mac waits for the local store's first state, or for the store to
   say it cannot connect (`BellTap.firstState`, by observation, no poll), then for the section
   to be idle, and does nothing for a row that state lacks. The frontend reads no setting, no
-  agent, no workspace and no terminal of `ProjectStore`; it is named only by `WiettyApp` and
-  `ServerRuntime` (composition) and by `ContentView`, for the start sequence (the periodic
-  refresh, clearing dead sessions, the monitor's `handle`). Which workspaces each section lists reaches the router through
+  agent, no workspace and no terminal of `ProjectStore`. `ServerRuntime.swift` is the one file
+  of the frontend that names `ProjectStore` in code: it makes and holds the store, privately,
+  and `ContentView`, `NavBarView`, `RightTerminalView` and `WiettyApp` hold none and are
+  handed none. `FrontendBoundaryTests` reads every source of `Wietty/` and fails, naming file
+  and line, for any other file that names it outside a `//` comment. It cannot see a view
+  that reaches the store through `ServerRuntime.servers`, and none may.
+  Which workspaces each section lists reaches the router through
   `WorkspacePageWatcher`, so the window's body reads no store's `workspaces`. What a job's row draws and when a start is sent
   are in `JobRowRules.swift` (the `JobRow` extension with `isRunning`, `canStart` and
   `whenStartable`, and `JobRowMenus` for the buttons and menu items). A card compares only its

@@ -66,11 +66,11 @@ struct ContentView: View {
     /// one has been.
     ///
     /// Separate from `preferences.sidebarWidth`, which is the persisted value: a drag
-    /// moves this on every frame and writes the store once, on release, so one drag
-    /// is one `UserDefaults` write rather than hundreds. Nil rather than seeded,
-    /// because a `@State` initial value cannot read `store` and seeding it from
+    /// moves this on every frame and writes the preference once, on release, so one
+    /// drag is one `UserDefaults` write rather than hundreds. Nil rather than seeded,
+    /// because a `@State` initial value cannot read `preferences` and seeding it from
     /// `.task` would lay the first frame out at the wrong width, before the hook
-    /// runs. Falling back to the store on read has neither problem.
+    /// runs. Falling back to `preferences.sidebarWidth` on read has neither problem.
     @State private var sidebarWidth: Double?
     /// The width the current drag started from, so the gesture offsets a fixed
     /// origin instead of accumulating rounding on every frame.
