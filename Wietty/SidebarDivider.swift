@@ -8,7 +8,7 @@ import AppKit
 /// `SidebarWidth` for why owning the number matters.
 ///
 /// Deliberately thin: it holds no width of its own and decides nothing. The live
-/// width belongs to `ContentView`, the persisted one to `ProjectStore`, and the
+/// width belongs to `ContentView`, the persisted one to `UIPreferences`, and the
 /// arithmetic and clamping to `SidebarWidth`. All this contributes is the hit
 /// area, the cursor, and turning a drag into a number.
 struct SidebarDivider: View {

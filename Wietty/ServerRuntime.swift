@@ -1,7 +1,13 @@
 import Foundation
 import WiettyCore
 
-/// Composition of the core's servers, and the teardown that closes the terminals at quit.
+/// Composition of the core: the store, its servers, the order they start in, and the
+/// teardown that closes the terminals at quit.
+///
+/// The one file of the frontend that names `ProjectStore` (`FrontendBoundaryTests` holds
+/// that). It makes the store, introduces its scrollback setting to the terminal stack,
+/// and in `start` runs what the core needs at launch. Every view reads the store's data
+/// over the local control channel instead, as a client of this Mac's own core.
 ///
 /// Owned by `WiettyApp` rather than by `ContentView`, which is where all of this used to
 /// live. It is here for what comes next: phase 5 has the app find a server process that
@@ -12,11 +18,13 @@ import WiettyCore
 ///
 /// It holds no server. `CoreServers`, in the core, owns the MCP host, the remote server
 /// and the control channel, and follows the store's settings by itself. What stays here
-/// is deciding to run it, the order the window depends on, and the quit teardown, which
-/// needs AppKit.
+/// is making the store, deciding to run it, the order the window depends on, and the quit
+/// teardown, which needs AppKit.
 @MainActor
 @Observable
 final class ServerRuntime {
+    /// The core's store. Nothing outside this type reaches it.
+    @ObservationIgnored private let store: ProjectStore
     /// The core's servers, made by `start`. Read only, for tests.
     private(set) var servers: CoreServers?
     /// Closes every terminal when the app quits. Held here so it lives as long as the
@@ -29,27 +37,54 @@ final class ServerRuntime {
     @ObservationIgnored private let remotePortOverride: Int?
     @ObservationIgnored private let mcpPortOverride: Int?
 
-    /// - Parameters: what `CoreServers` is made with in place of the launch's values.
-    ///   Only a test passes them.
-    init(controlPath: String? = nil, remoteHost: String = "0.0.0.0",
+    /// The launch's runtime: makes the store on the stack's terminal service and job poll,
+    /// and introduces the store's scrollback setting to the stack. Made while the app
+    /// builds its object graph, so before any terminal can be opened.
+    convenience init(terminals: TerminalStack) {
+        // The job poll needs the live service, which only exists once the stack is
+        // built, so the store is handed a closure rather than the service itself.
+        let store = ProjectStore(service: terminals.service, jobEvents: terminals.ghostty.pollJobs)
+        terminals.ghostty.followScrollbackSetting(of: store)
+        self.init(store: store)
+    }
+
+    /// - Parameters:
+    ///   - store: the core's store. Only a test hands one in; the launch's is made by
+    ///     `init(terminals:)`.
+    ///   - controlPath, remoteHost, remotePort, mcpPort: what `CoreServers` is made with
+    ///     in place of the launch's values. Only a test passes them.
+    init(store: ProjectStore, controlPath: String? = nil, remoteHost: String = "0.0.0.0",
          remotePort: Int? = nil, mcpPort: Int? = nil) {
+        self.store = store
         self.controlPath = controlPath
         self.remoteHost = remoteHost
         remotePortOverride = remotePort
         mcpPortOverride = mcpPort
     }
 
-    /// Brings up everything that should be running at launch. A second call makes
-    /// nothing new: it starts the control server again only if it was stopped, and
-    /// calls `whenControlIsUp` again, as every call always has.
+    /// The settings file as the store read it at launch, for the window's
+    /// `UIPreferences`.
+    var settingsLaunch: SettingsLaunch { store.launch }
+    /// The store's settings writer, which `UIPreferences` shares so both halves of the
+    /// settings land in one file in one order.
+    var settingsWriter: SettingsWriter { store.settingsWriter }
+
+    /// Brings up everything that should be running at launch: the core's own steps
+    /// (`startCore`), then the servers. A second call makes nothing new: the refresh
+    /// and the sweep are no ops the second time, the monitor is handed the same
+    /// handler again, the control server is started again only if it was stopped, and `whenControlIsUp` is called again, as every call
+    /// always has.
+    ///
+    /// The window runs its own steps (the memory monitor, the setup error, its wiring)
+    /// before calling this, so that none of them comes after the monitor has started.
     ///
     /// - Parameter whenControlIsUp: called once the control channel's local server has
     ///   been started, before anything here is awaited. The window starts its local
     ///   section's store in it, so that store finds a socket that listens and does not
     ///   wait for the other servers. Called also when the socket could not be bound:
     ///   the store then says so, as an unreachable section.
-    func start(store: ProjectStore, terminals: TerminalStack,
-               whenControlIsUp: @MainActor () -> Void = {}) async {
+    func start(terminals: TerminalStack, whenControlIsUp: @MainActor () -> Void = {}) async {
+        startCore(monitor: terminals.monitor)
         let servers = self.servers ?? CoreServers(store: store, streamer: terminals.streamer,
                                                   remoteHost: remoteHost, remotePort: remotePortOverride,
                                                   mcpPort: mcpPortOverride)
@@ -65,5 +100,17 @@ final class ServerRuntime {
         }
         // Does nothing the second time.
         await servers.start()
+    }
+
+    /// The core's steps of the launch, in this order: the periodic refresh, clearing the
+    /// sessions of the last launch, then the monitor, handed the store's `handle`. PTYs
+    /// die with the app, so every stored session id is dead; they are cleared before the
+    /// monitor starts, so no event can arrive for an id that is about to be wiped.
+    ///
+    /// Apart from `start` so a test can hand it a monitor that records the order.
+    func startCore(monitor: any SessionMonitoring) {
+        store.startPeriodicRefresh()
+        store.clearDeadSessions()
+        monitor.start { [store] event in store.handle(event) }
     }
 }

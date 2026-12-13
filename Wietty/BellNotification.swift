@@ -107,7 +107,7 @@ struct BellNotification: Equatable {
     let title: String
     let subtitle: String
     let body: String
-    /// What it plays, from `ProjectStore.bellSound`. Carried on the value rather
+    /// What it plays, from `UIPreferences.bellSound`. Carried on the value rather
     /// than read inside the sink, so the sink stays the untestable part and the
     /// preference reaching a banner is something a test can see.
     let sound: BellSound

@@ -4,9 +4,9 @@ import WiettyCore
 import WiettyShared
 
 struct ContentView: View {
-    let store: ProjectStore
-    /// What starts the core's servers (`CoreServers`), owned by the app rather than
-    /// this view. See `ServerRuntime`.
+    /// What makes and starts the core (its store and `CoreServers`), owned by the app
+    /// rather than this view. This view starts it and reaches nothing of it beyond
+    /// that. See `ServerRuntime`.
     let runtime: ServerRuntime
     /// Which row of this Mac the pane shows, and the session it has. Owned by the
     /// app. See `TerminalSelection`.
@@ -176,28 +176,27 @@ struct ContentView: View {
                minHeight: SidebarWidth.windowMinimumHeight)
         .navigationTitle("")
         .task {
-            store.startPeriodicRefresh()
+            // The window's own steps come first, before the core's monitor starts in
+            // `runtime.start`: nothing of the window that ran before the monitor
+            // started may run after it.
             memory.start()
             // libghostty or the bundled helper failing to start is reported the same
             // way a failed terminal action is, so the message is visible on launch
             // rather than only after the first click that fails. There is nothing to
             // fall back to, so this message is all the user gets.
             if let setupError = terminals.setupError { windowNotice.sentence = setupError }
-            // PTYs die with the app, so every stored
-            // session id is dead. Cleared before the monitor starts, so no event
-            // can arrive for an id that is about to be wiped.
-            store.clearDeadSessions()
             // The selection is already wired, by `TerminalSelectionWiring` while the
             // app built its object graph. A `show_terminal` raised before the first
             // view appeared waits in the local store's events until they are read.
             wireTypedKeys()
             wirePaneCloses()
             startEvents()
-            terminals.monitor.start { event in store.handle(event) }
-            // The local section's store is started as soon as the core's control
-            // server listens, and before the other servers are awaited, so the
-            // sidebar fills without waiting for a port to be bound.
-            await runtime.start(store: store, terminals: terminals,
+            // The core's part, in its order: the periodic refresh, clearing the dead
+            // sessions of the last launch, the monitor, then the servers. The local
+            // section's store is started as soon as the core's control server listens,
+            // and before the other servers are awaited, so the sidebar fills without
+            // waiting for a port to be bound.
+            await runtime.start(terminals: terminals,
                                 whenControlIsUp: { localWorkspaces.start() })
             // Before the stores exist, so every section is drawn with its state.
             remoteBusy.keep(remoteConnections.connections.map(\.id))

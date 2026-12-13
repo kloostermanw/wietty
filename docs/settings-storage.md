@@ -139,7 +139,9 @@ the file the way it watches `ghostty.cfg` and a workspace `wietty.json`.
 There are two sources. `ProjectStore` owns the workspaces and everything the server
 side needs (the ports, the check intervals, the scrollback limit, the groups and the
 active group), and `UIPreferences` owns the three that are this Mac's view of the data
-rather than part of it: the sidebar width and colours, and the notification sound. The
+rather than part of it: the sidebar width and colours, and the notification sound.
+`UIPreferences` shares the store's `SettingsWriter` and is made from the launch's
+`SettingsLaunch`, both handed to the app by `ServerRuntime`, which makes the store. The
 rule that sorted them is whether the server's own behaviour depends on the setting with
 no frontend attached, which is checkable today by asking whether anything inside
 `ProjectStore` reads it to decide something. The active group (`selected-group`) was
