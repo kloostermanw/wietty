@@ -12,6 +12,10 @@ import Testing
 /// Block comments (`/* */`) are not used in this code base, so they are not looked for,
 /// and a line that holds `//` inside a string literal is cut there (a miss, never a false
 /// alarm).
+///
+/// What it cannot see: a view that acts on the store without naming it, through
+/// `ServerRuntime.servers` (`CoreServers`' dispatcher, source and event hub hold the
+/// store). No view does, and a reviewer has to keep it so.
 @Suite struct FrontendBoundaryTests {
     /// A line of a frontend file other than `ServerRuntime.swift` that names the store.
     struct Violation: Equatable, CustomStringConvertible {
@@ -53,8 +57,10 @@ import Testing
             .sorted { $0.path < $1.path }
         for url in paths {
             files += 1
-            guard url.lastPathComponent != allowedFile else { continue }
             let relative = String(url.path.dropFirst(base.count)).trimmingPrefix("/")
+            // By its path below the directory, so a file of the same name in a
+            // subdirectory is not exempt.
+            guard relative != allowedFile else { continue }
             let source = try String(contentsOf: url, encoding: .utf8)
             for (index, line) in source.components(separatedBy: "\n").enumerated() {
                 let code = line.components(separatedBy: "//").first ?? ""

@@ -72,8 +72,8 @@ final class ServerRuntime {
     /// Brings up everything that should be running at launch: the core's own steps
     /// (`startCore`), then the servers. A second call makes nothing new: the refresh
     /// and the sweep are no ops the second time, the monitor is handed the same
-    /// handler again, the control server is started again only if it was stopped, and `whenControlIsUp` is called again, as every call
-    /// always has.
+    /// handler again, the control server is started again only if it was stopped, and
+    /// `whenControlIsUp` is called again, as every call always has.
     ///
     /// The window runs its own steps (the memory monitor, the setup error, its wiring)
     /// before calling this, so that none of them comes after the monitor has started.
