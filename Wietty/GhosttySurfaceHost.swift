@@ -41,8 +41,9 @@ protocol GhosttyConfiguring: AnyObject {
     var desktopNotifications: (effective: Bool, userConfig: Bool) { get }
 
     /// Rebuilds the configuration from disk and hands it to every live surface and
-    /// to the models (`onProfileChanged`), so a setting changed in the Settings
-    /// window takes effect on terminals that are already open.
+    /// to the models (`onProfileChanged`, sent to the server as `terminal.set_profile`),
+    /// so a setting changed in the Settings window takes effect on terminals that are
+    /// already open.
     func reloadConfig()
 
     /// What the terminals' models must answer with, as the configuration resolves it
@@ -465,7 +466,7 @@ final class GhosttySurfaceHost: GhosttyConfiguring {
     /// What the terminals' models must answer with, as the app's configuration
     /// resolves it now, with the cell size of the last own surface to report one.
     /// Read again after every `reloadConfig()`; the core is told through
-    /// `onProfileChanged`.
+    /// `onProfileChanged`, which `TerminalProfileSender` turns into `terminal.set_profile`.
     var terminalProfile: TerminalProfile {
         Self.terminalProfile(in: config, text: fileValues, cellPixels: cellPixels)
     }

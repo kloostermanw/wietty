@@ -36,6 +36,11 @@ final class ServerRuntime {
     @ObservationIgnored private let remoteHost: String
     @ObservationIgnored private let remotePortOverride: Int?
     @ObservationIgnored private let mcpPortOverride: Int?
+    /// Where the profile `terminal.set_profile` brings is saved.
+    @ObservationIgnored private let profileFile: TerminalProfileFile
+    /// Applies and saves the profile `terminal.set_profile` brings. Made by `start`.
+    /// Here for this step only: the core takes it over when it makes its own stack.
+    @ObservationIgnored private var profileKeeper: TerminalProfileKeeper?
 
     /// The launch's runtime: makes the store on the stack's terminal service and job poll,
     /// and introduces the store's scrollback setting to the stack. Made while the app
@@ -53,13 +58,15 @@ final class ServerRuntime {
     ///     `init(terminals:)`.
     ///   - controlPath, remoteHost, remotePort, mcpPort: what `CoreServers` is made with
     ///     in place of the launch's values. Only a test passes them.
+    ///   - profileFile: where the terminal profile is saved. Only a test passes one.
     init(store: ProjectStore, controlPath: String? = nil, remoteHost: String = "0.0.0.0",
-         remotePort: Int? = nil, mcpPort: Int? = nil) {
+         remotePort: Int? = nil, mcpPort: Int? = nil, profileFile: TerminalProfileFile = TerminalProfileFile()) {
         self.store = store
         self.controlPath = controlPath
         self.remoteHost = remoteHost
         remotePortOverride = remotePort
         mcpPortOverride = mcpPort
+        self.profileFile = profileFile
     }
 
     /// Brings up everything that should be running at launch: the core's own steps
@@ -82,6 +89,13 @@ final class ServerRuntime {
                                                   remoteHost: remoteHost, remotePort: remotePortOverride,
                                                   mcpPort: mcpPortOverride)
         self.servers = servers
+        // Before the socket listens, so the window's first profile finds its keeper.
+        let keeper = profileKeeper ?? TerminalProfileKeeper(
+            file: profileFile,
+            apply: { [weak stack = terminals.ghostty] in stack?.profile = $0 },
+            raise: { [store] in store.notices.raise($0) })
+        profileKeeper = keeper
+        servers.controlDispatcher.onTerminalProfile = { [keeper] in keeper.set($0, as: $1) }
         servers.startControl(path: controlPath)
         whenControlIsUp()
         if quitTeardown == nil {

@@ -32,6 +32,11 @@ struct WiettyApp: App {
     /// a selection it sends that fails is said in the local section, as one made in
     /// the section's header is.
     @State private var localRequests = SectionRequests()
+    /// Sends the ghostty configuration's terminal profile to this Mac's own server over
+    /// the local store, on connect and on every change. Made here, where the stack's
+    /// configuration and the local store are both at hand; the window's `task` has it
+    /// follow the store.
+    @State private var profileSender: TerminalProfileSender
     /// Built here rather than in `ContentView` because of what tapping a
     /// notification does when the app is not running: the system delivers that tap as
     /// soon as a notification delegate exists, which is during launch, and a delegate
@@ -84,6 +89,12 @@ struct WiettyApp: App {
         _localWorkspaces = State(wrappedValue: local)
         TerminalSelectionWiring.connect(selection: paneSelection, terminals: stack,
                                         router: paneRouter, local: local)
+        // Converted in the closure, so the sender compares profiles, not their wire form.
+        let configuration = stack.configuration
+        let sender = TerminalProfileSender(current: { configuration.terminalProfile },
+                                           send: { try await local.setTerminalProfile($0.settings) })
+        configuration.onProfileChanged = { [weak sender] _ in sender?.changed() }
+        _profileSender = State(wrappedValue: sender)
         // The window's own settings, in a file of their own (`frontend`), which the
         // core neither reads nor writes.
         _preferences = State(wrappedValue: UIPreferences(file: FrontendSettingsFile()))
@@ -104,6 +115,7 @@ struct WiettyApp: App {
                     await updates.checkForUpdates(userInitiated: false)
                     await updates.runPeriodicChecks()
                 }
+                .task { await TerminalProfileSender.follow(localWorkspaces, with: profileSender) }
         }
         .windowStyle(.hiddenTitleBar)
         // Wide enough for both halves: 300 points would be narrower than their own

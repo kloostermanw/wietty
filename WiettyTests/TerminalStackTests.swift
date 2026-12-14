@@ -24,29 +24,27 @@ import WiettyShared
         #expect(stack.monitor as AnyObject === stack.ghostty.monitor as AnyObject)
     }
 
-    /// The terminals' models start from what the host read from the configuration, and
-    /// follow a reload of it (a colour, the notifications switch, grapheme clustering).
-    @Test func theProfileReachesTheStackAndFollowsAReload() {
+    /// The terminals' models start from the profile the server saved
+    /// (`TerminalProfileFile`), not from the host's, and a reload of the host does not
+    /// reach them here: the window sends its profile over the local control channel
+    /// (`TerminalProfileSender`), and the server applies what arrives.
+    @Test func theStackStartsWithTheSavedProfileAndNotTheHosts() {
         let host = FakeSurfaceHost()
-        var first = TerminalProfile.ghosttyDefault
-        first.graphemeClustering = false
-        first.desktopNotifications = false
-        host.terminalProfile = first
-        let stack = TerminalStack.testing(host: host)
+        var hosts = TerminalProfile.ghosttyDefault
+        hosts.graphemeClustering = false
+        host.terminalProfile = hosts
+        let saved = TerminalProfileSettingsTests.unusual
+        let stack = TerminalStack(ghosttyHost: host, helperPath: "/usr/bin/true",
+                                  localSocketPath: testServerSocketPath(), savedProfile: saved)
         defer { stack.ghostty.shutDown() }
-        #expect(stack.ghostty.profile == first)
+        #expect(stack.ghostty.profile == saved)
 
-        var second = first
-        second.desktopNotifications = true
-        second.background = .init(r: 1, g: 2, b: 3)
-        host.profileAfterReload = second
+        var reloaded = hosts
+        reloaded.background = .init(r: 1, g: 2, b: 3)
+        host.profileAfterReload = reloaded
         host.reloadConfig()
-        #expect(stack.ghostty.profile == second)
-
-        var sized = second
-        sized.cellPixels = .init(width: 16, height: 32)
-        host.emitProfile(sized)
-        #expect(stack.ghostty.profile == sized)
+        host.emitProfile(reloaded)
+        #expect(stack.ghostty.profile == saved)
     }
 
     /// A stack that could not be built still exists, so the app launches and can
