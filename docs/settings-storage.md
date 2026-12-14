@@ -186,7 +186,13 @@ with them. With no `config` either, or none of the keys in it, the defaults hold
 The window's lines stay in `config` after the move, unread: the store neither emits
 nor removes them, so a `frontend` that could not be written loses nothing. Editing
 them there by hand does nothing any more; edit `frontend`. Removing them from `config`
-is left for later.
+is left for later. For the same reason deleting `frontend` does not reset the window's
+settings to their defaults: the next launch moves the lines still in `config` again.
+
+When there is no `frontend` and `config` is present but cannot be read, the window runs
+on its defaults and writes nothing during that run, so the move happens on the launch
+that can read `config`. It says nothing of its own: the unreadable `config` is already
+the store's notice (below).
 
 If `frontend` is present but cannot be read, the window loads its defaults, does not
 write the file for the rest of the run, and shows "Could not read the window's
@@ -232,9 +238,11 @@ A change to the settings or to the agent list that arrives over the control chan
 is saved before it is kept. `ProjectStore` makes the change, writes the file once, and
 if that write fails it puts every value back, leaves the server's notices as they were
 and refuses the request. A change that equals what the store already holds writes
-nothing. The views that still set the properties directly save in each property's
+nothing. The views that still set the store's properties directly save in each property's
 `didSet`, as before, and a save there that fails is raised as a notice the window shows
-until it is dismissed. While that notice is open, the same failure again raises nothing.
+until it is dismissed. While that notice is open, the same failure again raises nothing. This is of the
+store's settings only: a failed save of the window's own settings is the window's
+sentence in its alert (above), not a notice of the server.
 
 ## The test suite never touches this file
 
