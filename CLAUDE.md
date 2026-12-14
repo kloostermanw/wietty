@@ -117,7 +117,7 @@ Which side of the remote protocol lives where decides which repo a bug belongs i
 
 **One terminal.** A terminal is a pseudo terminal the app spawns and owns, rendered by libghostty in
 the main window's pane. Nothing needs to be installed for it: no iTerm2, no tmux, not even
-Ghostty.app. `TerminalStack` builds it at launch and there is nothing to choose. See
+Ghostty.app. The core builds it at launch (`CoreRuntime`) and there is nothing to choose. See
 `docs/terminal.md`.
 
 `docs/remote-access.md` is the protocol reference for all three repos.
@@ -130,7 +130,16 @@ The app is split in two, and the split is enforced by the compiler rather than b
   `RemoteServer`, `LocalControlServer`, and the one `ControlStateSource`, `ControlDispatcher` and
   `ControlEventHub`) and follows the store's `remoteEnabled`, `remotePort` and `mcpPort` by
   observation, one change at a time and in order, so a setting takes effect whoever changed it.
-  The local control server is not a setting and no change of one stops it. The core imports
+  The local control server is not a setting and no change of one stops it. `CoreRuntime`
+  builds and starts all of it by itself: it raises the descriptor limit, names both sockets
+  (`LocalEndpoints`, from `LocalSocketPaths`), builds the `GhosttyStack` with the profile saved
+  in `terminal-profile.json`, makes the `ProjectStore` on the stack's service and job poll,
+  wires the profile's keeper and sweeps the sockets of runs that are gone. Its
+  `start(whenControlIsUp:)` runs the launch in order (the periodic refresh, clearing dead
+  sessions, the monitor handed the store's `handle`, the control socket, `whenControlIsUp`,
+  the other servers), and `stop()` stops the control channel, closes every terminal and stops
+  the stream server; a `start` after it is not supported. Its `setupError` is the stream
+  socket's only. The core imports
   neither SwiftUI nor AppKit, and must not start. A failure nobody waits for (the settings file
   unreadable at launch, a failed save on a `didSet`, a `wietty.json` that could not be rewritten
   for a caller with nobody to tell) is raised as a notice of `ProjectStore.notices`
@@ -145,13 +154,14 @@ The app is split in two, and the split is enforced by the compiler rather than b
   core. A launch with no `frontend` moves the window's lines from `config` once and leaves
   them there, unread. An unreadable file or a failed save is `UIPreferences.failure`, which
   the window shows in its own alert as a `WindowNotice`, never as a notice of the server),
-  `ServerRuntime` (composition
-  only: it makes the core's `ProjectStore` with the stack's service and job poll and
-  introduces its scrollback setting to the stack, and in `start` runs the core's launch in order (the periodic refresh,
-  clearing dead sessions, the monitor handed the store's `handle`, then makes and starts
-  `CoreServers`), calls `whenControlIsUp` once the local socket listens and before anything
-  is awaited, and owns the quit teardown, which needs AppKit and stops only the control
-  channel),
+  `ServerRuntime` (the frontend's one hold on the core: it makes a `CoreRuntime`, offers its
+  `endpoints` and `setupError`, and `start(panes:whenControlIsUp:)` makes the quit teardown
+  once and runs the core's start; the teardown, which needs AppKit, closes the panes and then
+  stops the core), `TerminalStack` (the window's half of the terminals: the surface host,
+  `TerminalPanes` on the core's stream socket, the helper's path, the two settings kept in
+  `ghostty.cfg`, and `setupError`, which is libghostty's failure, else the missing helper,
+  else the core's; a broken libghostty or a missing helper no longer stops the core's
+  terminals, which the iPad and the browser still show),
   `TerminalProfileSender` (what tells the server the terminal profile: the host's
   `terminalProfile`, read from the ghostty configuration, sent as `terminal.set_profile` each
   time the local store connects and on every `onProfileChanged`, one request out at a time and
@@ -193,11 +203,18 @@ The app is split in two, and the split is enforced by the compiler rather than b
   say it cannot connect (`BellTap.firstState`, by observation, no poll), then for the section
   to be idle, and does nothing for a row that state lacks. The frontend reads no setting, no
   agent, no workspace and no terminal of `ProjectStore`. `ServerRuntime.swift` is the one file
-  of the frontend that names `ProjectStore` in code: it makes and holds the store, privately,
-  and `ContentView`, `NavBarView`, `RightTerminalView` and `WiettyApp` hold none and are
-  handed none. `FrontendBoundaryTests` reads every source of `Wietty/` and fails, naming file
-  and line, for any other file that names it outside a `//` comment. It cannot see a view
-  that reaches the store through `ServerRuntime.servers`, and none may.
+  of the frontend that names a core object's type in code: it makes and holds the core,
+  privately, and what it calls of it is make, start and stop. `FrontendBoundaryTests` reads
+  every source of `Wietty/` and fails, naming file, line and type, for any other file that
+  names one outside a `//` comment: `ProjectStore`, `CoreRuntime`, `CoreServers`,
+  `GhosttyStack`, `GhosttyService`, `TerminalService`, `PaneStreamHub`, `ScreenStreaming`,
+  `SessionMonitoring`, `LocalStreamServer`, `LocalControlServer`, `ControlDispatcher`,
+  `ControlStateSource`, `ControlEventHub`, `TerminalProfileKeeper` and `GhosttyMonitor`.
+  `RemoteServer` and `MCPServerHost` are not on the list, because Settings reads their
+  `defaultPort`. The frontend still links `WiettyCore` for values and helper code that start
+  nothing (`SettingsKeys`, `WiettyConfigFile`, `SettingsDirectory`, `TestHost`,
+  `LocalSocketPaths`), and step 2 of phase 5 replaces make, start and stop by finding or
+  launching a process.
   Which workspaces each section lists reaches the router through
   `WorkspacePageWatcher`, so the window's body reads no store's `workspaces`. What a job's row draws and when a start is sent
   are in `JobRowRules.swift` (the `JobRow` extension with `isRunning`, `canStart` and
@@ -211,7 +228,7 @@ The app is split in two, and the split is enforced by the compiler rather than b
   row's session from its section's state each time it is drawn, for a row of either Mac, and
   notices a selected row that left; for a row of another Mac `SelectionAfterRemoval` says which
   row takes the pane (`PaneRouter.rowGone`). For a row of this Mac `TerminalSelection` holds the
-  row, derives the same session for `displayedSessionChanged`, and replaces a row that left by
+  row, derives the session the pane shows (the core is not told it), and replaces a row that left by
   the same rule. The core chooses nothing after a close, and asks for a row to be shown only
   for MCP, by the `show_terminal` event it sends the local store once the row is in the state;
   the window selects that row at once, with no hold. One `ControlEventRouter` reads the events
@@ -332,7 +349,8 @@ simulated by a window that reports it, so the display is never touched), with th
 with one that is not, and with two values per axis and `window-padding-balance` on. Each grid is set
 by hand on the bare view and then through the pane's own API (`impose(grid:on:)` with the view in
 its `SurfaceContainerView`, sized from `metrics(id:)`), and once more through a local
-`TerminalPane` of a real `TerminalStack`, the view in its `SurfaceContainerView`, with a second viewer
+`TerminalPane` of a real core (`CoreRuntime`) and `TerminalStack`,
+the view in its `SurfaceContainerView`, with a second viewer
 claiming each grid so the pane imposes the grid in force. It prints one line per grid and variant
 starting with `IMPOSED` (`pane` for the last), and `IMPOSED-EXTRA` lines for paths that need a real
 surface: a grid imposed before the container holds the view, a scale change with a grid imposed, a
