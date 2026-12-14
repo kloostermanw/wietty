@@ -188,15 +188,17 @@ package final class ProjectStore: SettingsPairSource {
     }
 
     private let defaults: UserDefaults
-    private let configFile: WiettyConfigFile
-    /// Every settings write goes through this, including `UIPreferences`' own, so the
-    /// file keeps the single order it had when one object wrote all of it.
+    /// The settings file this store reads and writes (`config`). Package for tests.
+    package let configFile: WiettyConfigFile
+    /// Every settings write goes through this, so the file keeps one order.
     package let settingsWriter: SettingsWriter
 
-    /// What the config file held at launch, for the other settings source to load
-    /// from. See where it is built in `init` for why it is captured rather than read
-    /// a second time.
-    package let launch: SettingsLaunch
+    /// The window's two settings a migrating launch found in the old `UserDefaults`
+    /// (the bell sound and the sidebar's width), under their config names. Emitted by
+    /// the seed write only, so the window's move (`FrontendSettingsFile`) finds them in
+    /// `config`; emptied right after it, so no later write emits them and they stay as
+    /// lines the writer keeps and does not own.
+    @ObservationIgnored private var migratedWindowPairs: [(key: String, value: String)] = []
     private let service: TerminalService
     private let gitProvider: GitInfoProviding
     package let processes: ProcessSupervisor
@@ -740,21 +742,19 @@ package final class ProjectStore: SettingsPairSource {
         // or not; migrate from `UserDefaults` only when there is genuinely no file.
         let migrating = !fileExisted && readError == nil
 
-        // What `UIPreferences` needs to load its own keys. Captured here rather
-        // than read again there, because a migrating launch removes the old
-        // `UserDefaults` keys once this init has seeded the file, so a later read
-        // would find both the file lines and the defaults gone. On that path the two
-        // keys that did migrate are folded in under their config names, so the other
-        // source loads from one shape either way.
-        var launchValues = cfg
+        // The window's two settings that lived in `UserDefaults` go into the seed
+        // write below, because the migration removes those keys once it has seeded
+        // the file, and the window reads its settings from `config` when it has no
+        // file of its own yet (`FrontendSettingsFile`).
+        var windowPairs: [(key: String, value: String)] = []
         if migrating {
             if let sound = defaults.string(forKey: bellSoundKey) {
-                launchValues[SettingsKeys.bellSound] = sound
+                windowPairs.append((SettingsKeys.bellSound, sound))
             }
             let storedWidth = defaults.double(forKey: sidebarWidthKey)
-            if storedWidth != 0 { launchValues[SettingsKeys.sidebarWidth] = String(storedWidth) }
+            if storedWidth != 0 { windowPairs.append((SettingsKeys.sidebarWidth, String(storedWidth))) }
         }
-        self.launch = SettingsLaunch(values: launchValues, migrating: migrating)
+        self.migratedWindowPairs = windowPairs
 
         if !migrating {
             self.notificationSource = NotificationSource(stored: cfg[SettingsKeys.notificationSource] ?? "")
@@ -794,8 +794,7 @@ package final class ProjectStore: SettingsPairSource {
             self.groups = []
         }
 
-        // Registered before anything can write. The store is the first source, so its
-        // lines keep the position they had when it was the only writer.
+        // Registered before anything can write. The writer's one source.
         settingsWriter.add(self)
 
         // Loads workspaces (from the file, or by migrating the old bookmarks) and
@@ -819,6 +818,9 @@ package final class ProjectStore: SettingsPairSource {
             if persistSettings() {
                 for key in migratedDefaultsKeys { defaults.removeObject(forKey: key) }
             }
+            // Whether or not the seed was written: a failed seed keeps the defaults,
+            // and the next launch migrates them again.
+            migratedWindowPairs = []
         }
     }
 
@@ -2883,10 +2885,9 @@ package final class ProjectStore: SettingsPairSource {
         return wrote
     }
 
-    /// This store's half of the file. Order is the order it was written in before
-    /// the writer was split out, and that is the whole point of keeping it here.
-    /// Every managed scalar except the ones `UIPreferences` took, which since the
-    /// control channel can change the filter no longer include `selected-group`.
+    /// The store's lines of the file, in the order they were always written in. Every
+    /// managed scalar except the window's (`UIPreferencesKeys`), which are in
+    /// `frontend` now: a line of theirs in `config` is kept, unread and unowned.
     package var ownedKeys: Set<String> {
         SettingsKeys.scalars.subtracting(UIPreferencesKeys.all)
     }
@@ -2926,6 +2927,8 @@ package final class ProjectStore: SettingsPairSource {
         for (i, project) in projects.enumerated() {
             pairs.append(contentsOf: Self.workspacePairs(project, index: i))
         }
+        // Empty except during a migrating launch's seed write.
+        pairs.append(contentsOf: migratedWindowPairs)
         return pairs
     }
 

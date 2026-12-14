@@ -62,13 +62,6 @@ final class ServerRuntime {
         mcpPortOverride = mcpPort
     }
 
-    /// The settings file as the store read it at launch, for the window's
-    /// `UIPreferences`.
-    var settingsLaunch: SettingsLaunch { store.launch }
-    /// The store's settings writer, which `UIPreferences` shares so both halves of the
-    /// settings land in one file in one order.
-    var settingsWriter: SettingsWriter { store.settingsWriter }
-
     /// Brings up everything that should be running at launch: the core's own steps
     /// (`startCore`), then the servers. A second call makes nothing new: the refresh
     /// and the sweep are no ops the second time, the monitor is handed the same

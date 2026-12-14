@@ -7,8 +7,8 @@ import WiettyShared
 struct WiettyApp: App {
     @State private var terminals: TerminalStack
     /// The settings that are this Mac's view of the data rather than part of it.
-    /// Owned here, and made from the runtime's settings writer, which it shares with
-    /// the core's store.
+    /// Owned here, and kept in their own file (`FrontendSettingsFile`), apart from the
+    /// core's `config`.
     @State private var preferences: UIPreferences
     /// Which row of this Mac the pane shows. Owned here rather than by `ContentView`
     /// for the reason `router` is. See `TerminalSelection`.
@@ -84,11 +84,9 @@ struct WiettyApp: App {
         _localWorkspaces = State(wrappedValue: local)
         TerminalSelectionWiring.connect(selection: paneSelection, terminals: stack,
                                         router: paneRouter, local: local)
-        // Shares the store's writer, so both halves of the settings still land in one
-        // file in one order.
-        _preferences = State(wrappedValue: UIPreferences(
-            launch: core.settingsLaunch,
-            writer: core.settingsWriter))
+        // The window's own settings, in a file of their own (`frontend`), which the
+        // core neither reads nor writes.
+        _preferences = State(wrappedValue: UIPreferences(file: FrontendSettingsFile()))
         _remoteConnections = State(wrappedValue: connections)
         _remoteWorkspaces = State(wrappedValue: WorkspaceStoresController(connections: connections))
     }

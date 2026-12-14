@@ -24,11 +24,12 @@ import WiettyCore
         let store1Fx = SettingsFixture(defaults: defaults, service: FakeTerminalService())
         let store1 = store1Fx.store
         store1Fx.preferences.bellSound = .named("Submarine")
-        let store2Fx = SettingsFixture(defaults: defaults, service: FakeTerminalService())
+        let store2Fx = SettingsFixture(defaults: defaults, service: FakeTerminalService(),
+                                       frontend: store1Fx.frontend)
         let store2 = store2Fx.store
         #expect(store2Fx.preferences.bellSound == .named("Submarine"))
         store2Fx.preferences.bellSound = .silent
-        #expect(SettingsFixture(defaults: defaults).preferences.bellSound == .silent)
+        #expect(SettingsFixture(defaults: defaults, frontend: store1Fx.frontend).preferences.bellSound == .silent)
     }
 
     @Test func persistsAndClampsAcrossInstances() {

@@ -99,8 +99,8 @@ import WiettyCore
         #expect(SettingsKeys.retired.isDisjoint(with: SettingsKeys.scalars))
         #expect(SettingsKeys.retired.isDisjoint(with: SettingsKeys.fileOrder))
         #expect(SettingsKeys.retired.isDisjoint(with: fixture.store.ownedKeys))
-        #expect(SettingsKeys.retired.isDisjoint(with: fixture.preferences.ownedKeys))
-        let emitted = Set((fixture.store.settingsPairs + fixture.preferences.settingsPairs).map(\.key))
+        #expect(SettingsKeys.retired.isDisjoint(with: UIPreferencesKeys.all))
+        let emitted = Set(fixture.store.settingsPairs.map(\.key))
         #expect(SettingsKeys.retired.isDisjoint(with: emitted))
     }
 }

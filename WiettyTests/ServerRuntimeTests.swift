@@ -155,14 +155,4 @@ import WiettyShared
         listener(.bell(sessionId: live.sessionId))
         #expect(store.attention == [live.id])
     }
-
-    /// The settings the window's `UIPreferences` is made from are the store's own.
-    @Test @MainActor func theSettingsForThePreferencesAreTheStores() {
-        let store = ProjectStore(defaults: suites.make(), service: FakeTerminalService(),
-                                 gitProvider: FakeGitInfoProvider())
-        let runtime = ServerRuntime(store: store)
-        #expect(runtime.settingsWriter === store.settingsWriter)
-        #expect(runtime.settingsLaunch.values == store.launch.values)
-        #expect(runtime.settingsLaunch.migrating == store.launch.migrating)
-    }
 }

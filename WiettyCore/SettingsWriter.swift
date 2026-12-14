@@ -1,10 +1,11 @@
 import Foundation
 
-/// Something that contributes lines to `~/.config/wietty/config`.
+/// Something that contributes lines to `config` in the settings directory.
 ///
-/// The settings in that file belong to two owners now: the store keeps the
-/// workspaces and everything the server side needs, and `UIPreferences` keeps the
-/// three that are this Mac's view of them. Both still write one file.
+/// The store is the one source. The window's settings were a second until phase 5
+/// gave them a file of their own (`frontend`, written by the frontend); their lines
+/// an older build left in `config` are kept by the writer, unread
+/// (`SettingsWriter.preservingUnowned`).
 @MainActor
 package protocol SettingsPairSource: AnyObject {
     /// This source's lines, in the order they should appear.
@@ -18,36 +19,16 @@ package protocol SettingsPairSource: AnyObject {
     var ownedKeys: Set<String> { get }
 }
 
-/// What the config file held at launch, and whether that launch migrated from the
-/// old `UserDefaults` keys.
+/// The one writer of `config` in the settings directory.
 ///
-/// `ProjectStore` reads the file first and, on a migrating launch, removes those old
-/// keys once it has seeded the file. A second settings source reading afterwards
-/// would find both the lines and the defaults gone, so the store captures this during
-/// its own init and hands it over instead.
-package struct SettingsLaunch {
-    package let values: [String: String]
-    package let migrating: Bool
-
-    package init(values: [String: String], migrating: Bool) {
-        self.values = values
-        self.migrating = migrating
-    }
-}
-
-/// The one writer of `~/.config/wietty/config`.
+/// `WiettyConfigFile.write` drops every managed line and appends the pairs it is
+/// handed at the end, so the pairs are put in one declared order
+/// (`SettingsKeys.fileOrder`) before every write and the file does not move. A user
+/// diffing their own config sees only what changed.
 ///
-/// There is one because the file must not move. `WiettyConfigFile.write` drops
-/// every managed line and appends the pairs it is handed at the end, so two writers
-/// with disjoint keys would still be correct on content while shuffling the blocks
-/// against each other on every write. A user diffing their own config would see
-/// churn that means nothing. One writer, handed every source's pairs in a fixed
-/// order, writes the same bytes the single `persistSettings` wrote before the split.
-///
-/// The cost is that the sources are not independently persistable: `UIPreferences`
-/// cannot save without the store, because saving means rewriting the whole managed
-/// set. That is the right price while both live in one process. Phase 5 gives the
-/// frontend a file of its own and the coupling goes with it.
+/// The store is its one source. A managed scalar no source owns (the window's lines an
+/// older build wrote here, before they moved to `frontend`) keeps the value the file
+/// already had, so this writer neither emits nor removes them.
 @MainActor
 package final class SettingsWriter {
     private let file: WiettyConfigFile

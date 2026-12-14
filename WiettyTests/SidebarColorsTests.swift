@@ -53,24 +53,25 @@ import WiettyCore
     }
 }
 
-/// The colours persist through `ProjectStore` into `~/.config/wietty/config` and
-/// back, the same way every other scalar setting does.
+/// The colours persist through `UIPreferences` into the window's own file
+/// (`frontend`) and back, and never into the store's `config`.
 @MainActor
 @Suite struct SidebarColorsStoreTests {
     private func makeDefaults() -> UserDefaults {
         UserDefaults(suiteName: "test.\(UUID().uuidString)")!
     }
 
-    @Test func coloursAreWrittenToTheConfigFile() throws {
+    @Test func coloursAreWrittenToTheWindowsFile() throws {
         let config = WiettyConfigFile.temporary()
         let storeFx = SettingsFixture(defaults: makeDefaults(), config: config, service: FakeTerminalService())
         let store = storeFx.store
         storeFx.preferences.sidebarColors.background = ColorHex.color(from: "#303446")
         storeFx.preferences.sidebarColors.activeTerminalRowBackground = ColorHex.color(from: "#292b34")
 
-        let values = try config.read()
+        let values = try WiettyConfigFile(url: storeFx.frontend).read()
         #expect(values["color-background"] == "#303446")
         #expect(values["color-active-terminal-row-background"] == "#292b34")
+        #expect(try config.read()["color-background"] == nil)
     }
 
     @Test func coloursRoundTripAcrossInstances() throws {
@@ -79,7 +80,8 @@ import WiettyCore
         let store1Fx = SettingsFixture(defaults: defaults, config: config, service: FakeTerminalService())
         let store1 = store1Fx.store
         store1Fx.preferences.sidebarColors.foreground = ColorHex.color(from: "#c6d0f5")
-        let store2Fx = SettingsFixture(defaults: defaults, config: config, service: FakeTerminalService())
+        let store2Fx = SettingsFixture(defaults: defaults, config: config, service: FakeTerminalService(),
+                                       frontend: store1Fx.frontend)
         let store2 = store2Fx.store
         #expect(ColorHex.string(from: try #require(store2Fx.preferences.sidebarColors.foreground)) == "#c6d0f5")
     }
@@ -91,9 +93,10 @@ import WiettyCore
         let storeFx = SettingsFixture(defaults: makeDefaults(), config: config, service: FakeTerminalService())
         let store = storeFx.store
         storeFx.preferences.sidebarColors.background = ColorHex.color(from: "#303446")
-        #expect(try config.read()["color-background"] == "#303446")
+        let frontend = WiettyConfigFile(url: storeFx.frontend)
+        #expect(try frontend.read()["color-background"] == "#303446")
         storeFx.preferences.sidebarColors.background = nil
-        #expect(try config.read()["color-background"] == nil)
+        #expect(try frontend.read()["color-background"] == nil)
     }
 
     @Test func aFreshStoreHasNoColourOverrides() {
@@ -108,7 +111,8 @@ import WiettyCore
         let store1 = store1Fx.store
         store1Fx.preferences.sidebarColors.pillBackground = ColorHex.color(from: "#ca9ee6")
         store1Fx.preferences.sidebarColors.pillForeground = ColorHex.color(from: "#232634")
-        let store2Fx = SettingsFixture(defaults: defaults, config: config, service: FakeTerminalService())
+        let store2Fx = SettingsFixture(defaults: defaults, config: config, service: FakeTerminalService(),
+                                       frontend: store1Fx.frontend)
         let store2 = store2Fx.store
         #expect(ColorHex.string(from: try #require(store2Fx.preferences.sidebarColors.pillBackground)) == "#ca9ee6")
         #expect(ColorHex.string(from: try #require(store2Fx.preferences.sidebarColors.pillForeground)) == "#232634")

@@ -32,11 +32,15 @@ import WiettyCore
         store.mcpPort = 4100
 
         let values = (try config.read())
-        #expect(values["bell-sound"] == BellSound.named("Ping").stored)
+        // The window's two are in its own file, not in `config`.
+        let window = try WiettyConfigFile(url: storeFx.frontend).read()
+        #expect(window["bell-sound"] == BellSound.named("Ping").stored)
+        #expect(window["sidebar-width"] == "350.0")
+        #expect(values["bell-sound"] == nil)
+        #expect(values["sidebar-width"] == nil)
         #expect(values["check-interval-fast"] == "20")
         #expect(values["check-interval-normal"] == "90")
         #expect(values["check-interval-slow"] == "400")
-        #expect(values["sidebar-width"] == "350.0")
         #expect(values["remote-enabled"] == "true")
         #expect(values["remote-port"] == "9100")
         #expect(values["mcp-port"] == "4100")
@@ -49,7 +53,8 @@ import WiettyCore
         let store1 = store1Fx.store
         store1.remotePort = 9100
         store1Fx.preferences.bellSound = .named("Submarine")
-        let store2Fx = SettingsFixture(defaults: defaults, config: config, service: FakeTerminalService())
+        let store2Fx = SettingsFixture(defaults: defaults, config: config, service: FakeTerminalService(),
+                                       frontend: store1Fx.frontend)
         let store2 = store2Fx.store
         #expect(store2.remotePort == 9100)
         #expect(store2Fx.preferences.bellSound == .named("Submarine"))
@@ -185,6 +190,25 @@ import WiettyCore
         #expect(storeFx.preferences.bellSound == .named("Submarine"))
         #expect((try config.read())["remote-port"] == "9100")
         #expect((try config.read())["show-workspace-badge"] == nil)
+    }
+
+    /// The window's two settings that lived in `UserDefaults` go into the seed, so the
+    /// window's move to `frontend` finds them in `config`. The store neither owns nor
+    /// emits them afterwards, and keeps their lines.
+    @Test func aMigratingLaunchSeedsTheWindowsKeysIntoConfig() throws {
+        let defaults = makeDefaults()
+        defaults.set("Glass", forKey: "wietty.bellSound")
+        defaults.set(312.0, forKey: "wietty.sidebarWidth")
+        let config = WiettyConfigFile.temporary()
+        let store = ProjectStore(defaults: defaults, config: config, service: FakeTerminalService())
+        let seeded = try config.read()
+        #expect(seeded["bell-sound"] == "Glass")
+        #expect(seeded["sidebar-width"] == "312.0")
+        // A later write of the store keeps them and does not own them.
+        store.scrollbackLines = 4321
+        #expect(try config.read()["bell-sound"] == "Glass")
+        #expect(!store.ownedKeys.contains("bell-sound"))
+        #expect(!store.settingsPairs.contains { $0.key == "bell-sound" })
     }
 
     /// After migrating a value, the old `UserDefaults` key is removed so nothing reads
