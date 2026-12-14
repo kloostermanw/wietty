@@ -1,0 +1,253 @@
+import Darwin
+import Foundation
+import Testing
+import WiettyCore
+import WiettyShared
+@testable import Wietty
+
+/// The core built and started by itself (`CoreRuntime`): the stack, the store and the
+/// servers, the launch's order, and the teardown.
+///
+/// The test host is the app, which runs a core of its own in this process, so every
+/// runtime here is made with overrides for all that could meet it: both sockets on
+/// paths of the test's own, the remote server and the MCP host on 127.0.0.1 and ports
+/// the system chooses, a defaults suite, a config and a profile file of its own.
+@Suite(.serialized) @MainActor struct CoreRuntimeTests {
+    private let suites = DefaultsSuites()
+
+    /// A monitor that counts its starts, runs `onStart` at each, and keeps the handler
+    /// it was handed.
+    private final class RecordingMonitor: SessionMonitoring, @unchecked Sendable {
+        var starts = 0
+        var onStart: (@MainActor () -> Void)?
+        var handler: (@MainActor (MonitorEvent) -> Void)?
+
+        func start(onEvent: @escaping @MainActor (MonitorEvent) -> Void) {
+            MainActor.assumeIsolated {
+                starts += 1
+                onStart?()
+            }
+            handler = onEvent
+        }
+
+        func stop() { handler = nil }
+    }
+
+    /// Where a test's runtime keeps its files: a directory of its own in the sandbox.
+    private struct Place {
+        let directory: URL
+        let config: WiettyConfigFile
+        let profileFile: TerminalProfileFile
+
+        init() throws {
+            directory = TestScratch.root.appendingPathComponent("cr-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            config = WiettyConfigFile(url: directory.appendingPathComponent("config"))
+            profileFile = TerminalProfileFile(url: directory.appendingPathComponent("terminal-profile.json"))
+        }
+    }
+
+    /// Two socket paths of the test's own in the temporary directory: `sun_path` has
+    /// no room for the sandbox's longer one.
+    private static func socketPaths() -> LocalEndpoints {
+        let id = UUID().uuidString.prefix(8)
+        return LocalEndpoints(control: NSTemporaryDirectory() + "cr-\(id)-c.sock",
+                              stream: NSTemporaryDirectory() + "cr-\(id)-s.sock")
+    }
+
+    private func overrides(_ place: Place, endpoints: LocalEndpoints = socketPaths(),
+                           defaults: UserDefaults? = nil) -> CoreRuntime.Overrides {
+        var overrides = CoreRuntime.Overrides()
+        overrides.endpoints = endpoints
+        overrides.remoteHost = "127.0.0.1"
+        overrides.remotePort = 0
+        overrides.mcpPort = 0
+        overrides.defaults = defaults ?? suites.make()
+        overrides.config = place.config
+        overrides.profileFile = place.profileFile
+        return overrides
+    }
+
+    private func isSocket(_ path: String) -> Bool {
+        var info = stat()
+        return lstat(path, &info) == 0 && info.st_mode & S_IFMT == S_IFSOCK
+    }
+
+    /// The runtime's teardown, then what the launch never stops (the MCP host), so no
+    /// test leaves a server running.
+    private func finish(_ runtime: CoreRuntime) async {
+        runtime.stop()
+        await runtime.servers?.stop()
+    }
+
+    /// A workspace folder in the place.
+    private func workspaceFolder(in place: Place) throws -> URL {
+        let folder = place.directory.appendingPathComponent("ws-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
+    }
+
+    @Test func theLaunchRunsInOrder() async throws {
+        let place = try Place()
+        let monitor = RecordingMonitor()
+        var overrides = overrides(place)
+        overrides.monitor = monitor
+        let runtime = CoreRuntime(overrides: overrides)
+        var controlUp = false
+        await runtime.start { controlUp = FileManager.default.fileExists(atPath: runtime.endpoints.control) }
+        #expect(monitor.starts == 1)
+        #expect(monitor.handler != nil)
+        #expect(controlUp)
+        #expect(runtime.servers != nil)
+        #expect(runtime.setupError == nil)
+        await finish(runtime)
+    }
+
+    /// The config holds a row whose session id names a terminal of an earlier launch.
+    /// By the time the monitor is started it is cleared, so no event can arrive for it.
+    @Test func theMonitorStartsAfterTheDeadSessionsAreCleared() async throws {
+        let place = try Place()
+        let defaults = suites.make()
+        // An earlier launch's store on the same config: it opens a row on a fake
+        // service and saves the row's session id.
+        let dead = GhosttyService.sessionPrefix + "dead"
+        let earlier = FakeTerminalService()
+        earlier.handles = [TerminalHandle(sessionId: dead, windowId: "w")]
+        let before = ProjectStore(defaults: defaults, config: place.config, service: earlier,
+                                  gitProvider: FakeGitInfoProvider())
+        let project = try before.addProject(url: try workspaceFolder(in: place))
+        await before.openTerminal(for: project)
+        #expect(before.projects.flatMap(\.terminals).map(\.sessionId) == [dead])
+
+        let monitor = RecordingMonitor()
+        var overrides = overrides(place, defaults: defaults)
+        overrides.monitor = monitor
+        let runtime = CoreRuntime(overrides: overrides)
+        #expect(runtime.store.projects.flatMap(\.terminals).map(\.sessionId) == [dead])
+        var sessionsAtStart: [String]?
+        monitor.onStart = { sessionsAtStart = runtime.store.projects.flatMap(\.terminals).map(\.sessionId) }
+
+        await runtime.start()
+
+        #expect(monitor.starts == 1)
+        #expect(sessionsAtStart == [""])
+        await finish(runtime)
+    }
+
+    @Test func aSecondStartMakesNothingNew() async throws {
+        let place = try Place()
+        let runtime = CoreRuntime(overrides: overrides(place))
+        var calls = 0
+        await runtime.start { calls += 1 }
+        let servers = try #require(runtime.servers)
+        let host = servers.mcpHost
+        let control = servers.localControlServer
+
+        await runtime.start { calls += 1 }
+
+        #expect(calls == 2)
+        #expect(runtime.servers === servers)
+        #expect(servers.mcpHost === host)
+        #expect(servers.localControlServer === control)
+        await finish(runtime)
+    }
+
+    @Test func stopClosesTheTerminalsAndUnlinksBothSockets() async throws {
+        let place = try Place()
+        let runtime = CoreRuntime(overrides: overrides(place))
+        await runtime.start()
+        #expect(isSocket(runtime.endpoints.control))
+        #expect(isSocket(runtime.endpoints.stream))
+        let project = try runtime.store.addProject(url: try workspaceFolder(in: place))
+        try await runtime.store.openSessionThrowing(for: project, kind: .terminal, show: false)
+        let service = try #require(runtime.stack.ghosttyService)
+        #expect(service.liveSessions.count == 1)
+
+        runtime.stop()
+
+        #expect(!FileManager.default.fileExists(atPath: runtime.endpoints.control))
+        #expect(!FileManager.default.fileExists(atPath: runtime.endpoints.stream))
+        #expect(service.liveSessions.isEmpty)
+        await runtime.servers?.stop()
+    }
+
+    /// A stream socket that cannot be bound is the stack's startup error, which every
+    /// open fails with. The control channel does not depend on it and is served.
+    @Test func aStreamSocketThatCannotBeBoundRefusesEveryOpenAndStillServesControl() async throws {
+        let place = try Place()
+        // A regular file where the socket's directory should be.
+        let blocker = NSTemporaryDirectory() + "cr-\(UUID().uuidString.prefix(8))-f"
+        try #require(FileManager.default.createFile(atPath: blocker, contents: Data()))
+        defer { unlink(blocker) }
+        let paths = Self.socketPaths()
+        let endpoints = LocalEndpoints(control: paths.control, stream: blocker + "/s.sock")
+        let runtime = CoreRuntime(overrides: overrides(place, endpoints: endpoints))
+        let reason = try #require(runtime.setupError)
+        #expect(runtime.stack.ghosttyService == nil)
+
+        let project = try runtime.store.addProject(url: try workspaceFolder(in: place))
+        await #expect(throws: StoreError.terminal(reason)) {
+            try await runtime.store.openSessionThrowing(for: project, kind: .terminal, show: false)
+        }
+
+        await runtime.start()
+        #expect(isSocket(endpoints.control))
+        await finish(runtime)
+        #expect(!FileManager.default.fileExists(atPath: endpoints.control))
+    }
+
+    /// A control path that is empty (one `LocalSocketPaths` could not name) binds
+    /// nothing, here or anywhere, and a client finds the section unreachable.
+    @Test func anEmptyControlPathIsAnUnreachableSection() async throws {
+        let place = try Place()
+        let endpoints = LocalEndpoints(control: "", stream: Self.socketPaths().stream)
+        let runtime = CoreRuntime(overrides: overrides(place, endpoints: endpoints))
+        let here = FileManager.default.currentDirectoryPath
+        let before = try FileManager.default.contentsOfDirectory(atPath: here)
+        var calls = 0
+        await runtime.start { calls += 1 }
+
+        #expect(calls == 1)
+        #expect(runtime.servers?.localControlServer == nil)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: here) == before)
+        let client = WorkspaceStore.local(path: { runtime.endpoints.control },
+                                          requestTimeout: .seconds(10), retryDelay: .seconds(3600))
+        defer { client.stop() }
+        client.start()
+        await controlUntil("the client giving up on the link") { client.state == .unreachable }
+        await finish(runtime)
+    }
+
+    @Test func theSavedProfileIsTheStacksProfileAtTheStart() throws {
+        let place = try Place()
+        let unusual = TerminalProfileSettingsTests.unusual
+        try place.profileFile.write(unusual.settings)
+        let runtime = CoreRuntime(overrides: overrides(place))
+        #expect(runtime.stack.profile == unusual)
+        runtime.stop()
+    }
+
+    @Test func aProfileRequestReachesTheStackAndTheFile() async throws {
+        let place = try Place()
+        let runtime = CoreRuntime(overrides: overrides(place))
+        await runtime.start()
+        let servers = try #require(runtime.servers)
+        let profile = TerminalProfileSettingsTests.unusual
+
+        let answer = await servers.controlDispatcher.handle(
+            method: ControlMethod.terminalSetProfile, params: try ControlJSON.encode(profile.settings), local: true)
+
+        #expect(try answer.get() == ControlJSON.emptyObject)
+        #expect(runtime.stack.profile == profile)
+        #expect(place.profileFile.read() == profile)
+        await finish(runtime)
+    }
+
+    @Test func theStoresScrollbackReachesTheService() throws {
+        let place = try Place()
+        let runtime = CoreRuntime(overrides: overrides(place))
+        runtime.store.scrollbackLines = 4321
+        #expect(runtime.stack.ghosttyService?.scrollbackLines() == 4321)
+        runtime.stop()
+    }
+}
