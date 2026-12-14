@@ -28,7 +28,13 @@ Which side of the remote protocol lives where decides which repo a bug belongs i
   through `ProjectStore`'s throwing mutators, which save before they keep, with each
   `SettingsEditError` mapped to a code in one place; `settings.remote_access` is the only
   message that carries the remote access token) and dismisses one of the server's notices
-  (`notice.dismiss`, local only in the same way, answering `{}` also for an id that is not open),
+  (`notice.dismiss`, local only in the same way, answering `{}` also for an id that is not open)
+  and takes the terminal profile from this Mac's window (`terminal.set_profile`, local only in
+  the same way: `TerminalProfile(settings:)` refuses a value with a `TerminalProfileRefusal`,
+  answered `invalid`, and `onTerminalProfile` hands the profile to `TerminalProfileKeeper`,
+  which applies it to every open model and saves it as `terminal-profile.json` in the settings
+  directory, raising a notice for a save that failed; the stack starts with that file's
+  profile, so a server with no window attached answers with the last one a window sent),
   `ControlStateSource`, whose `jobs` part lists them and whose `config` part carries, per
   workspace, what its `wietty.json` holds as applied, its sync, the lines that wait for approval
   and its read error (one observation scope for the whole part, entries told apart by comparing
@@ -147,6 +153,11 @@ The app is split in two, and the split is enforced by the compiler rather than b
   is awaited, and owns the quit teardown, which needs AppKit and stops only the control
   channel),
   `TerminalSelection`, and the pane's side of the terminal stream:
+  what tells the server the terminal profile (`TerminalProfileSender`: the host's
+  `terminalProfile`, read from the ghostty configuration, sent as `terminal.set_profile` each
+  time the local store connects and on every `onProfileChanged`, one request out at a time and
+  the latest winning, with `enquiry` and `xtversion` cut to the server's limit so a long value
+  never blocks the colours; a refusal is logged once and shown nowhere),
   the bridge each surface's helper connects to (`TerminalBridge`, made per pane by `TerminalPanes`),
   its link to `LocalStreamServer` (`LocalSocketLink`, behind `TerminalStreamLink`), and what decides
   when the pane claims the grid (`PaneGrid`, carried out by `OwnPaneGrid`). The core holds no
