@@ -16,12 +16,8 @@ struct PromptTemplateFile {
     /// `~/.config/wietty/prompt_templates`, beside `config` and `ghostty.cfg`.
     static var defaultURL: URL {
         // Under a test host, the run's own sandbox: the suite runs inside the real
-        // app, which builds a `PromptTemplateStore` over this directory. See `TestHost`.
-        guard !TestHost.isActive else {
-            return TestHost.sandbox.appendingPathComponent("prompt_templates")
-        }
-        return URL(fileURLWithPath: NSHomeDirectory())
-            .appendingPathComponent(".config/wietty/prompt_templates")
+        // app, which builds a `PromptTemplateStore` over this directory. See `SettingsDirectory`.
+        SettingsDirectory.url.appendingPathComponent("prompt_templates")
     }
 
     init(directory: URL = PromptTemplateFile.defaultURL) {
