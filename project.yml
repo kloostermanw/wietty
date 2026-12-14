@@ -40,9 +40,11 @@ packages:
   # 2.6.0 adds the server's notices over the channel: `ServerNotice`, the
   # `notices` part, the `notice.dismiss` method (`NoticeParams`), a row's `ended`
   # and `WorkspaceStore`'s `notices` and `dismissNotice`.
+  # The revision below (2.7.0 until it is tagged) adds `terminal.set_profile`:
+  # `TerminalProfileSettings` and `WorkspaceStore.setTerminalProfile`.
   WiettyShared:
     url: https://github.com/kloostermanw/wietty-shared
-    exactVersion: "2.6.0"
+    revision: 405fdafb6dab9c84ff40936e3be8cac4d0977a3d
   # The libghostty embedding API is explicitly unstable: pin exactly, never a range.
   #
   # Unconditional on the app target on purpose, even though it is the largest
