@@ -14,12 +14,14 @@ import WiettyShared
         var sent: [TerminalProfile] = []
         var holds = false
         var fails = false
+        /// What a failing send throws.
+        var error: any Error = Refused()
         private var held: [CheckedContinuation<Void, Never>] = []
 
         func send(_ profile: TerminalProfile) async throws {
             sent.append(profile)
             if holds { await withCheckedContinuation { held.append($0) } }
-            if fails { throw Refused() }
+            if fails { throw error }
         }
 
         /// Lets every held send end.
@@ -37,11 +39,13 @@ import WiettyShared
     @MainActor private struct Rig {
         let wire = Wire()
         let profile = Box(TerminalProfile.ghosttyDefault)
+        let logged = Box<[String]>([])
         let sender: TerminalProfileSender
 
         init() {
-            let wire = wire, profile = profile
-            sender = TerminalProfileSender(current: { profile.value }, send: { try await wire.send($0) })
+            let wire = wire, profile = profile, logged = logged
+            sender = TerminalProfileSender(current: { profile.value }, send: { try await wire.send($0) },
+                                           log: { logged.value.append($0) })
         }
 
         /// Until no request is out: each one ended, and any follow up it started.
@@ -153,6 +157,57 @@ import WiettyShared
         rig.wire.release()
         await rig.settle()
         #expect(rig.wire.sent == [.ghosttyDefault, .ghosttyDefault])
+    }
+
+    // MARK: The log
+
+    /// A refusal is logged with its code and message, once per message per connection.
+    @Test func aRefusalIsLoggedOncePerMessagePerConnection() async {
+        let rig = Rig()
+        rig.wire.fails = true
+        rig.wire.error = ControlError(code: "invalid", message: "Invalid enquiry.")
+        rig.sender.connected()
+        await rig.settle()
+        #expect(rig.logged.value.count == 1)
+        #expect(rig.logged.value.first?.contains("invalid") == true)
+        #expect(rig.logged.value.first?.contains("Invalid enquiry.") == true)
+
+        rig.sender.changed()
+        await rig.settle()
+        #expect(rig.wire.sent.count == 2)
+        #expect(rig.logged.value.count == 1)
+
+        rig.wire.error = ControlError(code: "invalid", message: "Invalid palette.")
+        rig.sender.changed()
+        await rig.settle()
+        #expect(rig.logged.value.count == 2)
+        #expect(rig.logged.value.last?.contains("Invalid palette.") == true)
+
+        rig.wire.error = ControlError(code: "invalid", message: "Invalid enquiry.")
+        rig.sender.disconnected()
+        rig.sender.connected()
+        await rig.settle()
+        #expect(rig.logged.value.count == 3)
+        #expect(rig.logged.value.last?.contains("Invalid enquiry.") == true)
+    }
+
+    /// Any other failure says only that the request failed, with nothing of the error.
+    @Test func anotherFailureIsLoggedWithoutItsDescription() async {
+        struct Secretive: LocalizedError { var errorDescription: String? { "do not repeat me" } }
+        let rig = Rig()
+        rig.wire.fails = true
+        rig.wire.error = Secretive()
+        rig.sender.connected()
+        await rig.settle()
+        #expect(rig.logged.value.count == 1)
+        #expect(rig.logged.value.first?.contains("do not repeat me") == false)
+    }
+
+    @Test func aSuccessLogsNothing() async {
+        let rig = Rig()
+        rig.sender.connected()
+        await rig.settle()
+        #expect(rig.logged.value.isEmpty)
     }
 
     // MARK: Following the store
