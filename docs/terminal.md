@@ -8,7 +8,7 @@ that stream and its two transports.
 
 **Terminals do not survive quitting Wietty.** A PTY is this process's child, so it dies with the
 process, and every session id the app minted is therefore wiped at launch by
-`ProjectStore.clearDeadSessions()`, which `ServerRuntime.start` calls before the session monitor
+`ProjectStore.clearDeadSessions()`, which `CoreRuntime.start` calls before the session monitor
 starts, so no event can arrive for an id that is about to be wiped. The rows survive and can be reopened; only the ids go. That wipe
 is deliberately not reported to the user: nothing is lost that they did not choose by quitting, it
 happens on every launch, and a notice each time would be noise.
@@ -21,22 +21,48 @@ them.
 
 ## What the app is built from
 
-| Piece | What it is |
-| --- | --- |
-| `TerminalService` | `GhosttyService` |
-| `ScreenStreaming` | `PaneStreamHub` |
-| `SessionMonitoring` | `GhosttyMonitor` |
-| `TerminalStack.ghostty` | the `GhosttyStack` |
+The terminals have two halves, one per target, and each is built by one type.
 
-`TerminalStack` finds the bundled helper, names the local stream server's socket
-(`LocalSocketPaths.server()`), builds the surface host and the `TerminalPanes` that make every
-surface, hands any failure to `GhosttyStack` as a `TerminalError`, sweeps the sockets a dead run left,
-and passes the three protocol shaped pieces on. `GhosttyStack` holds no surface host: the core makes
-no surface. The protocols stay because they are test seams: a fake service, a fake hub and a
+| Half | Built by | What it holds |
+| --- | --- | --- |
+| The core's | `CoreRuntime` (`WiettyCore/CoreRuntime.swift`) | the `GhosttyStack` (`GhosttyService`, the `PaneStreamHub`, the `GhosttyMonitor` and the stream's `LocalStreamServer`), the `ProjectStore` on that service, and `CoreServers` |
+| The window's | `TerminalStack` (`Wietty/TerminalStack.swift`) | the libghostty surface host, the `TerminalPanes` that make every surface, the bundled helper's path, and the two settings kept in `ghostty.cfg` (`DesktopNotificationSetting`, `GhosttyColorSettings`) |
+
+`CoreRuntime` raises the descriptor limit, sweeps the sockets a dead run left, names both of its
+sockets (`LocalSocketPaths.control()` and `LocalSocketPaths.server()`, handed out as
+`LocalEndpoints`), builds the stack with the terminal profile saved last (`TerminalProfileFile`),
+makes the store on the stack's service and job poll, and points the store's scrollback setting at
+the stack. The frontend reaches it only through `ServerRuntime` (`Wietty/ServerRuntime.swift`), its
+one hold on the core, which calls three things of it: make, start and stop.
+
+`TerminalStack` is handed the stream socket's path and nothing else of the core. It builds the
+surface host, checks the helper, and makes the panes on the stream's socket. `GhosttyStack` holds no
+surface host: the core makes no surface. The protocols (`TerminalService`, `ScreenStreaming`,
+`SessionMonitoring`) stay because they are test seams: a fake service, a fake hub and a
 `FakeSurfaceHost` (the panes' `PaneSurfaceHosting` and Settings' `GhosttyConfiguring`) are how most
-of this is exercised without a Metal device. `UnavailableTerminalService` is what every terminal action reaches when libghostty, the
-bundled helper or the local socket could not start, so the failure is one actionable message rather
-than a crash at each call site.
+of this is exercised without a Metal device. `UnavailableTerminalService` is what every terminal
+action reaches when the core's stream socket could not be made or bound, so the failure is one
+actionable message rather than a crash at each call site.
+
+**The launch**, in `WiettyApp.init` and then the window's `task`: `ServerRuntime` makes the core
+(the descriptor limit, the sweep, the stack, the store); `TerminalStack` is made on
+`endpoints.stream`; the local section's `WorkspaceStore` is made on `endpoints.control` (an empty
+path, one the core could not name, is a section that is unreachable). The window then runs its own
+steps (the memory monitor, the setup error, its wiring) and calls `ServerRuntime.start`, which makes
+the quit teardown once and runs `CoreRuntime.start`: the periodic refresh, clearing the dead sessions,
+the monitor handed the store's `handle`, the control socket, the window's `whenControlIsUp` (which
+starts the local section's store), then the MCP host and the remote server.
+
+**The quit.** `TerminalQuitTeardown`, made by `ServerRuntime.start`, closes the window's panes, then
+stops the core (`CoreRuntime.stop`), which stops the control channel, closes every terminal and
+stops the stream server, unlinking both sockets.
+
+**Two startup failures, each its owner's.** libghostty that would not start or a missing helper is
+the window's (`TerminalStack.setupError`): the window says so and its pane shows nothing, and the
+core's terminals run all the same, so rows still start and the iPad and the browser still show them.
+A stream socket that could not be made or bound is the core's (`ServerRuntime.setupError`, from
+`CoreRuntime.setupError`): every open is refused with that reason, and the control channel still
+serves. The window shows `terminals.setupError ?? runtime.setupError`, its own failure first.
 
 The pane in the main window (`RightTerminalView`, drawn in
 `docs/AsciiScreens/ContentView.md`) is not only for local terminals: a remote session tapped
@@ -99,8 +125,8 @@ because libghostty runs the command through a shell), never the user's shell. Th
 (`TerminalPanes.command`), after it has made its bridge, before the host creates the surface. That is
 the entire reason `wietty-pty` is a second target in `project.yml` and is copied into
 `Contents/MacOS` of the app bundle. A build where the copy phase did not run has no helper, which
-`TerminalStack` reports as a startup error rather than failing per terminal, because every surface's
-command would be missing.
+the window's `TerminalStack` reports as a startup error rather than failing per surface, because every
+surface's command would be missing. The core's terminals do not need it and run all the same.
 
 **What the helper is connected to.** The helper's socket belongs to the pane's `TerminalBridge`,
 not to the pty. The bridge is a client of the terminal's stream: its `LocalSocketLink` connects to
@@ -684,9 +710,8 @@ models of open terminals and of new ones) and then saves it as `terminal-profile
 directory (`TerminalProfileFile`). The stack starts with the profile of that file, or with
 `ghosttyDefault` when there is none or it cannot be used, so a terminal opened before the window has
 connected answers with the profile saved last: the defaults on the very first launch, the previous
-colours after a change made outside Wietty. In this step the frontend still builds the stack
-(`TerminalStack` reads the file) and wires the keeper (`ServerRuntime`); the core takes both over
-when it makes its own stack. The surface itself reports
+colours after a change made outside Wietty. `CoreRuntime` reads the file as it builds the stack and
+wires the keeper to the dispatcher before the control socket listens. The surface itself reports
 no title, bell or notification: `RING_BELL` and `DESKTOP_NOTIFICATION` are accepted and ignored, and
 `SET_TITLE` only sets the view's accessibility label.
 
@@ -799,8 +824,8 @@ one page under it, depending on where in a page the last line fell: with short l
 actor, and builds the model with it, so a change applies to terminals opened afterwards and one that
 is already open keeps what it started with. Neither the pty's read queue nor the hub's ever reads the
 setting. The service is built before the store that holds it, so `GhosttyStack.followScrollbackSetting(of:)`
-is what points one at the other, called by `ServerRuntime.init(terminals:)` as it makes the store,
-before any terminal can be opened. A restart or a reopen of a row builds a new model, so that is how an
+is what points one at the other, called by `CoreRuntime.init` as it makes the store, before any
+terminal can be opened. A restart or a reopen of a row builds a new model, so that is how an
 open terminal takes a changed limit. Below the floor of 1,000 lines there is under a megabyte per
 terminal to save, less than one terminal's surface already costs, and an MCP read, which may ask for
 200 lines, would come back short more and more often (see "Reading a terminal's output" for when it
@@ -1586,7 +1611,7 @@ that client's connection, and never holds the main actor, which only queues what
 
 The app's own window is a client of that socket. Its Local section is drawn from a
 `WorkspaceStore` on `LocalControlLink` (`WorkspaceStore.local`), started by `ContentView` as soon as
-`ServerRuntime.start` has the server listening (`whenControlIsUp`), and the terminal actions that
+`ServerRuntime.start` has the core's server listening (`whenControlIsUp`), and the terminal actions that
 have a method go over it: open terminal, open Claude, activate, restart, stop, close, the refresh
 of git state, and every action on a process, a test or a check (the `job.*` methods) with the
 log the pane shows (`log.subscribe`). Their failures come back as a `ControlError` and are shown in the window's alert.
@@ -1614,7 +1639,8 @@ and the pane's selection is then a `RowAddress` with the local section as its so
 (`PaneSelection.row`), the same shape a row of another Mac has. The session the pane shows is
 derived: it is the session that row has in the local store's state, read again for every state, by
 the pane's view itself (`TerminalPaneInputs`), with the session it last had when no state has it.
-`TerminalSelection.current` derives the same session for `displayedSessionChanged`. So a restart or
+`TerminalSelection.current` derives the same session. The core is not told it: which terminal a
+window shows is the window's own business. So a restart or
 a revival of the selected row, from this window, from another client of the channel or from MCP, is
 followed with nothing asked and nothing kept, and what covers the terminal (Settings, a log, a row
 of another Mac) stays where it is. The selection follows the store by observation and not from a
@@ -1695,22 +1721,23 @@ server serves terminals with no token: a child holding its listener could accept
 and one holding a connection could read a terminal.
 
 **The sweep at launch.** Because the names carry the owner's pid, `LocalSocketPaths.sweep`, which
-`TerminalStack` runs at launch, removes exactly the `wty-` sockets whose process is gone (`kill(pid,
+`CoreRuntime` runs as it is made, removes exactly the `wty-` sockets whose process is gone (`kill(pid,
 0)` fails with `ESRCH`), and never those of a second Wietty running alongside. It removes only a
 socket whose name is exactly one of the three forms (the server's, a bridge's, the control
 channel's), and follows no symbolic link. It also removes a
 `.wty-` bind directory a crash left behind, when it is older than an hour and holds nothing but at
 most its socket, and the `ipx-` sockets of older builds, which carry no pid and are swept by age (one
-hour, `LocalSocketPaths.staleAge`). At quit `TerminalQuitTeardown` stops the control channel's
-server first, then closes every terminal, which stops every bridge, and stops the stream's server,
-so a clean quit leaves nothing to sweep.
+hour, `LocalSocketPaths.staleAge`). At quit `TerminalQuitTeardown` closes every pane, which stops
+every bridge, then stops the core (`CoreRuntime.stop`), which stops the control channel's server,
+closes every terminal and stops the stream's server, so a clean quit leaves nothing to sweep.
 
 **Each live local terminal costs the app four descriptors**: its pty's master, the socket its bridge
 accepted from the helper, its link's socket and the server's end of it, plus what libghostty's surface
 holds. The bridge's listener is closed as soon as the helper has connected, since it accepts only one
 (its file stays until the bridge stops). An app launched from the Finder gets a soft limit of 256 open
 descriptors, which a few dozen terminals would reach, so the app raises the soft `RLIMIT_NOFILE` at
-launch (`DescriptorLimit.raise`, called first in `WiettyApp.init`) to 8192, or to the hard limit or
+launch (`DescriptorLimit.raise`, called first in `CoreRuntime.init`, which `WiettyApp.init` makes
+first) to 8192, or to the hard limit or
 `kern.maxfilesperproc` when either is lower, falling back to lower values when the system refuses
 one, and logs the limit before and after. A limit already above 8192 is left alone. A spawned child
 closes every inherited descriptor up to that limit (`RawPTY.spawn`), which costs about 1.2 ms at 8192.
@@ -1746,20 +1773,21 @@ read them before touching any.
 
 ## Failing to start, and reporting it
 
-`GhosttyStack` always constructs. Three things can be missing (libghostty
-would not initialise, the bundled helper is absent, or the local socket cannot be made or bound), and
-all are reported through `setupError` rather than thrown, so the app launches and can explain itself instead of failing at every call site.
-`ContentView` surfaces that error on launch rather than waiting for the first click, and
-`TerminalPaneView` shows it in place of a terminal.
+`GhosttyStack` always constructs. One thing of the core can be missing (the local stream socket
+cannot be made or bound), and it is reported through `setupError` rather than thrown, so the app
+launches and can explain itself instead of failing at every call site. The reason is passed into the
+stack rather than patched on afterwards (`startupFailure`, from `CoreRuntime`), so one error both
+reaches `setupError` and is thrown by every terminal action through `UnavailableTerminalService`.
 
-The reason is passed into the stack rather than patched on afterwards, so one error both reaches
-`setupError` and is thrown by every terminal action through `UnavailableTerminalService`.
-`TerminalStack` checks the helper and passes the first failure as `startupFailure`. Folding a
-libghostty failure into a missing helper would report that libghostty could not start while every
-terminal action threw "the helper is missing from the app bundle. Reinstall Wietty.", and two
-different wrong answers to one question is worse than either. When several are wrong, libghostty is
-reported first, because it is the more fundamental failure and a build with that problem usually has
-the helper problem too, then the helper, then the socket.
+libghostty that would not initialise and a bundled helper that is absent are the window's, and no
+longer reach the core: `TerminalStack.setupError` says the same sentence it always has, the window
+has no panes, and the core's service is the real one. When both are wrong, libghostty is reported
+first, because it is the more fundamental failure and a build with that problem usually has the
+helper problem too.
+
+`ContentView` surfaces the first of the two (`terminals.setupError ?? runtime.setupError`, the
+window's own first) on launch rather than waiting for the first click, and `TerminalPaneView` shows
+the window's in place of a terminal.
 
 A stack that failed to build still answers the hub's session census, with an empty set rather than
 leaving the hook nil. The distinction matters: `.unknown` means the query failed and must not end a
@@ -1772,7 +1800,7 @@ a socket that then stays silent forever.
   terminal is torn down explicitly on `NSApplication.willTerminateNotification`, synchronously, since
   an object still alive at exit gets no `deinit` and every bridge's socket file and the server's would
   otherwise sit in the temp directory until the next launch's sweep found their owner gone
-  (`TerminalQuitTeardown`, `GhosttyStack.shutDown`).
+  (`TerminalQuitTeardown`, `CoreRuntime.stop`, `GhosttyStack.shutDown`).
 - **A viewer's snapshot does not carry the screen beneath an alternate screen.** A viewer that
   attaches while a full screen program runs gets that program's screen with no history, and a fresh
   snapshot when the program leaves it. Causes above, under "Serving the stream" and "The server's own
@@ -2085,7 +2113,7 @@ no session to keep a place for.
 `TerminalSelection`, owned by `WiettyApp` and wired by `TerminalSelectionWiring`, holds the selected
 row. It no longer turns a request into a row: on `show_terminal` the router selects the row by its id
 (above, "A request from the core"). `HoldTimer` stays for the local pane's held back stopped screen only
-(`TerminalPaneView`). The service is still told which session is displayed, through
-`displayedSessionChanged(from:to:)`, for every change of the session the pane shows, a restart of the
-selected row included. It only remembers it (`GhosttyService.displayedSession`) and acts on it nowhere.
-Nothing that can be read depends on it, since a terminal's screen is held by its model.
+(`TerminalPaneView`). The service is no longer told which session is displayed:
+`displayedSessionChanged` and `GhosttyService.displayedSession` are gone, since nothing acted on
+them, and nothing that can be read depends on what is on screen, a terminal's screen being held by
+its model.

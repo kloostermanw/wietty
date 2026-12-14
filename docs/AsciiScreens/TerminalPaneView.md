@@ -85,7 +85,7 @@ of the first row; they are drawn on two lines above only for width. "Agent stopp
 | `TerminalPaneContent` | drawn | when |
 | --- | --- | --- |
 | `empty` | "No terminal selected", the placeholder | nothing is selected, and only then |
-| `unavailable(error)` | "The internal terminal is unavailable" and the stack's setup error | the stack could not be built (`TerminalStack.setupError`: libghostty, the bundled helper or the local socket); it wins over every other state |
+| `unavailable(error)` | "The internal terminal is unavailable" and the stack's setup error | the window's half of the terminals could not be built (`TerminalStack.setupError`: libghostty or the bundled helper); it wins over every other state |
 | `surface(bar: nil)` | the surface, in a `SurfaceContainer` (nothing for the one main turn before it exists) | the session's pane is connecting or live, and for a pane of this Mac also while its link is made again |
 | `surface(bar:)` | the surface with the bar over its top | a pane of another Mac whose link is down: `reconnecting` or `waiting` |
 | `stopped(isAgent:canRestart:)` | `TerminalStoppedView`, at once | the row has no session; the state of this Mac's section says the session ended; a pane of another Mac whose link ended, or a row of another Mac no state has and no session it last had |
@@ -139,7 +139,8 @@ placeholder instead, drawn by `RightTerminalView` and not by this view (see
 `ContentView.md`).
 
 At quit `TerminalQuitTeardown` closes every pane (each stops its link and bridge and destroys
-its surface) after the control channel's server. After that the registry opens nothing: a
+its surface), then stops the core, which stops the control channel's server and closes every
+terminal. After that the registry opens nothing: a
 view that appears that late gets a pane that is already closed and makes no surface.
 
 ## Layout
