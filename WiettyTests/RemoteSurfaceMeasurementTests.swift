@@ -1915,7 +1915,7 @@ private final class LocalRig {
     private let directory: URL
 
     init(_ rig: SurfaceRig) throws {
-        let pair = TestCore(host: rig.host, helperPath: rig.helper, profile: rig.host.terminalProfile)
+        let pair = try TestCore(host: rig.host, helperPath: rig.helper, profile: rig.host.terminalProfile)
         self.pair = pair
         let serverPath = pair.core.endpoints.stream
         if let error = pair.terminals.setupError ?? pair.core.setupError {

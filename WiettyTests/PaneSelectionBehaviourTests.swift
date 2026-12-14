@@ -62,7 +62,7 @@ final class LocalWindow {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         stack = GhosttyStack.testing(models: models)
         terminals = TerminalStack(ghosttyHost: FakeSurfaceHost(), helperPath: "/usr/bin/true",
-                                  streamPath: stack.localSocketPath)
+                                  streamPath: stack.localSocketPath, coreSetupError: stack.setupError)
         store = ProjectStore(defaults: UserDefaults(suiteName: suite)!,
                              config: WiettyConfigFile.temporary(), service: stack.service,
                              gitProvider: FakeGitInfoProvider())

@@ -50,11 +50,12 @@ struct TerminalStack {
     /// teardown.
     let panes: TerminalPanes?
 
-    /// What is wrong with the window's half of the terminals, if anything: libghostty
-    /// failed to start, else the bundled helper is missing. With nothing left to fall
-    /// back to, this message is all a user whose libghostty failed to start ever gets,
-    /// so it has to say what they can do about it. The core's own failure (its stream
-    /// socket) is `ServerRuntime.setupError`, which the window shows after this one.
+    /// What is wrong with the terminals as this window sees them, if anything: libghostty
+    /// failed to start, else the bundled helper is missing, else the core's own failure
+    /// (its stream socket could not be made or bound). With nothing left to fall back
+    /// to, this message is all a user whose libghostty failed to start ever gets, so it
+    /// has to say what they can do about it. The window shows it at launch and the
+    /// pane in place of a terminal.
     let setupError: String?
 
     /// - Parameter ghosttyHost: injected so tests can build this with no framework
@@ -69,11 +70,14 @@ struct TerminalStack {
     /// - Parameter streamPath: where the core's terminal stream listens
     ///   (`ServerRuntime.endpoints`), which every pane of this Mac's terminals
     ///   connects to.
+    /// - Parameter coreSetupError: the core's own startup failure
+    ///   (`ServerRuntime.setupError`), said after the window's own.
     /// - Parameter remoteConnections: the connections a pane of another Mac reads its
     ///   connection from at every attempt. Nil: no pane of another Mac can be made.
     init(ghosttyHost: (any GhosttyConfiguring)? = nil,
          helperPath: String? = Self.helperPath(),
          streamPath: String,
+         coreSetupError: String?,
          remoteConnections: RemoteConnectionsStore? = nil) {
         let helper = helperPath.flatMap { FileManager.default.isExecutableFile(atPath: $0) ? $0 : nil }
         // A host that could not be built still yields a stack, so the app launches
@@ -81,9 +85,11 @@ struct TerminalStack {
         let built = Self.buildHost(injected: ghosttyHost)
         // Ordered deliberately: a libghostty that will not start is the more
         // fundamental failure, and a build with that problem usually has the helper
-        // problem too, so reporting the helper first would bury the real cause.
+        // problem too, so reporting the helper first would bury the real cause; the
+        // core's socket comes last, since without a helper no surface would reach it
+        // anyway.
         let failure = built.error ?? (helper == nil ? .ghosttyHelperMissing : nil)
-        setupError = failure?.errorDescription
+        setupError = failure?.errorDescription ?? coreSetupError
         desktopNotifications = DesktopNotificationSetting(host: built.host)
         ghosttyColors = GhosttyColorSettings(host: built.host)
         configuration = built.host

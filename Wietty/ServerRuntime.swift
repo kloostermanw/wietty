@@ -44,7 +44,8 @@ final class ServerRuntime {
     var endpoints: LocalEndpoints { core.endpoints }
 
     /// The core's own startup failure (its stream socket could not be bound), or nil.
-    /// The window's own failures (libghostty, the helper) are `TerminalStack`'s.
+    /// Handed to `TerminalStack`, which says it after the window's own failures
+    /// (libghostty, the helper).
     var setupError: String? { core.setupError }
 
     /// Starts the core (`CoreRuntime.start`) and makes the quit teardown, once. A

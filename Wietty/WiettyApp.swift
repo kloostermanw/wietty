@@ -68,7 +68,8 @@ struct WiettyApp: App {
         _runtime = State(wrappedValue: core)
         // Before the stack, which builds the remote panes on it.
         let connections = RemoteConnectionsStore()
-        let stack = TerminalStack(streamPath: core.endpoints.stream, remoteConnections: connections)
+        let stack = TerminalStack(streamPath: core.endpoints.stream, coreSetupError: core.setupError,
+                                  remoteConnections: connections)
         _terminals = State(wrappedValue: stack)
         let paneSelection = TerminalSelection()
         let paneRouter = PaneRouter()
