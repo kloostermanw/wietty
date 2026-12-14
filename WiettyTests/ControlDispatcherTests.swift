@@ -1063,17 +1063,20 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     /// asked, and a record of every request to show the store raises from then on.
     /// What the app's own frontend then makes of a request and of a state is
     /// `LocalRowSelectionTests`.
+    ///
+    /// The core is not told which terminal a window shows. "The serving Mac shows A"
+    /// below is the case a user sees, and the core must ask nothing in it, as in any
+    /// other.
     private func makeDisplayed(second: Bool, models: RefusingModels = RefusingModels()) async throws
         -> (dispatcher: ControlDispatcher, store: ProjectStore, stack: GhosttyStack,
-            service: GhosttyService, shown: Shown, a: TerminalRef, b: TerminalRef?) {
+            shown: Shown, a: TerminalRef, b: TerminalRef?) {
         let stack = GhosttyStack.testing(models: models)
-        let service = try #require(stack.ghosttyService)
         let store = try makeStore(service: stack.service)
         let a = try await openRow(in: store)
         let b = second ? try await openRow(in: store) : nil
         let shown = Shown()
         shown.listen(to: store)
-        return (ControlDispatcher(store: store), store, stack, service, shown, a, b)
+        return (ControlDispatcher(store: store), store, stack, shown, a, b)
     }
 
     /// The serving Mac shows A. A restart of A's row through the channel asks for
@@ -1081,9 +1084,8 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     /// new session. The window's pane follows its row by itself.
     @Test(arguments: [true, false])
     func restartOfTheDisplayedTerminalAsksNothing(second: Bool) async throws {
-        let (dispatcher, store, stack, service, shown, a, _) = try await makeDisplayed(second: second)
+        let (dispatcher, store, stack, shown, a, _) = try await makeDisplayed(second: second)
         defer { stack.shutDown() }
-        service.displayedSessionChanged(from: nil, to: a.sessionId)
 
         let session = try value(SessionResult.self, of: await dispatcher.handle(
             method: ControlMethod.terminalRestart, params: try params(TerminalParams(terminal: a.id)))).session
@@ -1096,9 +1098,8 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     /// the channel asks for nothing either.
     @Test(arguments: [true, false])
     func revivalOfTheDisplayedExitedTerminalAsksNothing(second: Bool) async throws {
-        let (dispatcher, store, stack, service, shown, a, _) = try await makeDisplayed(second: second)
+        let (dispatcher, store, stack, shown, a, _) = try await makeDisplayed(second: second)
         defer { stack.shutDown() }
-        service.displayedSessionChanged(from: nil, to: a.sessionId)
         let row = try params(TerminalParams(terminal: a.id))
 
         #expect(isEmptyObject(await dispatcher.handle(method: ControlMethod.terminalStop, params: row)))
@@ -1111,9 +1112,8 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
 
     /// The serving Mac shows B. Whatever is done to A's row, nothing is asked.
     @Test func theSameOnATerminalThatIsNotDisplayedAsksNothing() async throws {
-        let (dispatcher, _, stack, service, shown, a, b) = try await makeDisplayed(second: true)
+        let (dispatcher, _, stack, shown, a, _) = try await makeDisplayed(second: true)
         defer { stack.shutDown() }
-        service.displayedSessionChanged(from: nil, to: try #require(b).sessionId)
         let row = try params(TerminalParams(terminal: a.id))
 
         let restarted = try value(SessionResult.self, of: await dispatcher.handle(
@@ -1132,24 +1132,20 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     /// the choice of the client whose pane it is.
     @Test(arguments: [true, false])
     func closeOfTheDisplayedTerminalAsksForNoOther(second: Bool) async throws {
-        let (dispatcher, _, stack, service, shown, a, _) = try await makeDisplayed(second: second)
+        let (dispatcher, _, stack, shown, a, _) = try await makeDisplayed(second: second)
         defer { stack.shutDown() }
-        service.displayedSessionChanged(from: nil, to: a.sessionId)
 
         #expect(isEmptyObject(await dispatcher.handle(
             method: ControlMethod.terminalClose, params: try params(TerminalParams(terminal: a.id)))))
         #expect(shown.events.isEmpty)
-        // Nor does the service on its own, for a close that came from anywhere.
-        #expect(service.displayedSession == a.sessionId)
     }
 
     /// The store's own restart, which MCP uses, asks once: for the new session, by
     /// the store once the row has it. The close of the old session asks for no
     /// other terminal first.
     @Test func theDefaultRestartOfTheDisplayedTerminalAsksOnceForItsNewSession() async throws {
-        let (_, store, stack, service, shown, a, _) = try await makeDisplayed(second: true)
+        let (_, store, stack, shown, a, _) = try await makeDisplayed(second: true)
         defer { stack.shutDown() }
-        service.displayedSessionChanged(from: nil, to: a.sessionId)
 
         let restarted = try await store.restart(sessionId: a.sessionId)
         #expect(shown.events == [restarted.sessionId])
@@ -1158,8 +1154,7 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     /// Everything torn down asks for nothing. It happens at quit, and the selection
     /// of the window that goes with it needs no request.
     @Test func tearingEverythingDownAsksForNothing() async throws {
-        let (_, _, stack, service, shown, a, _) = try await makeDisplayed(second: true)
-        service.displayedSessionChanged(from: nil, to: a.sessionId)
+        let (_, _, stack, shown, _, _) = try await makeDisplayed(second: true)
         stack.shutDown()
         #expect(shown.events.isEmpty)
     }
@@ -1174,9 +1169,8 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
     @Test(arguments: [true, false])
     func aFailedRestartOfTheDisplayedTerminalAsksNothing(second: Bool) async throws {
         let models = RefusingModels()
-        let (dispatcher, store, stack, service, shown, a, _) = try await makeDisplayed(second: second, models: models)
+        let (dispatcher, store, stack, shown, a, _) = try await makeDisplayed(second: second, models: models)
         defer { stack.shutDown() }
-        service.displayedSessionChanged(from: nil, to: a.sessionId)
         models.refuseNext = true
 
         let result = await dispatcher.handle(method: ControlMethod.terminalRestart,
@@ -1189,9 +1183,8 @@ final class GatedGitProvider: GitInfoProviding, @unchecked Sendable {
 
     @Test func aFailedRevivalOfTheDisplayedTerminalAsksNothing() async throws {
         let models = RefusingModels()
-        let (dispatcher, store, stack, service, shown, a, _) = try await makeDisplayed(second: true, models: models)
+        let (dispatcher, store, stack, shown, a, _) = try await makeDisplayed(second: true, models: models)
         defer { stack.shutDown() }
-        service.displayedSessionChanged(from: nil, to: a.sessionId)
         let row = try params(TerminalParams(terminal: a.id))
         #expect(isEmptyObject(await dispatcher.handle(method: ControlMethod.terminalStop, params: row)))
         models.refuseNext = true

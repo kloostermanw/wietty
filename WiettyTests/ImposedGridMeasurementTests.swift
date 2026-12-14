@@ -37,9 +37,10 @@ import WiettyCore
 /// configuration), which the margin follows.
 ///
 /// Last, each grid once more through a local `TerminalPane` (`pane`), as the app shows
-/// a terminal of this Mac: a real `TerminalStack` on the configuration's host, a
-/// terminal opened in it, its pane opened through `TerminalPanes` with its surface's
-/// view in the `SurfaceContainerView`, and a second viewer of the terminal that claims
+/// a terminal of this Mac: a core of the test's own (`TestCore`, its models on the
+/// host's profile) and a real `TerminalStack` on the configuration's host, a terminal
+/// opened in the core, its pane opened through `TerminalPanes` with its surface's view
+/// in the `SurfaceContainerView`, and a second viewer of the terminal that claims
 /// each grid, so the pane, no longer the grid's owner, imposes the grid in force. The
 /// child that answers `stty size` there is the terminal's own, on the core's pty.
 ///
@@ -382,18 +383,18 @@ import WiettyCore
         let scriptURL = directory.appendingPathComponent("run.sh")
         try script.write(to: scriptURL, atomically: true, encoding: .utf8)
 
-        // As the app builds it, on this configuration's host.
-        let serverPath = testServerSocketPath()
-        let stack = TerminalStack(ghosttyHost: host, helperPath: try bundledHelperURL().path,
-                                  localSocketPath: serverPath)
-        try #require(stack.setupError == nil)
-        let panes = try #require(stack.panes)
-        defer {
-            panes.closeAll()
-            stack.ghostty.shutDown()
-        }
-        let session = try await stack.service.open(folder: directory, existingWindowId: nil,
-                                                   command: "/bin/sh \(scriptURL.path)").sessionId
+        // As the app builds the two, on this configuration's host: a core of the
+        // test's own, its models on the host's profile (as the window sends it on
+        // connect), and the window's stack on the core's stream socket.
+        let pair = TestCore(host: host, helperPath: try bundledHelperURL().path, profile: host.terminalProfile)
+        let serverPath = pair.core.endpoints.stream
+        try #require(pair.terminals.setupError == nil)
+        try #require(pair.core.setupError == nil)
+        let panes = try #require(pair.terminals.panes)
+        // As at quit: the panes, then the core.
+        defer { pair.shutDown() }
+        let session = try await pair.service.open(folder: directory, existingWindowId: nil,
+                                                  command: "/bin/sh \(scriptURL.path)").sessionId
         let pane = panes.open(PaneSessionRef(source: .local, session: session))
         // As `TerminalPaneView` holds it: the surface's view in the pane's container as
         // soon as the pane has made it, on a later main turn.

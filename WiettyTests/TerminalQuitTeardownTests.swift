@@ -7,21 +7,13 @@ import Testing
 @MainActor
 @Suite struct TerminalQuitTeardownTests {
     /// Every pane, of this Mac's terminals and of other Macs', is closed before the
-    /// stack is shut down, so its surface is destroyed while the surface host is whole.
-    @Test func thePanesCloseBeforeTheStackShutsDown() {
+    /// core is stopped, so its surface is destroyed and its link ended before the
+    /// terminal it shows is closed. The core's own order (the control channel first)
+    /// is `CoreRuntime.stop`'s.
+    @Test func thePanesCloseBeforeTheCoreStops() {
         var calls: [String] = []
         TerminalQuitTeardown.run(closePanes: { calls.append("panes") },
-                                 shutDownStack: { calls.append("stack") })
-        #expect(calls == ["panes", "stack"])
-    }
-
-    /// The control channel's server stops first: no client asks anything of
-    /// terminals that are being closed.
-    @Test func theControlServerStopsBeforeAnythingIsClosed() {
-        var calls: [String] = []
-        TerminalQuitTeardown.run(stopControl: { calls.append("control") },
-                                 closePanes: { calls.append("panes") },
-                                 shutDownStack: { calls.append("stack") })
-        #expect(calls == ["control", "panes", "stack"])
+                                 stopCore: { calls.append("core") })
+        #expect(calls == ["panes", "core"])
     }
 }

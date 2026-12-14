@@ -62,10 +62,9 @@ private final class FakeStreamer: ScreenStreaming, @unchecked Sendable {
     /// protocol, so a stand-in can back it in a test with no PTY and no surface.
     @MainActor
     @Test func theInternalTerminalSatisfiesTheServiceProtocols() {
-        let stack = TerminalStack.testing()
-        defer { stack.ghostty.shutDown() }
-        #expect(stack.service is GhosttyService || stack.setupError != nil)
-        #expect(stack.streamer is PaneStreamHub)
-        #expect(stack.monitor is GhosttyMonitor)
+        let pair = TestCore()
+        defer { pair.shutDown() }
+        #expect(pair.service is GhosttyService || pair.core.setupError != nil)
+        #expect(pair.stack.monitor is GhosttyMonitor)
     }
 }

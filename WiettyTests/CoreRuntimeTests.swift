@@ -47,15 +47,7 @@ import WiettyShared
         }
     }
 
-    /// Two socket paths of the test's own in the temporary directory: `sun_path` has
-    /// no room for the sandbox's longer one.
-    private static func socketPaths() -> LocalEndpoints {
-        let id = UUID().uuidString.prefix(8)
-        return LocalEndpoints(control: NSTemporaryDirectory() + "cr-\(id)-c.sock",
-                              stream: NSTemporaryDirectory() + "cr-\(id)-s.sock")
-    }
-
-    private func overrides(_ place: Place, endpoints: LocalEndpoints = socketPaths(),
+    private func overrides(_ place: Place, endpoints: LocalEndpoints = testCoreEndpoints(),
                            defaults: UserDefaults? = nil) -> CoreRuntime.Overrides {
         var overrides = CoreRuntime.Overrides()
         overrides.endpoints = endpoints
@@ -179,7 +171,7 @@ import WiettyShared
         let blocker = NSTemporaryDirectory() + "cr-\(UUID().uuidString.prefix(8))-f"
         try #require(FileManager.default.createFile(atPath: blocker, contents: Data()))
         defer { unlink(blocker) }
-        let paths = Self.socketPaths()
+        let paths = testCoreEndpoints()
         let endpoints = LocalEndpoints(control: paths.control, stream: blocker + "/s.sock")
         let runtime = CoreRuntime(overrides: overrides(place, endpoints: endpoints))
         let reason = try #require(runtime.setupError)
@@ -200,7 +192,7 @@ import WiettyShared
     /// nothing, here or anywhere, and a client finds the section unreachable.
     @Test func anEmptyControlPathIsAnUnreachableSection() async throws {
         let place = try Place()
-        let endpoints = LocalEndpoints(control: "", stream: Self.socketPaths().stream)
+        let endpoints = LocalEndpoints(control: "", stream: testCoreEndpoints().stream)
         let runtime = CoreRuntime(overrides: overrides(place, endpoints: endpoints))
         let here = FileManager.default.currentDirectoryPath
         let before = try FileManager.default.contentsOfDirectory(atPath: here)

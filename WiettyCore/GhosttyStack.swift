@@ -31,8 +31,8 @@ package final class GhosttyStack {
     /// not be built. Stopped by `shutDown()`.
     package let localServer: LocalStreamServer?
 
-    /// The concrete service, for the selection's report and for teardown. Nil when
-    /// the stack could not be built.
+    /// The concrete service, for teardown and for tests. Nil when the stack could
+    /// not be built.
     package private(set) var ghosttyService: GhosttyService?
     private let ghosttyMonitor: GhosttyMonitor?
     /// The profile of a stack that has no service, kept so `profile` reads back
@@ -50,12 +50,12 @@ package final class GhosttyStack {
         }
     }
 
-    /// - Parameter localSocketPath: where `localServer` binds. The app passes
+    /// - Parameter localSocketPath: where `localServer` binds. `CoreRuntime` passes
     ///   `LocalSocketPaths.server()`; a path that cannot be bound is a startup error.
-    /// - Parameter startupFailure: why the app could not give this stack what it
-    ///   needs, or nil when it could: libghostty would not initialise, or the bundled
-    ///   helper the panes' surfaces run is missing, or the socket path could not be
-    ///   made.
+    /// - Parameter startupFailure: why the core could not give this stack what it
+    ///   needs, or nil when it could: the socket path could not be made
+    ///   (`CoreRuntime`). libghostty and the bundled helper are the window's, and a
+    ///   failure of theirs no longer reaches the core's terminals.
     ///   Passed in rather than patched on afterwards so that ONE error both reaches
     ///   `setupError` and is thrown by every terminal action. Reporting one reason
     ///   and throwing a different one sends the user to fix the wrong thing.

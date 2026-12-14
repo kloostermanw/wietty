@@ -130,22 +130,22 @@ final class MCPStatusTrail {
     @MainActor
     private struct Rig {
         let store: ProjectStore
-        let stack: TerminalStack
+        let stack: GhosttyStack
         let servers: CoreServers
         let path: String
 
         init(store: ProjectStore, path: String, remotePort: Int? = 0) {
             self.store = store
             self.path = path
-            stack = TerminalStack(ghosttyHost: FakeSurfaceHost(), helperPath: nil)
-            servers = CoreServers(store: store, streamer: stack.streamer,
+            stack = GhosttyStack.testing()
+            servers = CoreServers(store: store, streamer: stack.hub,
                                   remoteHost: "127.0.0.1", remotePort: remotePort, mcpPort: 0)
         }
 
         /// Everything stopped and awaited, the MCP host's port let go of.
         func end() async {
             await servers.stop()
-            stack.ghostty.shutDown()
+            stack.shutDown()
         }
     }
 
@@ -425,8 +425,8 @@ final class MCPStatusTrail {
         let path = socketPath()
         let (servers, store, stack) = await MainActor.run {
             let store = makeStore()
-            let stack = TerminalStack(ghosttyHost: FakeSurfaceHost(), helperPath: nil)
-            return (CoreServers(store: store, streamer: stack.streamer, mcpPort: 0), store, stack)
+            let stack = GhosttyStack.testing()
+            return (CoreServers(store: store, streamer: stack.hub, mcpPort: 0), store, stack)
         }
         #expect(await !store.remoteEnabled)
 
@@ -440,16 +440,13 @@ final class MCPStatusTrail {
         let state = await servers.controlSource.parts()[ControlPart.workspaces]
         #expect(client.nextWorkspaces() == .state(part: ControlPart.workspaces, value: try #require(state)))
 
-        // As the quit teardown runs it.
-        await MainActor.run {
-            TerminalQuitTeardown.run(stopControl: { servers.stopControl() },
-                                     closePanes: {}, shutDownStack: {})
-        }
+        // As the quit teardown runs it, through `CoreRuntime.stop`.
+        await servers.stopControl()
         #expect(client.endsWithNothing())
         #expect(!isSocket(path))
         #expect(await servers.localControlServer == nil)
         #expect(await servers.controlSource.subscriberCount == 0)
-        await MainActor.run { stack.ghostty.shutDown() }
+        await MainActor.run { stack.shutDown() }
     }
 
     /// One source and one dispatcher for the object's life: a second start, and a
@@ -471,7 +468,7 @@ final class MCPStatusTrail {
         #expect(rig.servers.localControlServer?.isRunning == true)
         rig.servers.stopControl()
         #expect(!isSocket(rig.path))
-        rig.stack.ghostty.shutDown()
+        rig.stack.shutDown()
     }
 
     /// A socket that cannot be bound leaves no server, and the pieces the remote server
@@ -485,7 +482,7 @@ final class MCPStatusTrail {
         // reaches it for `settings.restart_mcp`.
         _ = rig.servers.controlSource
         _ = rig.servers.controlDispatcher
-        rig.stack.ghostty.shutDown()
+        rig.stack.shutDown()
     }
 
     /// The remote server is handed the servers' own source and dispatcher, at its first
