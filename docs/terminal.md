@@ -28,15 +28,16 @@ The terminals have two halves, one per target, and each is built by one type.
 | The core's | `CoreRuntime` (`WiettyCore/CoreRuntime.swift`) | the `GhosttyStack` (`GhosttyService`, the `PaneStreamHub`, the `GhosttyMonitor` and the stream's `LocalStreamServer`), the `ProjectStore` on that service, and `CoreServers` |
 | The window's | `TerminalStack` (`Wietty/TerminalStack.swift`) | the libghostty surface host, the `TerminalPanes` that make every surface, the bundled helper's path, and the two settings kept in `ghostty.cfg` (`DesktopNotificationSetting`, `GhosttyColorSettings`) |
 
-`CoreRuntime` raises the descriptor limit, sweeps the sockets a dead run left, names both of its
-sockets (`LocalSocketPaths.control()` and `LocalSocketPaths.server()`, handed out as
-`LocalEndpoints`), builds the stack with the terminal profile saved last (`TerminalProfileFile`),
-makes the store on the stack's service and job poll, and points the store's scrollback setting at
-the stack. The frontend reaches it only through `ServerRuntime` (`Wietty/ServerRuntime.swift`), its
+`CoreRuntime` raises the descriptor limit, names both of its sockets (`LocalSocketPaths.control()`
+and `LocalSocketPaths.server()`, handed out as `LocalEndpoints`), builds the stack with the terminal
+profile saved last (`TerminalProfileFile`), makes the store on the stack's service and job poll,
+points the store's scrollback setting at the stack, makes the profile's keeper, and last sweeps the
+sockets a dead run left. The frontend reaches it only through `ServerRuntime` (`Wietty/ServerRuntime.swift`), its
 one hold on the core, which calls three things of it: make, start and stop.
 
-`TerminalStack` is handed the stream socket's path and nothing else of the core. It builds the
-surface host, checks the helper, and makes the panes on the stream's socket. `GhosttyStack` holds no
+`TerminalStack` is handed the stream socket's path and the core's startup failure, and nothing else
+of the core. It builds the surface host, checks the helper, and makes the panes on the stream's
+socket. `GhosttyStack` holds no
 surface host: the core makes no surface. The protocols (`TerminalService`, `ScreenStreaming`,
 `SessionMonitoring`) stay because they are test seams: a fake service, a fake hub and a
 `FakeSurfaceHost` (the panes' `PaneSurfaceHosting` and Settings' `GhosttyConfiguring`) are how most
@@ -45,8 +46,8 @@ action reaches when the core's stream socket could not be made or bound, so the 
 actionable message rather than a crash at each call site.
 
 **The launch**, in `WiettyApp.init` and then the window's `task`: `ServerRuntime` makes the core
-(the descriptor limit, the sweep, the stack, the store); `TerminalStack` is made on
-`endpoints.stream`; the local section's `WorkspaceStore` is made on `endpoints.control` (an empty
+(the descriptor limit, the stack, the store, then the sweep); `TerminalStack` is made on
+`endpoints.stream` with the core's `setupError`; the local section's `WorkspaceStore` is made on `endpoints.control` (an empty
 path, one the core could not name, is a section that is unreachable). The window then runs its own
 steps (the memory monitor, the setup error, its wiring) and calls `ServerRuntime.start`, which makes
 the quit teardown once and runs `CoreRuntime.start`: the periodic refresh, clearing the dead sessions,
@@ -58,11 +59,13 @@ stops the core (`CoreRuntime.stop`), which stops the control channel, closes eve
 stops the stream server, unlinking both sockets.
 
 **Two startup failures, each its owner's.** libghostty that would not start or a missing helper is
-the window's (`TerminalStack.setupError`): the window says so and its pane shows nothing, and the
-core's terminals run all the same, so rows still start and the iPad and the browser still show them.
-A stream socket that could not be made or bound is the core's (`ServerRuntime.setupError`, from
-`CoreRuntime.setupError`): every open is refused with that reason, and the control channel still
-serves. The window shows `terminals.setupError ?? runtime.setupError`, its own failure first.
+the window's: the window says so and its pane shows nothing, and the core's terminals run all the
+same, so rows still start and the iPad and the browser still show them. A stream socket that could
+not be made or bound is the core's (`ServerRuntime.setupError`, from `CoreRuntime.setupError`):
+every open is refused with that reason, and the control channel still serves. `TerminalStack` is
+handed the core's failure and its `setupError` is the first of the three, in this order: libghostty,
+the helper, the core's socket. That one sentence is what the window shows at launch and what the
+pane shows in place of a terminal.
 
 The pane in the main window (`RightTerminalView`, drawn in
 `docs/AsciiScreens/ContentView.md`) is not only for local terminals: a remote session tapped
@@ -1785,9 +1788,10 @@ has no panes, and the core's service is the real one. When both are wrong, libgh
 first, because it is the more fundamental failure and a build with that problem usually has the
 helper problem too.
 
-`ContentView` surfaces the first of the two (`terminals.setupError ?? runtime.setupError`, the
-window's own first) on launch rather than waiting for the first click, and `TerminalPaneView` shows
-the window's in place of a terminal.
+`TerminalStack` is handed the core's failure (`coreSetupError`) and reports the first of the three:
+libghostty, then the helper, then the core's socket, since without a helper no surface would reach
+the socket anyway. `ContentView` surfaces that one sentence on launch rather than waiting for the
+first click, and `TerminalPaneView` shows it in place of a terminal.
 
 A stack that failed to build still answers the hub's session census, with an empty set rather than
 leaving the hook nil. The distinction matters: `.unknown` means the query failed and must not end a
