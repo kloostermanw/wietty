@@ -971,7 +971,7 @@ as by a server that does not have it, and nothing changes. No state part carries
 The terminfo name (XTGETTCAP's `TN`) is not a field: it is the `TERM` the server's pty hands its
 children, and the server fills it in. A colour is read in either case and written in lower case. A
 palette of another length than 256 is not refused: it is completed from libghostty's default
-palette, or cut. The server applies the profile to every open terminal and to those opened later,
+palette, or cut, and an entry past the 256th is never read. The server applies the profile to every open terminal and to those opened later,
 then saves it as `terminal-profile.json` in its settings directory, so its terminals start with it on
 the next launch, before the window has connected. A save that fails leaves the profile applied and
 raises a notice ("Could not save the terminal profile: " and the reason).
@@ -983,8 +983,11 @@ Errors, with the server's own words, which never repeat what the client sent:
 | `invalid` | "Invalid " and the field's name, as "Invalid foreground." | a colour that is not `#rrggbb`, `xtversion` over 256 bytes (UTF-8), `enquiry` that is not base64 or decodes to over 256 bytes, an attribute list of over 16 or a number outside `0...65535`, a `color_scheme` that is neither word, a cell of zero width or height or one over `2^32 - 1`. Nothing is applied. |
 | `invalid` | "The parameters are missing or malformed." | params that do not decode |
 
-The window shows nothing for a refusal or a failed request, and logs no error: the next change or
-the next connection sends again.
+The window never sends a text over the limit: it cuts `enquiry` to its first 256 bytes and
+`xtversion` to at most 256 bytes without splitting a character, since both come from the user's
+ghostty configuration with no limit. It shows nothing for a refusal or a failed request. It logs a
+refusal with its code and message, and any other failure only as a failure, each once per
+connection, and the next change or the next connection sends again.
 
 ### The `workspaces` part
 
