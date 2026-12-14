@@ -32,8 +32,9 @@ struct TerminalStack {
     let ghosttyColors: GhosttyColorSettings
 
     /// The ghostty configuration: the real host on a launch, an inert one when
-    /// libghostty would not start, a test's fake.
-    private let configuration: any GhosttyConfiguring
+    /// libghostty would not start, a test's fake. Its profile reaches the terminals'
+    /// models over the local control channel only (`TerminalProfileSender`).
+    let configuration: any GhosttyConfiguring
 
     /// Told the id of every surface the user typed a key in. A stack with no real host
     /// (a test's) has no surface to type in, so nothing is set.
@@ -72,12 +73,16 @@ struct TerminalStack {
     ///   the app's one process.
     /// - Parameter remoteConnections: the connections a pane of another Mac reads its
     ///   connection from at every attempt. Nil: no pane of another Mac can be made.
+    /// - Parameter savedProfile: what the terminals' models start with: the profile the
+    ///   server saved when the window last sent one (`TerminalProfileFile`). A test
+    ///   passes its own, since the sandbox's file is the test host's.
     /// - Parameter makeScreenModel: builds each terminal's model; the real one unless a
     ///   test needs an open that fails (`GhosttyStack.init`).
     init(ghosttyHost: (any GhosttyConfiguring)? = nil,
          helperPath: String? = Self.helperPath(),
          localSocketPath: String? = nil,
          remoteConnections: RemoteConnectionsStore? = nil,
+         savedProfile: TerminalProfile = TerminalProfileFile().read(),
          makeScreenModel: @escaping @MainActor (TerminalSize, _ scrollbackLines: Int, TerminalProfile,
                                                 TerminalModelEffects) throws -> any TerminalScreenModel
              = { try GhosttyVtScreenModel(size: $0, scrollbackLines: $1, profile: $2, effects: $3) }) {
@@ -105,19 +110,18 @@ struct TerminalStack {
         // comes last, since without a helper no surface would reach it anyway.
         let failure = built.error ?? (helper == nil ? .ghosttyHelperMissing : socketFailure)
         // What the model answers with and which notifications it reports come from
-        // the ghostty configuration, read by the host now and again after every
-        // reload (a colour, the notifications switch), so a change in Settings
-        // reaches the core through the reload alone.
+        // the ghostty configuration, which the window reads and sends over the local
+        // control channel (`TerminalProfileSender`) on connect and after every change.
+        // Until it arrives the models answer with what the server saved last.
         let stack = GhosttyStack(localSocketPath: serverPath,
                                  startupFailure: failure,
-                                 profile: built.host.terminalProfile,
+                                 profile: savedProfile,
                                  makeScreenModel: makeScreenModel)
         ghostty = stack
         service = stack.service
         streamer = stack.hub
         monitor = stack.monitor
         desktopNotifications = DesktopNotificationSetting(host: built.host)
-        built.host.onProfileChanged = { [weak stack] in stack?.profile = $0 }
         ghosttyColors = GhosttyColorSettings(host: built.host)
         configuration = built.host
         if let host = built.host as? GhosttySurfaceHost, let helper {

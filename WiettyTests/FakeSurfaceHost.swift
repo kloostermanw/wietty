@@ -203,15 +203,19 @@ extension GhosttyStack {
 extension TerminalStack {
     /// The same, through the app's composition root, over a fake host (a fresh one
     /// unless the test reads it back) and a helper path that passes the check.
+    ///
+    /// The models start from `ghosttyDefault` and not from the sandbox's saved profile,
+    /// which the test host's own window writes when it connects to its server.
     static func testing(host: FakeSurfaceHost = FakeSurfaceHost(),
                         helperPath: String? = "/usr/bin/true",
                         models: RefusingModels? = nil) -> TerminalStack {
         if let models {
             return TerminalStack(ghosttyHost: host, helperPath: helperPath,
-                                 localSocketPath: testServerSocketPath(), makeScreenModel: models.make)
+                                 localSocketPath: testServerSocketPath(), savedProfile: .ghosttyDefault,
+                                 makeScreenModel: models.make)
         }
         return TerminalStack(ghosttyHost: host, helperPath: helperPath,
-                             localSocketPath: testServerSocketPath())
+                             localSocketPath: testServerSocketPath(), savedProfile: .ghosttyDefault)
     }
 }
 

@@ -29,7 +29,7 @@ import WiettyCore
 ///   surface `alive` kept still alive.
 ///
 /// After every reload of the four ways on the one host, the profile the host told
-/// its listener (`onProfileChanged`, which the stack points at the core) is checked
+/// its listener (`onProfileChanged`, which the window's `TerminalProfileSender` sends to the core) is checked
 /// against the profile the same files resolve to then, built without a host
 /// (`GhosttySurfaceHost.appConfigurationProfile()`, so the host under test stays the
 /// one libghostty's callbacks reach), the cell size aside, which only a surface

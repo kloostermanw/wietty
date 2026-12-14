@@ -63,17 +63,21 @@ package final class ControlDispatcher {
         self.primaryAddress = primaryAddress
     }
 
-    /// The seven methods that change the server's settings and agent list, and `notice.dismiss`.
-    /// Only a session of the local socket may call them: any other is answered as for a method
-    /// that does not exist.
+    /// The seven methods that change the server's settings and agent list, `notice.dismiss`
+    /// and `terminal.set_profile`. Only a session of the local socket may call them: any other
+    /// is answered as for a method that does not exist.
     package static let localOnlyMethods: Set<String> = [
         ControlMethod.settingsUpdate, ControlMethod.settingsRestartMCP, ControlMethod.settingsRemoteAccess,
         ControlMethod.agentCreate, ControlMethod.agentUpdate, ControlMethod.agentMove, ControlMethod.agentDelete,
-        ControlMethod.noticeDismiss,
+        ControlMethod.noticeDismiss, ControlMethod.terminalSetProfile,
     ]
 
     /// What `settings.restart_mcp` does. Set by whoever owns the MCP host.
     package var onRestartMCP: @MainActor () -> Void = {}
+
+    /// What `terminal.set_profile` does with a profile it accepted, handed with the
+    /// params as they arrived. Set by whoever owns the terminals.
+    package var onTerminalProfile: @MainActor (TerminalProfile, TerminalProfileSettings) -> Void = { _, _ in }
 
     /// The address `settings.remote_access` builds its URL on.
     private let primaryAddress: @MainActor () -> String?
@@ -118,7 +122,7 @@ package final class ControlDispatcher {
 
     /// A JSON object on success. Never throws: every failure is a `ControlError`.
     ///
-    /// - Parameter local: whether the asking session is one of the local socket. The eight
+    /// - Parameter local: whether the asking session is one of the local socket. The nine
     ///   methods of `localOnlyMethods` are answered for those only.
     package func handle(method: String, params: Data, local: Bool = false) async -> Result<Data, ControlError> {
         if !local, Self.localOnlyMethods.contains(method) { return .failure(Self.unknownMethod) }
@@ -219,6 +223,16 @@ package final class ControlDispatcher {
             case ControlMethod.noticeDismiss:
                 // An id that is not open is answered the same: the notice is gone, as asked.
                 store.notices.dismiss(id: try decode(NoticeParams.self, from: params).notice)
+                return .success(ControlJSON.emptyObject)
+            case ControlMethod.terminalSetProfile:
+                let settings = try decode(TerminalProfileSettings.self, from: params)
+                let profile: TerminalProfile
+                do {
+                    profile = try TerminalProfile(settings: settings)
+                } catch let refusal as TerminalProfileRefusal {
+                    throw ControlError(code: Code.invalid, message: "Invalid \(refusal.field).")
+                }
+                onTerminalProfile(profile, settings)
                 return .success(ControlJSON.emptyObject)
             default:
                 return .failure(Self.unknownMethod)

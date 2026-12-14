@@ -108,6 +108,32 @@ import WiettyShared
         await MainActor.run { stack.ghostty.shutDown() }
     }
 
+    /// The window's profile reaches the terminals through the control channel: after
+    /// `start`, a local `terminal.set_profile` changes the stack's profile and is saved.
+    @Test @MainActor func aProfileSentOnTheLocalChannelReachesTheStackAndIsSaved() async throws {
+        let path = NSTemporaryDirectory() + "srt-\(UUID().uuidString.prefix(8)).sock"
+        let file = TerminalProfileFile(url: TestScratch.root
+            .appendingPathComponent("srt-profile-\(UUID().uuidString)")
+            .appendingPathComponent("terminal-profile.json"))
+        let store = ProjectStore(defaults: suites.make(), service: FakeTerminalService(),
+                                 gitProvider: FakeGitInfoProvider())
+        let runtime = ServerRuntime(store: store, controlPath: path, remoteHost: "127.0.0.1",
+                                    remotePort: 0, mcpPort: 0, profileFile: file)
+        let stack = TerminalStack.testing()
+        defer { stack.ghostty.shutDown() }
+        await runtime.start(terminals: stack)
+        let servers = try #require(runtime.servers)
+        let profile = TerminalProfileSettingsTests.unusual
+
+        let answer = await servers.controlDispatcher.handle(
+            method: ControlMethod.terminalSetProfile, params: try ControlJSON.encode(profile.settings), local: true)
+
+        #expect(try answer.get() == ControlJSON.emptyObject)
+        #expect(stack.ghostty.profile == profile)
+        #expect(file.read() == profile)
+        await servers.stop()
+    }
+
     /// A monitor that records what the store held at the moment it was started, and
     /// keeps the listener it was handed so the test can deliver an event through it.
     private final class RecordingMonitor: SessionMonitoring, @unchecked Sendable {
