@@ -417,8 +417,8 @@ that ends where it started sends nothing. A refusal is the section's
 banner on top of the tab. While the local server is not reachable the list is empty,
 the add form is disabled and the tab draws the line that says so.
 
-The list is a preference like the ports and the bell sound: held on `ProjectStore` on
-the server's side, read over the control channel as the `agents` part, persisted to `~/.config/wietty/config` as `agent.0.name`/`.command`/`.args` (see
+The list is a setting of the server like the ports (and unlike the bell sound, which is
+this window's own, in `UIPreferences`): held on `ProjectStore` on the server's side, read over the control channel as the `agents` part, persisted to `~/.config/wietty/config` as `agent.0.name`/`.command`/`.args` (see
 settings-storage.md), and seeded with Claude on a fresh install so the workspace menu
 is not empty before anyone has been here. Seeding happens only when migrating an
 install that never stored a list, never on an empty file, so deleting the last agent

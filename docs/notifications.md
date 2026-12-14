@@ -238,7 +238,11 @@ announced when it is back: what is still open shows as the row's 🔔 and its st
 The rules a watcher of successive states needed for that (the first state adopted in
 silence, what was known kept through a drop) went with it.
 
-Two Macs that are both the user's each post a banner for one bell, as they did.
+Two Macs that are both the user's each post a banner for one bell, as they did. So
+does an iPad whose app is in the foreground and connected to the Mac that rang: it
+reads the same events, posts its own notification unless its pane shows the row, and
+withdraws it on `attention_cleared`, so visiting the row on any of them takes the
+banner away on all.
 
 ## Tapping one
 
@@ -379,10 +383,10 @@ in words instead.
 
 ## The sound
 
-`ProjectStore.bellSound` is one `BellSound`: silence, the system alert sound
+`UIPreferences.bellSound` is one `BellSound`: silence, the system alert sound
 (`Default`, and what this app played before the setting existed), or one of the
-sounds in `/System/Library/Sounds` by name. It is persisted under
-`wietty.bellSound`, applies to the next notification with no restart, and rides on
+sounds in `/System/Library/Sounds` by name. It is persisted as `bell-sound` in the
+settings file (`docs/settings-storage.md`), applies to the next notification with no restart, and rides on
 the `BellNotification` value rather than being read inside the sink, so what a
 banner will play is something a test can see.
 

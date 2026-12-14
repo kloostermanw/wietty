@@ -17,8 +17,12 @@ Both are opt in and off by default, and both are scoped to a trusted local
 network. The iPadOS client ([wietty-ios](https://github.com/kloostermanw/wietty-ios))
 speaks the same protocol, version 2 of the terminal stream included, and shares the
 controlling side with this app through the
-[wietty-shared](https://github.com/kloostermanw/wietty-shared) package. Any client
-reachable outside the LAN remains future work.
+[wietty-shared](https://github.com/kloostermanw/wietty-shared) package. On the control
+channel it is a client like this app's window for a section of another Mac: it manages
+workspaces and groups, acts on terminals, processes, tests and checks, reads the
+events, and lowers a row's attention. What it leaves out is its own choice, not the
+protocol's (it has no Edit workspace page, for one). Any client reachable outside the
+LAN remains future work.
 
 ## Served side: browser based remote terminal
 
@@ -212,7 +216,7 @@ WS /attach?session=<id>&token=<t>&protocol=2&resize=repaint
 - `session` missing (with `protocol=2`): one `error` with code `session`, then the
   server closes. Nothing is attached. Before version 2 the socket was closed with
   nothing sent, which a client could only read as a lost connection.
-- `resize` is `repaint` or `reflow` (see "Snapshot and repaint" below); missing or
+- `resize` is `repaint` or `reflow` (see "The producer" above); missing or
   unknown means `repaint`.
 
 **Messages.**
@@ -652,6 +656,16 @@ A key typed in a pane, this Mac's own or one showing a row of another Mac, sends
 key (`TypedKeyAttention`), also for a `done` or `error` status with no flag. A remote
 notification carries the program's own words and the name of the Mac, and its banner
 names the row by its wire `label`, a live title included.
+
+The iPad app does the same over its WebSocket connection. It reads each connection's
+events while it is in the foreground, posts a notification for `bell`, `notification`
+and `program_status` unless its pane shows that row, and withdraws it on
+`attention_cleared`. A tap on a row sends `terminal.activate` by the rule under "Controlling
+side: connecting to another instance" below, and a key typed in its pane sends
+`terminal.clear_attention`.
+In the background it is not connected, and since a reconnect replays no event, it then
+learns of nothing but what the state still shows (`needs_attention`, `status`). Its
+own documents describe it (`documentation/Notifications.md` in wietty-ios).
 
 `CoreServers.stopControl()` stops the event hub together with the local control server,
 and is called only at quit. A `RemoteServer` left running after it would get no events.

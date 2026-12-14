@@ -37,6 +37,19 @@ about a terminal already on screen in front of you. Settings → Notifications s
 allows any of this, posts a test notification, and picks the sound.
 See `docs/notifications.md`.
 
+## Remote access
+
+Wietty can be reached over the local network, and can reach another Mac that runs it. Both are off
+until you turn them on in Settings, and both are meant for a trusted network: one shared token
+guards every request, and nothing is encrypted.
+
+With remote access on, this Mac serves its workspaces and terminals. A browser on the same network
+opens a terminal from the URL or QR code Settings shows. Another Mac running Wietty adds this one
+as a remote connection and gets its workspaces as a section of its own sidebar, with the same
+cards, terminals, processes and logs as the local section. The iPad app
+([wietty-ios](https://github.com/kloostermanw/wietty-ios)) is a client of the same protocol.
+See `docs/remote-access.md`.
+
 ## Build
 
 This project uses [XcodeGen](https://github.com/yonaskolb/XcodeGen). `project.yml` is the source
