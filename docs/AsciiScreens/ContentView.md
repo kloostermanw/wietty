@@ -435,7 +435,8 @@ Three pieces, each with one job. `SidebarWidth` is the arithmetic (the 240 point
 sidebar floor, the 480 point pane floor, the 6 points the divider occupies, the
 320 point default, and the clamp), `SidebarDivider` is the hit area, the resize
 cursor and the drag, and `UIPreferences.sidebarWidth` is the persisted value, written
-to `~/.config/wietty/config` under `sidebar-width` (see settings-storage.md). The
+to the window's own settings file, `frontend` beside `config`, under `sidebar-width`
+(see settings-storage.md). The
 live width while a drag is running is `@State` in `ContentView`, and the preference is
 written once, on release, so one drag is one file write rather than one per frame.
 That state starts nil and falls

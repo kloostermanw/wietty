@@ -385,8 +385,8 @@ in words instead.
 
 `UIPreferences.bellSound` is one `BellSound`: silence, the system alert sound
 (`Default`, and what this app played before the setting existed), or one of the
-sounds in `/System/Library/Sounds` by name. It is persisted as `bell-sound` in the
-settings file (`docs/settings-storage.md`), applies to the next notification with no restart, and rides on
+sounds in `/System/Library/Sounds` by name. It is persisted as `bell-sound` in
+`frontend`, the window's own settings file beside `config` (`docs/settings-storage.md`), applies to the next notification with no restart, and rides on
 the `BellNotification` value rather than being read inside the sink, so what a
 banner will play is something a test can see.
 

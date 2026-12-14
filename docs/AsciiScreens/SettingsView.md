@@ -250,7 +250,8 @@ The two colour sections are `SettingsView.colorsSection` and
 the well so a grouped form does not push it past the well.
 
 The first section is Wietty's own sidebar colours, held on `UIPreferences`
-(`SidebarColors`) and persisted to `~/.config/wietty/config` as `color-*` keys (see
+(`SidebarColors`) and persisted to `frontend`, the window's own settings file beside
+`config` (`~/.config/wietty/frontend` unless moved), as `color-*` keys (see
 settings-storage.md). A well is empty (drawing the current default) until a colour is
 set; the reset clears it back to nil, which removes the line. The colours reach the
 sidebar through `EnvironmentValues.sidebarColors`, set once on the sidebar in
@@ -594,7 +595,8 @@ Legend:
   `$preferences.bellSound`: `BellSound.offered` ("None", "Default" for the system alert
   sound, then every sound in `/System/Library/Sounds` by name), plus the stored sound
   when it is no longer installed, so the control names what is missing rather than
-  showing a blank selection. Persisted to `~/.config/wietty/config` under
+  showing a blank selection. Persisted to `frontend`, the window's own settings
+  file beside `config` (`~/.config/wietty/frontend` unless moved), under
   `bell-sound` (see settings-storage.md) and applied to the next notification. `[ Test ]` plays the selection now (`BellSound.play()`), is
   disabled for "None", which has nothing to play, and draws a red caption when the
   file could not be loaded. It previews the file through `NSSound`; `[ Send test
