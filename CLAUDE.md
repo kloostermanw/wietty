@@ -152,12 +152,12 @@ The app is split in two, and the split is enforced by the compiler rather than b
   `CoreServers`), calls `whenControlIsUp` once the local socket listens and before anything
   is awaited, and owns the quit teardown, which needs AppKit and stops only the control
   channel),
-  `TerminalSelection`, and the pane's side of the terminal stream:
-  what tells the server the terminal profile (`TerminalProfileSender`: the host's
+  `TerminalProfileSender` (what tells the server the terminal profile: the host's
   `terminalProfile`, read from the ghostty configuration, sent as `terminal.set_profile` each
   time the local store connects and on every `onProfileChanged`, one request out at a time and
   the latest winning, with `enquiry` and `xtversion` cut to the server's limit so a long value
   never blocks the colours; a refusal is logged once and shown nowhere),
+  `TerminalSelection`, and the pane's side of the terminal stream:
   the bridge each surface's helper connects to (`TerminalBridge`, made per pane by `TerminalPanes`),
   its link to `LocalStreamServer` (`LocalSocketLink`, behind `TerminalStreamLink`), and what decides
   when the pane claims the grid (`PaneGrid`, carried out by `OwnPaneGrid`). The core holds no
