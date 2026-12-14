@@ -9,7 +9,8 @@ import Testing
 ///
 /// The check reads the sources as text. A line names a core type when one of
 /// `forbiddenNames` stands in its code part, which is what comes before the first `//`,
-/// as a whole word: `UnavailableTerminalService` does not name `TerminalService`. A
+/// as a whole word (no letter, digit or underscore on either side, so `Name.member`
+/// counts): `UnavailableTerminalService` does not name `TerminalService`. A
 /// comment may name them: comments describe where a value comes from on the serving
 /// side. Block comments (`/* */`) are not used in this code base, so they are not looked
 /// for, and a line that holds `//` inside a string literal is cut there (a miss, never a
@@ -31,10 +32,14 @@ import Testing
     }
 
     /// The core's types a frontend file may not name in code: the store, the core and
-    /// its servers, the terminal stack and what it hands out.
+    /// its servers, the control channel's parts, the terminal stack and what it hands
+    /// out. `RemoteServer` and `MCPServerHost` are not in it yet: Settings reads their
+    /// `defaultPort` (`ServerSettingsEdits`), a constant that has still to move.
     static let forbiddenNames = ["ProjectStore", "CoreRuntime", "CoreServers", "GhosttyStack",
                                  "GhosttyService", "TerminalService", "PaneStreamHub",
-                                 "ScreenStreaming", "SessionMonitoring"]
+                                 "ScreenStreaming", "SessionMonitoring", "LocalStreamServer",
+                                 "LocalControlServer", "ControlDispatcher", "ControlStateSource",
+                                 "ControlEventHub", "TerminalProfileKeeper", "GhosttyMonitor"]
 
     /// The only file allowed to name them in code.
     static let allowedFile = "ServerRuntime.swift"
@@ -52,7 +57,12 @@ import Testing
     /// type outside a comment, in a file other than `allowedFile`. Also returns how many
     /// files were read, so a directory that is not there cannot pass as a clean one.
     static func violations(in directory: URL) throws -> (files: Int, found: [Violation]) {
-        let words = try forbiddenNames.map { name in (name, try Regex("\\b\(name)\\b")) }
+        // Not `\b`: Swift's default word boundary does not break at a `.` between
+        // letters, so `ProjectStore.member` would pass. Nor a lookbehind, which Swift's
+        // `Regex` does not support: the character before is matched instead.
+        let words = try forbiddenNames.map { name in
+            (name, try Regex("(^|[^A-Za-z0-9_])\(name)([^A-Za-z0-9_]|$)"))
+        }
         let base = directory.resolvingSymlinksInPath().path
         guard let walker = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: nil) else {
             return (0, [])
@@ -124,18 +134,32 @@ import Testing
         ])
     }
 
-    /// Every name of the list is found, each as a whole word.
+    /// Every name of the list is found, each as a whole word, in every form code names
+    /// a type in, and not as a part of a longer word.
     @Test(arguments: forbiddenNames)
     func eachForbiddenNameIsFound(_ name: String) throws {
         let scratch = TestScratch.root.appendingPathComponent("boundary-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: scratch) }
-        let line = "    let value: any \(name)"
-        try [line, "    let longer: \(name)ScreenModelTests"].joined(separator: "\n")
+        let found = [
+            "    let value = \(name).member",
+            "    let value = \(name)(path: \"x\")",
+            "    let value: \(name)",
+            "    let value: any \(name)",
+            "    let values: [\(name)] = []",
+        ]
+        let passed = [
+            "    let longer: \(name)Suffix",
+            "    let longer: Prefix\(name)",
+            "    let longer = \(name)_x",
+        ]
+        try (found + passed).joined(separator: "\n")
             .write(to: scratch.appendingPathComponent("View.swift"), atomically: true, encoding: .utf8)
 
         let result = try Self.violations(in: scratch)
 
-        #expect(result.found == [Violation(file: "View.swift", line: 1, name: name, text: line)])
+        #expect(result.found == found.enumerated().map { index, line in
+            Violation(file: "View.swift", line: index + 1, name: name, text: line)
+        })
     }
 }
