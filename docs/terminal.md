@@ -676,7 +676,9 @@ only, see "The terminal profile" in `docs/remote-access.md`). `TerminalProfileSe
 `onProfileChanged`: after every `reloadConfig()` (a colour or the notifications switch in Settings,
 so no setting needs its own path to the core) and when a surface's cell size first becomes known or
 changes. One request is out at a time, the latest profile wins, and a profile the server already
-confirmed on this connection is not sent again. On the server, `ControlDispatcher` checks the values
+confirmed on this connection is not sent again. The wire form cuts `enquiry` and `xtversion` to the server's 256 bytes,
+so a long `enquiry-response` is answered cut rather than refusing the whole profile, and a refusal
+is logged once per connection with the server's code and message. On the server, `ControlDispatcher` checks the values
 and hands the profile to `TerminalProfileKeeper`, which sets `GhosttyStack.profile` (so it reaches the
 models of open terminals and of new ones) and then saves it as `terminal-profile.json` in the settings
 directory (`TerminalProfileFile`). The stack starts with the profile of that file, or with
