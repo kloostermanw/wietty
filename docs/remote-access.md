@@ -941,6 +941,51 @@ One method dismisses one of the server's notices (2.6.0). Like the seven above i
 
 An id that is not in the list is answered `{}` too: the notice is gone, which is what was asked. The `notices` part a dismissal causes is sent before the answer, so a client that has been answered no longer holds the notice.
 
+### The terminal profile
+
+One method hands the server the terminal profile (2.7.0): what a terminal of this Mac answers a
+program that asks about its colours, its attributes and its cell size. libghostty reads it from the
+ghostty configuration in the window, and the terminals are the server's, so the window sends it,
+each time its local store connects and each time the configuration gives a new one. Like the
+settings it is served on the Unix socket only: a WebSocket connection is answered `unknown-method`,
+as by a server that does not have it, and nothing changes. No state part carries the profile.
+
+| Method | Params | Result |
+|---|---|---|
+| `terminal.set_profile` | the profile, one object (below) | `{}` |
+
+| Field | Type | Meaning |
+|---|---|---|
+| `primary_attributes` | array of integers | `CSI c` |
+| `secondary_attributes` | array of integers | `CSI > c` |
+| `xtversion` | string | `CSI > q` |
+| `enquiry` | string, base64 | the answer to ENQ |
+| `color_scheme` | `"light"` or `"dark"` | `CSI ? 996 n` |
+| `foreground`, `background` | `"#rrggbb"` | `OSC 10`, `OSC 11` |
+| `cursor` | `"#rrggbb"` or absent | `OSC 12` |
+| `palette` | array of `"#rrggbb"` | `OSC 4` |
+| `cell_pixels` | `{ "width", "height" }` or absent | `CSI 14 t`, `CSI 16 t`, mode 2048 |
+| `grapheme_clustering` | boolean | mode 2027's start |
+| `desktop_notifications` | boolean | whether `OSC 9` and `OSC 777` are reported |
+
+The terminfo name (XTGETTCAP's `TN`) is not a field: it is the `TERM` the server's pty hands its
+children, and the server fills it in. A colour is read in either case and written in lower case. A
+palette of another length than 256 is not refused: it is completed from libghostty's default
+palette, or cut. The server applies the profile to every open terminal and to those opened later,
+then saves it as `terminal-profile.json` in its settings directory, so its terminals start with it on
+the next launch, before the window has connected. A save that fails leaves the profile applied and
+raises a notice ("Could not save the terminal profile: " and the reason).
+
+Errors, with the server's own words, which never repeat what the client sent:
+
+| Code | Message | When |
+|---|---|---|
+| `invalid` | "Invalid " and the field's name, as "Invalid foreground." | a colour that is not `#rrggbb`, `xtversion` over 256 bytes (UTF-8), `enquiry` that is not base64 or decodes to over 256 bytes, an attribute list of over 16 or a number outside `0...65535`, a `color_scheme` that is neither word, a cell of zero width or height or one over `2^32 - 1`. Nothing is applied. |
+| `invalid` | "The parameters are missing or malformed." | params that do not decode |
+
+The window shows nothing for a refusal or a failed request, and logs no error: the next change or
+the next connection sends again.
+
 ### The `workspaces` part
 
 A list of workspaces, in sidebar order. A field that is not marked optional is always
@@ -1111,9 +1156,9 @@ and safe to show.
 | Code | From | Meaning |
 |---|---|---|
 | `not-found` | server | no workspace, group or row has that id, no job has that name, no log subscription has that id, or no agent has that id |
-| `invalid` | server | params that are missing or malformed, a kind this Mac cannot open, a folder that cannot be added (missing, not a folder, already a workspace), a blank name, a path `fs.list` cannot list, a job that is already running, a restart of a test or a check, a ninth log subscription, an unknown `notification_source`, an empty agent name or command, an agent position outside the list, or a message that could not be read (also one that is too large) |
+| `invalid` | server | params that are missing or malformed, a kind this Mac cannot open, a folder that cannot be added (missing, not a folder, already a workspace), a blank name, a path `fs.list` cannot list, a job that is already running, a restart of a test or a check, a ninth log subscription, an unknown `notification_source`, an empty agent name or command, an agent position outside the list, a terminal profile value the server refuses, or a message that could not be read (also one that is too large) |
 | `failed` | server | the store refused. The message is the store's own, the words a local failure shows. |
-| `unknown-method` | server | a method the server does not have, or one of the eight local only methods (the seven of "Settings and agents" and `notice.dismiss`) asked over a WebSocket |
+| `unknown-method` | server | a method the server does not have, or one of the nine local only methods (the seven of "Settings and agents", `notice.dismiss` and `terminal.set_profile`) asked over a WebSocket |
 | `timeout` | client | no response within the request timeout |
 | `connection-lost` | client | the link closed before the response, or there is none |
 | `invalid` | client | a request too large to send, or an answer that could not be read |
@@ -1611,6 +1656,10 @@ Since 2.6.0 such a process can also read the server's notices (the `notices` par
 dismiss one (`notice.dismiss`). Both are for the local socket only, like the settings: a
 WebSocket connection is never sent the part and is answered `unknown-method` to the method.
 A notice's sentence never holds the remote access token.
+
+Since 2.7.0 such a process can also set the terminal profile (`terminal.set_profile`), which
+changes what every terminal of this Mac answers a program that asks about its colours and
+attributes. Local only too: a WebSocket connection is answered `unknown-method`.
 
 The serving Mac's own panes use the local socket, which takes no token. It is
 reachable only by this user: its file has mode 0600 and the server closes any
