@@ -112,6 +112,73 @@ import WiettyShared
         #expect(profile.enquiry.count == 256)
     }
 
+    // MARK: Boundaries
+
+    @Test func anAttributeOf65535PassesAnd65536IsRefused() throws {
+        var settings = Self.unusual.settings
+        settings.secondaryAttributes = [65535]
+        #expect(try TerminalProfile(settings: settings).secondaryAttributes == [65535])
+        settings.secondaryAttributes = [65536]
+        #expect(throws: TerminalProfileRefusal(field: "secondary_attributes")) { try TerminalProfile(settings: settings) }
+        settings = Self.unusual.settings
+        settings.primaryAttributes = [65536]
+        #expect(throws: TerminalProfileRefusal(field: "primary_attributes")) { try TerminalProfile(settings: settings) }
+    }
+
+    @Test func sixteenSecondaryAttributesPassAndSeventeenAreRefused() throws {
+        var settings = Self.unusual.settings
+        settings.secondaryAttributes = Array(repeating: 1, count: TerminalProfile.maxAttributes)
+        #expect(try TerminalProfile(settings: settings).secondaryAttributes.count == 16)
+        settings.secondaryAttributes = Array(repeating: 1, count: 17)
+        #expect(throws: TerminalProfileRefusal(field: "secondary_attributes")) { try TerminalProfile(settings: settings) }
+    }
+
+    @Test func anAbsentCursorAndCellReadBackAsNone() throws {
+        let json = String(decoding: try ControlJSON.encode(Self.unusual.settings), as: UTF8.self)
+        var object = try #require(try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        object["cursor"] = nil
+        object["cell_pixels"] = nil
+        let settings = try ControlJSON.decode(TerminalProfileSettings.self,
+                                              from: try JSONSerialization.data(withJSONObject: object))
+        let profile = try TerminalProfile(settings: settings)
+        #expect(profile.cursor == nil)
+        #expect(profile.cellPixels == nil)
+    }
+
+    /// The tail past 256 is cut before it is read, so a bad entry there refuses nothing.
+    @Test func aBadPaletteEntryPastTheCutRefusesNothing() throws {
+        var settings = Self.unusual.settings
+        settings.palette += ["not a colour"]
+        #expect(try TerminalProfile(settings: settings).palette == Self.unusual.palette)
+    }
+
+    // MARK: The cut on the way out
+
+    /// The window sends what its configuration says, and the server refuses a text over its
+    /// limit, so the wire form is cut to the limit: the server then accepts it.
+    @Test func aLongEnquiryIsCutToTheFirst256Bytes() throws {
+        var profile = Self.unusual
+        profile.enquiry = (0..<300).map { UInt8($0 % 256) }
+        let back = try TerminalProfile(settings: profile.settings)
+        #expect(back.enquiry == Array(profile.enquiry.prefix(TerminalProfile.maxTextBytes)))
+    }
+
+    @Test func aLongXtversionIsCutTo256Bytes() throws {
+        var profile = Self.unusual
+        profile.xtversion = String(repeating: "v", count: 300)
+        let back = try TerminalProfile(settings: profile.settings)
+        #expect(back.xtversion == String(repeating: "v", count: 256))
+    }
+
+    /// The 256th byte falls inside a character of three bytes, which is left out whole.
+    @Test func anXtversionIsNeverCutInsideACharacter() throws {
+        var profile = Self.unusual
+        profile.xtversion = String(repeating: "v", count: 254) + "\u{20AC}" + "tail"
+        let back = try TerminalProfile(settings: profile.settings)
+        #expect(back.xtversion == String(repeating: "v", count: 254))
+        #expect(back.xtversion.utf8.count <= TerminalProfile.maxTextBytes)
+    }
+
     @Test func aShortPaletteIsCompletedAndALongOneCut() throws {
         var settings = Self.unusual.settings
         settings.palette = Array(settings.palette.prefix(10))

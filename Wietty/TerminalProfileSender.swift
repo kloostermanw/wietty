@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 import WiettyCore
 import WiettyShared
 
@@ -15,11 +16,19 @@ import WiettyShared
 /// made when the first ends with the profile there is then, so the latest profile wins. A
 /// profile equal to the one the server confirmed on this connection is not sent again. A
 /// failed or refused request confirms nothing and is not retried by itself: the next
-/// change or the next connection sends again. Nothing is shown and no error is logged.
+/// change or the next connection sends again. Nothing is shown. A refusal is logged with
+/// the server's code and message (its own words, which never repeat what was sent), and
+/// any other failure only as a failure, each once per connection.
 @MainActor
 final class TerminalProfileSender {
     private let current: @MainActor () -> TerminalProfile
     private let send: @MainActor (TerminalProfile) async throws -> Void
+    private let log: @MainActor (String) -> Void
+
+    private static let logger = Logger(subsystem: "eu.kloosterman.wietty", category: "terminal-profile")
+    /// The lines logged on this connection, so a refusal repeated by every change is
+    /// logged once.
+    private var logged: Set<String> = []
 
     private var isConnected = false
     /// Counts connections, so a request of an earlier one confirms nothing for the next.
@@ -35,10 +44,13 @@ final class TerminalProfileSender {
     /// - Parameters:
     ///   - current: the host's profile now.
     ///   - send: one request; throws when it fails or is refused.
+    ///   - log: where a failure is written. A test passes its own.
     init(current: @escaping @MainActor () -> TerminalProfile,
-         send: @escaping @MainActor (TerminalProfile) async throws -> Void) {
+         send: @escaping @MainActor (TerminalProfile) async throws -> Void,
+         log: @escaping @MainActor (String) -> Void = { logger.error("\($0, privacy: .public)") }) {
         self.current = current
         self.send = send
+        self.log = log
     }
 
     /// The local store became connected: what it confirmed before is forgotten.
@@ -46,6 +58,7 @@ final class TerminalProfileSender {
         isConnected = true
         connection += 1
         confirmed = nil
+        logged = []
         ask()
     }
 
@@ -71,18 +84,35 @@ final class TerminalProfileSender {
         guard profile != confirmed else { return }
         let connection = connection
         inFlight = Task { @MainActor [weak self, send] in
-            let succeeded = (try? await send(profile)) != nil
-            self?.ended(profile, succeeded: succeeded, on: connection)
+            var failure: (any Error)?
+            do { try await send(profile) } catch { failure = error }
+            self?.ended(profile, failure: failure, on: connection)
         }
     }
 
-    private func ended(_ profile: TerminalProfile, succeeded: Bool, on connection: Int) {
+    private func ended(_ profile: TerminalProfile, failure: (any Error)?, on connection: Int) {
         inFlight = nil
-        if succeeded, connection == self.connection { confirmed = profile }
+        if let failure {
+            report(failure)
+        } else if connection == self.connection {
+            confirmed = profile
+        }
         if owed {
             owed = false
             ask()
         }
+    }
+
+    /// Logs a failure once per connection. A refusal's code and message are the server's
+    /// own; of any other error nothing is repeated.
+    private func report(_ failure: any Error) {
+        let line = if let refusal = failure as? ControlError {
+            "terminal.set_profile refused: \(refusal.code) \(refusal.message)"
+        } else {
+            "terminal.set_profile failed"
+        }
+        guard logged.insert(line).inserted else { return }
+        log(line)
     }
 
     /// Whether a state of the local store is one the sender sends on.

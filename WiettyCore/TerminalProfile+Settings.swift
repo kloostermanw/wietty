@@ -18,10 +18,11 @@ package struct TerminalProfileRefusal: Error, Equatable {
 /// ENQ as base64. `terminfoName` does not travel: it is the `TERM` the server's pty
 /// hands its children, so the server fills in its own.
 extension TerminalProfile {
-    /// The most bytes `xtversion` (UTF-8) and the decoded `enquiry` may hold.
-    private static let maxTextBytes = 256
+    /// The most bytes `xtversion` (UTF-8) and the decoded `enquiry` may hold: the server
+    /// refuses more, and `settings` cuts to it.
+    package static let maxTextBytes = 256
     /// The most numbers an attribute list may hold.
-    private static let maxAttributes = 16
+    package static let maxAttributes = 16
 
     /// Throws `TerminalProfileRefusal` for a value the server refuses. A palette of
     /// another length than 256 is not refused: it is completed from `ghosttyDefault`'s
@@ -44,10 +45,10 @@ extension TerminalProfile {
         let foreground = try Self.colour(settings.foreground, field: "foreground")
         let background = try Self.colour(settings.background, field: "background")
         let cursor = try settings.cursor.map { try Self.colour($0, field: "cursor") }
-        var palette = try settings.palette.map { try Self.colour($0, field: "palette") }
+        // Cut first, so an entry past the cut is never read.
         let full = Self.ghosttyDefault.palette
+        var palette = try settings.palette.prefix(full.count).map { try Self.colour($0, field: "palette") }
         if palette.count < full.count { palette += full[palette.count...] }
-        palette = Array(palette.prefix(full.count))
         var cell: CellPixels?
         if let pixels = settings.cellPixels {
             let range = 1...Int(UInt32.max)
@@ -64,12 +65,18 @@ extension TerminalProfile {
     }
 
     /// The profile as `terminal.set_profile` carries it.
+    ///
+    /// `enquiry` is cut to its first `maxTextBytes` bytes and `xtversion` to at most that
+    /// many bytes of UTF-8, never inside a character, because the server refuses more and
+    /// both come from the user's ghostty configuration with no limit. So a profile with a
+    /// longer text does not come back equal from `init(settings:)`: that is intended, the
+    /// server answers with the cut text rather than refusing the whole profile.
     package var settings: TerminalProfileSettings {
         TerminalProfileSettings(
             primaryAttributes: primaryAttributes.map(Int.init),
             secondaryAttributes: secondaryAttributes.map(Int.init),
-            xtversion: xtversion,
-            enquiry: Data(enquiry).base64EncodedString(),
+            xtversion: Self.cut(xtversion),
+            enquiry: Data(enquiry.prefix(Self.maxTextBytes)).base64EncodedString(),
             colorScheme: colorScheme == .light ? "light" : "dark",
             foreground: Self.hex(foreground),
             background: Self.hex(background),
@@ -78,6 +85,19 @@ extension TerminalProfile {
             cellPixels: cellPixels.map { .init(width: Int($0.width), height: Int($0.height)) },
             graphemeClustering: graphemeClustering,
             desktopNotifications: desktopNotifications)
+    }
+
+    /// The longest start of `text`, in whole characters, that fits in `maxTextBytes` bytes.
+    private static func cut(_ text: String) -> String {
+        guard text.utf8.count > maxTextBytes else { return text }
+        var kept = ""
+        var bytes = 0
+        for character in text {
+            bytes += character.utf8.count
+            guard bytes <= maxTextBytes else { break }
+            kept.append(character)
+        }
+        return kept
     }
 
     private static func attributes(_ values: [Int], field: String) throws -> [UInt16] {
