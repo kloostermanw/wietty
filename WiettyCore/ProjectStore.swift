@@ -194,10 +194,11 @@ package final class ProjectStore: SettingsPairSource {
     package let settingsWriter: SettingsWriter
 
     /// The window's two settings a migrating launch found in the old `UserDefaults`
-    /// (the bell sound and the sidebar's width), under their config names. Emitted by
-    /// the seed write only, so the window's move (`FrontendSettingsFile`) finds them in
-    /// `config`; emptied right after it, so no later write emits them and they stay as
-    /// lines the writer keeps and does not own.
+    /// (the bell sound and the sidebar's width), under their config names. Emitted until
+    /// a write of `config` succeeds (the seed, or a later write of the run when the seed
+    /// failed), so the window's move (`FrontendSettingsFile`) finds them in `config`;
+    /// emptied by that write (`writeSettings`), so no later write emits them and they
+    /// stay as lines the writer keeps and does not own.
     @ObservationIgnored private var migratedWindowPairs: [(key: String, value: String)] = []
     private let service: TerminalService
     private let gitProvider: GitInfoProviding
@@ -380,7 +381,7 @@ package final class ProjectStore: SettingsPairSource {
         defer { holdsSaves = false }
         mutate()
         guard settingsSnapshot != before else { return }
-        guard settingsWriter.write() else {
+        guard writeSettings() else {
             let s = before
             scrollbackLines = s.scrollbackLines
             checkIntervals = s.checkIntervals
@@ -818,9 +819,6 @@ package final class ProjectStore: SettingsPairSource {
             if persistSettings() {
                 for key in migratedDefaultsKeys { defaults.removeObject(forKey: key) }
             }
-            // Whether or not the seed was written: a failed seed keeps the defaults,
-            // and the next launch migrates them again.
-            migratedWindowPairs = []
         }
     }
 
@@ -2878,10 +2876,18 @@ package final class ProjectStore: SettingsPairSource {
     @discardableResult
     private func persistSettings() -> Bool {
         if holdsSaves { return true }
-        let wrote = settingsWriter.write()
+        let wrote = writeSettings()
         // Reported here rather than inside the writer, because this is the object
         // with somewhere to put it: a notice is what the UI shows.
         if let failure = settingsWriter.lastError { notices.raise(failure) }
+        return wrote
+    }
+
+    /// The one call of the writer. A write that succeeded has put a migrating launch's
+    /// window pairs in `config`, so they are emitted no more.
+    private func writeSettings() -> Bool {
+        let wrote = settingsWriter.write()
+        if wrote { migratedWindowPairs = [] }
         return wrote
     }
 
@@ -2927,7 +2933,7 @@ package final class ProjectStore: SettingsPairSource {
         for (i, project) in projects.enumerated() {
             pairs.append(contentsOf: Self.workspacePairs(project, index: i))
         }
-        // Empty except during a migrating launch's seed write.
+        // Empty except until a migrating launch's first write that succeeds.
         pairs.append(contentsOf: migratedWindowPairs)
         return pairs
     }

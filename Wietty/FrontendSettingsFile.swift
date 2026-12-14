@@ -16,7 +16,9 @@ final class FrontendSettingsFile {
 
     private let file: WiettyConfigFile
     /// False after a launch that could not read the file, so an unreadable file is
-    /// left for the user to fix rather than overwritten with defaults.
+    /// left for the user to fix rather than overwritten with defaults. False too when
+    /// there was no file and `config` could not be read: the move waits for the launch
+    /// that can read it, rather than a change now writing a file it would never make.
     private let persistable: Bool
     /// The window's values at launch, after the move from `config` when there was no file.
     let values: [String: String]
@@ -38,7 +40,14 @@ final class FrontendSettingsFile {
             }
             return
         }
-        let moved = ((try? config.read()) ?? [:]).filter { UIPreferencesKeys.all.contains($0.key) }
+        // No sentence when `config` cannot be read: the store reports that itself.
+        guard let held = try? config.read() else {
+            values = [:]
+            readFailure = nil
+            persistable = false
+            return
+        }
+        let moved = held.filter { UIPreferencesKeys.all.contains($0.key) }
         values = moved
         readFailure = nil
         persistable = true
@@ -50,7 +59,7 @@ final class FrontendSettingsFile {
     }
 
     /// Writes the pairs. Returns the failure's sentence, or nil. Writes nothing after a
-    /// read failure. A key of the window's that the pairs leave out loses its line,
+    /// read failure, of this file or of the `config` it would have moved from. A key of the window's that the pairs leave out loses its line,
     /// which is how a setting back at its default leaves the file.
     func write(_ pairs: [(key: String, value: String)]) -> String? {
         guard persistable else { return nil }
