@@ -25,10 +25,8 @@ struct GhosttyOverrideFile {
     /// there would be read by Ghostty.app too.
     static var defaultURL: URL {
         // Under a test host, the run's own sandbox: the suite runs inside the real
-        // app, which builds the colour settings over this path. See `TestHost`.
-        guard !TestHost.isActive else { return TestHost.sandbox.appendingPathComponent("ghostty.cfg") }
-        return URL(fileURLWithPath: NSHomeDirectory())
-            .appendingPathComponent(".config/wietty/ghostty.cfg")
+        // app, which builds the colour settings over this path. See `SettingsDirectory`.
+        SettingsDirectory.url.appendingPathComponent("ghostty.cfg")
     }
 
     init(url: URL = GhosttyOverrideFile.defaultURL) {

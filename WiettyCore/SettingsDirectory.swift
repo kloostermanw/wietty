@@ -1,0 +1,26 @@
+import Foundation
+
+/// Where Wietty's files are: `config`, `frontend`, `ghostty.cfg`, the prompt
+/// templates and the saved terminal profile.
+///
+/// One server serves one directory (issue #84, phase 5), so this is also what says
+/// which server an app belongs to. Under a test host it is the run's sandbox and
+/// nothing overrides that, so a test run cannot be pointed at a real directory.
+package enum SettingsDirectory {
+    /// Moves the directory, for a build run beside an installed Wietty.
+    package static let environmentKey = "WIETTY_CONFIG_DIR"
+
+    package static var url: URL {
+        resolve(testHost: TestHost.isActive, sandbox: TestHost.sandbox,
+                environment: ProcessInfo.processInfo.environment, home: NSHomeDirectory())
+    }
+
+    package static func resolve(testHost: Bool, sandbox: URL, environment: [String: String],
+                                home: String) -> URL {
+        if testHost { return sandbox }
+        if let moved = environment[environmentKey], !moved.isEmpty {
+            return URL(fileURLWithPath: moved, isDirectory: true)
+        }
+        return URL(fileURLWithPath: home).appendingPathComponent(".config/wietty")
+    }
+}

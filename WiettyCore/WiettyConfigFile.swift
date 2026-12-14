@@ -15,16 +15,14 @@ import Foundation
 package struct WiettyConfigFile {
     package let url: URL
 
-    /// `~/.config/wietty/config`, beside `ghostty.cfg`.
+    /// `config` in the settings directory (`~/.config/wietty` unless moved), beside `ghostty.cfg`.
     ///
     /// Under a test host this is a file in that run's own sandbox instead. The suite
     /// runs inside the real app, which builds a store with default arguments, so
     /// without this the developer's own settings are what the tests read and rewrite.
-    /// See `TestHost`.
+    /// See `SettingsDirectory` and `TestHost`.
     package static var defaultURL: URL {
-        guard !TestHost.isActive else { return TestHost.sandbox.appendingPathComponent("config") }
-        return URL(fileURLWithPath: NSHomeDirectory())
-            .appendingPathComponent(".config/wietty/config")
+        SettingsDirectory.url.appendingPathComponent("config")
     }
 
     package init(url: URL = WiettyConfigFile.defaultURL) {
