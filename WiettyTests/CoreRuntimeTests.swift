@@ -85,6 +85,8 @@ import WiettyShared
         var overrides = overrides(place)
         overrides.monitor = monitor
         let runtime = CoreRuntime(overrides: overrides)
+        // Also when a check below fails; a second stop does nothing.
+        defer { runtime.stop() }
         var controlUp = false
         await runtime.start { controlUp = FileManager.default.fileExists(atPath: runtime.endpoints.control) }
         #expect(monitor.starts == 1)
@@ -115,6 +117,8 @@ import WiettyShared
         var overrides = overrides(place, defaults: defaults)
         overrides.monitor = monitor
         let runtime = CoreRuntime(overrides: overrides)
+        // Also when a check below fails; a second stop does nothing.
+        defer { runtime.stop() }
         #expect(runtime.store.projects.flatMap(\.terminals).map(\.sessionId) == [dead])
         var sessionsAtStart: [String]?
         monitor.onStart = { sessionsAtStart = runtime.store.projects.flatMap(\.terminals).map(\.sessionId) }
@@ -123,12 +127,25 @@ import WiettyShared
 
         #expect(monitor.starts == 1)
         #expect(sessionsAtStart == [""])
+        // The handler is the store's: an event for the wiped id finds no row, and one
+        // for a live row reaches the store.
+        let handler = try #require(monitor.handler)
+        handler(.bell(sessionId: dead))
+        #expect(runtime.store.attention.isEmpty)
+        let workspace = try #require(runtime.store.projects.first)
+        await runtime.store.openTerminal(for: workspace)
+        let live = try #require(runtime.store.projects.first?.terminals.first { !$0.sessionId.isEmpty })
+        #expect(live.sessionId.hasPrefix(GhosttyService.sessionPrefix))
+        handler(.bell(sessionId: live.sessionId))
+        #expect(runtime.store.attention == [live.id])
         await finish(runtime)
     }
 
     @Test func aSecondStartMakesNothingNew() async throws {
         let place = try Place()
         let runtime = CoreRuntime(overrides: overrides(place))
+        // Also when a check below fails; a second stop does nothing.
+        defer { runtime.stop() }
         var calls = 0
         await runtime.start { calls += 1 }
         let servers = try #require(runtime.servers)
@@ -147,6 +164,8 @@ import WiettyShared
     @Test func stopClosesTheTerminalsAndUnlinksBothSockets() async throws {
         let place = try Place()
         let runtime = CoreRuntime(overrides: overrides(place))
+        // Also when a check below fails; a second stop does nothing.
+        defer { runtime.stop() }
         await runtime.start()
         #expect(isSocket(runtime.endpoints.control))
         #expect(isSocket(runtime.endpoints.stream))
@@ -163,6 +182,72 @@ import WiettyShared
         await runtime.servers?.stop()
     }
 
+    /// A terminal's model that says when it is let go, which closing its terminal does
+    /// (`GhosttyService.closeAll` drops the registry's one reference).
+    private final class WatchedModel: TerminalScreenModel, @unchecked Sendable {
+        private let inner: GhosttyVtScreenModel
+        private let onRelease: @Sendable () -> Void
+
+        init(_ inner: GhosttyVtScreenModel, onRelease: @escaping @Sendable () -> Void) {
+            self.inner = inner
+            self.onRelease = onRelease
+        }
+
+        deinit { onRelease() }
+
+        func write(_ bytes: [UInt8]) { inner.write(bytes) }
+        func resize(to size: TerminalSize) { inner.resize(to: size) }
+        func paintFrame() -> [UInt8] { inner.paintFrame() }
+        func repaintFrame() -> (size: TerminalSize, frame: [UInt8])? { inner.repaintFrame() }
+        func snapshotFrame() -> TerminalSnapshotFrame { inner.snapshotFrame() }
+        var isAlternateScreen: Bool { inner.isAlternateScreen }
+        func snapshot() -> Data { inner.snapshot() }
+        func text(maxLines: Int) -> String { inner.text(maxLines: maxLines) }
+        var size: TerminalSize { inner.size }
+        func apply(_ profile: TerminalProfile) { inner.apply(profile) }
+    }
+
+    /// For each model let go, whether the control socket was still there.
+    private final class Releases: @unchecked Sendable {
+        private let lock = NSLock()
+        private var seen: [Bool] = []
+        var controlSocketThere: [Bool] { lock.withLock { seen } }
+        func record(_ there: Bool) { lock.withLock { seen.append(there) } }
+    }
+
+    /// `stop` stops the control channel before it closes the terminals, so no client
+    /// asks anything of a terminal that is being closed. Seen from the terminal: when
+    /// its model is let go, inside `stop`, the control socket is gone already. The
+    /// terminal runs a program that writes nothing, so no read of the stream holds its
+    /// model at that moment.
+    @Test func stopEndsTheControlChannelBeforeItClosesTheTerminals() async throws {
+        let place = try Place()
+        var overrides = overrides(place)
+        let control = try #require(overrides.endpoints).control
+        let releases = Releases()
+        overrides.makeScreenModel = { size, lines, profile, effects in
+            WatchedModel(try GhosttyVtScreenModel(size: size, scrollbackLines: lines, profile: profile,
+                                                  effects: effects)) {
+                var info = stat()
+                releases.record(lstat(control, &info) == 0)
+            }
+        }
+        let runtime = CoreRuntime(overrides: overrides)
+        // Also when a check below fails; a second stop does nothing.
+        defer { runtime.stop() }
+        await runtime.start()
+        #expect(isSocket(control))
+        let folder = try workspaceFolder(in: place)
+        _ = try await runtime.stack.service.open(folder: folder, existingWindowId: nil, command: "/bin/sleep 600")
+        #expect(releases.controlSocketThere.isEmpty)
+
+        runtime.stop()
+
+        // Let go inside `stop`, after the control socket was unlinked.
+        #expect(releases.controlSocketThere == [false])
+        await runtime.servers?.stop()
+    }
+
     /// A stream socket that cannot be bound is the stack's startup error, which every
     /// open fails with. The control channel does not depend on it and is served.
     @Test func aStreamSocketThatCannotBeBoundRefusesEveryOpenAndStillServesControl() async throws {
@@ -174,6 +259,8 @@ import WiettyShared
         let paths = testCoreEndpoints()
         let endpoints = LocalEndpoints(control: paths.control, stream: blocker + "/s.sock")
         let runtime = CoreRuntime(overrides: overrides(place, endpoints: endpoints))
+        // Also when a check below fails; a second stop does nothing.
+        defer { runtime.stop() }
         let reason = try #require(runtime.setupError)
         #expect(runtime.stack.ghosttyService == nil)
 
@@ -194,6 +281,8 @@ import WiettyShared
         let place = try Place()
         let endpoints = LocalEndpoints(control: "", stream: testCoreEndpoints().stream)
         let runtime = CoreRuntime(overrides: overrides(place, endpoints: endpoints))
+        // Also when a check below fails; a second stop does nothing.
+        defer { runtime.stop() }
         let here = FileManager.default.currentDirectoryPath
         let before = try FileManager.default.contentsOfDirectory(atPath: here)
         var calls = 0
@@ -215,13 +304,16 @@ import WiettyShared
         let unusual = TerminalProfileSettingsTests.unusual
         try place.profileFile.write(unusual.settings)
         let runtime = CoreRuntime(overrides: overrides(place))
+        // Also when a check below fails; a second stop does nothing.
+        defer { runtime.stop() }
         #expect(runtime.stack.profile == unusual)
-        runtime.stop()
     }
 
     @Test func aProfileRequestReachesTheStackAndTheFile() async throws {
         let place = try Place()
         let runtime = CoreRuntime(overrides: overrides(place))
+        // Also when a check below fails; a second stop does nothing.
+        defer { runtime.stop() }
         await runtime.start()
         let servers = try #require(runtime.servers)
         let profile = TerminalProfileSettingsTests.unusual
@@ -238,8 +330,9 @@ import WiettyShared
     @Test func theStoresScrollbackReachesTheService() throws {
         let place = try Place()
         let runtime = CoreRuntime(overrides: overrides(place))
+        // Also when a check below fails; a second stop does nothing.
+        defer { runtime.stop() }
         runtime.store.scrollbackLines = 4321
         #expect(runtime.stack.ghosttyService?.scrollbackLines() == 4321)
-        runtime.stop()
     }
 }
