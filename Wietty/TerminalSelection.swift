@@ -21,8 +21,10 @@ import WiettyShared
 /// core sends this window as `show_terminal` once the row is in the state
 /// (`ControlEventRouter`).
 ///
-/// `current` is what `GhosttyService.displayedSessionChanged` is told, so "the
-/// session on screen" means what it meant while the selection was a session.
+/// `current` is the session on screen: what the pane is drawn for
+/// (`TerminalPaneInputs`), so "the session on screen" means what it meant while the
+/// selection was a session. The core is not told it: which terminal a window shows is
+/// the window's own business.
 ///
 /// Owned by `WiettyApp` rather than by `ContentView`, for the reason `PaneRouter` is:
 /// the app menu can reach it and a view's `@State` cannot be reached from `commands`.
@@ -44,10 +46,10 @@ final class TerminalSelection {
     /// that has no session.
     private(set) var current: String?
 
-    /// Told after every change of `current`, with both sides of it. Wired by the app
-    /// to the service (`GhosttyService.displayedSessionChanged`). A change of session
-    /// is not a selection: a restart of the selected row arrives here and nowhere
-    /// else.
+    /// Told after every change of `current`, with both sides of it. Nothing of the app
+    /// listens today (the core used to be told, and no longer is); the tests read the
+    /// changes through it. A change of session is not a selection: a restart of the
+    /// selected row arrives here and nowhere else.
     @ObservationIgnored var onChanged: ((_ previous: String?, _ current: String?) -> Void)?
     /// Told when a row of this Mac is put in the pane by `select(row:)`, also when
     /// that row was the selected one already. Wired by the app to `PaneRouter`,

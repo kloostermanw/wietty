@@ -13,10 +13,11 @@ struct WiettyApp: App {
     /// Which row of this Mac the pane shows. Owned here rather than by `ContentView`
     /// for the reason `router` is. See `TerminalSelection`.
     @State private var selection: TerminalSelection
-    /// The core: its store, the MCP and LAN servers, and the teardown that closes every
-    /// terminal when the app quits. Owned here rather than by `ContentView`, because
-    /// what runs is the app's business and phase 5 makes it outlive any window. The one
-    /// thing of the frontend that holds the core's store (see `ServerRuntime`).
+    /// The core (its store, its terminals, the MCP and LAN servers), and the teardown
+    /// that closes the panes and stops it when the app quits. Owned here rather than by
+    /// `ContentView`, because what runs is the app's business and phase 5 makes it
+    /// outlive any window. The one thing of the frontend that holds the core (see
+    /// `ServerRuntime`).
     @State private var runtime: ServerRuntime
     @State private var updates = UpdateService()
     @State private var remoteConnections: RemoteConnectionsStore
@@ -61,21 +62,14 @@ struct WiettyApp: App {
     static let mainWindowID = "main"
 
     init() {
-        // Before anything opens a descriptor in numbers: every live terminal costs
-        // several, and an app launched from the Finder may hold only 256. Under a test
-        // host too, where it is harmless, so the suite runs the call.
-        let descriptors = DescriptorLimit.raise()
-        GhosttyLog.stack.notice("""
-            open descriptor limit \(descriptors.before, privacy: .public) -> \(descriptors.after, privacy: .public)
-            """)
+        // The core first: it raises the descriptor limit, sweeps the sockets of runs
+        // that are gone, and names the two sockets the window connects to.
+        let core = ServerRuntime()
+        _runtime = State(wrappedValue: core)
         // Before the stack, which builds the remote panes on it.
         let connections = RemoteConnectionsStore()
-        let stack = TerminalStack(remoteConnections: connections)
+        let stack = TerminalStack(streamPath: core.endpoints.stream, remoteConnections: connections)
         _terminals = State(wrappedValue: stack)
-        // Makes the core's store on the stack and introduces its scrollback setting to
-        // the stack, before any terminal can be opened.
-        let core = ServerRuntime(terminals: stack)
-        _runtime = State(wrappedValue: core)
         let paneSelection = TerminalSelection()
         let paneRouter = PaneRouter()
         _selection = State(wrappedValue: paneSelection)
@@ -83,12 +77,14 @@ struct WiettyApp: App {
         // Before any scene exists. See `TerminalSelectionWiring`.
         //
         // The local section's store is made first, because the selection names one
-        // of its rows. The path names this process, as the server's does
-        // (`CoreServers.startControl`).
-        let local = WorkspaceStore.local(path: { try? LocalSocketPaths.control() })
+        // of its rows. Its socket is the core's; an empty path is one the core could
+        // not name, which the store finds unreachable.
+        let local = WorkspaceStore.local(path: {
+            let path = core.endpoints.control
+            return path.isEmpty ? nil : path
+        })
         _localWorkspaces = State(wrappedValue: local)
-        TerminalSelectionWiring.connect(selection: paneSelection, terminals: stack,
-                                        router: paneRouter, local: local)
+        TerminalSelectionWiring.connect(selection: paneSelection, router: paneRouter, local: local)
         // Converted in the closure, so the sender compares profiles, not their wire form.
         let configuration = stack.configuration
         let sender = TerminalProfileSender(current: { configuration.terminalProfile },

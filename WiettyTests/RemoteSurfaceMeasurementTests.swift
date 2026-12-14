@@ -41,9 +41,10 @@ import WiettyCore
 ///   turn, own surfaces after own ones and after viewers: which late
 ///   backgrounds (`OSC 11`) and clipboard writes (`OSC 52`) of an old surface reach
 ///   its successor.
-/// - LOCAL: a terminal of this Mac (a real `TerminalStack`) shown through the stack's
-///   own `TerminalPanes`, its surface made from the model's snapshot and compared with
-///   the model, also after a hide, more output while hidden, and a show (step 2b).
+/// - LOCAL: a terminal of this Mac (a core of the test's own and a real
+///   `TerminalStack` on it) shown through the stack's own `TerminalPanes`, its surface
+///   made from the model's snapshot and compared with the model, also after a hide,
+///   more output while hidden, and a show (step 2b).
 /// - SHOW-LOCAL: the time from `TerminalPanes.open` to the pane's first `live` and to
 ///   the snapshot written to the helper, for a terminal of this Mac with 10,000 lines
 ///   of history, 20 shows, with the median and the worst (step 2b, section 10).
@@ -979,9 +980,10 @@ struct RemoteSurfaceMeasurementTests {
 
     // MARK: LOCAL. A terminal of this Mac through TerminalPanes
 
-    /// A terminal of this Mac shown as the app shows it: a real `TerminalStack` on this
-    /// rig's host (a real pty, model, hub and `LocalStreamServer`), the terminal opened
-    /// through its service, and its pane opened through the stack's own `TerminalPanes`,
+    /// A terminal of this Mac shown as the app shows it: a core of the test's own (a
+    /// real pty, model, hub and `LocalStreamServer`) and a real `TerminalStack` on this
+    /// rig's host, the terminal opened through the core's service, and its pane opened
+    /// through the stack's own `TerminalPanes`,
     /// so the surface is made on show from the model's snapshot and destroyed on hide.
     /// The pane is shown once first, so its claim of the grid is made before the
     /// history is written and no reflow of the history comes into it. Then the terminal
@@ -1896,13 +1898,15 @@ private final class SurfaceRig {
     }
 }
 
-/// This Mac's terminals as the app has them, on a rig's host: a real `TerminalStack`
-/// (pty, model, hub, `LocalStreamServer`) with its own `TerminalPanes`, and a second
-/// set of panes built the same way whose links are timed (`probedPanes`).
+/// This Mac's terminals as the app has them, on a rig's host: a core of the test's
+/// own (`TestCore`: pty, model, hub, `LocalStreamServer`), its models on the host's
+/// profile as the window sends it on connect, the window's real `TerminalStack` on the
+/// core's stream socket with its own `TerminalPanes`, and a second set of panes built
+/// the same way whose links are timed (`probedPanes`).
 @MainActor
 private final class LocalRig {
-    let stack: TerminalStack
-    /// The stack's own panes, exactly as the app builds them.
+    let pair: TestCore
+    /// The window's own panes, exactly as the app builds them.
     let appPanes: TerminalPanes
     /// The app's panes, but each link the product's `LocalSocketLink` wrapped in a
     /// `ProbedLink`, kept in `links`.
@@ -1911,10 +1915,17 @@ private final class LocalRig {
     private let directory: URL
 
     init(_ rig: SurfaceRig) throws {
-        let serverPath = testServerSocketPath()
-        stack = TerminalStack(ghosttyHost: rig.host, helperPath: rig.helper, localSocketPath: serverPath)
-        if let error = stack.setupError { throw LocalRigError.setup(error) }
-        guard let panes = stack.panes else { throw LocalRigError.setup("no panes") }
+        let pair = TestCore(host: rig.host, helperPath: rig.helper, profile: rig.host.terminalProfile)
+        self.pair = pair
+        let serverPath = pair.core.endpoints.stream
+        if let error = pair.terminals.setupError ?? pair.core.setupError {
+            pair.shutDown()
+            throw LocalRigError.setup(error)
+        }
+        guard let panes = pair.terminals.panes else {
+            pair.shutDown()
+            throw LocalRigError.setup("no panes")
+        }
         appPanes = panes
         directory = rig.directory
         var dependencies = TerminalPanes.Dependencies.app(host: rig.host, helperPath: rig.helper,
@@ -1931,7 +1942,7 @@ private final class LocalRig {
 
     /// Opens a terminal running `command` in the rig's directory.
     func open(command: String) async throws -> String {
-        try await stack.service.open(folder: directory, existingWindowId: nil, command: command).sessionId
+        try await pair.service.open(folder: directory, existingWindowId: nil, command: command).sessionId
     }
 
     /// Opens a terminal running `command`, runs `body` with its session, and closes the
@@ -1941,12 +1952,12 @@ private final class LocalRig {
         let session = try await open(command: command)
         var failure: (any Error)?
         do { try await body(session) } catch { failure = error }
-        try? await stack.service.close(sessionId: session)
+        try? await pair.service.close(sessionId: session)
         if let failure { throw failure }
     }
 
     func model(_ session: String) -> (any TerminalScreenModel)? {
-        stack.ghostty.ghosttyService?.screenModel(for: session)
+        pair.stack.ghosttyService?.screenModel(for: session)
     }
 
     /// A script that runs each line typed into it, with the tty's echo off, so what a
@@ -1960,14 +1971,14 @@ private final class LocalRig {
 
     /// Types `line` into the terminal, as MCP's `send_input` does.
     func run(_ session: String, _ line: String) async throws {
-        try await stack.service.send(sessionId: session, text: line + "\n")
+        try await pair.service.send(sessionId: session, text: line + "\n")
     }
 
-    /// As at quit: the panes first, then the stack.
+    /// As at quit: the panes first, then the core.
     func close() {
         appPanes.closeAll()
         probedPanes.closeAll()
-        stack.ghostty.shutDown()
+        pair.shutDown()
     }
 }
 

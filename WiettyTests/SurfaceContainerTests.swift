@@ -199,7 +199,6 @@ import WiettyShared
     /// be here: the pane is the half that has to fill.
     @Test func theEmptyPaneFillsTheHeightItIsOffered() {
         let stack = TerminalStack.testing()
-        defer { stack.ghostty.shutDown() }
         #expect(stack.setupError == nil)
         let size = heightOffered(TerminalPaneView(panes: stack.panes,
                                                   setupError: stack.setupError,
@@ -212,7 +211,7 @@ import WiettyShared
     /// different branch of the pane's `switch`, and a fix applied inside one branch
     /// rather than to the pane would pass the test above and fail this one.
     @Test func theUnavailablePaneFillsTheHeightItIsOffered() {
-        let stack = TerminalStack(ghosttyHost: FakeSurfaceHost(), helperPath: nil)
+        let stack = TerminalStack.testing(helperPath: nil)
         #expect(stack.setupError != nil)
         let size = heightOffered(TerminalPaneView(panes: stack.panes,
                                                   setupError: stack.setupError,
@@ -231,7 +230,6 @@ import WiettyShared
     /// `480.0`, so the conversion is explicit.
     @Test func thePaneKeepsItsMinimumInAWindowSmallerThanIt() {
         let stack = TerminalStack.testing()
-        defer { stack.ghostty.shutDown() }
         let size = heightOffered(TerminalPaneView(panes: stack.panes,
                                                   setupError: stack.setupError,
                                                   row: nil),

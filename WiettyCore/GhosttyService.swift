@@ -199,28 +199,6 @@ package final class GhosttyService: TerminalService {
     }
     private var terminals: [String: Terminal] = [:]
 
-    /// The terminal the frontend says is on screen, as it last told us, or nil for
-    /// none.
-    ///
-    /// Remembered and nothing more. The service used to own the selection and move
-    /// it, which meant an MCP tool call or a tap on an iPad moved the Mac's pane as a
-    /// side effect of asking a question. The frontend decides and calls
-    /// `displayedSessionChanged`. Nothing here acts on it: when the terminal on
-    /// screen is closed the service asks for no other one, because which row takes
-    /// the pane is the choice of the client whose pane it is
-    /// (`SelectionAfterRemoval` in the app). Nothing that can be read depends on it
-    /// either: a terminal's screen is held by its model, displayed or not.
-    ///
-    /// So nothing in the app reads this today, only tests, which use it to see that
-    /// the frontend reports the session its selected row has, through a restart
-    /// too. It stays, with `displayedSessionChanged`, because that report is the one
-    /// thing the core is told about the window, and the plan of issue #84 keeps its
-    /// meaning (the session on screen) through the move to selection by row for
-    /// whatever needs it next. No such reader exists yet, and the step that made
-    /// MCP's request to show a terminal an event of the control channel
-    /// (`show_terminal`) did not need one either.
-    package private(set) var displayedSession: String?
-
     /// The registry as `PaneStreamHub` sees it, off the main actor.
     ///
     /// `nonisolated` rather than plain `let`, and it has to be: the hub reads this
@@ -559,17 +537,6 @@ package final class GhosttyService: TerminalService {
             throw TerminalError.failed("No terminal named \(sessionId).")
         }
         return shared.model(for: sessionId)?.text(maxLines: maxLines) ?? ""
-    }
-
-    /// The frontend has put a different terminal on screen.
-    ///
-    /// All that is left of what `select` did is remembering it. This used to
-    /// record the outgoing and the incoming terminal's screen, because a surface
-    /// can only be read while it is displayed. A terminal's screen is held by its
-    /// model now, so what can be read no longer depends on what is on screen and
-    /// there is nothing to capture on the way past.
-    package func displayedSessionChanged(from previous: String?, to current: String?) {
-        displayedSession = current
     }
 
     /// One event per live terminal whose foreground job is known.

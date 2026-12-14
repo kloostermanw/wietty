@@ -4,58 +4,63 @@ import WiettyCore
 import WiettyShared
 @testable import Wietty
 
-/// The composition root, which no longer chooses anything: there is one terminal
-/// and the app owns it.
+/// The window's half of the terminals, and the core beside it as the app builds the
+/// two (`TestCore`). There is one terminal, the core owns it, and the window only shows
+/// it.
 @MainActor
 @Suite struct TerminalStackTests {
-    @Test func theStackIsTheInternalTerminal() {
-        let stack = TerminalStack.testing()
-        defer { stack.ghostty.shutDown() }
-        #expect(stack.streamer is PaneStreamHub)
-        #expect(stack.streamer as AnyObject === stack.ghostty.hub as AnyObject)
+    /// The core runs the internal terminal: the real service and its monitor.
+    @Test func theCoreBesideTheStackRunsTheInternalTerminal() {
+        let pair = TestCore()
+        defer { pair.shutDown() }
+        #expect(pair.core.setupError == nil)
+        #expect(pair.service is GhosttyService)
+        #expect(pair.stack.monitor is GhosttyMonitor)
     }
 
-    /// The three protocol shaped pieces are the ghostty stack's own, not rebuilt
-    /// beside it. Two hubs would mean a viewer reading a stream nothing writes to.
-    @Test func theStackHandsOnTheGhosttyStacksPieces() {
-        let stack = TerminalStack.testing()
-        defer { stack.ghostty.shutDown() }
-        #expect(stack.service as AnyObject === stack.ghostty.service as AnyObject)
-        #expect(stack.monitor as AnyObject === stack.ghostty.monitor as AnyObject)
+    /// The stream the window's panes are handed is where the core's stack listens. Two
+    /// paths would mean a pane reading a socket nothing serves.
+    @Test func theStreamPathIsWhereTheCoresStackListens() {
+        let pair = TestCore()
+        defer { pair.shutDown() }
+        #expect(pair.core.endpoints.stream == pair.stack.localSocketPath)
+        #expect(FileManager.default.fileExists(atPath: pair.core.endpoints.stream))
     }
 
     /// The terminals' models start from the profile the server saved
     /// (`TerminalProfileFile`), not from the host's, and a reload of the host does not
     /// reach them here: the window sends its profile over the local control channel
     /// (`TerminalProfileSender`), and the server applies what arrives.
-    @Test func theStackStartsWithTheSavedProfileAndNotTheHosts() {
+    @Test func theCoreStartsWithTheSavedProfileAndNotTheHosts() {
         let host = FakeSurfaceHost()
         var hosts = TerminalProfile.ghosttyDefault
         hosts.graphemeClustering = false
         host.terminalProfile = hosts
         let saved = TerminalProfileSettingsTests.unusual
-        let stack = TerminalStack(ghosttyHost: host, helperPath: "/usr/bin/true",
-                                  localSocketPath: testServerSocketPath(), savedProfile: saved)
-        defer { stack.ghostty.shutDown() }
-        #expect(stack.ghostty.profile == saved)
+        let pair = TestCore(host: host, profile: saved)
+        defer { pair.shutDown() }
+        #expect(pair.stack.profile == saved)
 
         var reloaded = hosts
         reloaded.background = .init(r: 1, g: 2, b: 3)
         host.profileAfterReload = reloaded
         host.reloadConfig()
         host.emitProfile(reloaded)
-        #expect(stack.ghostty.profile == saved)
+        #expect(pair.stack.profile == saved)
     }
 
-    /// A stack that could not be built still exists, so the app launches and can
-    /// explain itself rather than failing at every call site. Only libghostty and
-    /// the bundled helper can answer this question, and with no substrate left to
-    /// fall back to, the message is all the user gets.
-    @Test func setupErrorComesFromTheGhosttyStack() {
-        let stack = TerminalStack(ghosttyHost: FakeSurfaceHost(), helperPath: nil)
-        defer { stack.ghostty.shutDown() }
-        #expect(stack.setupError == TerminalError.ghosttyHelperMissing.errorDescription)
-        #expect(stack.setupError == stack.ghostty.setupError)
+    /// A window stack that could not be built still exists, so the app launches and
+    /// can explain itself rather than failing at every call site. Only libghostty and
+    /// the bundled helper can answer this question, and with no substrate left to fall
+    /// back to, the message is all the user gets. The core is not the window's: its
+    /// service is the real one all the same, so rows still start and the iPad and the
+    /// browser still show them.
+    @Test func setupErrorIsTheWindowsAndTheCoreKeepsItsService() {
+        let pair = TestCore(helperPath: nil)
+        defer { pair.shutDown() }
+        #expect(pair.terminals.setupError == TerminalError.ghosttyHelperMissing.errorDescription)
+        #expect(pair.core.setupError == nil)
+        #expect(pair.stack.ghosttyService != nil)
     }
 
     /// The stack builds the panes only on the real surface host with a helper: a fake
@@ -66,32 +71,34 @@ import WiettyShared
     @Test func panesNeedTheRealHost() {
         let connections = RemoteConnectionsStore(defaults: UserDefaults(suiteName: UUID().uuidString)!)
         let stack = TerminalStack(ghosttyHost: FakeSurfaceHost(), helperPath: "/usr/bin/true",
-                                  localSocketPath: testServerSocketPath(),
-                                  remoteConnections: connections)
-        defer { stack.ghostty.shutDown() }
+                                  streamPath: testServerSocketPath(), remoteConnections: connections)
         #expect(stack.panes == nil)
     }
 
     /// The helper the panes' surfaces run is the app's to find and check, so a missing one
-    /// is a startup error raised here, with the same text as ever, and every terminal
-    /// action throws it. A path to a file that is not executable is missing too.
-    @Test func aMissingHelperIsAStartupError() async {
+    /// is the window's startup error, with the same text as ever. A path to a file that
+    /// is not executable is missing too. The core beside it opens terminals all the
+    /// same.
+    @Test func aMissingHelperIsAStartupError() async throws {
         let notExecutable = TestScratch.root.appendingPathComponent("wietty-pty-\(UUID().uuidString)")
         FileManager.default.createFile(atPath: notExecutable.path, contents: Data())
         defer { try? FileManager.default.removeItem(at: notExecutable) }
+        let folder = TestScratch.root.appendingPathComponent("helper-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
         for helper in [nil, notExecutable.path] {
-            let stack = TerminalStack.testing(helperPath: helper)
-            #expect(stack.setupError == TerminalError.ghosttyHelperMissing.errorDescription)
-            #expect(stack.service is UnavailableTerminalService)
-            await #expect(throws: TerminalError.ghosttyHelperMissing) {
-                _ = try await stack.service.open(folder: URL(fileURLWithPath: "/tmp"),
-                                                 existingWindowId: nil, command: nil)
-            }
+            let pair = TestCore(helperPath: helper)
+            #expect(pair.terminals.setupError == TerminalError.ghosttyHelperMissing.errorDescription)
+            #expect(pair.terminals.panes == nil)
+            #expect(pair.service is GhosttyService)
+            let session = try await pair.service.open(folder: folder, existingWindowId: nil, command: nil).sessionId
+            try await pair.service.close(sessionId: session)
+            pair.shutDown()
         }
     }
 
-    /// The launch sweeps what a dead run left in the temp directory and spares what
-    /// may be in use: an `ipx-` socket of an older build is removed once it is an
+    /// The core's launch sweeps what a dead run left in the temp directory and spares
+    /// what may be in use: an `ipx-` socket of an older build is removed once it is an
     /// hour old and kept before that, since its name carries no owner.
     @Test func theLaunchSweepsStaleSockets() throws {
         let directory = NSTemporaryDirectory()
@@ -107,8 +114,8 @@ import WiettyShared
         let old = Date(timeIntervalSinceNow: -LocalSocketPaths.staleAge - 60)
         try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: abandoned)
 
-        let stack = TerminalStack.testing()
-        defer { stack.ghostty.shutDown() }
+        let pair = TestCore()
+        defer { pair.shutDown() }
 
         #expect(FileManager.default.fileExists(atPath: fresh))
         #expect(FileManager.default.fileExists(atPath: abandoned) == false)
@@ -118,7 +125,6 @@ import WiettyShared
     /// injected failure rather than something this branch always says.
     @Test func aWorkingStackReportsNoSetupError() {
         let stack = TerminalStack.testing()
-        defer { stack.ghostty.shutDown() }
         #expect(stack.setupError == nil)
     }
 }

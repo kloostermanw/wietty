@@ -185,7 +185,7 @@ struct ContentView: View {
             // rather than only after the first click that fails. There is nothing to
             // fall back to, so this message is all the user gets. The window's own
             // settings file that could not be read is said with it, not under it.
-            if let sentence = WindowNotice.atLaunch(setupError: terminals.setupError,
+            if let sentence = WindowNotice.atLaunch(setupError: terminals.setupError ?? runtime.setupError,
                                                     settingsFailure: preferences.failure) {
                 windowNotice.sentence = sentence
             }
@@ -200,8 +200,7 @@ struct ContentView: View {
             // section's store is started as soon as the core's control server listens,
             // and before the other servers are awaited, so the sidebar fills without
             // waiting for a port to be bound.
-            await runtime.start(terminals: terminals,
-                                whenControlIsUp: { localWorkspaces.start() })
+            await runtime.start(panes: terminals.panes, whenControlIsUp: { localWorkspaces.start() })
             // Before the stores exist, so every section is drawn with its state.
             remoteBusy.keep(remoteConnections.connections.map(\.id))
             remoteRequests.keep(remoteConnections.connections.map(\.id))
@@ -921,8 +920,9 @@ struct ContentView: View {
     /// (`followRemoteEvents`). Idempotent: `task` can run again for the same window,
     /// and a store's events have one reader.
     ///
-    /// Called before `terminals.monitor.start`, so the tap has somewhere to go before
-    /// any bell can ring. An event raised before this ran waits in the store.
+    /// Called before `runtime.start` starts the core's monitor, so the tap has
+    /// somewhere to go before any bell can ring. An event raised before this ran
+    /// waits in the store.
     private func startEvents() {
         bells.onTap = { target in showBell(target) }
         guard eventRouter == nil else { return }

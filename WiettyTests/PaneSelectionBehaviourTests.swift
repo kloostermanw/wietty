@@ -20,6 +20,9 @@ import WiettyShared
 /// looks.
 @MainActor
 final class LocalWindow {
+    /// The core's terminals: a real `GhosttyService`, its hub and its stream server.
+    let stack: GhosttyStack
+    /// The window's half, on the core's stream socket, as the app builds it.
     let terminals: TerminalStack
     /// What builds the terminals' models, which can refuse one, the one way an open
     /// fails once the stack is up.
@@ -48,19 +51,20 @@ final class LocalWindow {
     /// The workspace's folder, removed again in `end`.
     private let folder: URL
 
-    var stack: GhosttyStack { terminals.ghostty }
     var workspace: UUID { store.projects[0].id }
     /// What the pane shows.
     var pane: PaneSelection { .resolve(local: selection.row, override: router.override) }
-    /// The session on screen, as the service was told.
-    var onScreen: String? { stack.ghosttyService?.displayedSession }
+    /// The session on screen: the one the pane is drawn for (`TerminalSelection.current`).
+    var onScreen: String? { selection.current }
 
     init() async throws {
         folder = TestScratch.root.appendingPathComponent("window-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        terminals = TerminalStack.testing(models: models)
+        stack = GhosttyStack.testing(models: models)
+        terminals = TerminalStack(ghosttyHost: FakeSurfaceHost(), helperPath: "/usr/bin/true",
+                                  streamPath: stack.localSocketPath)
         store = ProjectStore(defaults: UserDefaults(suiteName: suite)!,
-                             config: WiettyConfigFile.temporary(), service: terminals.service,
+                             config: WiettyConfigFile.temporary(), service: stack.service,
                              gitProvider: FakeGitInfoProvider())
         try store.addProject(url: folder)
         path = NSTemporaryDirectory() + "win-\(UUID().uuidString.prefix(8)).sock"
@@ -84,8 +88,7 @@ final class LocalWindow {
                            connectionName: { _ in nil },
                            showLocal: { router.show($0, local: selection) }))
         // The app's own wiring, not a copy of it.
-        TerminalSelectionWiring.connect(selection: selection, terminals: terminals,
-                                        router: router, local: local)
+        TerminalSelectionWiring.connect(selection: selection, router: router, local: local)
         events.follow(local, as: .local)
         store.events.subscribe { [weak self] event in
             if case let .showTerminal(session) = event { self?.showRequests.append(session) }
@@ -578,13 +581,13 @@ private final class SentRows {
     /// A terminal of this Mac that ends by itself (its shell exits). The core records
     /// the end, the `workspaces` part carries the row with the empty job name, and the
     /// pane draws the stopped screen with Restart from that state and opens no pane.
-    /// The monitor is started here as `ContentView` starts it, since only it tells
+    /// The monitor is started here as `CoreRuntime.start` starts it, since only it tells
     /// the core that a terminal ended.
     @Test func aTerminalThatEndsByItselfIsStoppedOnceTheStateSaysSo() async throws {
         let app = try await LocalWindow()
         defer { app.end() }
         let core = app.store
-        app.terminals.monitor.start { core.handle($0) }
+        app.stack.monitor.start { core.handle($0) }
         let shown = try await app.openQuietly()
         app.selection.select(row: shown.id)
         let model = app.paneModel(session: shown.sessionId)

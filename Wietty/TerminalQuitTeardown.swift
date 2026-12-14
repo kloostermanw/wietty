@@ -1,23 +1,22 @@
 import AppKit
 import Foundation
-import WiettyCore
 
-/// Tears every terminal down when the app quits, because nothing else will, and
-/// stops the local socket servers. The control channel's server goes first, then every
-/// pane (`TerminalPanes`).
+/// Tears every terminal down when the app quits, because nothing else will: the
+/// window's panes first, then the core (`CoreRuntime.stop`, through `ServerRuntime`),
+/// which stops the control channel, closes every terminal and stops the stream server,
+/// unlinking both sockets.
 ///
 /// A PTY the app spawned cannot outlive it usefully, and an object still alive at
-/// exit gets no `deinit`, so without this every pane's bridge socket and the server's
-/// socket would be left in the temp directory until the next launch's
+/// exit gets no `deinit`, so without this every pane's bridge socket and the core's
+/// sockets would be left in the temp directory until the next launch's
 /// `LocalSocketPaths.sweep` found their owner gone, and the shell would only die
 /// because its master happened to close. Synchronous delivery is required, hence
 /// `queue: nil`: an `OperationQueue` hop may not run before the process is gone.
 ///
-/// A type of its own, owned by `ServerRuntime`, rather than a few lines inside
-/// `GhosttyStack`. Two reasons. `NSApplication` is the last thing keeping that stack
-/// tied to AppKit, and it is on its way to a target that never imports it. And the
-/// owner has to be something with a `deinit`, which `TerminalStack` is not: it is a
-/// struct, so the token would have nowhere to be handed back from.
+/// A type of its own, owned by `ServerRuntime`, rather than a few lines inside the
+/// core. Two reasons. `NSApplication` is AppKit, and the core never imports it. And
+/// the owner has to be something with a `deinit`, which `TerminalStack` is not: it is
+/// a struct, so the token would have nowhere to be handed back from.
 @MainActor
 final class TerminalQuitTeardown {
     /// Held only so it can be removed: an observer left registered after this is
@@ -28,37 +27,30 @@ final class TerminalQuitTeardown {
     /// hands it straight back.
     private nonisolated(unsafe) let token: NSObjectProtocol
 
-    /// - Parameter stack: held weakly, so an observer that outlives this cannot
-    ///   resurrect the stack and the terminals hanging off it. Nil for a stack with
-    ///   no terminal to close (one that failed to build).
     /// - Parameter panes: every pane, of this Mac's terminals and of other Macs', held
-    ///   weakly for the same reason. Closed first, while the surface host is certain to
-    ///   be whole: each close stops its link and bridge (the helper exits as its socket
-    ///   closes) and destroys its surface.
-    /// - Parameter stopControl: stops the control channel's local server, which
-    ///   unlinks its socket. Called first, so no client asks anything of terminals
-    ///   that are being closed. It must not hold the stack strongly.
-    init(stack: GhosttyStack?, panes: TerminalPanes? = nil,
-         stopControl: @escaping @MainActor () -> Void = {}) {
+    ///   weakly, so an observer that outlives this cannot resurrect them. Closed first,
+    ///   while the surface host is certain to be whole: each close stops its link and
+    ///   bridge (the helper exits as its socket closes) and destroys its surface. Nil
+    ///   for a window with no panes (libghostty or the helper failed).
+    /// - Parameter stopCore: stops the core, which unlinks both of its sockets. It must
+    ///   not hold the core strongly.
+    init(panes: TerminalPanes?, stopCore: @escaping @MainActor () -> Void) {
         token = NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification, object: nil, queue: nil
-        ) { [weak stack, weak panes] _ in
+        ) { [weak panes] _ in
             MainActor.assumeIsolated {
-                Self.run(stopControl: stopControl,
-                         closePanes: { panes?.closeAll() },
-                         shutDownStack: { stack?.shutDown() })
+                Self.run(closePanes: { panes?.closeAll() }, stopCore: stopCore)
             }
         }
     }
 
-    /// What quitting does, in this order: the control channel's server is stopped,
-    /// the panes are closed, then the stack is shut down, so every pane's surface is
-    /// destroyed while the surface host is certain to be whole. A function of its own
-    /// so the order is tested without posting `willTerminate`.
-    static func run(stopControl: () -> Void = {}, closePanes: () -> Void, shutDownStack: () -> Void) {
-        stopControl()
+    /// What quitting does, in this order: the panes are closed, then the core is
+    /// stopped, so every pane's surface is destroyed and its link ended before the
+    /// terminals it shows are closed. A function of its own so the order is tested
+    /// without posting `willTerminate`.
+    static func run(closePanes: () -> Void, stopCore: () -> Void) {
         closePanes()
-        shutDownStack()
+        stopCore()
     }
 
     deinit { NotificationCenter.default.removeObserver(token) }
