@@ -134,10 +134,14 @@ The app is split in two, and the split is enforced by the compiler rather than b
   process is cut.
 - **`Wietty/`** is the frontend: every view, `WiettyApp`, `GhosttySurfaceHost` (with
   `GhosttyConfiguring`, what Settings and the stack read of the ghostty configuration),
-  `UIPreferences` (not the selected group, which is the store's), `ServerRuntime` (composition
+  `UIPreferences` (not the selected group, which is the store's; on a file of its own,
+  `frontend` beside `config`, read and written by `FrontendSettingsFile` and by nothing of the
+  core. A launch with no `frontend` moves the window's lines from `config` once and leaves
+  them there, unread. An unreadable file or a failed save is `UIPreferences.failure`, which
+  the window shows in its own alert as a `WindowNotice`, never as a notice of the server),
+  `ServerRuntime` (composition
   only: it makes the core's `ProjectStore` with the stack's service and job poll and
-  introduces its scrollback setting to the stack, hands `UIPreferences` its `SettingsLaunch`
-  and `SettingsWriter`, and in `start` runs the core's launch in order (the periodic refresh,
+  introduces its scrollback setting to the stack, and in `start` runs the core's launch in order (the periodic refresh,
   clearing dead sessions, the monitor handed the store's `handle`, then makes and starts
   `CoreServers`), calls `whenControlIsUp` once the local socket listens and before anything
   is awaited, and owns the quit teardown, which needs AppKit and stops only the control
@@ -273,6 +277,9 @@ Running the test suite is safe for your own settings. `WiettyTests` is hosted by
 launches Wietty, and its defaults used to resolve to the real `~/.config/wietty/`. Under a test host
 they resolve into a sandbox instead (see `TestHost`), so a run no longer rewrites your config,
 `ghostty.cfg` or prompt templates, and no longer strips the session ids of your live terminals.
+Where Wietty's files are is answered in one place, `SettingsDirectory`: the sandbox under a test
+host, else the directory `WIETTY_CONFIG_DIR` names, else `~/.config/wietty`. The variable is for a
+build run beside an installed Wietty, and a test host ignores it.
 
 Build and test from the command line:
 
