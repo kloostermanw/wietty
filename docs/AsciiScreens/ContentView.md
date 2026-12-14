@@ -978,15 +978,17 @@ row the pane shows, of any section, through that section's `sendText` (`terminal
 `TemplateTarget.row`, with no trailing newline so the cursor is left in the prompt. With no
 row shown it reports through the window's own sentence (`WindowNotice`) rather than dropping the text. See `PromptTemplatePickerView.md`.
 
-The view holds no `ProjectStore` and is handed none: the core's store is made and
-held by `ServerRuntime`, the one file of the frontend that names it
-(`FrontendBoundaryTests` fails for any other). The `.task` runs the window's own
-steps first (the memory monitor, libghostty's setup error as the window's own
-sentence, and the wiring of typed keys, pane closes and the stores' events), then
-awaits `runtime.start`, which runs the core's steps in this order: the periodic
-refresh, `clearDeadSessions()`, the session monitor handed the store's `handle`, then
-the servers, calling `whenControlIsUp` (which starts `localWorkspaces`) once the
-control socket listens. Nothing of the window runs after the monitor has started
+The view holds no `ProjectStore` and no core object, and is handed none: the core
+(`CoreRuntime`) is made and held by `ServerRuntime`, the one file of the frontend
+that names a core type (`FrontendBoundaryTests` fails for any other). The `.task`
+runs the window's own steps first (the memory monitor, the setup error as the
+window's own sentence, `terminals.setupError ?? runtime.setupError` so libghostty or
+the helper comes before the core's stream socket, and the wiring of typed keys, pane
+closes and the stores' events), then awaits `runtime.start(panes:)`, which makes the
+quit teardown once and runs the core's steps in this order: the periodic refresh,
+`clearDeadSessions()`, the session monitor handed the store's `handle`, then the
+servers, calling `whenControlIsUp` (which starts `localWorkspaces`) once the control
+socket listens. Nothing of the window runs after the monitor has started
 that ran before it. Clearing the dead sessions raises no notice: a PTY the app spawned cannot survive the app
 quitting, so a `gt:` session id is dead on every single launch, and a notice for
 that every time would be noise rather than news. The rows survive; only the ids
