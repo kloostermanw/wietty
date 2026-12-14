@@ -121,7 +121,7 @@ import WiettyCore
     @Test func theStoreOwnsTheKey() {
         let fixture = SettingsFixture(config: WiettyConfigFile.temporary())
         #expect(fixture.store.ownedKeys.contains(SettingsKeys.scrollbackLines))
-        #expect(!fixture.preferences.ownedKeys.contains(SettingsKeys.scrollbackLines))
+        #expect(!UIPreferencesKeys.all.contains(SettingsKeys.scrollbackLines))
         #expect(SettingsKeys.fileOrder.contains(SettingsKeys.scrollbackLines))
     }
 }

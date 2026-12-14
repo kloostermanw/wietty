@@ -3,15 +3,15 @@ import Testing
 import WiettyCore
 @testable import Wietty
 
-/// What `~/.config/wietty/config` looks like, byte for byte.
+/// What `config` and the window's `frontend` look like, byte for byte.
 ///
 /// Every other settings test asks whether a key holds the right value. This one
-/// asks a different question: does the file come out with exactly these lines, in
-/// exactly this order. That matters because phase 1 splits the one writer in
-/// `ProjectStore` into a `SettingsWriter` fed by two sources, and the promise made
-/// to the owner is that the file does not move. A test that reads keys back would
-/// pass even if every block swapped places, because `WiettyConfigFile.write`
-/// rewrites managed lines at the end of the file in the order it is given them.
+/// asks a different question: does each file come out with exactly these lines, in
+/// exactly this order. The promise made to the owner is that the file does not move.
+/// A test that reads keys back would pass even if every block swapped places, because
+/// `WiettyConfigFile.write` rewrites managed lines at the end of the file in the order
+/// it is given them. The window's settings left `config` for `frontend` in phase 5, so
+/// `config` holds none of them and `frontend` holds only them.
 ///
 /// Written against a temporary file, never the real one: the suite runs inside a
 /// host app on a machine where Wietty itself may be running, and the config in the
@@ -78,18 +78,14 @@ import WiettyCore
         let text = try String(contentsOf: config.url, encoding: .utf8)
         #expect(normalised(text, root: root) == """
         # Managed by Wietty. Hand-editable: key = value, one per line, # starts a comment. Secrets are never written here.
-        bell-sound = named:Ping
         notification-source = osc-7501
         check-interval-fast = 20
         check-interval-normal = 90
         check-interval-slow = 400
-        sidebar-width = 350.0
         remote-enabled = true
         remote-port = 9100
         mcp-port = 4100
         scrollback-lines = 25000
-        color-background = #102030
-        color-foreground = #a0b0c0
         agent.0.name = Claude
         agent.0.command = claude
         agent.0.args = --verbose
@@ -115,17 +111,28 @@ import WiettyCore
 
         """)
 
+        let window = try String(contentsOf: fixture.frontend, encoding: .utf8)
+        #expect(window == """
+        # Managed by Wietty. Hand-editable: key = value, one per line, # starts a comment. Secrets are never written here.
+        bell-sound = named:Ping
+        sidebar-width = 350.0
+        color-background = #102030
+        color-foreground = #a0b0c0
+
+        """)
+
         try? FileManager.default.removeItem(at: root)
     }
 }
 
-/// What a launch does to a config file that already holds every setting.
+/// What a launch does to a config file that already holds every setting, the
+/// window's lines of an older build included.
 ///
-/// Splitting the writer put a window between the store registering itself and
-/// `UIPreferences` registering: the store's own init and its first actions can write,
-/// and `WiettyConfigFile.write` removes every managed key the pairs it is handed do
-/// not mention. A write in that window would therefore delete the four settings that
-/// moved, which is a user losing their sidebar colours and width on launch.
+/// The store's own init and its first actions can write, and `WiettyConfigFile.write`
+/// removes every managed key the pairs it is handed do not mention. The window's lines
+/// are managed scalars the store does not own, so the writer keeps them: they are the
+/// copy the window's move to `frontend` reads, and a write that dropped them before
+/// the move would be a user losing their sidebar colours and width on launch.
 @MainActor
 @Suite struct SettingsLaunchPreservationTests {
     @Test func aLaunchThatClearsDeadSessionsKeepsTheMovedSettings() throws {
@@ -154,6 +161,7 @@ import WiettyCore
 
         let fixture = SettingsFixture(config: config)
         #expect(fixture.preferences.bellSound == .named("Ping"))
+        #expect(try WiettyConfigFile(url: fixture.frontend).read()["sidebar-width"] == "283.0")
         fixture.store.clearDeadSessions()
 
         let values = try config.read()
@@ -166,7 +174,8 @@ import WiettyCore
     }
 }
 
-/// A settings source that is not registered must not cost the user its settings.
+/// The store's writes keep the window's lines in `config`, which no source of the
+/// writer owns, and still prune the lists it owns.
 @MainActor
 @Suite struct SettingsWriterPreservationTests {
     @Test func aWriteWithOnlyTheStoreRegisteredKeepsTheOtherSourcesSettings() throws {
@@ -178,7 +187,7 @@ import WiettyCore
                           ("group.0.name", "Gone")],
                          managedKeys: SettingsKeys.scalars, managedPrefixes: SettingsKeys.prefixes)
 
-        // The store alone, as during the window before UIPreferences registers.
+        // The store, the writer's one source.
         let store = ProjectStore(defaults: UserDefaults(suiteName: "test.\(UUID().uuidString)")!,
                                  config: config, service: FakeTerminalService())
         store.addGroup(WorkspaceGroup(name: "Kept"))   // forces a write

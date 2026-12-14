@@ -110,6 +110,9 @@ struct ContentView: View {
     @State private var actionFailure: ActionAlert?
     /// The window's own sentence for the alert (`WindowNotice`).
     @State private var windowNotice = WindowNotice()
+    /// The last failure of the window's own settings put in `windowNotice`, so the same
+    /// sentence is shown once per run of failures. Nil again after a save that succeeded.
+    @State private var shownPreferencesFailure: String?
     /// The local store's notices this window has dismissed, kept until the state no
     /// longer lists them (`ActionAlert.pruned`).
     @State private var dismissedNotices: Set<UUID> = []
@@ -203,6 +206,14 @@ struct ContentView: View {
             remoteRequests.keep(remoteConnections.connections.map(\.id))
             remoteWorkspaces.sync()
             followRemoteEvents()
+        }
+        // The window's own settings file could not be read at launch, or a save of it
+        // failed (`UIPreferences.failure`). Shown like the setup error, once per run
+        // of failures: a save that succeeds clears it, and the next failure shows again.
+        .onChange(of: preferences.failure, initial: true) { _, failure in
+            guard failure != shownPreferencesFailure else { return }
+            shownPreferencesFailure = failure
+            if let failure { windowNotice.sentence = failure }
         }
         // Every connection's store is read for its events, and the reader of a store
         // that went or was replaced (an edited connection gets a new one) is ended.

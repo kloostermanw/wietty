@@ -16,21 +16,25 @@ import WiettyCore
 /// otherwise drag SwiftUI and AppKit across the boundary: `SidebarColors` holds
 /// SwiftUI `Color`s and `BellSound` reaches `NSSound`.
 ///
-/// It shares `ProjectStore`'s `SettingsWriter`, handed it by `ServerRuntime`
-/// (`settingsWriter`, with the launch's `settingsLaunch`), so both still write one file
-/// in one order. See `SettingsKeys.fileOrder` for why that order is declared rather than
-/// left to whichever source was registered first.
+/// Kept in a file of their own, `frontend`, read and written by `FrontendSettingsFile`
+/// and by nothing of the core, so the window saves without the server and the server's
+/// `config` is not touched by a change of these. A save that fails, or a file that could
+/// not be read at launch, is `failure`, which the window shows in its alert.
 @MainActor
 @Observable
-final class UIPreferences: SettingsPairSource {
-    private let writer: SettingsWriter
+final class UIPreferences {
+    private let file: FrontendSettingsFile
+
+    /// The sentence the window's alert shows for these settings: the file could not be
+    /// read at launch, or the last save failed. Nil after a save that succeeded.
+    private(set) var failure: String?
 
     /// The sound every notification a terminal posts plays. Persisted, and applied
     /// to the next notification rather than needing a restart.
     var bellSound: BellSound {
         didSet {
             guard bellSound != oldValue else { return }
-            writer.write()
+            save()
         }
     }
 
@@ -51,7 +55,7 @@ final class UIPreferences: SettingsPairSource {
             let floored = max(sidebarWidth, SidebarWidth.minimum)
             if floored != sidebarWidth { sidebarWidth = floored; return }
             guard sidebarWidth != oldValue else { return }
-            writer.write()
+            save()
         }
     }
 
@@ -61,22 +65,23 @@ final class UIPreferences: SettingsPairSource {
     var sidebarColors: SidebarColors {
         didSet {
             guard sidebarColors != oldValue else { return }
-            writer.write()
+            save()
         }
     }
 
-    init(launch: SettingsLaunch,
-         writer: SettingsWriter) {
-        self.writer = writer
-        let cfg = launch.values
+    init(file: FrontendSettingsFile) {
+        self.file = file
+        let cfg = file.values
         self.bellSound = BellSound(stored: cfg[SettingsKeys.bellSound] ?? "")
         self.sidebarWidth = Self.width(cfg[SettingsKeys.sidebarWidth])
         self.sidebarColors = SidebarColors(from: cfg)
-        writer.add(self)
-        // The store seeded the file before this existed, so that seed carries none of
-        // these lines. One write puts them in, which matters because the migration has
-        // already removed the `UserDefaults` keys they came from.
-        if launch.migrating { writer.write() }
+        self.failure = file.readFailure
+    }
+
+    private func save() {
+        let result = file.write(settingsPairs)
+        // An unreadable file at launch keeps its sentence: nothing is written then.
+        if file.readFailure == nil { failure = result }
     }
 
     private static func width(_ value: String?) -> Double {
@@ -84,10 +89,8 @@ final class UIPreferences: SettingsPairSource {
         return max(width, SidebarWidth.minimum)
     }
 
-    var ownedKeys: Set<String> { UIPreferencesKeys.all }
-
-    /// This source's lines. The selected group's is the store's.
-    var settingsPairs: [(key: String, value: String)] {
+    /// The lines of `frontend`. A colour left at its default has none.
+    private var settingsPairs: [(key: String, value: String)] {
         var pairs: [(key: String, value: String)] = [
             (SettingsKeys.bellSound, bellSound.stored),
             (SettingsKeys.sidebarWidth, String(sidebarWidth)),

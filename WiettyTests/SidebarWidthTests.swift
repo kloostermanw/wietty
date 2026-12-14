@@ -152,9 +152,10 @@ import Foundation
 
     @Test func aWidthSurvivesAnotherStore() {
         let d = defaults("sidebar-round-trip")
-        let store = makePreferences(defaults: d)
-        store.sidebarWidth = 512
-        #expect(makePreferences(defaults: d).sidebarWidth == 512)
+        let first = SettingsFixture(defaults: d, service: FakeTerminalService())
+        first.preferences.sidebarWidth = 512
+        let again = SettingsFixture(defaults: d, service: FakeTerminalService(), frontend: first.frontend)
+        #expect(again.preferences.sidebarWidth == 512)
     }
 
     /// A stored width below the sidebar's own minimum is corrected on read rather
