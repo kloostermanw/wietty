@@ -1,33 +1,51 @@
 # Settings storage
 
-Wietty keeps its user-facing settings in one hand-editable file at
-`~/.config/wietty/config`, beside `~/.config/wietty/ghostty.cfg`. The file uses the
-same format as `ghostty.cfg`: `key = value`, one per line, with `#` starting a
-comment. `WiettyConfigFile` reads and writes it, `SettingsKeys` names every key, and
-`ProjectStore` owns the mapping between a setting and its line.
+Wietty keeps its user-facing settings in two hand-editable files in its settings
+directory, beside `ghostty.cfg`:
 
-Like `ghostty.cfg`, the file is Wietty's to write and yours to read and edit. A
+- `config`, the server's settings: the workspaces, the ports, the check intervals,
+  the scrollback limit, the agents, the groups and the approved commands.
+  `ProjectStore` owns the mapping between a setting and its line and writes it
+  through `SettingsWriter`.
+- `frontend`, this Mac's window's own settings: the notification sound, the sidebar's
+  width and its colours (`UIPreferencesKeys`). `UIPreferences` holds them and
+  `FrontendSettingsFile`, in the app, is the one reader and writer of the file. The
+  core neither reads nor writes it.
+
+Both use the same format as `ghostty.cfg`: `key = value`, one per line, with `#`
+starting a comment. `WiettyConfigFile` reads and writes that format and `SettingsKeys`
+names every key.
+
+The settings directory is `~/.config/wietty`. Setting `WIETTY_CONFIG_DIR` in the
+environment (to a path that is not empty) moves it, for a development build beside an
+installed Wietty: every file of this document moves with it, `ghostty.cfg` and the
+prompt templates included. Under a test host the directory is the run's own sandbox
+whatever the variable says (`SettingsDirectory`, and "The test suite never touches this
+file" below).
+
+Like `ghostty.cfg`, each file is Wietty's to write and yours to read and edit. A
 comment or a key Wietty does not recognise survives a write untouched, so notes you
 leave in the file stay there.
 
-## What lives in the file
+## What lives in the files
 
-Scalars (one key each):
+Scalars (one key each). The notification sound, the sidebar width and the `color-*`
+keys are in `frontend`; every other key is in `config`.
 
 | Key | Meaning |
 |--------------------------|---------------------------------------------------|
-| `bell-sound`             | the notification sound (`none`, `default`, or `named:<Sound>`) |
+| `bell-sound`             | the notification sound (`none`, `default`, or `named:<Sound>`), in `frontend` |
 | `notification-source`    | where program banners come from: `osc-9-777` (the default) or `osc-7501` |
 | `check-interval-fast`    | fast tier poll seconds |
 | `check-interval-normal`  | normal tier poll seconds |
 | `check-interval-slow`    | slow tier poll seconds |
-| `sidebar-width`          | the divider position |
+| `sidebar-width`          | the divider position, in `frontend` |
 | `remote-enabled`         | `true`/`false`, the LAN server toggle |
 | `remote-port`            | the LAN remote terminal port |
 | `mcp-port`               | the loopback MCP server port |
 | `scrollback-lines`       | lines of history the server keeps per terminal, 1000 to 100000 (default 10000) |
 | `selected-group`         | the selected group's id, or absent for "All"; the server's, set by `group.select` |
-| `color-background`       | the sidebar background, a `#RRGGBB` colour |
+| `color-background`       | the sidebar background, a `#RRGGBB` colour, in `frontend` (as every `color-*` key) |
 | `color-foreground`       | the sidebar foreground |
 | `color-active-workspace-background`     | the active workspace card background |
 | `color-active-workspace-foreground`     | the active workspace card foreground |
@@ -76,7 +94,7 @@ ports, the line is written at its default too, so a file from before the setting
 existed reads as 10,000 and gains this one line, under `mcp-port`, the next time
 anything is saved. See terminal.md, "The server's own terminal".
 
-Lists are flattened into indexed keys:
+Lists are flattened into indexed keys, all in `config`:
 
 - **Agents** the workspace menu can start: `agent.0.name`, `agent.0.command`,
   `agent.0.args`, then `agent.1.*`, and so on.
@@ -100,18 +118,18 @@ Lists are flattened into indexed keys:
 - **Approved commands** per workspace: `approved.<workspace-uuid>.0`,
   `approved.<workspace-uuid>.1`, and so on, one per line the user agreed to run.
 
-## What does not live in the file
+## What does not live in the files
 
-The file is plaintext, so no secret is ever written to it.
+The files are plaintext, so no secret is ever written to them.
 
 - The **remote access token** stays in `UserDefaults` (`wietty.remote.token`).
 - Each remote **connection token** stays in the Keychain (see remote-access.md).
 - **Runtime and UI state** stays in `UserDefaults`: sidebar section collapse
   (`SectionCollapseState`), update check state (`UpdateService`), and remote
   connection metadata (`wietty.remote.connections`).
-- **Prompt templates** are not in this file. Each is its own markdown file under
-  `~/.config/wietty/prompt_templates/`, because a template body is multi-line and this
-  file holds one value per line. `PromptTemplateFile` reads and writes that directory
+- **Prompt templates** are not in these files. Each is its own markdown file under
+  `~/.config/wietty/prompt_templates/`, because a template body is multi-line and these
+  files hold one value per line. `PromptTemplateFile` reads and writes that directory
   and `PromptTemplateStore` owns the list. See prompt-templates.md.
 - **`desktop-notifications`** already lives in `ghostty.cfg`, written by
   `GhosttyOverrideFile`, and is unchanged (see notifications.md).
@@ -130,48 +148,67 @@ the file is what Wietty opens.
 
 ## Reading, writing, and migration
 
-The file is read once at launch and is the source of truth from then on. In-app
-Settings changes are written straight back to it: `SettingsWriter` rewrites every
-managed key on each change, asking each registered `SettingsPairSource` for its lines.
-External edits you make by hand take effect on the next launch; Wietty does not watch
-the file the way it watches `ghostty.cfg` and a workspace `wietty.json`.
+Each file is read once at launch and is the source of truth from then on. In-app
+Settings changes are written straight back. `SettingsWriter` rewrites every managed
+key of `config` on each change of the store's, asking its one `SettingsPairSource`,
+the store, for its lines. `FrontendSettingsFile` rewrites the window's keys of
+`frontend` on each change of `UIPreferences`. External edits you make by hand take
+effect on the next launch; Wietty does not watch either file the way it watches
+`ghostty.cfg` and a workspace `wietty.json`.
 
-There are two sources. `ProjectStore` owns the workspaces and everything the server
-side needs (the ports, the check intervals, the scrollback limit, the groups and the
-active group), and `UIPreferences` owns the three that are this Mac's view of the data
-rather than part of it: the sidebar width and colours, and the notification sound.
-`UIPreferences` shares the store's `SettingsWriter` and is made from the launch's
-`SettingsLaunch`, both handed to the app by `ServerRuntime`, which makes the store. The
-rule that sorted them is whether the server's own behaviour depends on the setting with
-no frontend attached, which is checkable today by asking whether anything inside
-`ProjectStore` reads it to decide something. The active group (`selected-group`) was
-`UIPreferences`' until the control channel could change it: every client of the
-channel, this Mac's own window included, selects a group in the store with
-`group.select`, and the store writes the line. `UIPreferences` has no selected group. The key and its meaning
-did not change, so a file written before loads the same selection.
+The rule that sorted the settings into the two files is whether the server's own
+behaviour depends on the setting with no frontend attached, which is checkable today by
+asking whether anything inside `ProjectStore` reads it to decide something. The active
+group (`selected-group`) was the window's until the control channel could change it:
+every client of the channel, this Mac's own window included, selects a group in the
+store with `group.select`, and the store writes the line in `config`. `UIPreferences`
+has no selected group. The key and its meaning did not change, so a file written before
+loads the same selection.
 
-One writer rather than two, because the file must not move.
-`WiettyConfigFile.write` drops every managed line and appends what it is handed, so
-two writers with disjoint keys would still shuffle their blocks against each other on
-every write. The order the lines appear in is declared in `SettingsKeys.fileOrder`
-rather than left to whichever source registered first, because the four that moved are
-interleaved with the store's rather than grouped at either end.
+`config` has one writer, because the file must not move. `WiettyConfigFile.write`
+drops every managed line and appends what it is handed, so the order the lines appear
+in is declared in `SettingsKeys.fileOrder` and every write is put in that order.
 
-A source also declares the scalar keys it owns. A managed scalar that no registered
-source owns keeps the value the file already had, while one its owner deliberately
-left out is still dropped, which is how clearing a colour removes its line. Without
-that rule a write made before a source had registered deleted that source's settings,
-which is not hypothetical: it happened during the work in issue #84.
+The store declares the scalar keys it owns: every managed scalar except the window's.
+A managed scalar it does not own keeps the value `config` already had, while one it
+deliberately left out is still dropped, which is how a setting back at its default
+loses its line. That is what keeps the window's lines an older build wrote in
+`config` (below).
 
-On the first launch after settings moved here, the file does not exist yet.
+### The window's move to `frontend`
+
+Until phase 5 of issue #84 the window's keys were in `config`, written by the same
+writer. At launch the window reads `frontend` if it exists, and nothing else. If it
+does not, the window reads its keys from `config` (read only) and writes `frontend`
+with them. With no `config` either, or none of the keys in it, the defaults hold and
+`frontend` is written at the first change.
+
+The window's lines stay in `config` after the move, unread: the store neither emits
+nor removes them, so a `frontend` that could not be written loses nothing. Editing
+them there by hand does nothing any more; edit `frontend`. Removing them from `config`
+is left for later.
+
+If `frontend` is present but cannot be read, the window loads its defaults, does not
+write the file for the rest of the run, and shows "Could not read the window's
+settings." in its alert. A save of it that fails keeps the value for the run and shows
+"Could not save the window's settings: " and the reason, once per run of failures: a
+save that succeeds clears it, and the next failure shows again.
+
+### From `UserDefaults`
+
+On the first launch after settings moved to `config`, the file does not exist yet.
 `ProjectStore` then reads the old `UserDefaults` values, writes them to the file, and
 removes those old keys so nothing reads them again and the two cannot drift. That
 last step only happens once the file has been written successfully, so a migration
 that could not be saved is retried on the next launch rather than losing the old
 values. Deleting the file resets these settings to their defaults on the next launch,
 which is the same "delete to reset" the `ghostty.cfg` override already had.
+The window's two settings that were in `UserDefaults` (the sound and the sidebar
+width) go into that same first write of `config`, and only into that one, so the
+window's move above finds them there; the store writes them in no later write and
+keeps their lines as it keeps any other line of the window's.
 
-If the file is present but cannot be read (a bad encoding, a half-written file, a
+If `config` is present but cannot be read (a bad encoding, a half-written file, a
 permission problem), Wietty does not treat that as "no settings": it loads the
 defaults so the app still opens, leaves the file exactly as it is instead of
 overwriting it, and raises the problem as a notice the window shows until it is
@@ -206,8 +243,8 @@ a store with default arguments. Those defaults used to resolve to the real
 `~/.config/wietty/config`, so every run rewrote the developer's own settings and
 stripped the session ids of their live terminals.
 
-Under a test host the three paths in this directory and the legacy `UserDefaults`
-domain resolve into a sandbox instead. See `TestHost`: `isActive` is the one detection,
+Under a test host the settings directory (`config`, `frontend`, `ghostty.cfg`, the
+prompt templates) and the legacy `UserDefaults` domain resolve into a sandbox instead. See `TestHost`: `isActive` is the one detection,
 shared with the guard that stops `PTYProcessLauncher` spawning real processes, and both
 the sandbox directory and the defaults suite have fixed names that are emptied as a run
 starts rather than unique names that would pile up, because a test host is routinely
