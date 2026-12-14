@@ -1,34 +1,42 @@
 import Foundation
 import Testing
 
-/// The frontend takes the core's `ProjectStore` in one place only: `ServerRuntime`, which
-/// makes it and starts it. Every other file of `Wietty/` reaches the store's data over the
-/// local control channel (the local section's `WorkspaceStore`), so phase 5 can move the
-/// store into a process of its own without touching a view.
+/// The frontend takes the core in one place only: `ServerRuntime`, which makes the core
+/// (`CoreRuntime`), starts it and stops it. Every other file of `Wietty/` reaches the
+/// store's data over the local control channel (the local section's `WorkspaceStore`)
+/// and a terminal over the stream's socket, so phase 5 can move the core into a process
+/// of its own without touching a view.
 ///
-/// The check reads the sources as text. A line names the store when the word
-/// `ProjectStore` stands in its code part, which is what comes before the first `//`. A
-/// comment may name it: comments describe where a value comes from on the serving side.
-/// Block comments (`/* */`) are not used in this code base, so they are not looked for,
-/// and a line that holds `//` inside a string literal is cut there (a miss, never a false
-/// alarm).
-///
-/// What it cannot see: a view that acts on the store without naming it, through
-/// `ServerRuntime.servers` (`CoreServers`' dispatcher, source and event hub hold the
-/// store). No view does, and a reviewer has to keep it so.
+/// The check reads the sources as text. A line names a core type when one of
+/// `forbiddenNames` stands in its code part, which is what comes before the first `//`,
+/// as a whole word: `UnavailableTerminalService` does not name `TerminalService`. A
+/// comment may name them: comments describe where a value comes from on the serving
+/// side. Block comments (`/* */`) are not used in this code base, so they are not looked
+/// for, and a line that holds `//` inside a string literal is cut there (a miss, never a
+/// false alarm).
 @Suite struct FrontendBoundaryTests {
-    /// A line of a frontend file other than `ServerRuntime.swift` that names the store.
+    /// A line of a frontend file other than `ServerRuntime.swift` that names a core type.
     struct Violation: Equatable, CustomStringConvertible {
         /// The path below the directory that was read, such as `ContentView.swift`.
         let file: String
         /// One based.
         let line: Int
+        /// The first of `forbiddenNames` the line names.
+        let name: String
         let text: String
 
-        var description: String { "\(file):\(line): \(text.trimmingCharacters(in: .whitespaces))" }
+        var description: String {
+            "\(file):\(line): \(name): \(text.trimmingCharacters(in: .whitespaces))"
+        }
     }
 
-    /// The only file allowed to name the store in code.
+    /// The core's types a frontend file may not name in code: the store, the core and
+    /// its servers, the terminal stack and what it hands out.
+    static let forbiddenNames = ["ProjectStore", "CoreRuntime", "CoreServers", "GhosttyStack",
+                                 "GhosttyService", "TerminalService", "PaneStreamHub",
+                                 "ScreenStreaming", "SessionMonitoring"]
+
+    /// The only file allowed to name them in code.
     static let allowedFile = "ServerRuntime.swift"
 
     /// `Wietty/`, found from this file's own path: `WiettyTests/` and `Wietty/` are
@@ -40,11 +48,11 @@ import Testing
             .appendingPathComponent("Wietty", isDirectory: true)
     }
 
-    /// Every `.swift` file under `directory`, read, with each line that names the store
-    /// outside a comment, in a file other than `allowedFile`. Also returns how many files
-    /// were read, so a directory that is not there cannot pass as a clean one.
+    /// Every `.swift` file under `directory`, read, with each line that names a core
+    /// type outside a comment, in a file other than `allowedFile`. Also returns how many
+    /// files were read, so a directory that is not there cannot pass as a clean one.
     static func violations(in directory: URL) throws -> (files: Int, found: [Violation]) {
-        let word = try Regex(#"\bProjectStore\b"#)
+        let words = try forbiddenNames.map { name in (name, try Regex("\\b\(name)\\b")) }
         let base = directory.resolvingSymlinksInPath().path
         guard let walker = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: nil) else {
             return (0, [])
@@ -64,27 +72,27 @@ import Testing
             let source = try String(contentsOf: url, encoding: .utf8)
             for (index, line) in source.components(separatedBy: "\n").enumerated() {
                 let code = line.components(separatedBy: "//").first ?? ""
-                if code.contains(word) {
-                    found.append(Violation(file: String(relative), line: index + 1, text: line))
+                if let match = words.first(where: { code.contains($0.1) }) {
+                    found.append(Violation(file: String(relative), line: index + 1, name: match.0, text: line))
                 }
             }
         }
         return (files, found)
     }
 
-    @Test func onlyTheServerRuntimeNamesTheStoreInCode() throws {
+    @Test func onlyTheServerRuntimeNamesACoreTypeInCode() throws {
         let result = try Self.violations(in: Self.frontendDirectory)
         // The frontend has well over a hundred files; a handful would mean the
         // directory was not the one meant.
         #expect(result.files > 50)
         #expect(result.found.isEmpty,
-                "ProjectStore is named outside ServerRuntime.swift: \(result.found.map(\.description))")
+                "A core type is named outside ServerRuntime.swift: \(result.found.map(\.description))")
     }
 
-    /// The check finds a line that names the store, in a copy of a real source, by file
-    /// and line, and passes a comment that names it and the same line in the one file
-    /// allowed to.
-    @Test func aLineNamingTheStoreInAScratchCopyIsFound() throws {
+    /// The check finds a line that names a core type, in a copy of a real source, by
+    /// file, line and name, and passes a comment that names one, a longer word that
+    /// holds one, and the same line in the one file allowed to.
+    @Test func aLineNamingACoreTypeInAScratchCopyIsFound() throws {
         let scratch = TestScratch.root.appendingPathComponent("boundary-\(UUID().uuidString)", isDirectory: true)
         let nested = scratch.appendingPathComponent("Nested", isDirectory: true)
         try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
@@ -92,21 +100,42 @@ import Testing
         let original = try String(contentsOf: Self.frontendDirectory.appendingPathComponent("NavBarView.swift"),
                                   encoding: .utf8)
         let lines = original.components(separatedBy: "\n")
-        let added = "    let store: ProjectStore"
+        let store = "    let store: ProjectStore"
+        let core = "    let core = CoreRuntime()"
         let edited = (lines + [
             "// The store is a ProjectStore on the serving side.",
             "    /// Read from `ProjectStore.launch`.",
             "    let other: ProjectStoreLike",
-            added,
+            "    let unavailable: UnavailableTerminalService",
+            store,
+            core,
         ]).joined(separator: "\n")
         try edited.write(to: nested.appendingPathComponent("NavBarView.swift"), atomically: true, encoding: .utf8)
-        try added.write(to: scratch.appendingPathComponent(Self.allowedFile), atomically: true, encoding: .utf8)
+        try store.write(to: scratch.appendingPathComponent(Self.allowedFile), atomically: true, encoding: .utf8)
         // A file that is not Swift is not read.
-        try added.write(to: scratch.appendingPathComponent("Notes.txt"), atomically: true, encoding: .utf8)
+        try store.write(to: scratch.appendingPathComponent("Notes.txt"), atomically: true, encoding: .utf8)
 
         let result = try Self.violations(in: scratch)
 
         #expect(result.files == 2)
-        #expect(result.found == [Violation(file: "Nested/NavBarView.swift", line: lines.count + 4, text: added)])
+        #expect(result.found == [
+            Violation(file: "Nested/NavBarView.swift", line: lines.count + 5, name: "ProjectStore", text: store),
+            Violation(file: "Nested/NavBarView.swift", line: lines.count + 6, name: "CoreRuntime", text: core),
+        ])
+    }
+
+    /// Every name of the list is found, each as a whole word.
+    @Test(arguments: forbiddenNames)
+    func eachForbiddenNameIsFound(_ name: String) throws {
+        let scratch = TestScratch.root.appendingPathComponent("boundary-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let line = "    let value: any \(name)"
+        try [line, "    let longer: \(name)ScreenModelTests"].joined(separator: "\n")
+            .write(to: scratch.appendingPathComponent("View.swift"), atomically: true, encoding: .utf8)
+
+        let result = try Self.violations(in: scratch)
+
+        #expect(result.found == [Violation(file: "View.swift", line: 1, name: name, text: line)])
     }
 }
