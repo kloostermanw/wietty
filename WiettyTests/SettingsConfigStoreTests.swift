@@ -197,18 +197,49 @@ import WiettyCore
     /// emits them afterwards, and keeps their lines.
     @Test func aMigratingLaunchSeedsTheWindowsKeysIntoConfig() throws {
         let defaults = makeDefaults()
-        defaults.set("Glass", forKey: "wietty.bellSound")
+        defaults.set("named:Glass", forKey: "wietty.bellSound")
         defaults.set(312.0, forKey: "wietty.sidebarWidth")
         let config = WiettyConfigFile.temporary()
         let store = ProjectStore(defaults: defaults, config: config, service: FakeTerminalService())
         let seeded = try config.read()
-        #expect(seeded["bell-sound"] == "Glass")
+        #expect(seeded["bell-sound"] == "named:Glass")
         #expect(seeded["sidebar-width"] == "312.0")
         // A later write of the store keeps them and does not own them.
         store.scrollbackLines = 4321
-        #expect(try config.read()["bell-sound"] == "Glass")
+        #expect(try config.read()["bell-sound"] == "named:Glass")
         #expect(!store.ownedKeys.contains("bell-sound"))
         #expect(!store.settingsPairs.contains { $0.key == "bell-sound" })
+    }
+
+    /// A seed that fails keeps the window's two settings for the next write of the run
+    /// that succeeds, so they reach `config` before the old defaults are lost to a
+    /// file that exists without them. A store and the window's move on that `config`
+    /// find them.
+    @Test func aFailedSeedKeepsTheWindowsKeysForTheNextWrite() throws {
+        let defaults = makeDefaults()
+        defaults.set("named:Glass", forKey: "wietty.bellSound")
+        defaults.set(312.0, forKey: "wietty.sidebarWidth")
+        let folder = makeFolder()
+        let config = WiettyConfigFile(url: folder.appendingPathComponent("config"))
+        // A folder nobody may write in: the seed fails.
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
+        let store = ProjectStore(defaults: defaults, config: config, service: FakeTerminalService())
+        #expect(!FileManager.default.fileExists(atPath: config.url.path))
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path)
+        store.scrollbackLines = 4321                         // a write that succeeds
+        let written = try config.read()
+        #expect(written["bell-sound"] == "named:Glass")
+        #expect(written["sidebar-width"] == "312.0")
+        // Written once: the next write keeps the lines without emitting them.
+        #expect(!store.settingsPairs.contains { $0.key == "bell-sound" })
+
+        let again = ProjectStore(defaults: makeDefaults(), config: config, service: FakeTerminalService())
+        #expect(again.scrollbackLines == 4321)
+        let window = FrontendSettingsFile(url: folder.appendingPathComponent("frontend"), config: config)
+        #expect(window.values["bell-sound"] == "named:Glass")
+        #expect(window.values["sidebar-width"] == "312.0")
     }
 
     /// After migrating a value, the old `UserDefaults` key is removed so nothing reads

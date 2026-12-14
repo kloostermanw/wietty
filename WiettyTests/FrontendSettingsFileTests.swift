@@ -6,7 +6,7 @@ import WiettyCore
 /// `frontend`, the window's own settings file: the move from `config` at launch,
 /// an unreadable file left alone, and a failed write reported.
 @Suite @MainActor struct FrontendSettingsFileTests {
-    private let directory = FileManager.default.temporaryDirectory
+    private let directory = TestScratch.root
         .appendingPathComponent("frontend-file-\(UUID().uuidString)")
     private var frontendURL: URL { directory.appendingPathComponent("frontend") }
     private var config: WiettyConfigFile { WiettyConfigFile(url: directory.appendingPathComponent("config")) }
@@ -64,6 +64,20 @@ import WiettyCore
         #expect(file.readFailure == "Could not read the window's settings.")
         #expect(file.write([("bell-sound", "Ping")]) == nil)
         #expect(try Data(contentsOf: frontendURL) == bytes)
+    }
+
+    /// With no `frontend` and a `config` that cannot be read, the window runs on its
+    /// defaults and writes nothing, so the move happens on the launch that can read
+    /// `config`. No sentence: the store reports the unreadable `config` itself.
+    @Test func anUnreadableConfigIsNotMovedPastAndNothingIsWritten() throws {
+        defer { cleanUp() }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try Data([0xFF, 0xFE, 0x00, 0xD8]).write(to: config.url)
+        let file = FrontendSettingsFile(url: frontendURL, config: config)
+        #expect(file.values.isEmpty)
+        #expect(file.readFailure == nil)
+        #expect(file.write([("bell-sound", "named:Ping")]) == nil)
+        #expect(!FileManager.default.fileExists(atPath: frontendURL.path))
     }
 
     @Test func aWriteThatFailsSaysSo() throws {

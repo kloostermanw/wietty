@@ -5,7 +5,7 @@ import WiettyCore
 /// A store and the window's `UIPreferences`, each on its own file.
 ///
 /// The store writes `config`; the preferences write `frontend`, a file of their own in
-/// a unique temporary directory (`frontend`), and move their lines from the store's
+/// a unique directory under `TestScratch.root` (`frontend`), and move their lines from the store's
 /// `config` when that file does not exist yet, as at launch. A test of a relaunch hands
 /// the second fixture the first one's `frontend`. A test that wants either
 /// usually wants both wired the same way, and wiring it by hand in thirty places is
@@ -23,7 +23,7 @@ struct SettingsFixture {
          frontend: URL? = nil) {
         let store = ProjectStore(defaults: defaults, config: config, service: service)
         self.store = store
-        let frontend = frontend ?? FileManager.default.temporaryDirectory
+        let frontend = frontend ?? TestScratch.root
             .appendingPathComponent("frontend-\(UUID().uuidString)")
             .appendingPathComponent("frontend")
         self.frontend = frontend

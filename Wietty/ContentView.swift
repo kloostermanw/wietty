@@ -110,9 +110,6 @@ struct ContentView: View {
     @State private var actionFailure: ActionAlert?
     /// The window's own sentence for the alert (`WindowNotice`).
     @State private var windowNotice = WindowNotice()
-    /// The last failure of the window's own settings put in `windowNotice`, so the same
-    /// sentence is shown once per run of failures. Nil again after a save that succeeded.
-    @State private var shownPreferencesFailure: String?
     /// The local store's notices this window has dismissed, kept until the state no
     /// longer lists them (`ActionAlert.pruned`).
     @State private var dismissedNotices: Set<UUID> = []
@@ -186,8 +183,12 @@ struct ContentView: View {
             // libghostty or the bundled helper failing to start is reported the same
             // way a failed terminal action is, so the message is visible on launch
             // rather than only after the first click that fails. There is nothing to
-            // fall back to, so this message is all the user gets.
-            if let setupError = terminals.setupError { windowNotice.sentence = setupError }
+            // fall back to, so this message is all the user gets. The window's own
+            // settings file that could not be read is said with it, not under it.
+            if let sentence = WindowNotice.atLaunch(setupError: terminals.setupError,
+                                                    settingsFailure: preferences.failure) {
+                windowNotice.sentence = sentence
+            }
             // The selection is already wired, by `TerminalSelectionWiring` while the
             // app built its object graph. A `show_terminal` raised before the first
             // view appeared waits in the local store's events until they are read.
@@ -207,13 +208,12 @@ struct ContentView: View {
             remoteWorkspaces.sync()
             followRemoteEvents()
         }
-        // The window's own settings file could not be read at launch, or a save of it
-        // failed (`UIPreferences.failure`). Shown like the setup error, once per run
-        // of failures: a save that succeeds clears it, and the next failure shows again.
-        .onChange(of: preferences.failure, initial: true) { _, failure in
-            guard failure != shownPreferencesFailure else { return }
-            shownPreferencesFailure = failure
-            if let failure { windowNotice.sentence = failure }
+        // A save of the window's own settings failed (`UIPreferences.failure`). Once
+        // per run of failures, because this fires only when the value changes: a save
+        // that succeeds clears it, and the next failure shows again. The launch's
+        // failure is the `.task`'s.
+        .onChange(of: preferences.failure) { _, failure in
+            windowNotice.settingsFailed(failure)
         }
         // Every connection's store is read for its events, and the reader of a store
         // that went or was replaced (an edited connection gets a new one) is ended.

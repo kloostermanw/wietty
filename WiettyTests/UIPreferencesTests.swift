@@ -37,7 +37,7 @@ import WiettyCore
     /// A file that could not be read at launch is the window's sentence, and keeps it:
     /// nothing is written over it during the run.
     @Test func anUnreadableFileIsTheFailureAndStaysIt() throws {
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestScratch.root
             .appendingPathComponent("frontend-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -53,7 +53,7 @@ import WiettyCore
 
     /// A save that fails is the window's sentence, and a save that succeeds clears it.
     @Test func aFailedSaveIsTheFailureUntilASaveSucceeds() throws {
-        let directory = FileManager.default.temporaryDirectory
+        let directory = TestScratch.root
             .appendingPathComponent("frontend-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
         // A directory where the file should be: every write of it fails.
