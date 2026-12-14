@@ -1,4 +1,5 @@
 import Foundation
+import Testing
 import WiettyCore
 import WiettyShared
 @testable import Wietty
@@ -24,7 +25,9 @@ func testCoreEndpoints(prefix: String = "cr") -> LocalEndpoints {
 /// the test host's own window writes.
 ///
 /// Nothing is started: a test that wants the control channel or the servers calls
-/// `core.start`. `end` stops whatever was.
+/// `core.start`. `end` stops whatever was. A defaults suite that cannot be made or a
+/// profile that cannot be written fails the test here, rather than letting the core
+/// fall back to the sandbox's.
 @MainActor
 final class TestCore {
     let core: CoreRuntime
@@ -45,23 +48,24 @@ final class TestCore {
     ///   - remoteConnections: the window's connections, for panes of another Mac.
     init(host: any GhosttyConfiguring = FakeSurfaceHost(), helperPath: String? = "/usr/bin/true",
          profile: TerminalProfile = .ghosttyDefault, models: RefusingModels? = nil,
-         remoteConnections: RemoteConnectionsStore? = nil) {
+         remoteConnections: RemoteConnectionsStore? = nil) throws {
         directory = TestScratch.root.appendingPathComponent("core-\(UUID().uuidString)", isDirectory: true)
         let profileFile = TerminalProfileFile(url: directory.appendingPathComponent("terminal-profile.json"))
-        // A profile that cannot be written fails the test where it is compared.
-        try? profileFile.write(profile.settings)
+        try profileFile.write(profile.settings)
+        let defaults = try #require(UserDefaults(suiteName: suite))
         var overrides = CoreRuntime.Overrides()
         overrides.endpoints = testCoreEndpoints(prefix: "tc")
         overrides.remoteHost = "127.0.0.1"
         overrides.remotePort = 0
         overrides.mcpPort = 0
-        overrides.defaults = UserDefaults(suiteName: suite)
+        overrides.defaults = defaults
         overrides.config = WiettyConfigFile(url: directory.appendingPathComponent("config"))
         overrides.profileFile = profileFile
         if let models { overrides.makeScreenModel = models.make }
         core = CoreRuntime(overrides: overrides)
         terminals = TerminalStack(ghosttyHost: host, helperPath: helperPath,
-                                  streamPath: core.endpoints.stream, remoteConnections: remoteConnections)
+                                  streamPath: core.endpoints.stream, coreSetupError: core.setupError,
+                                  remoteConnections: remoteConnections)
     }
 
     /// As at quit (the panes, then the core), then what the quit leaves to the end of

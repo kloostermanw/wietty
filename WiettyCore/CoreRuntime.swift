@@ -141,6 +141,7 @@ package final class CoreRuntime {
     /// Stops the control channel, closes every terminal and stops the stream server,
     /// which unlinks both sockets. Synchronous, because the quit runs it from a
     /// notification. The MCP host and the remote server end with the process.
+    /// A `start` after `stop` is not supported: the stream server stays stopped.
     package func stop() {
         servers?.stopControl()
         stack.shutDown()

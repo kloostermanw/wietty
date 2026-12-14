@@ -386,13 +386,13 @@ import WiettyCore
         // As the app builds the two, on this configuration's host: a core of the
         // test's own, its models on the host's profile (as the window sends it on
         // connect), and the window's stack on the core's stream socket.
-        let pair = TestCore(host: host, helperPath: try bundledHelperURL().path, profile: host.terminalProfile)
+        let pair = try TestCore(host: host, helperPath: try bundledHelperURL().path, profile: host.terminalProfile)
+        // As at quit: the panes, then the core. Also when a check below fails.
+        defer { pair.shutDown() }
         let serverPath = pair.core.endpoints.stream
         try #require(pair.terminals.setupError == nil)
         try #require(pair.core.setupError == nil)
         let panes = try #require(pair.terminals.panes)
-        // As at quit: the panes, then the core.
-        defer { pair.shutDown() }
         let session = try await pair.service.open(folder: directory, existingWindowId: nil,
                                                   command: "/bin/sh \(scriptURL.path)").sessionId
         let pane = panes.open(PaneSessionRef(source: .local, session: session))

@@ -46,8 +46,8 @@ import WiettyShared
     ///
     /// Not on the main actor: the client's reads block, and the session answers there.
     @Test func whenControlIsUpComesAfterTheSocketAndBeforeTheMCPHost() async throws {
-        let (pair, runtime) = await MainActor.run {
-            let pair = TestCore()
+        let (pair, runtime) = try await MainActor.run {
+            let pair = try TestCore()
             return (pair, ServerRuntime(core: pair.core))
         }
         let store = await pair.core.store
@@ -64,7 +64,13 @@ import WiettyShared
         #expect(seen.calls == 1)
         #expect(seen.mcpStatus == .stopped)
         #expect(seen.connectError == nil)
-        let client = try #require(seen.client)
+        // Not `#require`: the servers are stopped on every way out (a `defer` cannot
+        // await).
+        guard let client = seen.client else {
+            Issue.record("no client connected")
+            await pair.end()
+            return
+        }
         client.send(.hello(protocolVersion: ControlProtocol.version))
         #expect(client.next() == .hello(protocolVersion: ControlProtocol.version))
         guard case .state(ControlPart.workspaces, _) = client.nextWorkspaces() else {
@@ -78,7 +84,11 @@ import WiettyShared
         }
         client.close()
 
-        let servers = try #require(await pair.core.servers)
+        guard let servers = await pair.core.servers else {
+            Issue.record("no servers")
+            await pair.end()
+            return
+        }
         await runtime.start(panes: panes, whenControlIsUp: { seen.calls += 1 })
         #expect(seen.calls == 2)
         #expect(await pair.core.servers === servers)
@@ -90,11 +100,12 @@ import WiettyShared
 
     /// The quit teardown is made by the first `start`, once: a second start keeps it.
     @Test @MainActor func theQuitTeardownIsMadeOnce() async throws {
-        let pair = TestCore()
+        let pair = try TestCore()
         let runtime = ServerRuntime(core: pair.core)
         #expect(runtime.quitTeardown == nil)
         await runtime.start(panes: pair.terminals.panes)
-        let teardown = try #require(runtime.quitTeardown)
+        let teardown = runtime.quitTeardown
+        #expect(teardown != nil)
         await runtime.start(panes: pair.terminals.panes)
         #expect(runtime.quitTeardown === teardown)
         await pair.end()
@@ -102,8 +113,8 @@ import WiettyShared
 
     /// What the window is handed is the core's: the two sockets it connects to, and
     /// the core's own startup failure (none here).
-    @Test @MainActor func theEndpointsAndTheSetupErrorAreTheCores() {
-        let pair = TestCore()
+    @Test @MainActor func theEndpointsAndTheSetupErrorAreTheCores() throws {
+        let pair = try TestCore()
         defer { pair.shutDown() }
         let runtime = ServerRuntime(core: pair.core)
         #expect(runtime.endpoints == pair.core.endpoints)

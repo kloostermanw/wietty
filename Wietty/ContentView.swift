@@ -185,7 +185,7 @@ struct ContentView: View {
             // rather than only after the first click that fails. There is nothing to
             // fall back to, so this message is all the user gets. The window's own
             // settings file that could not be read is said with it, not under it.
-            if let sentence = WindowNotice.atLaunch(setupError: terminals.setupError ?? runtime.setupError,
+            if let sentence = WindowNotice.atLaunch(setupError: terminals.setupError,
                                                     settingsFailure: preferences.failure) {
                 windowNotice.sentence = sentence
             }

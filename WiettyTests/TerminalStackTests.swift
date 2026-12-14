@@ -10,8 +10,8 @@ import WiettyShared
 @MainActor
 @Suite struct TerminalStackTests {
     /// The core runs the internal terminal: the real service and its monitor.
-    @Test func theCoreBesideTheStackRunsTheInternalTerminal() {
-        let pair = TestCore()
+    @Test func theCoreBesideTheStackRunsTheInternalTerminal() throws {
+        let pair = try TestCore()
         defer { pair.shutDown() }
         #expect(pair.core.setupError == nil)
         #expect(pair.service is GhosttyService)
@@ -20,8 +20,8 @@ import WiettyShared
 
     /// The stream the window's panes are handed is where the core's stack listens. Two
     /// paths would mean a pane reading a socket nothing serves.
-    @Test func theStreamPathIsWhereTheCoresStackListens() {
-        let pair = TestCore()
+    @Test func theStreamPathIsWhereTheCoresStackListens() throws {
+        let pair = try TestCore()
         defer { pair.shutDown() }
         #expect(pair.core.endpoints.stream == pair.stack.localSocketPath)
         #expect(FileManager.default.fileExists(atPath: pair.core.endpoints.stream))
@@ -31,13 +31,13 @@ import WiettyShared
     /// (`TerminalProfileFile`), not from the host's, and a reload of the host does not
     /// reach them here: the window sends its profile over the local control channel
     /// (`TerminalProfileSender`), and the server applies what arrives.
-    @Test func theCoreStartsWithTheSavedProfileAndNotTheHosts() {
+    @Test func theCoreStartsWithTheSavedProfileAndNotTheHosts() throws {
         let host = FakeSurfaceHost()
         var hosts = TerminalProfile.ghosttyDefault
         hosts.graphemeClustering = false
         host.terminalProfile = hosts
         let saved = TerminalProfileSettingsTests.unusual
-        let pair = TestCore(host: host, profile: saved)
+        let pair = try TestCore(host: host, profile: saved)
         defer { pair.shutDown() }
         #expect(pair.stack.profile == saved)
 
@@ -55,12 +55,28 @@ import WiettyShared
     /// back to, the message is all the user gets. The core is not the window's: its
     /// service is the real one all the same, so rows still start and the iPad and the
     /// browser still show them.
-    @Test func setupErrorIsTheWindowsAndTheCoreKeepsItsService() {
-        let pair = TestCore(helperPath: nil)
+    @Test func setupErrorIsTheWindowsAndTheCoreKeepsItsService() throws {
+        let pair = try TestCore(helperPath: nil)
         defer { pair.shutDown() }
         #expect(pair.terminals.setupError == TerminalError.ghosttyHelperMissing.errorDescription)
         #expect(pair.core.setupError == nil)
         #expect(pair.stack.ghosttyService != nil)
+    }
+
+    /// The core's own failure (its stream socket) is what the window's pane shows when
+    /// the window's side is fine: with no stream there is no terminal to show.
+    @Test func theCoresErrorShowsWhenTheWindowsSideIsFine() {
+        let stack = TerminalStack(ghosttyHost: FakeSurfaceHost(), helperPath: "/usr/bin/true",
+                                  streamPath: testServerSocketPath(), coreSetupError: "no stream")
+        #expect(stack.setupError == "no stream")
+    }
+
+    /// The window's own failure wins over the core's: a missing helper is said first,
+    /// as before, since without it no surface would reach the stream anyway.
+    @Test func theWindowsOwnErrorWinsOverTheCores() {
+        let stack = TerminalStack(ghosttyHost: FakeSurfaceHost(), helperPath: nil,
+                                  streamPath: testServerSocketPath(), coreSetupError: "no stream")
+        #expect(stack.setupError == TerminalError.ghosttyHelperMissing.errorDescription)
     }
 
     /// The stack builds the panes only on the real surface host with a helper: a fake
@@ -71,7 +87,8 @@ import WiettyShared
     @Test func panesNeedTheRealHost() {
         let connections = RemoteConnectionsStore(defaults: UserDefaults(suiteName: UUID().uuidString)!)
         let stack = TerminalStack(ghosttyHost: FakeSurfaceHost(), helperPath: "/usr/bin/true",
-                                  streamPath: testServerSocketPath(), remoteConnections: connections)
+                                  streamPath: testServerSocketPath(), coreSetupError: nil,
+                                  remoteConnections: connections)
         #expect(stack.panes == nil)
     }
 
@@ -87,13 +104,14 @@ import WiettyShared
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         for helper in [nil, notExecutable.path] {
-            let pair = TestCore(helperPath: helper)
+            let pair = try TestCore(helperPath: helper)
+            // Each pass's own, also when an open below throws.
+            defer { pair.shutDown() }
             #expect(pair.terminals.setupError == TerminalError.ghosttyHelperMissing.errorDescription)
             #expect(pair.terminals.panes == nil)
             #expect(pair.service is GhosttyService)
             let session = try await pair.service.open(folder: folder, existingWindowId: nil, command: nil).sessionId
             try await pair.service.close(sessionId: session)
-            pair.shutDown()
         }
     }
 
@@ -114,7 +132,7 @@ import WiettyShared
         let old = Date(timeIntervalSinceNow: -LocalSocketPaths.staleAge - 60)
         try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: abandoned)
 
-        let pair = TestCore()
+        let pair = try TestCore()
         defer { pair.shutDown() }
 
         #expect(FileManager.default.fileExists(atPath: fresh))

@@ -207,7 +207,8 @@ extension TerminalStack {
     /// a core beside it makes a `TestCore`.
     static func testing(host: FakeSurfaceHost = FakeSurfaceHost(),
                         helperPath: String? = "/usr/bin/true") -> TerminalStack {
-        TerminalStack(ghosttyHost: host, helperPath: helperPath, streamPath: testServerSocketPath())
+        TerminalStack(ghosttyHost: host, helperPath: helperPath, streamPath: testServerSocketPath(),
+                      coreSetupError: nil)
     }
 }
 

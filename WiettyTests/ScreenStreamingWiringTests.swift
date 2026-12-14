@@ -61,8 +61,8 @@ private final class FakeStreamer: ScreenStreaming, @unchecked Sendable {
     /// The seam that survives having one terminal: `RemoteServer` still takes the
     /// protocol, so a stand-in can back it in a test with no PTY and no surface.
     @MainActor
-    @Test func theInternalTerminalSatisfiesTheServiceProtocols() {
-        let pair = TestCore()
+    @Test func theInternalTerminalSatisfiesTheServiceProtocols() throws {
+        let pair = try TestCore()
         defer { pair.shutDown() }
         #expect(pair.service is GhosttyService || pair.core.setupError != nil)
         #expect(pair.stack.monitor is GhosttyMonitor)
