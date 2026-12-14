@@ -982,8 +982,8 @@ The view holds no `ProjectStore` and no core object, and is handed none: the cor
 (`CoreRuntime`) is made and held by `ServerRuntime`, the one file of the frontend
 that names a core type (`FrontendBoundaryTests` fails for any other). The `.task`
 runs the window's own steps first (the memory monitor, the setup error as the
-window's own sentence, `terminals.setupError ?? runtime.setupError` so libghostty or
-the helper comes before the core's stream socket, and the wiring of typed keys, pane
+window's own sentence, `terminals.setupError`, which says libghostty, the helper or
+the core's stream socket, in that order, and the wiring of typed keys, pane
 closes and the stores' events), then awaits `runtime.start(panes:)`, which makes the
 quit teardown once and runs the core's steps in this order: the periodic refresh,
 `clearDeadSessions()`, the session monitor handed the store's `handle`, then the
