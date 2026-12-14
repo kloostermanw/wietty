@@ -666,11 +666,25 @@ is, and `light:X,dark:Y` takes the light one. The app ships no themes directory 
 libghostty's resources directory). The cell size is that of the last own surface to report its
 `SurfaceMetrics`, in device pixels. The version in XTVERSION is
 the linked libghostty's own (`ghostty_info()`), `ghostty ` and the version, with
-`TerminalProfile.ghosttyDefault`'s literal as the fallback when it reports none. `TerminalStack`
-builds the `GhosttyStack` with that profile and sets `onProfileChanged` to `stack.profile`, which the
-host calls after every `reloadConfig()` (a colour or the notifications switch in Settings, so no
-setting needs its own path to the core) and when a surface's cell size first becomes known or
-changes, so a reload reaches the models of open terminals and of new ones. The surface itself reports
+`TerminalProfile.ghosttyDefault`'s literal as the fallback when it reports none.
+
+**The profile reaches the server over the local control channel.** The window reads it and the
+terminals are the server's, so it travels as a request like any other (`terminal.set_profile`, local
+only, see "The terminal profile" in `docs/remote-access.md`). `TerminalProfileSender`, made by
+`WiettyApp` and following the local store's state from the window's `task`, sends the host's
+`terminalProfile` each time the local store becomes connected and each time the host calls
+`onProfileChanged`: after every `reloadConfig()` (a colour or the notifications switch in Settings,
+so no setting needs its own path to the core) and when a surface's cell size first becomes known or
+changes. One request is out at a time, the latest profile wins, and a profile the server already
+confirmed on this connection is not sent again. On the server, `ControlDispatcher` checks the values
+and hands the profile to `TerminalProfileKeeper`, which sets `GhosttyStack.profile` (so it reaches the
+models of open terminals and of new ones) and then saves it as `terminal-profile.json` in the settings
+directory (`TerminalProfileFile`). The stack starts with the profile of that file, or with
+`ghosttyDefault` when there is none or it cannot be used, so a terminal opened before the window has
+connected answers with the profile saved last: the defaults on the very first launch, the previous
+colours after a change made outside Wietty. In this step the frontend still builds the stack
+(`TerminalStack` reads the file) and wires the keeper (`ServerRuntime`); the core takes both over
+when it makes its own stack. The surface itself reports
 no title, bell or notification: `RING_BELL` and `DESKTOP_NOTIFICATION` are accepted and ignored, and
 `SET_TITLE` only sets the view's accessibility label.
 
@@ -2036,8 +2050,8 @@ Two seams follow from it and are worth knowing before changing this code.
 
 **The surface protocols are the app's.** The core makes no surface and holds no host, so nothing of
 libghostty reaches it: what a model needs of the ghostty configuration (the colours, grapheme
-clustering, whether notifications are reported) the app hands over as a `TerminalProfile`, read by
-the host and followed after every reload. A pane makes and shows its surface through
+clustering, whether notifications are reported) the app sends over the local control channel as
+`terminal.set_profile`, read by the host and sent again after every reload. A pane makes and shows its surface through
 `PaneSurfaceHosting`, and Settings and the stack read the configuration through `GhosttyConfiguring`.
 `GhosttySurfaceHost` conforms to both.
 
