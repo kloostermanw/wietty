@@ -571,9 +571,13 @@ import WiettyShared
         let first = try launcher(for: directory)
         let second = try launcher(for: directory)
         var statuses: [Int: Int32] = [:]
-        let pids = [try first.spawn(exited: { statuses[0] = $0 }),
-                    try second.spawn(exited: { statuses[1] = $0 })]
-        defer { pids.forEach { end($0) } }
+        // Each child's end is registered before the next spawn, so a second spawn that
+        // throws leaves no first child behind.
+        let firstPid = try first.spawn(exited: { statuses[0] = $0 })
+        defer { end(firstPid) }
+        let secondPid = try second.spawn(exited: { statuses[1] = $0 })
+        defer { end(secondPid) }
+        let pids = [firstPid, secondPid]
         try await probed(directory)
         await controlUntil("one of the two exited") { !statuses.isEmpty }
         #expect(statuses.count == 1)

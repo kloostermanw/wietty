@@ -33,13 +33,16 @@ import Testing
 
     /// The core's types a frontend file may not name in code: the store, the core and
     /// its servers, the control channel's parts, the terminal stack and what it hands
-    /// out. `RemoteServer` and `MCPServerHost` are not in it yet: Settings reads their
+    /// out, the directory's lock, the remote access token, the server's notices and the
+    /// processes it spawns. `RemoteServer` and `MCPServerHost` are not in it yet: Settings reads their
     /// `defaultPort` (`ServerSettingsEdits`), a constant that has still to move.
     static let forbiddenNames = ["ProjectStore", "CoreRuntime", "CoreServers", "GhosttyStack",
                                  "GhosttyService", "TerminalService", "PaneStreamHub",
                                  "ScreenStreaming", "SessionMonitoring", "LocalStreamServer",
                                  "LocalControlServer", "ControlDispatcher", "ControlStateSource",
-                                 "ControlEventHub", "TerminalProfileKeeper", "GhosttyMonitor"]
+                                 "ControlEventHub", "TerminalProfileKeeper", "GhosttyMonitor",
+                                 "ServerLock", "RemoteAccessToken", "ServerNotices", "RawPTY",
+                                 "PTYProcessLauncher"]
 
     /// `Wietty/`, found from this file's own path: `WiettyTests/` and `Wietty/` are
     /// siblings at the repository's root.

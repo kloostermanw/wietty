@@ -65,19 +65,24 @@ final class ServerLauncher: ServerLaunching {
         guard let executable, FileManager.default.isExecutableFile(atPath: executable.path) else {
             throw ServerLaunchError.missingExecutable
         }
+        // Each step checked: a spawn that went ahead after a failed `addopen` would start
+        // the server with a descriptor 0, 1 or 2 missing, which its first open would take.
+        func check(_ code: Int32) throws {
+            if code != 0 { throw ServerLaunchError.spawnFailed(code) }
+        }
         var actions: posix_spawn_file_actions_t?
-        posix_spawn_file_actions_init(&actions)
+        try check(posix_spawn_file_actions_init(&actions))
         defer { posix_spawn_file_actions_destroy(&actions) }
         for descriptor in [STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO] {
-            posix_spawn_file_actions_addopen(&actions, descriptor, "/dev/null", O_RDWR, 0)
+            try check(posix_spawn_file_actions_addopen(&actions, descriptor, "/dev/null", O_RDWR, 0))
         }
-        posix_spawn_file_actions_addchdir_np(&actions, "/")
+        try check(posix_spawn_file_actions_addchdir_np(&actions, "/"))
 
         var attributes: posix_spawnattr_t?
-        posix_spawnattr_init(&attributes)
+        try check(posix_spawnattr_init(&attributes))
         defer { posix_spawnattr_destroy(&attributes) }
-        posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT
-                                                    | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK))
+        try check(posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT
+                                                              | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK)))
         // Every signal that can be caught or ignored back to its default action. SIGKILL
         // and SIGSTOP can be neither, and are left out.
         var defaults = sigset_t()
@@ -85,10 +90,10 @@ final class ServerLauncher: ServerLaunching {
         for number in 1..<NSIG where number != SIGKILL && number != SIGSTOP {
             sigaddset(&defaults, number)
         }
-        posix_spawnattr_setsigdefault(&attributes, &defaults)
+        try check(posix_spawnattr_setsigdefault(&attributes, &defaults))
         var mask = sigset_t()
         sigemptyset(&mask)
-        posix_spawnattr_setsigmask(&attributes, &mask)
+        try check(posix_spawnattr_setsigmask(&attributes, &mask))
 
         let argv: [UnsafeMutablePointer<CChar>?] = ([executable.path] + arguments).map { strdup($0) } + [nil]
         defer { argv.forEach { free($0) } }

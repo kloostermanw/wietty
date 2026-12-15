@@ -207,6 +207,11 @@ struct ContentView: View {
             remoteWorkspaces.sync()
             followRemoteEvents()
         }
+        // A server answers after all (one that came up after the wait gave up): the
+        // stored failure goes. An alert still up is left as it is.
+        .onChange(of: localWorkspaces.state == .connected) { _, connected in
+            if connected { runtime.serverAnswered() }
+        }
         // No server came up (`runtime.failure`), known once `runtime.start` has waited,
         // after the launch's sentence. A sentence still shown is kept
         // (`WindowNotice.serverFailed`).

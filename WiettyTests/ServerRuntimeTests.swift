@@ -158,6 +158,18 @@ import WiettyCore
         #expect(runtime.failure == nil)
     }
 
+    /// A server that comes up after the wait gave up: once the local store connects,
+    /// the stored sentence goes.
+    @Test func aServerThatAnswersLateClearsTheSentence() async {
+        let world = World(answers: [])
+        let runtime = runtime(world, FakeLauncher())
+        let found = await runtime.findOrLaunch()
+        #expect(!found)
+        #expect(runtime.failure == ServerRuntime.launchFailure)
+        runtime.serverAnswered()
+        #expect(runtime.failure == nil)
+    }
+
     @Test func aTestHostProbesAndLaunchesNothing() async {
         let world = World(answers: [])
         let launcher = FakeLauncher()
