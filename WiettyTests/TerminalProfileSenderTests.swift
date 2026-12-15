@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import Testing
 import WiettyCore
 import WiettyShared
@@ -219,5 +220,58 @@ import WiettyShared
         #expect(!TerminalProfileSender.isConnected(.unreachable))
         #expect(!TerminalProfileSender.isConnected(.unauthorized))
         #expect(!TerminalProfileSender.isConnected(.incompatible(server: 1, client: 2)))
+    }
+    /// A store's state as `follow` reads it, set by the test.
+    @MainActor @Observable final class StoreState {
+        var state: WorkspaceStoreState = .connecting
+    }
+
+    /// Follows `state` until `body` is done, then ends the loop.
+    private func following(_ rig: Rig, _ state: StoreState, _ body: () async -> Void) async {
+        let sender = rig.sender
+        let follow = Task { await TerminalProfileSender.follow(state: { state.state }, with: sender) }
+        await body()
+        follow.cancel()
+        // Wakes the loop, which then sees the cancellation and ends.
+        state.state = state.state == .unauthorized ? .unreachable : .unauthorized
+        await follow.value
+    }
+
+    /// Each connection the loop sees sends the profile; a drop in between sends nothing.
+    @Test func followingSendsOnEachConnection() async {
+        let rig = Rig()
+        let state = StoreState()
+        await following(rig, state) {
+            state.state = .connected
+            await controlUntil("the first send") { rig.wire.sent.count == 1 }
+            await rig.settle()
+            state.state = .unreachable
+            await controlUntil("the drop seen") { rig.sender.inFlight == nil }
+            for _ in 0..<5 { await Task.yield() }
+            #expect(rig.wire.sent.count == 1)
+            state.state = .connected
+            await controlUntil("the second send") { rig.wire.sent.count == 2 }
+        }
+        #expect(rig.wire.sent == [.ghosttyDefault, .ghosttyDefault])
+    }
+
+    /// The store drops and connects again before the loop looks (a restarted server):
+    /// the one wake finds it connected as before, which is still a new connection, so
+    /// the new server is sent the profile.
+    @Test func aDropAndAReconnectWithinOneWakeSendsAgain() async {
+        let rig = Rig()
+        let state = StoreState()
+        await following(rig, state) {
+            state.state = .connected
+            await controlUntil("the first send") { rig.wire.sent.count == 1 }
+            await rig.settle()
+            // In one turn: the loop is woken once, and looks after both.
+            state.state = .unreachable
+            state.state = .connecting
+            state.state = .connected
+            await controlUntil("the send on the new connection") { rig.wire.sent.count == 2 }
+            await rig.settle()
+        }
+        #expect(rig.wire.sent == [.ghosttyDefault, .ghosttyDefault])
     }
 }
