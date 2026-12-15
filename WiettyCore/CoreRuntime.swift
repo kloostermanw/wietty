@@ -42,6 +42,9 @@ package final class CoreRuntime {
         /// Builds each terminal's model, in place of the real one.
         package var makeScreenModel: (@MainActor (TerminalSize, Int, TerminalProfile, TerminalModelEffects)
                                       throws -> any TerminalScreenModel)?
+        /// What launches the managed processes, tests and checks, in place of a
+        /// `PTYProcessLauncher` (which refuses to spawn in a test host).
+        package var launcher: (any ProcessLaunching)?
 
         package init() {}
     }
@@ -140,9 +143,13 @@ package final class CoreRuntime {
 
         // A moved settings directory reads none of the defaults the installed Wietty
         // keeps; a test that hands its own suite reads that suite.
+        let launcher = overrides.launcher ?? PTYProcessLauncher()
         let store = ProjectStore(defaults: overrides.defaults ?? TestHost.defaults, config: overrides.config,
                                  legacyDefaults: overrides.defaults != nil || !SettingsDirectory.isMoved,
-                                 service: stack.service, jobEvents: stack.pollJobs)
+                                 service: stack.service, jobEvents: stack.pollJobs,
+                                 processSupervisor: ProcessSupervisor(launcher: launcher),
+                                 testSupervisor: TestSupervisor(launcher: launcher),
+                                 checkSupervisor: CheckSupervisor(launcher: launcher))
         stack.followScrollbackSetting(of: store)
         self.store = store
         profiles = TerminalProfileKeeper(file: profileFile,
@@ -156,6 +163,10 @@ package final class CoreRuntime {
             LocalSocketPaths.sweep(in: SettingsDirectory.url.path)
         }
     }
+
+    /// How long `stop` waits in all for the managed processes, tests and checks to end:
+    /// SIGTERM first, SIGKILL for whatever is left near the end of it.
+    package static let jobShutdownBound: Duration = .seconds(1)
 
     /// What `server.stop` does once it has been answered. Read by `start`, so a value set after it is
     /// ignored; while nil the method is refused.
@@ -202,15 +213,28 @@ package final class CoreRuntime {
         await servers.start()
     }
 
-    /// Stops the control channel, closes every terminal and stops the stream server,
-    /// which unlinks both sockets. Synchronous, because the quit runs it from a
-    /// notification. The MCP host and the remote server end with the process.
-    /// A `start` after `stop` is not supported: the stream server stays stopped.
+    /// Stops the control channel, ends every managed process, test and check, closes
+    /// every terminal and stops the stream server, which unlinks both sockets.
+    /// Synchronous, because the server runs it before it exits. The MCP host and the
+    /// remote server end with the process. A `start` after `stop` is not supported:
+    /// the stream server stays stopped.
+    ///
+    /// The control socket goes first, so no request starts anything meanwhile and a
+    /// window waiting for the socket to go is not kept waiting. The jobs are sent
+    /// SIGTERM to their process groups, and whatever is left after
+    /// `ProcessShutdown.terminationGrace` SIGKILL; the wait blocks for at most
+    /// `jobShutdownBound`. A managed process launches nothing after it: its exit,
+    /// reported later, restarts nothing.
     ///
     /// The lock is not freed here: it is freed when the core is released or the
     /// process ends.
     package func stop() {
         servers?.stopControl()
+        let groups = store.processes.endAll() + store.testSupervisor.endAll() + store.checkSupervisor.endAll()
+        let left = ProcessShutdown.waitForEnd(of: groups, bound: Self.jobShutdownBound)
+        if !left.isEmpty {
+            GhosttyLog.stack.error("stop: \(left.count, privacy: .public) managed process groups outlived SIGKILL")
+        }
         stack.shutDown()
     }
 }

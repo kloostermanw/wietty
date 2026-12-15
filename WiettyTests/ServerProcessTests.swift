@@ -640,4 +640,77 @@ import WiettyShared
         #expect(store.workspaces.contains { $0.id == workspace })
         #expect(ServerMismatch.openTerminals(in: store.workspaces) == 0)
     }
+
+    // MARK: - The managed processes of a stopped server
+
+    /// Writes a workspace into the directory's `work` folder whose one process,
+    /// `sleeper`, writes its pid to `work/pid` and becomes a `sleep 300`.
+    private func writeSleeperWorkspace(_ directory: ServerDirectory) throws {
+        try Data("echo $$ > pid\nexec /bin/sleep 300\n".utf8)
+            .write(to: directory.work.appendingPathComponent("sleeper.sh"))
+        try Data(#"""
+            {"agents": [], "terminals": [],
+             "processes": {"sleeper": {"command": "/bin/sh sleeper.sh", "kind": "long_running"}}}
+            """#.utf8).write(to: directory.work.appendingPathComponent(ConfigFile.fileName))
+    }
+
+    /// Adds the sleeper's workspace through `store`, approves its lines, starts the
+    /// sleeper and returns its pid once it wrote it.
+    private func startedSleeper(_ directory: ServerDirectory, through store: WorkspaceStore,
+                                sourceLocation: SourceLocation = #_sourceLocation) async throws -> pid_t {
+        let added = try await store.addWorkspace(at: directory.work.path)
+        let workspace = added.workspace
+        await controlUntil("the file's lines waiting", sourceLocation: sourceLocation) {
+            store.config(of: workspace)?.pending.isEmpty == false
+        }
+        try await store.approveConfig(of: workspace, commands: store.config(of: workspace)?.pending ?? [])
+        await controlUntil("the sleeper's row", sourceLocation: sourceLocation) {
+            store.jobs(of: workspace)?.processes.contains { $0.name == "sleeper" } == true
+        }
+        try await store.startJob(JobRef(workspace: workspace, kind: .process, name: "sleeper"))
+        let file = directory.work.appendingPathComponent("pid")
+        let deadline = ContinuousClock.now + .seconds(10)
+        while true {
+            if let text = try? String(contentsOf: file, encoding: .utf8),
+               let pid = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)) { return pid }
+            try #require(ContinuousClock.now < deadline, "the sleeper never wrote its pid",
+                         sourceLocation: sourceLocation)
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    /// Whether `pid` is gone within `limit`.
+    private func gone(_ pid: pid_t, within limit: Duration) async -> Bool {
+        let deadline = ContinuousClock.now + limit
+        while kill(pid, 0) == 0 || errno != ESRCH {
+            guard ContinuousClock.now < deadline else { return false }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return true
+    }
+
+    /// `server.stop` ends the managed processes before the server exits: a running
+    /// `sleep 300` is gone, though nothing would hang it up.
+    @Test func serverStopEndsTheManagedProcesses() async throws {
+        let directory = try ServerDirectory()
+        defer { directory.remove() }
+        try writeSleeperWorkspace(directory)
+        let server = try launch(in: directory)
+        defer { server.end() }
+        try await ready(directory, server)
+        let store = await connectedStore(directory)
+        defer { store.stop() }
+        let pid = try await startedSleeper(directory, through: store)
+        // A sleeper the server left is killed here, so no run leaves one behind.
+        defer { if kill(pid, 0) == 0 { kill(pid, SIGKILL) } }
+
+        try await store.stopServer()
+        let exited = await server.exits(within: .seconds(5))
+        #expect(exited)
+        if !server.process.isRunning {
+            #expect(server.process.terminationReason == .exit)
+            #expect(server.process.terminationStatus == ServerExit.stopped)
+        }
+        #expect(await gone(pid, within: .seconds(2)), "the sleeper \(pid) outlived the server")
+    }
 }

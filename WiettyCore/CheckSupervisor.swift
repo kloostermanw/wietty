@@ -27,6 +27,8 @@ package final class CheckSupervisor {
     /// it, which can start before the watch over the first has resumed.
     @ObservationIgnored private var inFlight: [ObjectIdentifier: (token: UUID, watch: Task<FreshnessResult?, Never>)] = [:]
     private let launcher: ProcessLaunching
+    /// Set by `endAll`: the server is stopping.
+    @ObservationIgnored private var isEnded = false
 
     /// How many of the run's last lines a result's `detail` holds at most.
     package static let detailLineLimit = 100
@@ -102,12 +104,21 @@ package final class CheckSupervisor {
         }
     }
 
+    /// The server stops: every check of every workspace is sent SIGTERM and will
+    /// launch nothing again (`ManagedProcess.endForShutdown`), and no check starts
+    /// after it. Returns the process groups that were signalled, for
+    /// `ProcessShutdown` to wait on.
+    package func endAll() -> [pid_t] {
+        isEnded = true
+        return byProject.values.flatMap { $0 }.compactMap { $0.endForShutdown() }
+    }
+
     /// Clears the check's log and starts it. False when it is unknown or in flight,
     /// and then the log of the run in flight is left alone. The run's end is
     /// recorded whoever started it.
     @discardableResult
     package func run(projectId: UUID, name: String) -> Bool {
-        guard let check = check(projectId: projectId, name: name), isStartable(check.state) else { return false }
+        guard !isEnded, let check = check(projectId: projectId, name: name), isStartable(check.state) else { return false }
         check.clearLog()
         guard check.start() else { return false }
         let key = ObjectIdentifier(check)

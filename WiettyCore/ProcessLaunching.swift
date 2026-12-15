@@ -4,6 +4,13 @@ import Foundation
 /// children (e.g. `node` under `npm`) receive them too.
 package protocol ProcessHandle: AnyObject, Sendable {
     func send(signal: Int32)
+    /// The process group the signals go to, which a stop of the whole server waits on
+    /// (`ProcessShutdown`). Nil for a handle with no real process behind it.
+    var processGroup: pid_t? { get }
+}
+
+extension ProcessHandle {
+    package var processGroup: pid_t? { nil }
 }
 
 /// Launches a shell command and streams its output. The two callbacks are
