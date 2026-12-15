@@ -55,7 +55,11 @@ package struct PTYProcessLauncher: ProcessLaunching {
             if master >= 0 { close(master) }
             throw ProcessLaunchError.ptyAllocationFailed
         }
-        let slave = open(slavePath, O_RDWR)
+        // `O_NOCTTY`: the server is a session leader with no controlling terminal
+        // (`POSIX_SPAWN_SETSID`), and such a process acquires a terminal it opens
+        // without it. The pty would then be the server's controlling terminal, and the
+        // managed process a background group of it (SIGTTOU or SIGTTIN on raw mode).
+        let slave = open(slavePath, O_RDWR | O_NOCTTY)
         guard slave >= 0 else { close(master); throw ProcessLaunchError.ptyAllocationFailed }
 
         // 2. File actions: child's stdin/out/err = slave; close master in child.
