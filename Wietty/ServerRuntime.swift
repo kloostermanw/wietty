@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import OSLog
 import WiettyCore
 
 /// The frontend's hold on this Mac's server: where it listens (`endpoints`), and the
@@ -45,6 +46,8 @@ final class ServerRuntime {
     static let relaunchAfter = 10
     /// The window's sentence for a server that did not come up.
     static let launchFailure = "Could not start the server."
+    /// Why a launch failed, for whoever reads the log: the window's sentence says no more.
+    private static let log = Logger(subsystem: "eu.kloosterman.wietty", category: "server")
 
     /// Where the settings directory's server listens.
     let endpoints: LocalEndpoints
@@ -96,20 +99,31 @@ final class ServerRuntime {
             return false
         }
         var idleSinceLockHeld = 0
+        var ended = false
         for probe in 1...Self.probeLimit {
             await sleep(Self.probeInterval)
             if isUp() { return true }
             guard let code = child.code else { continue }
             // Any exit but a held lock ends the wait.
-            guard code == ServerExit.lockHeld else { break }
+            guard code == ServerExit.lockHeld else {
+                Self.log.error("the server exited \(code, privacy: .public) before it listened")
+                ended = true
+                break
+            }
             // A child that lost the lock leaves the wait to the server that has it, for
             // `relaunchAfter` probes; one that never listens has gone (or was going), so
             // the server is launched again, unless no probe is left to wait for it.
             idleSinceLockHeld += 1
             guard idleSinceLockHeld >= Self.relaunchAfter, probe < Self.probeLimit else { continue }
-            guard let next = launch() else { break }
+            guard let next = launch() else {
+                ended = true
+                break
+            }
             child = next
             idleSinceLockHeld = 0
+        }
+        if !ended {
+            Self.log.error("no server answered within \(Self.probeLimit, privacy: .public) probes")
         }
         failure = Self.launchFailure
         return false
@@ -120,7 +134,15 @@ final class ServerRuntime {
         let child = ChildStatus()
         do {
             try launcher.launch(exited: { child.code = $0 })
+        } catch ServerLaunchError.missingExecutable {
+            Self.log.error("the server could not be launched: wietty-server is missing or not executable")
+            return nil
+        } catch ServerLaunchError.spawnFailed(let code) {
+            let reason = String(cString: strerror(code))
+            Self.log.error("the server could not be launched: \(reason, privacy: .public) (\(code, privacy: .public))")
+            return nil
         } catch {
+            Self.log.error("the server could not be launched: \(String(describing: error), privacy: .public)")
             return nil
         }
         return child
