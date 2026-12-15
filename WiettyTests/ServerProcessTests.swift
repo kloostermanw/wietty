@@ -713,4 +713,32 @@ import WiettyShared
         }
         #expect(await gone(pid, within: .seconds(2)), "the sleeper \(pid) outlived the server")
     }
+
+    /// A server the app launched leads a session with no controlling terminal, and a
+    /// managed process's pty does not become one: the server opens the pty's slave
+    /// with `O_NOCTTY`.
+    @Test func aManagedProcessGivesTheServerNoControllingTerminal() async throws {
+        let directory = try ServerDirectory()
+        defer { directory.remove() }
+        try writeSleeperWorkspace(directory)
+        let pid = try launcher(for: directory).spawn(exited: { _ in })
+        defer { end(pid) }
+        try await probed(directory)
+        let store = await connectedStore(directory)
+        defer { store.stop() }
+        let sleeper = try await startedSleeper(directory, through: store)
+        defer { if kill(sleeper, 0) == 0 { kill(sleeper, SIGKILL) } }
+
+        #expect(getsid(pid) == pid)
+        let ps = Process()
+        ps.executableURL = URL(fileURLWithPath: "/bin/ps")
+        ps.arguments = ["-o", "tty=", "-p", String(pid)]
+        let pipe = Pipe()
+        ps.standardOutput = pipe
+        try ps.run()
+        ps.waitUntilExit()
+        let tty = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        #expect(tty == "??")
+    }
 }
