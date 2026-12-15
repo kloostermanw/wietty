@@ -37,7 +37,7 @@ Which side of the remote protocol lives where decides which repo a bug belongs i
   profile, so a server with no window attached answers with the last one a window sent)
   and stops the serving process (`server.stop`, local only in the same way: answered `{}`
   first, then `onServerStop` runs once, 100 ms later, and refused `failed` while nobody set
-  that handler, as in the app, which hosts its own core),
+  that handler, which only `wietty-server` does),
   `ControlStateSource`, whose `jobs` part lists them and whose `config` part carries, per
   workspace, what its `wietty.json` holds as applied, its sync, the lines that wait for approval
   and its read error (one observation scope for the whole part, entries told apart by comparing
@@ -167,9 +167,24 @@ The app is split in two, and the split is enforced by the compiler rather than b
   unreadable at launch, a failed save on a `didSet`, a `wietty.json` that could not be rewritten
   for a caller with nobody to tell) is raised as a notice of `ProjectStore.notices`
   (`ServerNotices`, at most 20, an equal open sentence raises nothing), which the `notices` part
-  carries to this Mac's own window, which draws them in its one alert. That is the point: phase
-  5 of issue #84 makes it a separate process, and the boundary is being held years before the
-  process is cut.
+  carries to this Mac's own window, which draws them in its one alert. It runs as
+  `wietty-server`, a process of its own (phase 5 of issue #84), which the app finds or
+  launches and never hosts. Every child the core starts gets default signal dispositions and
+  an empty mask: `RawPTY` resets them between fork and exec, `PTYProcessLauncher` through
+  `POSIX_SPAWN_SETSIGDEF` and `POSIX_SPAWN_SETSIGMASK`.
+- **`wietty-server/`** is that process: a few lines of `main` on `WiettyCore` (`CoreRuntime`,
+  its `onServerStop`, `RunLoop.main.run()`), a `tool` target copied into the app's
+  `Contents/MacOS` beside `wietty-pty` and signed as it is, finding its frameworks through
+  `@executable_path/../Frameworks`. It exits 0 when stopped (`server.stop`, SIGTERM, SIGINT),
+  1 when the core could not be made or its control socket could not be bound after the start
+  (`CoreRuntime.controlIsUp`, the core stopped first), and 75 when another server holds the
+  directory's lock (`ServerExit`). It catches the signals it handles and never ignores one,
+  since an ignored disposition is inherited by every child. It logs to the unified log
+  (category `server`), which is where a failure's reason is found, because the app launches
+  it with `/dev/null` on its streams. `ServerProcessTests` launches the real one with only
+  `HOME`, `PATH`, `TMPDIR` and `WIETTY_CONFIG_DIR` in its environment, since the test host's
+  XCTest variables would make it a test host on the run's sandbox. Every server a test starts
+  is gone when the test ends: `pgrep -x wietty-server` after a run must print nothing.
 - **`Wietty/`** is the frontend: every view, `WiettyApp`, `GhosttySurfaceHost` (with
   `GhosttyConfiguring`, what Settings and the stack read of the ghostty configuration),
   `UIPreferences` (not the selected group, which is the store's; on a file of its own,
@@ -177,15 +192,34 @@ The app is split in two, and the split is enforced by the compiler rather than b
   core. A launch with no `frontend` moves the window's lines from `config` once and leaves
   them there, unread. An unreadable file or a failed save is `UIPreferences.failure`, which
   the window shows in its own alert as a `WindowNotice`, never as a notice of the server),
-  `ServerRuntime` (the frontend's one hold on the core: it makes a `CoreRuntime`, or none
-  when another Wietty's core holds the settings directory's lock, and is then a window on
-  that core through the same fixed sockets, `hostsCore` false. It offers `endpoints` and
-  `failure`, which is "Could not start the server: " and `ServerLockError`'s description for
-  any other failure to make the core. `start(panes:whenControlIsUp:)` makes the quit teardown
-  once and runs the core's start when it hosts one, else calls `whenControlIsUp` at once; the
-  teardown, which needs AppKit, closes the panes and then stops the core it hosts and nothing
-  else. A window on another Wietty's core loses its section when that Wietty quits and does
-  not take the lock over), `TerminalStack` (the window's half of the terminals: the surface host,
+  `ServerRuntime` (finds this Mac's server or launches it. It names the server's `endpoints`
+  from the settings directory as the server does, `LocalSocketPaths.fixed(in:)`.
+  `start(panes:whenControlIsUp:)` makes the quit teardown once, probes the control socket
+  with a real connect, and when nothing answers launches `wietty-server` through
+  `ServerLauncher`: `posix_spawn` with a session of its own, no descriptor of the app,
+  default signals, an empty mask, `/` and the app's environment, which the server keeps for
+  its life. It probes every 50 ms for at most 5 s. A child that exits 75 leaves the wait to
+  the lock's holder, and when ten more probes find nobody the server is launched again
+  (`relaunchAfter`), within the one limit of 100 probes; any other exit fails at once. When
+  none came up it sets `failure`, "Could not start the server.", which `serverAnswered()`
+  clears when the local store connects later, and then it calls `whenControlIsUp`. A test
+  host probes and launches nothing. The teardown, which needs AppKit, closes the panes only,
+  and the server keeps running after ⌘Q, with its terminals, MCP and the LAN server.
+  `ServerControl` stops it: the app menu's "Quit and Stop Server" (⌥⌘Q, `QuitAndStopCommand`,
+  `CommandGroup(before: .appTermination)`) runs `stopAndQuit`, which sends `server.stop` on
+  the local store with two seconds in all, the request raced against that budget, then
+  `NSApp.terminate`, also with no server, no answer or a server still up; a refusal is said
+  in the window's alert and nothing quits. One stop or restart runs at a time
+  (`ServerRuntime.isControlling`), and the item is disabled meanwhile. A server of another
+  build is the window's one question (`ServerMismatch`, decided by `ServerMismatch.step`):
+  once the local store is connected, when the `settings` part's `server.build` differs from
+  `BuildIdentity.current`, never when either identity is not known or the server names none.
+  "Keep" is the default and cancel button and is remembered for that build until the app
+  quits, in memory only. "Restart Server" runs `ServerControl.restart`: `server.stop`, at
+  most five seconds in all for the answer and for the old server to go, then
+  `findOrLaunch`; a refusal, an old server that does not go or a new one that does not come
+  up is the window's sentence, never retried. A restart ends every terminal and every
+  managed process), `TerminalStack` (the window's half of the terminals: the surface host,
   `TerminalPanes` on the core's stream socket, the helper's path, the two settings kept in
   `ghostty.cfg`, and `setupError`, which is libghostty's failure, else the missing helper,
   else the server's, read each time from the local store's `settings.server.setupError`
@@ -193,7 +227,9 @@ The app is split in two, and the split is enforced by the compiler rather than b
   terminals, which the iPad and the browser still show),
   `TerminalProfileSender` (what tells the server the terminal profile: the host's
   `terminalProfile`, read from the ghostty configuration, sent as `terminal.set_profile` each
-  time the local store connects and on every `onProfileChanged`, one request out at a time and
+  time the local store connects (a wake that finds the store connected as before counts as a
+  new connection, since the store sets `state` only when it changes, so a server restarted
+  between two wakes is told too) and on every `onProfileChanged`, one request out at a time and
   the latest winning, with `enquiry` and `xtversion` cut to the server's limit so a long value
   never blocks the colours; a refusal is logged once and shown nowhere),
   `TerminalSelection`, and the pane's side of the terminal stream:
@@ -231,19 +267,18 @@ The app is split in two, and the split is enforced by the compiler rather than b
   tapped notification of this Mac waits for the local store's first state, or for the store to
   say it cannot connect (`BellTap.firstState`, by observation, no poll), then for the section
   to be idle, and does nothing for a row that state lacks. The frontend reads no setting, no
-  agent, no workspace and no terminal of `ProjectStore`. `ServerRuntime.swift` is the one file
-  of the frontend that names a core object's type in code: it makes and holds the core,
-  privately, and what it calls of it is make, start and stop. `FrontendBoundaryTests` reads
-  every source of `Wietty/` and fails, naming file, line and type, for any other file that
-  names one outside a `//` comment: `ProjectStore`, `CoreRuntime`, `CoreServers`,
+  agent, no workspace and no terminal of `ProjectStore`. No file of the frontend names a core object's type
+  in code, `ServerRuntime.swift` included. `FrontendBoundaryTests` reads every source of
+  `Wietty/` and fails, naming file, line and type, for any file that names one outside a
+  `//` comment: `ProjectStore`, `CoreRuntime`, `CoreServers`,
   `GhosttyStack`, `GhosttyService`, `TerminalService`, `PaneStreamHub`, `ScreenStreaming`,
   `SessionMonitoring`, `LocalStreamServer`, `LocalControlServer`, `ControlDispatcher`,
-  `ControlStateSource`, `ControlEventHub`, `TerminalProfileKeeper` and `GhosttyMonitor`.
+  `ControlStateSource`, `ControlEventHub`, `TerminalProfileKeeper`, `GhosttyMonitor`, `ServerLock`,
+  `RemoteAccessToken`, `ServerNotices`, `RawPTY` and `PTYProcessLauncher`.
   `RemoteServer` and `MCPServerHost` are not on the list, because Settings reads their
   `defaultPort`. The frontend still links `WiettyCore` for values and helper code that start
   nothing (`SettingsKeys`, `WiettyConfigFile`, `SettingsDirectory`, `TestHost`,
-  `LocalSocketPaths`), and step 2 of phase 5 replaces make, start and stop by finding or
-  launching a process.
+  `LocalSocketPaths`, `LocalEndpoints`, `BuildIdentity`, `ServerExit`, `DescriptorLimit`).
   Which workspaces each section lists reaches the router through
   `WorkspacePageWatcher`, so the window's body reads no store's `workspaces`. What a job's row draws and when a start is sent
   are in `JobRowRules.swift` (the `JobRow` extension with `isRunning`, `canStart` and
@@ -263,11 +298,13 @@ The app is split in two, and the split is enforced by the compiler rather than b
   the window selects that row at once, with no hold. One `ControlEventRouter` reads the events
   of every section's store (banners, withdrawals, `show_terminal`), and `TypedKeyAttention`
   sends `terminal.clear_attention` once per bell for a key typed in either pane. The window's
-  one alert shows, in this order, its own sentence (`WindowNotice`: at launch libghostty's or the
-  helper's setup error, the window's settings failure and `ServerRuntime.failure`, joined by
-  blank lines; the server's setup error once the local store's `settings` bring it, joined to
-  a sentence still shown by `serverSetupErrorArrived`; "Select a terminal first, then pick a
-  prompt template."), the oldest notice of the local
+  one alert shows, in this order, its own sentence (`WindowNotice`, owned by `WiettyApp`
+  because Quit and Stop Server says a refusal in it: at launch libghostty's or the helper's
+  setup error and the window's settings failure, joined by blank lines; then, each joined to
+  a sentence still shown, the server's setup error once the local store's `settings` bring
+  it and a server that did not come up, could not be restarted or refused to stop; "Select a
+  terminal first, then pick a prompt template."), its one question (`WindowNotice.choice`, a
+  `WindowChoice` with two buttons), the oldest notice of the local
   store it has not dismissed, and a failed action (`ActionAlert.shown`). OK on a notice sends
   `notice.dismiss` once through the local section's `SectionRequests`, with no banner for a
   refusal, and the window keeps the id dismissed until the state no longer lists it.
@@ -339,7 +376,11 @@ they resolve into a sandbox instead (see `TestHost`), so a run no longer rewrite
 `ghostty.cfg` or prompt templates, and no longer strips the session ids of your live terminals.
 Where Wietty's files are is answered in one place, `SettingsDirectory`: the sandbox under a test
 host, else the directory `WIETTY_CONFIG_DIR` names, else `~/.config/wietty`. The variable is for a
-build run beside an installed Wietty, and a test host ignores it.
+build run beside an installed Wietty, and a test host ignores it. Only a test host makes the
+sandbox (making it empties it), so a Wietty or a `wietty-server` started beside a test run
+leaves that run alone. The test host launches no server, so its window shows an unreachable
+local section, and a test that needs a core makes a `CoreRuntime` in the test process
+(`TestCore`).
 
 Build and test from the command line:
 
