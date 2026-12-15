@@ -1,4 +1,5 @@
 import Foundation
+import WiettyShared
 
 /// Everything Wietty does that needs no window, built and started in one place: the
 /// terminal stack, the store and the servers. What a frontend calls of the core is this
@@ -109,6 +110,10 @@ package final class CoreRuntime {
         LocalSocketPaths.sweep()
     }
 
+    /// What `server.stop` does once it has been answered. Set before `start`; while nil the
+    /// method is refused.
+    package var onServerStop: (@MainActor () -> Void)?
+
     /// Why no terminal can be opened, or nil: the stream socket could not be bound.
     package var setupError: String? { stack.setupError }
 
@@ -130,10 +135,13 @@ package final class CoreRuntime {
         store.clearDeadSessions()
         monitor.start { [store] event in store.handle(event) }
         let servers = self.servers ?? CoreServers(store: store, streamer: stack.hub, remoteHost: remoteHost,
-                                                  remotePort: remotePort, mcpPort: mcpPort)
+                                                  remotePort: remotePort, mcpPort: mcpPort,
+                                                  serverInfo: ServerInfo(build: BuildIdentity.current,
+                                                                         setupError: stack.setupError))
         self.servers = servers
         // Before the socket listens, so the window's first profile finds its keeper.
         servers.controlDispatcher.onTerminalProfile = { [profiles] in profiles.set($0, as: $1) }
+        servers.controlDispatcher.onServerStop = onServerStop
         // An empty path is refused before anything is bound, and leaves the server nil.
         servers.startControl(path: endpoints.control)
         whenControlIsUp()

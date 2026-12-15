@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import os
+import WiettyShared
 
 /// The servers the core runs, and what keeps them in step with the store's settings.
 ///
@@ -89,14 +90,17 @@ package final class CoreServers {
     ///     passes one (0, for a port the system chooses).
     ///   - mcpPort: the port the MCP host first binds in place of `store.mcpPort`. Only
     ///     a test passes one (0), so it never takes the app's own port.
+    ///   - serverInfo: what the `settings` part says of this server, or nil for no `server`
+    ///     object.
     package init(store: ProjectStore, streamer: any ScreenStreaming,
-                 remoteHost: String = "0.0.0.0", remotePort: Int? = nil, mcpPort: Int? = nil) {
+                 remoteHost: String = "0.0.0.0", remotePort: Int? = nil, mcpPort: Int? = nil,
+                 serverInfo: ServerInfo? = nil) {
         self.store = store
         self.streamer = streamer
         self.remoteHost = remoteHost
         remotePortOverride = remotePort
         mcpPortOverride = mcpPort
-        controlSource = ControlStateSource(store: store)
+        controlSource = ControlStateSource(store: store, serverInfo: serverInfo)
         controlDispatcher = ControlDispatcher(store: store)
         controlDispatcher.onRestartMCP = { [weak self] in self?.restartMCP() }
     }
