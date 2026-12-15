@@ -573,6 +573,8 @@ import WiettyShared
     private func stopEnds(script: String) async throws -> (took: Duration, pidGone: Bool, groupGone: Bool) {
         let place = try Place()
         let (runtime, process, pidFile) = try runtimeWithSleeper(place, script: script)
+        // Also when a step below throws: a stop ends every group, and a second does nothing.
+        defer { runtime.stop() }
         #expect(process.start())
         let pid = try await writtenPid(pidFile)
         let group = getpgid(pid)
@@ -581,7 +583,7 @@ import WiettyShared
             // restarted (`auto_restart`).
             process.kill()
             if kill(pid, 0) == 0 { kill(pid, SIGKILL) }
-            if group > 0 { killpg(group, SIGKILL) }
+            if group > 0, killpg(group, 0) == 0 { killpg(group, SIGKILL) }
         }
         #expect(group > 0)
         let started = ContinuousClock.now
