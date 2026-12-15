@@ -300,4 +300,85 @@ import WiettyCore
     @Test func sweepOfAMissingDirectoryRemovesNothing() {
         #expect(LocalSocketPaths.sweep(in: "/nonexistent-\(UUID().uuidString)/").isEmpty)
     }
+
+    // MARK: fixed names
+
+    private static func longDirectory(_ count: Int, tail: String = "") -> URL {
+        URL(fileURLWithPath: "/" + String(repeating: "a", count: count) + tail, isDirectory: true)
+    }
+
+    @Test func theFixedNamesAreInTheDirectory() {
+        let endpoints = LocalSocketPaths.fixed(in: URL(fileURLWithPath: "/tmp/w"), temporary: "/tmp/")
+        #expect(endpoints.control == "/tmp/w/control.sock")
+        #expect(endpoints.stream == "/tmp/w/stream.sock")
+    }
+
+    @Test func aLongDirectoryFallsBackForBothSockets() {
+        let directory = URL(fileURLWithPath: "/" + String(repeating: "a", count: 119))
+        #expect(directory.path.count == 120)
+        let endpoints = LocalSocketPaths.fixed(in: directory, temporary: "/tmp/")
+        #expect(endpoints.control.hasPrefix("/tmp/wty-d"))
+        #expect(endpoints.stream.hasPrefix("/tmp/wty-d"))
+        #expect(endpoints.control.hasSuffix("-ctl.sock"))
+        #expect(endpoints.stream.hasSuffix(".sock") && !endpoints.stream.hasSuffix("-ctl.sock"))
+        let control = endpoints.control.dropFirst("/tmp/wty-".count).prefix(17)
+        let stream = endpoints.stream.dropFirst("/tmp/wty-".count).prefix(17)
+        #expect(control == stream)
+        #expect(control.first == "d")
+        #expect(control.dropFirst().allSatisfy { "0123456789abcdef".contains($0) })
+        #expect(control.count == 17)
+    }
+
+    /// The bind path of `PrivateSocket.check` depends on the directory only and is
+    /// longer than either name, so no directory lets `stream.sock` fit while
+    /// `control.sock` does not. What has to hold anyway is that the two are always
+    /// decided together: both inside the directory, or both in `temporary`.
+    @Test func theFallbackIsDecidedForBothTogether() {
+        var inside = 0
+        var outside = 0
+        for count in 60...110 {
+            let directory = Self.longDirectory(count - 1)
+            let endpoints = LocalSocketPaths.fixed(in: directory, temporary: "/tmp/")
+            let controlInside = endpoints.control.hasPrefix(directory.path + "/")
+            let streamInside = endpoints.stream.hasPrefix(directory.path + "/")
+            #expect(controlInside == streamInside)
+            if controlInside { inside += 1 } else {
+                outside += 1
+                #expect(endpoints.control.hasPrefix("/tmp/") && endpoints.stream.hasPrefix("/tmp/"))
+            }
+        }
+        #expect(inside > 0 && outside > 0)
+    }
+
+    @Test func theSameDirectoryGivesTheSameFallback() {
+        let directory = Self.longDirectory(119)
+        #expect(LocalSocketPaths.fixed(in: directory, temporary: "/tmp/")
+                == LocalSocketPaths.fixed(in: directory, temporary: "/tmp/"))
+    }
+
+    @Test func anotherDirectoryGivesAnother() {
+        #expect(LocalSocketPaths.fixed(in: Self.longDirectory(119), temporary: "/tmp/")
+                != LocalSocketPaths.fixed(in: Self.longDirectory(118), temporary: "/tmp/"))
+    }
+
+    @Test func aTrailingSlashAndADotSegmentDoNotChangeTheFallback() {
+        let pad = String(repeating: "p", count: 110)
+        let plain = LocalSocketPaths.fixed(in: URL(fileURLWithPath: "/x/\(pad)"), temporary: "/tmp/")
+        let slash = LocalSocketPaths.fixed(in: URL(fileURLWithPath: "/x/\(pad)/"), temporary: "/tmp/")
+        let dot = LocalSocketPaths.fixed(in: URL(fileURLWithPath: "/x/./\(pad)"), temporary: "/tmp/")
+        #expect(plain.control.hasPrefix("/tmp/wty-d"))
+        #expect(plain == slash)
+        #expect(plain == dot)
+    }
+
+    @Test func nothingFitsGivesEmptyPaths() {
+        let temporary = "/" + String(repeating: "t", count: 118) + "/"
+        #expect(LocalSocketPaths.fixed(in: Self.longDirectory(119), temporary: temporary)
+                == LocalEndpoints(control: "", stream: ""))
+    }
+
+    @Test func theSweepLeavesTheFallbackNamesAlone() {
+        #expect(LocalSocketPaths.ownerPid(ofName: "wty-d0123456789012345.sock") == nil)
+        #expect(LocalSocketPaths.ownerPid(ofName: "wty-d0123456789012345-ctl.sock") == nil)
+    }
 }
