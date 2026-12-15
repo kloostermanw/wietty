@@ -14,8 +14,11 @@ import WiettyCore
 /// (`connects`). When nothing answers it launches the server (`ServerLauncher`) and
 /// probes every 50 ms, at most 100 times (5 s), until it answers. A child that exits
 /// 75 lost the race for the directory's lock to another server, launched by another
-/// window at the same moment, and the wait goes on for that one. A child that exits
-/// with anything else ends the wait at once. A server that did not come up is the
+/// window at the same moment, and the wait goes on for that one. When 10 more probes
+/// (500 ms) find nobody after such an exit, the holder went without listening (most
+/// often a server on its way out, as after Restart Server), and the server is launched
+/// again, within the same 100 probes. A child that exits with anything else ends the
+/// wait at once. A server that did not come up is the
 /// window's own sentence (`failure`, "Could not start the server."), and the local
 /// section then says it is unreachable. A server that answers later, once the local
 /// store connects, clears it (`serverAnswered`).
@@ -37,6 +40,9 @@ final class ServerRuntime {
     static let probeInterval: Duration = .milliseconds(50)
     /// How many probes the wait makes before it gives up: 5 s.
     static let probeLimit = 100
+    /// How many probes after a child's exit 75 (the lock was held) find nobody before
+    /// the server is launched again: 500 ms.
+    static let relaunchAfter = 10
     /// The window's sentence for a server that did not come up.
     static let launchFailure = "Could not start the server."
 
@@ -44,6 +50,9 @@ final class ServerRuntime {
     let endpoints: LocalEndpoints
     /// Why no server was reached, for the window's own alert, or nil. Set by `start`.
     private(set) var failure: String?
+    /// A stop or a restart of the server is under way (`ServerControl`). Another one
+    /// does nothing meanwhile, and Quit and Stop Server is drawn disabled.
+    private(set) var isControlling = false
     /// Closes the panes when the app quits. Made by the first `start`, and held here
     /// so it lives as long as the app does. Read only, for tests.
     @ObservationIgnored private(set) var quitTeardown: TerminalQuitTeardown?
@@ -82,21 +91,51 @@ final class ServerRuntime {
     func findOrLaunch() async -> Bool {
         failure = nil
         if isUp() { return true }
+        guard var child = launch() else {
+            failure = Self.launchFailure
+            return false
+        }
+        var idleSinceLockHeld = 0
+        for probe in 1...Self.probeLimit {
+            await sleep(Self.probeInterval)
+            if isUp() { return true }
+            guard let code = child.code else { continue }
+            // Any exit but a held lock ends the wait.
+            guard code == ServerExit.lockHeld else { break }
+            // A child that lost the lock leaves the wait to the server that has it, for
+            // `relaunchAfter` probes; one that never listens has gone (or was going), so
+            // the server is launched again, unless no probe is left to wait for it.
+            idleSinceLockHeld += 1
+            guard idleSinceLockHeld >= Self.relaunchAfter, probe < Self.probeLimit else { continue }
+            guard let next = launch() else { break }
+            child = next
+            idleSinceLockHeld = 0
+        }
+        failure = Self.launchFailure
+        return false
+    }
+
+    /// Launches the server, or nil when it could not be.
+    private func launch() -> ChildStatus? {
         let child = ChildStatus()
         do {
             try launcher.launch(exited: { child.code = $0 })
         } catch {
-            failure = Self.launchFailure
-            return false
+            return nil
         }
-        for _ in 0..<Self.probeLimit {
-            await sleep(Self.probeInterval)
-            if isUp() { return true }
-            // A child that lost the lock leaves the wait to the server that has it.
-            if let code = child.code, code != ServerExit.lockHeld { break }
-        }
-        failure = Self.launchFailure
-        return false
+        return child
+    }
+
+    /// Marks a stop or a restart as under way: false, changing nothing, when one is
+    /// already. Each true is ended by `endControlling`.
+    func beginControlling() -> Bool {
+        guard !isControlling else { return false }
+        isControlling = true
+        return true
+    }
+
+    func endControlling() {
+        isControlling = false
     }
 
     /// The local section's store reached its connected state: a server answers after

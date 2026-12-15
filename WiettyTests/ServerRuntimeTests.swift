@@ -91,6 +91,48 @@ import WiettyCore
         #expect(world.sleeps.count == 4)
     }
 
+    /// The child exits 75, and nobody answers for the next 10 probes: the holder of the
+    /// lock went without listening (a server on its way out, as after Restart Server),
+    /// so the server is launched again, and that one answers.
+    @Test func aHolderThatNeverListensIsFollowedByASecondLaunch() async {
+        let world = World(answers: Array(repeating: false, count: 11) + [true])
+        let launcher = FakeLauncher()
+        world.onSleep = { number in if number == 1 { launcher.exited?(ServerExit.lockHeld) } }
+        let runtime = runtime(world, launcher)
+        let found = await runtime.findOrLaunch()
+        #expect(found)
+        #expect(launcher.launches == 2)
+        #expect(runtime.failure == nil)
+        #expect(world.sleeps.count == ServerRuntime.relaunchAfter + 1)
+    }
+
+    /// Every child exits 75 and nobody ever answers: a launch every 10 probes, within
+    /// the one limit of 100 probes, then the sentence. Never one launch with no probe
+    /// left to wait for it.
+    @Test func everyChildLosingTheLockEndsAtTheLimit() async {
+        let world = World(answers: [])
+        let launcher = FakeLauncher()
+        world.onSleep = { _ in launcher.exited?(ServerExit.lockHeld) }
+        let runtime = runtime(world, launcher)
+        let found = await runtime.findOrLaunch()
+        #expect(!found)
+        #expect(launcher.launches == 10)
+        #expect(world.sleeps.count == ServerRuntime.probeLimit)
+        #expect(runtime.failure == ServerRuntime.launchFailure)
+    }
+
+    /// The child exits 75 and the other server answers within the 10 probes: no second
+    /// launch.
+    @Test func aHolderThatAnswersInTimeIsNotFollowedByALaunch() async {
+        let world = World(answers: Array(repeating: false, count: 10) + [true])
+        let launcher = FakeLauncher()
+        world.onSleep = { number in if number == 1 { launcher.exited?(ServerExit.lockHeld) } }
+        let runtime = runtime(world, launcher)
+        #expect(await runtime.findOrLaunch())
+        #expect(launcher.launches == 1)
+        #expect(world.sleeps.count == ServerRuntime.relaunchAfter)
+    }
+
     /// A child that failed ends the wait at once, not after five seconds.
     @Test func aChildThatFailedEndsTheWait() async {
         let world = World(answers: [])
