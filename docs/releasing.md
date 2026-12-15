@@ -43,12 +43,13 @@ and "Apple Distribution" is for the App Store and TestFlight.
 
 What the build does, and where it is configured:
 
-- **`project.yml`** signs a Release build of the app, `WiettyCore` and the `wietty-pty` helper with
-  Developer ID, the hardened runtime and a secure timestamp. Xcode signs the embedded package
-  framework (`WiettyShared`) with the app's identity when it copies it in. A Debug build stays ad hoc
-  signed, so an ordinary build and the test suite need no certificate.
-- **`scripts/make-dmg.sh`** removes the previous app bundle, builds, and checks that the app, the
-  helper and every framework and library in the bundle carry the team's Developer ID signature and a
+- **`project.yml`** signs a Release build of the app, `WiettyCore`, the `wietty-pty` helper and the
+  `wietty-server` executable with Developer ID, the hardened runtime and a secure timestamp. Xcode
+  signs the embedded package framework (`WiettyShared`) with the app's identity when it copies it
+  in. A Debug build stays ad hoc signed, so an ordinary build and the test suite need no certificate.
+- **`scripts/make-dmg.sh`** removes the previous app bundle, builds, and checks that the app, every
+  executable in `Contents/MacOS` (the helper and the server) and every framework and library in the
+  bundle carry the team's Developer ID signature and a
   timestamp. It then signs the disk image, submits it with `notarytool` and waits for the verdict,
   staples the ticket to the image, and asks Gatekeeper (`spctl`) to assess the result. It stops with
   an error at the first step that fails, and prints Apple's log when notarization is refused.
