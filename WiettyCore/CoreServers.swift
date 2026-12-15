@@ -116,11 +116,11 @@ package final class CoreServers {
     ///
     /// - Parameter path: where the socket is. `CoreRuntime` passes its endpoints'
     ///   control path (the settings directory's `control.sock`, or its fallback), and a
-    ///   test one of its own. Nil names this process (`LocalSocketPaths.control()`).
-    package func startControl(path: String? = nil) {
+    ///   test one of its own. An empty path is refused before anything is bound.
+    package func startControl(path: String) {
         guard localControlServer == nil else { return }
         do {
-            let server = LocalControlServer(path: try path ?? LocalSocketPaths.control(),
+            let server = LocalControlServer(path: path,
                                             source: controlSource, dispatcher: controlDispatcher,
                                             events: events())
             try server.start()

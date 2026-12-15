@@ -20,6 +20,19 @@ final class WindowNotice {
         return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
     }
 
+    /// The server's setup error arrived with the local store's `settings`, after the
+    /// launch's sentence: with nothing shown it is the sentence, and a sentence still
+    /// shown is kept, with this one joined to it by a blank line (as `atLaunch` joins),
+    /// unless it already says it. Nil or empty changes nothing.
+    func serverSetupErrorArrived(_ error: String?) {
+        guard let error, !error.isEmpty else { return }
+        guard let shown = sentence, !shown.isEmpty else {
+            sentence = error
+            return
+        }
+        if !shown.contains(error) { sentence = shown + "\n\n" + error }
+    }
+
     /// The window's settings changed their failure after launch: a sentence is shown,
     /// and nil (a save that succeeded) leaves the alert as it is.
     func settingsFailed(_ failure: String?) {
