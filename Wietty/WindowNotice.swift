@@ -5,13 +5,22 @@ import Observation
 /// own settings file failing (`UIPreferences.failure`), the server that did not come up
 /// (`ServerRuntime.failure`, after the launch's sentence), the server's setup error once
 /// it arrives, and
-/// "Select a terminal first, then pick a prompt template.". The frontend's, held here
-/// and sent nowhere. The server's other failures reach the alert as the local store's
-/// notices (`ActionAlert.shown`).
+/// "Select a terminal first, then pick a prompt template.", and the window's one
+/// question (`choice`): a server from another build (`ServerMismatch`). The frontend's,
+/// held here and sent nowhere. The server's other failures reach the alert as the local
+/// store's notices (`ActionAlert.shown`).
+///
+/// Owned by the app rather than by `ContentView`, because the app menu's Quit and Stop
+/// Server says a refused stop in it, and a scene's `commands` cannot reach a view's
+/// `@State`.
 @MainActor
 @Observable
 final class WindowNotice {
     var sentence: String?
+    /// The question the alert asks with two buttons, after `sentence` and before the
+    /// server's notices. Answering it, with either button, clears it
+    /// (`ActionAlert.afterDismissing`).
+    var choice: WindowChoice?
 
     /// The sentence at launch: the setup error and the settings failure, in that
     /// order, each when present, joined by a blank line, so neither hides the other.
@@ -27,7 +36,8 @@ final class WindowNotice {
     }
 
     /// No server came up (`ServerRuntime.failure`), which is known only after the
-    /// launch's sentence was made, once the wait has ended (`join`).
+    /// launch's sentence was made, once the wait has ended (`join`). Also a restart of
+    /// the server that failed, and a refused stop (`ServerControl`).
     func serverFailed(_ failure: String?) {
         join(failure)
     }
@@ -48,5 +58,20 @@ final class WindowNotice {
     /// and nil (a save that succeeded) leaves the alert as it is.
     func settingsFailed(_ failure: String?) {
         if let failure { sentence = failure }
+    }
+}
+
+/// A question of the window's alert with two buttons: `confirm` acts, `cancel` leaves
+/// things as they are and is the default button, so Return never confirms by accident.
+/// `build` is the server build it asks about, which Keep remembers.
+struct WindowChoice: Equatable {
+    let sentence: String
+    let build: String
+    var confirm: String = ServerMismatch.restart
+    var cancel: String = ServerMismatch.keep
+
+    /// The question for a server of build `build` that has `terminals` open terminals.
+    static func mismatch(build: String, terminals: Int) -> WindowChoice {
+        WindowChoice(sentence: ServerMismatch.sentence(terminals: terminals), build: build)
     }
 }

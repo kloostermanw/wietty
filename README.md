@@ -54,9 +54,12 @@ See `docs/remote-access.md`.
 
 Your terminals, processes, the MCP endpoint and the LAN server run in Wietty's server
 (`wietty-server`), which the app starts and which keeps running after you quit Wietty. With remote
-access on, the LAN server therefore keeps listening after Wietty is quit: quitting does not turn it
-off, turning remote access off in Settings does. To stop the server by hand, run
+access on, the LAN server therefore keeps listening after Wietty is quit with ⌘Q: that quit does not
+turn it off, turning remote access off in Settings does. To stop the server and quit, choose "Quit
+and Stop Server" (⌥⌘Q) in the app menu. Without a window, stop it by hand with
 `pkill -x wietty-server` or quit it in Activity Monitor; see `docs/terminal.md`, "What quitting does".
+A window that finds a server from another build of Wietty (an older one still running after an
+update) asks whether to restart it, which closes its terminals, or keep it.
 
 ## Build
 

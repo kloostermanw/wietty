@@ -79,8 +79,9 @@ claude mcp add --scope user --transport http wietty http://127.0.0.1:7433/mcp
 The endpoint is served by Wietty's server (`wietty-server`), not by the window. The server
 starts with the first Wietty window and keeps running after the window is quit, so the
 endpoint answers with no window open and no Dock icon. It is reachable for as long as the
-server runs; stopping the server (see "What quitting does" in `docs/terminal.md`) takes it
-away.
+server runs; stopping the server takes it away. "Quit and Stop Server" (⌥⌘Q) in the app menu
+stops the server and quits, while ⌘Q only closes the window; without a window, stop it by hand
+(see "What quitting does" in `docs/terminal.md`).
 
 ## Tools
 
