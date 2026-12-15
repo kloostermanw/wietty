@@ -783,12 +783,16 @@ final class RemoteControlFixture {
             return (try await session.data(for: request).1 as? HTTPURLResponse)?.statusCode
         }
 
-        for token in [fixture.token.value, "not-the-token", nil] {
-            #expect(try await status(route[0], path, token: token) == 404, "token \(token ?? "none")")
+        // The token never reaches a failure line: the code is read first, and the
+        // comment names which of the three it was.
+        for (name, token) in [("the token", fixture.token.value), ("a wrong token", "not-the-token"), ("no token", nil)] {
+            let code = try await status(route[0], path, token: token)
+            #expect(code == 404, "with \(name)")
         }
         // The control: a route that is there still tells a wrong token.
         #expect(try await status("GET", "api/sessions", token: "not-the-token") == 401)
-        #expect(try await status("GET", "api/sessions", token: fixture.token.value) == 200)
+        let served = try await status("GET", "api/sessions", token: fixture.token.value)
+        #expect(served == 200)
 
         #expect(fixture.store.projects[0].terminals.map(\.sessionId) == [row.sessionId])
         #expect([fake.openCalls.count, fake.stopCalls.count, fake.closeCalls.count, fake.focusCalls.count] == before)
@@ -862,7 +866,8 @@ final class RemoteControlFixture {
     @Test func helloOfAServerWithNoChannelIsNotFound() async throws {
         let fixture = try await RemoteControlFixture(served: false)
         defer { fixture.shutDown() }
-        #expect(try await get("api/hello", port: fixture.port, token: fixture.token.value).status == 404)
+        let hello = try await get("api/hello", port: fixture.port, token: fixture.token.value).status
+        #expect(hello == 404)
         #expect(try await get("api/hello", port: fixture.port, token: "not-the-token").status == 401)
     }
 
