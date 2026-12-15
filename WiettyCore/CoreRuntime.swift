@@ -161,6 +161,12 @@ package final class CoreRuntime {
     /// ignored; while nil the method is refused.
     package var onServerStop: (@MainActor () -> Void)?
 
+    /// Whether the control socket listens: true from a `start` that bound it until
+    /// `stop`. False before `start`, after `stop`, and after a `start` that could not
+    /// bind it (an empty path, or a bind that failed, which the control log says), when
+    /// no client can reach this core.
+    package var controlIsUp: Bool { servers?.localControlServer != nil }
+
     /// Why no terminal can be opened, or nil: the stream socket could not be bound.
     package var setupError: String? { stack.setupError }
 

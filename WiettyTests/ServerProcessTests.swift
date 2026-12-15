@@ -53,6 +53,9 @@ import WiettyShared
                 (SettingsKeys.remoteEnabled, "false"),
                 (SettingsKeys.mcpPort, String(try Self.freePort())),
             ])
+            // Made here, while the directory can still be written to: a test may take
+            // that away before it launches.
+            try Data().write(to: output)
         }
 
         func remove() {
@@ -127,9 +130,10 @@ import WiettyShared
         process.standardInput = FileHandle.nullDevice
         // Both streams into one file of the test's, which a test reads for emptiness:
         // a server that starts and stops writes nothing (and so no secret) to either.
-        FileManager.default.createFile(atPath: directory.output.path, contents: nil)
         let output = try FileHandle(forWritingTo: directory.output)
         defer { try? output.close() }
+        // After what an earlier server on this directory wrote.
+        try output.seekToEnd()
         process.standardOutput = output
         process.standardError = output
         try process.run()
@@ -215,14 +219,19 @@ import WiettyShared
         #expect(exists(endpoints.stream))
     }
 
-    /// A terminal belongs to the server, not to the client that opened it: after that
-    /// client is gone, a second one lists the row with the same session, still running.
+    /// A terminal belongs to the server, not to the client that opened it. The first
+    /// client types a command that leaves a mark and goes; a second one lists the row
+    /// with the same session, still running, sees the first mark made and types a
+    /// second command, whose mark proves the shell still reads its terminal after the
+    /// client that opened it left.
     @Test func aTerminalOutlivesItsClient() async throws {
         let directory = try ServerDirectory()
         defer { directory.remove() }
         let server = try launch(in: directory)
         defer { server.end() }
         try await ready(directory, server)
+        let firstMark = directory.url.appendingPathComponent("mark-first")
+        let secondMark = directory.url.appendingPathComponent("mark-second")
 
         let first = await connectedStore(directory)
         let workspace = try await first.createWorkspace(at: directory.work.path)
@@ -230,6 +239,7 @@ import WiettyShared
         await controlUntil("the opened row in the first client's state") {
             first.workspaces.first { $0.id == workspace }?.terminals.contains { $0.id == opened.terminal } == true
         }
+        try await first.send(terminal: opened.terminal, text: "touch '\(firstMark.path)'\r")
         first.stop()
 
         let second = await connectedStore(directory)
@@ -239,6 +249,12 @@ import WiettyShared
         #expect(row.session == opened.session)
         #expect(!row.session.isEmpty)
         #expect(!row.exited)
+        await controlUntil("the first client's mark") { FileManager.default.fileExists(atPath: firstMark.path) }
+        try await second.send(terminal: opened.terminal, text: "touch '\(secondMark.path)'\r")
+        await controlUntil("the second client's mark") { FileManager.default.fileExists(atPath: secondMark.path) }
+        let still = second.workspaces.first { $0.id == workspace }?.terminals.first { $0.id == opened.terminal }
+        #expect(still?.session == opened.session)
+        #expect(still?.exited == false)
     }
 
     /// A second server on a directory that has one exits 75 at once, having taken
@@ -358,6 +374,116 @@ import WiettyShared
         let attributes = try FileManager.default.attributesOfItem(atPath: token.path)
         #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
         #expect(try Data(contentsOf: directory.output).isEmpty)
+    }
+
+    /// A managed process the server starts is not handed the server's own signal
+    /// state: a stop (SIGINT, then SIGTERM after the grace, then SIGKILL) ends a
+    /// `sleep 30` at once, not after the grace of five seconds.
+    @Test func aStoppedProcessEndsWithoutWaitingOutItsGrace() async throws {
+        let directory = try ServerDirectory()
+        defer { directory.remove() }
+        try Data(#"""
+            {"agents": [], "terminals": [],
+             "processes": {"sleeper": {"command": "sleep 30", "kind": "long_running"}}}
+            """#.utf8).write(to: directory.work.appendingPathComponent(ConfigFile.fileName))
+        let server = try launch(in: directory)
+        defer { server.end() }
+        try await ready(directory, server)
+        let store = await connectedStore(directory)
+        defer { store.stop() }
+
+        let added = try await store.addWorkspace(at: directory.work.path)
+        let workspace = added.workspace
+        #expect(added.needsApproval)
+        await controlUntil("the file's lines waiting") { store.config(of: workspace)?.pending.isEmpty == false }
+        try await store.approveConfig(of: workspace, commands: store.config(of: workspace)?.pending ?? [])
+        func sleeper() -> JobRow? { store.jobs(of: workspace)?.processes.first { $0.name == "sleeper" } }
+        await controlUntil("the sleeper's row") { sleeper() != nil }
+
+        let job = JobRef(workspace: workspace, kind: .process, name: "sleeper")
+        try await store.startJob(job)
+        await controlUntil("the sleeper running") { sleeper()?.state == .running }
+        let stopped = ContinuousClock.now
+        try await store.stopJob(job)
+        // Long enough for the whole escalation, so a run that waits it out is measured
+        // and not cut off.
+        let deadline = ContinuousClock.now + .seconds(15)
+        let busy: Set<JobState> = [.starting, .running, .stopping]
+        while let state = sleeper()?.state, busy.contains(state), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let took = ContinuousClock.now - stopped
+        #expect(sleeper().map { !busy.contains($0.state) } == true, "still \(String(describing: sleeper()?.state))")
+        #expect(took < .seconds(2), "the stop took \(took)")
+    }
+
+    /// SIGHUP and SIGPIPE are caught and do nothing: the server keeps serving.
+    @Test func aHangupOrABrokenPipeLeavesTheServerRunning() async throws {
+        let directory = try ServerDirectory()
+        defer { directory.remove() }
+        let server = try launch(in: directory)
+        defer { server.end() }
+        try await ready(directory, server)
+
+        kill(server.process.processIdentifier, SIGHUP)
+        kill(server.process.processIdentifier, SIGPIPE)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(server.process.isRunning)
+        let store = await connectedStore(directory)
+        defer { store.stop() }
+        #expect(store.settings?.server != nil)
+    }
+
+    /// A server whose control socket cannot be bound serves nobody, so it stops and
+    /// exits 1 with one line saying why, rather than holding the lock unreachable. The
+    /// obstacle is a directory with a file in it at `control.sock`: the bind renames
+    /// the new socket onto the path, which fails on a directory.
+    @Test func aControlSocketThatCannotBeBoundExitsOne() async throws {
+        let directory = try ServerDirectory()
+        defer { directory.remove() }
+        let control = URL(fileURLWithPath: directory.endpoints.control)
+        try FileManager.default.createDirectory(at: control, withIntermediateDirectories: true)
+        try Data().write(to: control.appendingPathComponent("obstacle"))
+
+        let server = try launch(in: directory)
+        defer { server.end() }
+        let exited = await server.exits(within: .seconds(10))
+        #expect(exited)
+        if !server.process.isRunning {
+            #expect(server.process.terminationReason == .exit)
+            #expect(server.process.terminationStatus == ServerExit.failed)
+        }
+        let output = String(decoding: try Data(contentsOf: directory.output), as: UTF8.self)
+        let lines = output.split(separator: "\n")
+        #expect(lines.count == 1, "output: \(output)")
+        #expect(lines.first?.hasPrefix("wietty-server: ") == true)
+        #expect(lines.first?.contains("control socket") == true)
+        #expect(!exists(directory.endpoints.stream))
+        // Let go with the process.
+        #expect(throws: Never.self) {
+            _ = try ServerLock(at: directory.url.appendingPathComponent(ServerLock.fileName))
+        }
+    }
+
+    /// A lock that cannot be made (the directory cannot be written to) is no answer
+    /// from another server: exit 1, with one line naming the lock file.
+    @Test func aLockThatCannotBeMadeExitsOne() async throws {
+        let directory = try ServerDirectory()
+        defer { directory.remove() }
+        try #require(chmod(directory.url.path, 0o500) == 0)
+        defer { chmod(directory.url.path, 0o700) }
+
+        let server = try launch(in: directory)
+        defer { server.end() }
+        let exited = await server.exits(within: .seconds(10))
+        #expect(exited)
+        if !server.process.isRunning {
+            #expect(server.process.terminationReason == .exit)
+            #expect(server.process.terminationStatus == ServerExit.failed)
+        }
+        let output = String(decoding: try Data(contentsOf: directory.output), as: UTF8.self)
+        #expect(output == "wietty-server: could not lock \(ServerLock.fileName) (Permission denied)\n",
+                "output: \(output)")
     }
 
     // MARK: - Through the app's launcher
