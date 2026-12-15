@@ -586,4 +586,58 @@ import WiettyShared
         #expect(kill(pids[serving], 0) == 0)
         #expect(ServerRuntime.connects(directory.endpoints.control))
     }
+    /// The app's launcher, keeping the pid of each server it spawned, so the test can
+    /// end it.
+    @MainActor private final class PidLauncher: ServerLaunching {
+        let launcher: ServerLauncher
+        var pids: [pid_t] = []
+
+        init(_ launcher: ServerLauncher) { self.launcher = launcher }
+
+        func launch(exited: @escaping @MainActor (Int32) -> Void) throws {
+            pids.append(try launcher.spawn(exited: exited))
+        }
+    }
+
+    /// Restart Server as the window runs it, on real processes: a server with an open
+    /// terminal is stopped through the local store's `server.stop`, its process exits 0,
+    /// a new one is launched through the app's launcher on the same directory, and the
+    /// same store connects to it by itself, which reports this build and no longer has
+    /// the old terminal running.
+    @Test func aRestartThroughTheWindowEndsOnANewServer() async throws {
+        let directory = try ServerDirectory()
+        defer { directory.remove() }
+        let old = try launch(in: directory)
+        defer { old.end() }
+        try await ready(directory, old)
+        let pidLauncher = PidLauncher(try launcher(for: directory))
+        defer { for pid in pidLauncher.pids { end(pid) } }
+        let runtime = ServerRuntime(endpoints: directory.endpoints, launcher: pidLauncher, testHost: false)
+
+        let store = await connectedStore(directory)
+        defer { store.stop() }
+        let workspace = try await store.createWorkspace(at: directory.work.path)
+        let opened = try await store.openTerminal(in: workspace, kind: RowKind.terminal)
+        await controlUntil("the opened row in the state") {
+            ServerMismatch.openTerminals(in: store.workspaces) == 1
+        }
+
+        let outcome = await ServerControl(store: store, runtime: runtime).restart()
+        #expect(outcome == .restarted)
+        #expect(await old.exits(within: .seconds(5)))
+        if !old.process.isRunning {
+            #expect(old.process.terminationReason == .exit)
+            #expect(old.process.terminationStatus == ServerExit.stopped)
+        }
+        #expect(pidLauncher.pids.count == 1)
+        if let pid = pidLauncher.pids.first { #expect(kill(pid, 0) == 0) }
+        #expect(runtime.failure == nil)
+
+        await controlUntil("the store connected to the new server") {
+            store.state == .connected && store.settings?.server?.build == BuildIdentity.current
+                && !store.workspaces.contains { $0.terminals.contains { $0.session == opened.session } }
+        }
+        #expect(store.workspaces.contains { $0.id == workspace })
+        #expect(ServerMismatch.openTerminals(in: store.workspaces) == 0)
+    }
 }

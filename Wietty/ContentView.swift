@@ -107,8 +107,12 @@ struct ContentView: View {
     /// The alert is the one the window's own sentence and the server's notices are
     /// shown in. See `ActionAlert`.
     @State private var actionFailure: ActionAlert?
-    /// The window's own sentence for the alert (`WindowNotice`).
-    @State private var windowNotice = WindowNotice()
+    /// The window's own sentence and question for the alert (`WindowNotice`). Owned by
+    /// the app, because the app menu's Quit and Stop Server says a refusal in it.
+    let windowNotice: WindowNotice
+    /// The server builds Keep was pressed for, asked about no more until the app quits.
+    /// In memory only (`ServerMismatch.asks`).
+    @State private var keptBuilds: Set<String> = []
     /// The local store's notices this window has dismissed, kept until the state no
     /// longer lists them (`ActionAlert.pruned`).
     @State private var dismissedNotices: Set<UUID> = []
@@ -233,6 +237,19 @@ struct ContentView: View {
         .onChange(of: localWorkspaces.settings?.server?.setupError) { _, setupError in
             if let setupError, terminals.setupError == setupError {
                 windowNotice.serverSetupErrorArrived(setupError)
+            }
+        }
+        // A server from another build: asked once the store is connected, when its
+        // `settings` (sent before `workspaces`) and its rows are both in, so the sentence
+        // counts the terminals a restart closes. Asked again on every connection to a
+        // build that is neither this window's nor kept; a question about another build is
+        // taken back (`ServerMismatch.asks`).
+        .onChange(of: connectedServerBuild) { _, build in
+            if ServerMismatch.asks(server: build, own: BuildIdentity.current, kept: keptBuilds), let build {
+                windowNotice.choice = .mismatch(
+                    build: build, terminals: ServerMismatch.openTerminals(in: localWorkspaces.workspaces))
+            } else if build != nil, windowNotice.choice != nil {
+                windowNotice.choice = nil
             }
         }
         // Every connection's store is read for its events, and the reader of a store
@@ -367,8 +384,22 @@ struct ContentView: View {
             ),
             presenting: shownAlert
         ) { shown in
-            Button("OK", role: .cancel) {
-                dismissAlert(presentedAlert.dismissedByButton(shown))
+            if case .choice(let choice) = shown.source {
+                // Keep is the cancel action and the default button, so neither Return nor
+                // Escape restarts a server and closes its terminals.
+                Button(choice.cancel, role: .cancel) {
+                    keptBuilds.insert(choice.build)
+                    dismissAlert(presentedAlert.dismissedByButton(shown))
+                }
+                .keyboardShortcut(.defaultAction)
+                Button(choice.confirm, role: .destructive) {
+                    dismissAlert(presentedAlert.dismissedByButton(shown))
+                    restartServer()
+                }
+            } else {
+                Button("OK", role: .cancel) {
+                    dismissAlert(presentedAlert.dismissedByButton(shown))
+                }
             }
         } message: { shown in
             if let message = shown.alert.message {
@@ -528,11 +559,30 @@ struct ContentView: View {
         Task { _ = try? await actions.openAgent(target.agent, arguments, target.workspace) }
     }
 
+    /// The build the local store's server names while the store is connected, else nil.
+    private var connectedServerBuild: String? {
+        localWorkspaces.state == .connected ? localWorkspaces.settings?.server?.build : nil
+    }
+
+    /// Restart Server: stops the server of another build and launches this app's own
+    /// (`ServerControl.restart`). A failure is the window's sentence, once: a launch that
+    /// failed is also `runtime.failure`, which says the same sentence and is joined only
+    /// once (`WindowNotice.serverFailed`).
+    private func restartServer() {
+        let control = ServerControl(store: localWorkspaces, runtime: runtime)
+        Task {
+            if case .failed(let sentence) = await control.restart() {
+                windowNotice.serverFailed(sentence)
+            }
+        }
+    }
+
     /// What the alert shows now, or nil for no alert. The local store's notices
     /// count for none while it has no `notices` part.
     private var shownAlert: ShownAlert? {
-        ActionAlert.shown(window: windowNotice.sentence, notices: localWorkspaces.notices ?? [],
-                          dismissed: dismissedNotices, failure: actionFailure)
+        ActionAlert.shown(window: windowNotice.sentence, choice: windowNotice.choice,
+                          notices: localWorkspaces.notices ?? [], dismissed: dismissedNotices,
+                          failure: actionFailure)
     }
 
     /// Takes away the alert that was dismissed, and only that one: whatever waited
@@ -561,9 +611,10 @@ struct ContentView: View {
                              failure: inout ActionAlert?, local: WorkspaceStore,
                              requests: SectionRequests) -> Task<Void, Never>? {
         guard let dismissed else { return nil }
-        let left = ActionAlert.afterDismissing(dismissed, window: window.sentence,
+        let left = ActionAlert.afterDismissing(dismissed, window: window.sentence, choice: window.choice,
                                                dismissedNotices: dismissedNotices, failure: failure)
         if window.sentence != left.window { window.sentence = left.window }
+        if window.choice != left.choice { window.choice = left.choice }
         if dismissedNotices != left.dismissedNotices { dismissedNotices = left.dismissedNotices }
         if failure != left.failure { failure = left.failure }
         guard let notice = left.dismissNotice else { return nil }

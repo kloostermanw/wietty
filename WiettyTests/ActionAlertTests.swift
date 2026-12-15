@@ -113,16 +113,69 @@ import WiettyShared
         #expect(ActionAlert.reports(refused, storeIsCurrent: true, abandoned: true))
     }
 
-    // MARK: The three sources
+    // MARK: The four sources
 
     private let failure = ActionAlert(title: "Could not close the terminal on Studio", message: "No.")
     private let first = ServerNotice(id: UUID(), message: "The settings file could not be read.")
     private let second = ServerNotice(id: UUID(), message: "The folder is gone.")
     private let sentence = "Select a terminal first, then pick a prompt template."
 
-    private func shown(window: String? = nil, notices: [ServerNotice] = [],
+    private let choice = WindowChoice.mismatch(build: "a+b", terminals: 1)
+
+    private func shown(window: String? = nil, choice: WindowChoice? = nil, notices: [ServerNotice] = [],
                        dismissed: Set<UUID> = [], failure: ActionAlert? = nil) -> ShownAlert? {
-        ActionAlert.shown(window: window, notices: notices, dismissed: dismissed, failure: failure)
+        ActionAlert.shown(window: window, choice: choice, notices: notices, dismissed: dismissed,
+                          failure: failure)
+    }
+
+    /// The window's question goes after its sentence and before a notice and a failure,
+    /// and is drawn as its sentence with the question as its source.
+    @Test func theQuestionGoesAfterTheSentenceAndBeforeANotice() {
+        #expect(shown(choice: choice) == ShownAlert(alert: .local(choice.sentence), source: .choice(choice)))
+        #expect(shown(window: sentence, choice: choice)?.source == .window)
+        #expect(shown(choice: choice, notices: [first], failure: failure)?.source == .choice(choice))
+    }
+
+    /// Answering the question empties it and leaves what waited behind it, which is
+    /// shown next: a notice, then a failure.
+    @Test func answeringTheQuestionLeavesTheNoticeAndTheFailure() {
+        let asked = shown(choice: choice, notices: [first], failure: failure)!
+        let after = ActionAlert.afterDismissing(asked, window: nil, choice: choice, dismissedNotices: [],
+                                                failure: failure)
+        #expect(after == AlertDismissal(window: nil, dismissedNotices: [], failure: failure, dismissNotice: nil,
+                                        choice: nil))
+        #expect(shown(choice: after.choice, notices: [first], failure: after.failure)?.source
+                == .notice(first.id))
+        // The second half of the same press finds it empty and changes nothing.
+        let again = ActionAlert.afterDismissing(asked, window: nil, choice: after.choice, dismissedNotices: [],
+                                                failure: after.failure)
+        #expect(again == after)
+    }
+
+    /// A question put up in place of the one answered (another build) is not taken
+    /// with it.
+    @Test func answeringAQuestionLeavesANewerOne() {
+        let newer = WindowChoice.mismatch(build: "c+d", terminals: 0)
+        let after = ActionAlert.afterDismissing(ShownAlert(alert: .local(choice.sentence), source: .choice(choice)),
+                                                window: nil, choice: newer, dismissedNotices: [], failure: nil)
+        #expect(after.choice == newer)
+    }
+
+    /// Either button of the question is one press, as OK is: its two halves are taken
+    /// once in either order, and the binding's late half leaves the notice put up after.
+    @MainActor @Test func aPressOfEitherButtonOfTheQuestionIsTakenOnce() {
+        let asked = ShownAlert(alert: .local(choice.sentence), source: .choice(choice))
+        let next = ShownAlert(alert: .local(first.message), source: .notice(first.id))
+        let byButton = PresentedAlert()
+        byButton.show(asked)
+        #expect(byButton.dismissedByButton(asked) == asked)
+        byButton.show(next)
+        #expect(byButton.dismissedByBinding() == nil)
+        #expect(byButton.alert == next)
+        let byBinding = PresentedAlert()
+        byBinding.show(asked)
+        #expect(byBinding.dismissedByBinding() == asked)
+        #expect(byBinding.dismissedByButton(asked) == nil)
     }
 
     /// A sentence, of the window or of a notice, is drawn as it always was: as the
@@ -271,13 +324,14 @@ import WiettyShared
     /// The button dismissed A, the next alert B was put up, and only then did the
     /// binding's half of the same press arrive. It must not dismiss B, which nobody
     /// has seen, for every source B can be.
-    @MainActor @Test(arguments: [0, 1, 2])
+    @MainActor @Test(arguments: [0, 1, 2, 3])
     func theBindingsLateHalfLeavesTheNextAlert(_ kind: Int) {
         let presented = PresentedAlert()
         let a = ShownAlert(alert: .local("A."), source: .window)
         let b: ShownAlert = switch kind {
         case 0: ShownAlert(alert: .local("B."), source: .window)
         case 1: ShownAlert(alert: .local(first.message), source: .notice(first.id))
+        case 2: ShownAlert(alert: .local(choice.sentence), source: .choice(choice))
         default: ShownAlert(alert: failure, source: .failure)
         }
         presented.show(a)

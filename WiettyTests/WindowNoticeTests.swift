@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import WiettyShared
 @testable import Wietty
 
 /// What the window's own sentence becomes at launch and when the window's settings
@@ -90,5 +91,45 @@ import Testing
         notice.sentence = "Select a terminal first, then pick a prompt template."
         notice.settingsFailed(nil)
         #expect(notice.sentence == "Select a terminal first, then pick a prompt template.")
+    }
+    // MARK: The window's question
+
+    private let choice = WindowChoice.mismatch(build: "a+b", terminals: 2)
+
+    private func shown(_ notice: WindowNotice) -> ShownAlert? {
+        ActionAlert.shown(window: notice.sentence, choice: notice.choice, notices: [], dismissed: [], failure: nil)
+    }
+
+    private func dismiss(_ alert: ShownAlert?, _ notice: WindowNotice, store: WorkspaceStore) {
+        var dismissed: Set<UUID> = []
+        var failure: ActionAlert?
+        ContentView.dismissAlert(alert, window: notice, dismissedNotices: &dismissed, failure: &failure,
+                                 local: store, requests: SectionRequests())
+    }
+
+    @Test func theMismatchQuestionHasRestartAndKeep() {
+        #expect(choice == WindowChoice(sentence: "The server is from another build of Wietty. "
+                                       + "Restarting it closes 2 terminals.",
+                                       build: "a+b", confirm: "Restart Server", cancel: "Keep"))
+    }
+
+    /// The sentence and the question are kept apart: neither replaces the other, the
+    /// sentence is shown first, and answering the question clears it and nothing else.
+    @Test func aChoiceAndASentenceAreKeptApart() async {
+        let served = await ServedStore.local()
+        let notice = WindowNotice()
+        notice.choice = choice
+        notice.serverFailed("Could not start the server.")
+        #expect(notice.sentence == "Could not start the server.")
+        #expect(notice.choice == choice)
+        #expect(shown(notice)?.source == .window)
+        dismiss(shown(notice), notice, store: served.store)
+        #expect(notice.choice == choice)
+        let asked = shown(notice)
+        #expect(asked == ShownAlert(alert: .local(choice.sentence), source: .choice(choice)))
+        dismiss(asked, notice, store: served.store)
+        #expect(notice.choice == nil)
+        #expect(shown(notice) == nil)
+        #expect(served.requests.isEmpty)
     }
 }

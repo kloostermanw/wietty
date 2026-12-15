@@ -45,9 +45,9 @@ the keys you type reach the session.
 6. Turn the toggle off to stop the server. Open pages can no longer connect.
 
 The LAN server runs in Wietty's server process (`wietty-server`), not in the window. With
-remote access on it keeps listening after Wietty is quit, so quitting does not turn it off:
-turning remote access off in Settings does (or stopping the server, see "What quitting does"
-in `docs/terminal.md`).
+remote access on it keeps listening after Wietty is quit with ⌘Q, so that quit does not turn it
+off: turning remote access off in Settings does, and so does stopping the server, with "Quit and
+Stop Server" (⌥⌘Q) in the app menu or by hand (see "What quitting does" in `docs/terminal.md`).
 
 If the server cannot start (for example the remote port is already in use),
 the Settings section shows the error instead of a URL, so you can pick a free
@@ -961,6 +961,8 @@ One method asks the server to stop. Like the settings it is served on the Unix s
 | `server.stop` | none, whatever comes with it is not read | `{}` | `failed` "This server cannot be stopped by request." when nobody owns the process's stop (the app, which hosts its own core) |
 
 The answer is written first. The server runs its stop handler once, a short while after answering (100 ms), so the answer is on its way before the process goes. A client that is answered `{}` should expect the connection to end.
+
+This Mac's window sends it for "Quit and Stop Server" in the app menu and for Restart Server in the alert about a server of another build (`ServerControl`), then probes the control socket until it no longer answers, for at most two seconds. A connection that ends before the answer is no refusal: the window goes on waiting for the socket to go.
 
 ### The terminal profile
 

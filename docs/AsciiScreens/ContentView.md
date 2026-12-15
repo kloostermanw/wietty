@@ -115,6 +115,40 @@ below). It is declared between `SettingsCommand` and `GroupCommand`, so the app 
 shows it between "Settings…" and "Group", which `SettingsPaneTests` pins against the
 running app's real menu.
 
+"Quit and Stop Server" (`QuitAndStopCommand`, ⌥⌘Q) is a fourth, placed
+`CommandGroup(before: .appTermination)` so it sits just above the system's "Quit Wietty",
+which it does not replace:
+
+```
+┌─────────────────────────────┐
+│ About Wietty                │
+│ Check for Updates…          │
+│ ─────────────────────────── │
+│ Settings…               ⌘,  │
+│ Prompt templates        ⌘P  │
+│ Group                    ▸  │
+│ ─────────────────────────── │
+│ Services                 ▸  │
+│ ─────────────────────────── │
+│ Hide Wietty             ⌘H  │
+│ Hide Others            ⌥⌘H  │
+│ Show All                    │
+│ ─────────────────────────── │
+│ Quit and Stop Server   ⌥⌘Q  │
+│ Quit Wietty             ⌘Q  │
+└─────────────────────────────┘
+  (the app menu; the place of the new item is SwiftUI's, not pinned by a test)
+```
+
+⌘Q closes the window only and leaves the server running. Quit and Stop Server sends
+`server.stop` on the local store, waits at most two seconds for the server's control
+socket to go, then quits the ordinary way (`NSApp.terminate`), so the panes are closed as
+at any quit (`ServerControl.stopAndQuit`). With no server to stop it is a plain quit, and
+so it is when the request gets no answer or the server is still up after two seconds. A
+refusal ("This server cannot be stopped by request.") is said in the window's alert and
+the app stays. It owns `WindowNotice` above the window for that reason: a scene's
+`commands` cannot reach a view's `@State`.
+
 The menu item opens or focuses the main window before setting the override, the way a
 tapped bell notification does, since the window can be closed while the app runs and a
 panel in a pane nobody can see is not an answer. There is no `Settings` scene: settings
@@ -794,7 +828,8 @@ seconds, and the rest of the sidebar stays usable meanwhile, so a user who has
 selected something else by then keeps it. The row is started all the same.
 
 `ContentView` also hosts six alerts. The error alert is the one alert for the
-window's own sentence, the server's notices and a failed action (`ActionAlert`); the
+window's own sentence, its one question, the server's notices and a failed action
+(`ActionAlert`); the
 management of a workspace is not one of those, and says a failure in its section
 instead (`SectionRequests`). The window's own sentence (`WindowNotice`) is libghostty's
 setup error or "Select a terminal first, then pick a prompt template.", held in the
@@ -810,10 +845,11 @@ with a title that says what was tried, and on which connection when it was anoth
 Mac's, and under it the reason in the words it came with:
 the serving Mac's for its own errors, the store's for a request that got no answer
 or lost its connection. They are shown one at a time, in this order: the window's
-own sentence, the oldest notice this window has not dismissed, then the failed action
-(`ActionAlert.shown`). Each is shown once the ones before it have been dismissed: an
-alert is dismissed by the alert it was (`ActionAlert.afterDismissing`), because one
-press of OK dismisses twice, and the second must not take the alert that waited. The
+own sentence, the window's question (`WindowNotice.choice`, below), the oldest notice
+this window has not dismissed, then the failed action (`ActionAlert.shown`). Each is
+shown once the ones before it have been dismissed: an alert is dismissed by the alert
+it was (`ActionAlert.afterDismissing`), because one press of a button dismisses twice,
+and the second must not take the alert that waited. The
 two halves of a press (the button, and `isPresented` set to false) are paired by
 `PresentedAlert`, so the second does nothing even when the next alert was put up
 between them. OK on
@@ -824,6 +860,39 @@ refused stays in the state, but its id stays dismissed, so the same alert does n
 up again; the set drops every id the state no longer lists (`ActionAlert.pruned`). One
 failed action waits at most: a second one that fails before the first was shown takes
 its place.
+
+The window's question is the one variant with two buttons. It asks about a server from
+another build of Wietty (`ServerMismatch`), most often an older server still running
+after an update. It is asked once the local store is connected, from the build the
+`settings` part names (`server.build`) against the window's own (`BuildIdentity.current`),
+when `ServerMismatch.asks` says so: never for a server that names no build, never when
+either identity is not known (`BuildIdentity.isKnown`), never for this window's build or
+one kept. Its sentence counts the terminals a restart closes, the rows with a session that
+has not ended (`ServerMismatch.openTerminals`), and with none it is the first sentence
+alone. A question about a build that is no longer the server's (one restarted by other
+means) is taken back.
+
+```
+┌──────────────────────────────────────────────┐
+│ The server is from another build of Wietty.  │
+│ Restarting it closes 3 terminals.            │
+│                                              │
+│                [ Restart Server ] [  Keep  ] │
+└──────────────────────────────────────────────┘
+  (windowNotice.choice != nil, and no window sentence before it)
+```
+
+Keep is the cancel action and the default button (`.keyboardShortcut(.defaultAction)`),
+so neither Return nor Escape restarts a server: Restart Server is the destructive one and
+is only ever clicked. Keep remembers the build in memory (`keptBuilds`) until the app
+quits, and nothing is written. Restart Server runs `ServerControl.restart`: `server.stop`
+on the local store, a wait of at most two seconds for the old server to go, then this
+app's own is found or launched (`ServerRuntime.findOrLaunch`) and the local store is
+started on it. A refusal, an old server that does not go, or a new one that does not come
+up is the window's sentence (the refusal's words, else "Could not start the server."),
+and nothing is tried again. A restarted server has this window's build, so the question
+does not come back. Either button is one press as OK is, paired by `PresentedAlert`, and
+what waited behind the question (a notice, a failure) is shown after it.
 
 No alert is raised for a failure the user brought about themselves
 (`ActionAlert.reports`): an action that was under way when its connection was

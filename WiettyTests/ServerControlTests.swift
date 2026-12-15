@@ -1,0 +1,294 @@
+import Foundation
+import Testing
+import WiettyCore
+import WiettyShared
+@testable import Wietty
+
+/// Stopping this Mac's server and restarting it, from the window: the package's real
+/// `WorkspaceStore` on `FakeControlLink`s with the server's side in the test's hands, a
+/// `ServerRuntime` with a launcher that records and a scripted probe, and a sleep that
+/// counts and returns at once. A real server stopped and launched again is
+/// `ServerProcessTests.aRestartThroughTheWindowEndsOnANewServer`.
+@MainActor
+@Suite struct ServerControlTests {
+    private static let refusal = ControlError(code: "failed", message: "This server cannot be stopped by request.")
+
+    /// What happened, in order, across the store, the launcher and the test's answers.
+    @MainActor final class Records {
+        var all: [String] = []
+    }
+
+    @MainActor final class RecordingLauncher: ServerLaunching {
+        let records: Records
+        var launches = 0
+        var error: ServerLaunchError?
+
+        init(records: Records) { self.records = records }
+
+        func launch(exited: @escaping @MainActor (Int32) -> Void) throws {
+            launches += 1
+            records.all.append("launch")
+            if let error { throw error }
+        }
+    }
+
+    @MainActor final class Rig {
+        let records = Records()
+        let world: ServerRuntimeTests.World
+        let launcher: RecordingLauncher
+        let runtime: ServerRuntime
+        let store: WorkspaceStore
+        private let made = Links()
+
+        /// Every link the store was given, one per start.
+        @MainActor final class Links {
+            var all: [FakeControlLink] = []
+        }
+
+        var links: [FakeControlLink] { made.all }
+
+        init(answers: [Bool]) {
+            world = ServerRuntimeTests.World(answers: answers)
+            launcher = RecordingLauncher(records: records)
+            let world = world, records = records, made = made
+            runtime = ServerRuntime(endpoints: testCoreEndpoints(prefix: "sc"), launcher: launcher,
+                                    probe: { world.probe($0) }, sleep: { await world.sleep($0) },
+                                    testHost: false)
+            store = WorkspaceStore(makeLink: {
+                                       let link = FakeControlLink()
+                                       made.all.append(link)
+                                       records.all.append("store started")
+                                       return link
+                                   },
+                                   requestTimeout: .seconds(3600), retryDelay: .seconds(3600))
+        }
+
+        var control: ServerControl {
+            let world = world
+            return ServerControl(store: store, runtime: runtime, sleep: { await world.sleep($0) })
+        }
+
+        var link: FakeControlLink { links[links.count - 1] }
+
+        /// Starts the store and serves it the handshake and a first state, then forgets
+        /// what that recorded.
+        func connect() async {
+            store.start()
+            link.arrive(.hello(protocolVersion: ControlProtocol.version))
+            link.arrive(.state(part: ControlPart.workspaces, value: try! ControlJSON.encode([Workspace]())))
+            await controlUntil("the store connecting") { [store] in store.state == .connected }
+            records.all = []
+        }
+
+        /// The requests sent on every link, in order.
+        var requests: [(link: FakeControlLink, id: Int, method: String)] {
+            links.flatMap { link in
+                link.sent.compactMap { message in
+                    guard case let .request(id, method, _) = message else { return nil }
+                    return (link, id, method)
+                }
+            }
+        }
+
+        /// Waits for the `server.stop` request and answers it, or refuses it.
+        func answerStop(with error: ControlError? = nil) async {
+            await controlUntil("the stop request") { [self] in
+                requests.contains { $0.method == ControlMethod.serverStop }
+            }
+            guard let request = requests.first(where: { $0.method == ControlMethod.serverStop }) else { return }
+            records.all.append("stop request")
+            let outcome: Result<Data, ControlError> = error.map { .failure($0) } ?? .success(Data("{}".utf8))
+            request.link.arrive(.response(id: request.id, outcome: outcome))
+        }
+    }
+
+    // MARK: Stop
+
+    @Test func stopSendsTheRequestAndWaitsForTheServerToGo() async {
+        let rig = Rig(answers: [true, true, false])
+        await rig.connect()
+        let control = rig.control
+        let stop = Task { await control.stop() }
+        await rig.answerStop()
+        #expect(await stop.value == .stopped)
+        #expect(rig.requests.map(\.method) == [ControlMethod.serverStop])
+        #expect(rig.world.sleeps == [.milliseconds(50), .milliseconds(50)])
+    }
+
+    @Test func stopGivesUpAfterTwoSeconds() async {
+        let rig = Rig(answers: Array(repeating: true, count: 100))
+        await rig.connect()
+        let control = rig.control
+        let stop = Task { await control.stop() }
+        await rig.answerStop()
+        #expect(await stop.value == .stillUp)
+        #expect(rig.world.sleeps == Array(repeating: .milliseconds(50), count: 40))
+        #expect(ServerControl.stopLimit * 50 == 2000)
+    }
+
+    @Test func stopWithNoServerSendsNothing() async {
+        let rig = Rig(answers: [false])
+        await rig.connect()
+        #expect(await rig.control.stop() == .noServer)
+        #expect(rig.requests.isEmpty)
+        #expect(rig.world.sleeps.isEmpty)
+    }
+
+    /// The server's refusal is returned in its own words, with no wait.
+    @Test func aRefusedStopStillReturns() async {
+        let rig = Rig(answers: [true, true, true])
+        await rig.connect()
+        let control = rig.control
+        let stop = Task { await control.stop() }
+        await rig.answerStop(with: Self.refusal)
+        #expect(await stop.value == .refused("This server cannot be stopped by request."))
+        #expect(rig.world.sleeps.isEmpty)
+    }
+
+    /// A store that is not connected cannot send the request (`connection-lost`), which
+    /// is no refusal: the probe still says whether the server went.
+    @Test func anUnansweredStopStillWaitsForTheServer() async {
+        let rig = Rig(answers: [true, true, false])
+        #expect(await rig.control.stop() == .stopped)
+        #expect(rig.world.sleeps.count == 2)
+    }
+
+    /// The link dropping before the answer (the server went at once) is no refusal either.
+    @Test func aLinkThatDropsUnderTheRequestIsNoRefusal() async {
+        let rig = Rig(answers: [true, false])
+        await rig.connect()
+        let control = rig.control
+        let stop = Task { await control.stop() }
+        await controlUntil("the stop request") { rig.requests.contains { $0.method == ControlMethod.serverStop } }
+        rig.link.stop()
+        #expect(await stop.value == .stopped)
+    }
+
+    @Test func onlyAnAnswerWithAnotherCodeIsARefusal() {
+        #expect(ServerControl.refusal(ControlError(code: "connection-lost", message: "Lost.")) == nil)
+        #expect(ServerControl.refusal(ControlError(code: "timeout", message: "Late.")) == nil)
+        #expect(ServerControl.refusal(Self.refusal) == "This server cannot be stopped by request.")
+        #expect(ServerControl.refusal(ControlError(code: "failed", message: "")) == "No reason was given (failed).")
+    }
+
+    // MARK: Restart
+
+    @Test func restartStopsThenLaunchesThenStartsTheStore() async {
+        let rig = Rig(answers: [true, false, false, true])
+        await rig.connect()
+        let control = rig.control
+        let restart = Task { await control.restart() }
+        await rig.answerStop()
+        #expect(await restart.value == .restarted)
+        #expect(rig.records.all == ["stop request", "launch", "store started"])
+        #expect(rig.runtime.failure == nil)
+    }
+
+    @Test func aRestartThatCannotLaunchIsFalseWithTheRuntimesFailure() async {
+        let rig = Rig(answers: [true, false, false])
+        rig.launcher.error = .missingExecutable
+        await rig.connect()
+        let control = rig.control
+        let restart = Task { await control.restart() }
+        await rig.answerStop()
+        #expect(await restart.value == .failed("Could not start the server."))
+        #expect(rig.runtime.failure == ServerRuntime.launchFailure)
+        // Started again all the same: the section then says it is unreachable.
+        #expect(rig.records.all == ["stop request", "launch", "store started"])
+    }
+
+    /// A refusal launches nothing and leaves the store on the server it has.
+    @Test func aRefusedRestartLaunchesNothing() async {
+        let rig = Rig(answers: [true, true, true])
+        await rig.connect()
+        let control = rig.control
+        let restart = Task { await control.restart() }
+        await rig.answerStop(with: Self.refusal)
+        #expect(await restart.value == .failed("This server cannot be stopped by request."))
+        #expect(rig.launcher.launches == 0)
+        #expect(rig.records.all == ["stop request"])
+        #expect(rig.store.state == .connected)
+    }
+
+    /// An old server still answering after two seconds is not restarted, and nothing
+    /// is tried again.
+    @Test func aServerThatDoesNotGoIsNotRestarted() async {
+        let rig = Rig(answers: Array(repeating: true, count: 100))
+        await rig.connect()
+        let control = rig.control
+        let restart = Task { await control.restart() }
+        await rig.answerStop()
+        #expect(await restart.value == .failed("Could not start the server."))
+        #expect(rig.launcher.launches == 0)
+        #expect(rig.records.all == ["stop request"])
+        #expect(rig.requests.filter { $0.method == ControlMethod.serverStop }.count == 1)
+    }
+
+    /// No server at all: nothing to stop, this app's own is launched.
+    @Test func aRestartWithNoServerLaunchesOne() async {
+        let rig = Rig(answers: [false, false, true])
+        await rig.connect()
+        #expect(await rig.control.restart() == .restarted)
+        #expect(rig.records.all == ["launch", "store started"])
+    }
+
+    // MARK: Quit and Stop Server
+
+    @MainActor private final class Quit {
+        var said: [String] = []
+        var terminated = 0
+    }
+
+    private func stopAndQuit(_ rig: Rig, answer: ControlError?? = .some(nil)) async -> Quit {
+        let quit = Quit()
+        let control = rig.control
+        let run = Task {
+            await control.stopAndQuit(say: { quit.said.append($0) }, terminate: { quit.terminated += 1 })
+        }
+        if case .some(let error) = answer { await rig.answerStop(with: error) }
+        await run.value
+        return quit
+    }
+
+    @Test func quitStopsTheServerThenTerminates() async {
+        let rig = Rig(answers: [true, false])
+        await rig.connect()
+        let quit = await stopAndQuit(rig)
+        #expect(quit.terminated == 1)
+        #expect(quit.said.isEmpty)
+        #expect(rig.records.all == ["stop request"])
+    }
+
+    @Test func quitWithNoServerIsAPlainQuit() async {
+        let rig = Rig(answers: [false])
+        await rig.connect()
+        let quit = await stopAndQuit(rig, answer: .none)
+        #expect(quit.terminated == 1)
+        #expect(rig.requests.isEmpty)
+    }
+
+    /// A server still up after two seconds does not keep the app from quitting.
+    @Test func quitAfterTwoSecondsAllTheSame() async {
+        let rig = Rig(answers: Array(repeating: true, count: 100))
+        await rig.connect()
+        let quit = await stopAndQuit(rig)
+        #expect(quit.terminated == 1)
+        #expect(rig.world.sleeps.count == 40)
+    }
+
+    /// A request that got no answer at all (the store is not connected) quits anyway.
+    @Test func quitWhenTheServerDoesNotAnswer() async {
+        let rig = Rig(answers: [true, false])
+        let quit = await stopAndQuit(rig, answer: .none)
+        #expect(quit.terminated == 1)
+    }
+
+    /// A refusal is said, in the server's words, and the app stays.
+    @Test func aRefusedStopIsSaidAndNothingQuits() async {
+        let rig = Rig(answers: [true, true])
+        await rig.connect()
+        let quit = await stopAndQuit(rig, answer: .some(Self.refusal))
+        #expect(quit.terminated == 0)
+        #expect(quit.said == ["This server cannot be stopped by request."])
+    }
+}

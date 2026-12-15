@@ -3,9 +3,10 @@ import WiettyShared
 
 /// What the window's one alert says.
 ///
-/// Three things reach it. The window's own sentence (`WindowNotice`) and a notice of
+/// Four things reach it. The window's own sentence (`WindowNotice`) and a notice of
 /// the server (one of the local store's `notices`) are a sentence each, which is the
-/// alert's title with nothing under it, as it always was. An action that has a method
+/// alert's title with nothing under it, as it always was. The window's question
+/// (`WindowNotice.choice`) is a sentence too, drawn with its two buttons instead of OK. An action that has a method
 /// (one of a section's six, or the refresh of git state) throws a `ControlError`,
 /// whichever section it was for, and the alert then names what was tried and where as
 /// its title, with the reason under it in the words of whoever gave it: the Mac that
@@ -63,9 +64,9 @@ struct ActionAlert: Equatable {
     }
 
     /// The alert to show and where it came from, or nil for none. In this order: the
-    /// window's own sentence, the first of the local store's notices (the oldest, as
-    /// the state lists them) whose id is not in `dismissed`, and the failure of an
-    /// awaited action. Each waits behind the ones before it and is shown once they
+    /// window's own sentence, the window's question (`choice`), the first of the local
+    /// store's notices (the oldest, as the state lists them) whose id is not in
+    /// `dismissed`, and the failure of an awaited action. Each waits behind the ones before it and is shown once they
     /// have been dismissed (`afterDismissing`).
     ///
     /// One failure waits at most: a second awaited action that fails before the
@@ -76,32 +77,35 @@ struct ActionAlert: Equatable {
     /// - Parameter dismissed: the notices this window has dismissed and the state
     ///   still lists, so a slow or refused `notice.dismiss` does not put the same
     ///   alert up again.
-    static func shown(window: String?, notices: [ServerNotice], dismissed: Set<UUID>,
-                      failure: ActionAlert?) -> ShownAlert? {
+    static func shown(window: String?, choice: WindowChoice? = nil, notices: [ServerNotice],
+                      dismissed: Set<UUID>, failure: ActionAlert?) -> ShownAlert? {
         if let window { return ShownAlert(alert: local(window), source: .window) }
+        if let choice { return ShownAlert(alert: local(choice.sentence), source: .choice(choice)) }
         if let notice = notices.first(where: { !dismissed.contains($0.id) }) {
             return ShownAlert(alert: local(notice.message), source: .notice(notice.id))
         }
         return failure.map { ShownAlert(alert: $0, source: .failure) }
     }
 
-    /// What is left of the three sources once the alert `dismissed` has been
+    /// What is left of the four sources once the alert `dismissed` has been
     /// dismissed: the source it came from is emptied, and the others are left as they
     /// are. A notice is emptied by adding its id to the window's set, and the answer
     /// names it in `dismissNotice`, to be sent to the server once.
     ///
     /// By the alert that was shown and not by "whatever is showing", because
-    /// SwiftUI dismisses an alert twice for one press of OK: the button's action
+    /// SwiftUI dismisses an alert twice for one press of a button: the button's action
     /// runs, and `isPresented` is set to false as well. The second call finds the
     /// source of `dismissed` empty already and changes nothing (and names no notice
     /// to send), so what waited behind it is still there to be shown.
-    static func afterDismissing(_ dismissed: ShownAlert, window: String?, dismissedNotices: Set<UUID>,
-                                failure: ActionAlert?) -> AlertDismissal {
+    static func afterDismissing(_ dismissed: ShownAlert, window: String?, choice: WindowChoice? = nil,
+                                dismissedNotices: Set<UUID>, failure: ActionAlert?) -> AlertDismissal {
         var left = AlertDismissal(window: window, dismissedNotices: dismissedNotices, failure: failure,
-                                  dismissNotice: nil)
+                                  dismissNotice: nil, choice: choice)
         switch dismissed.source {
         case .window:
             if let window, local(window) == dismissed.alert { left.window = nil }
+        case .choice(let asked):
+            if choice == asked { left.choice = nil }
         case .notice(let id):
             if left.dismissedNotices.insert(id).inserted { left.dismissNotice = id }
         case .failure:
@@ -133,9 +137,11 @@ struct ActionAlert: Equatable {
     }
 }
 
-/// Which of the three sources an alert on screen came from.
+/// Which of the four sources an alert on screen came from.
 enum AlertSource: Equatable {
     case window
+    /// The window's question, drawn with its two buttons.
+    case choice(WindowChoice)
     case notice(UUID)
     case failure
 }
@@ -146,7 +152,7 @@ struct ShownAlert: Equatable {
     let source: AlertSource
 }
 
-/// The three sources after a dismissal (`ActionAlert.afterDismissing`).
+/// The four sources after a dismissal (`ActionAlert.afterDismissing`).
 struct AlertDismissal: Equatable {
     var window: String?
     var dismissedNotices: Set<UUID>
@@ -154,9 +160,11 @@ struct AlertDismissal: Equatable {
     /// The notice this dismissal took, to be sent as `notice.dismiss`. Nil for any
     /// other source, and for a notice this window had dismissed already.
     var dismissNotice: UUID?
+    var choice: WindowChoice? = nil
 }
 
-/// The alert that is up, and the two halves of one press of OK.
+/// The alert that is up, and the two halves of one press of a button (OK, or either
+/// button of the window's question).
 ///
 /// SwiftUI dismisses an alert twice for one press: the button's action runs, and
 /// `isPresented` is set to false as well, in either order. Between the two the window
@@ -178,8 +186,9 @@ final class PresentedAlert {
         alert = shown
     }
 
-    /// The OK button of `shown` was pressed. Nil when the binding's half of the same
-    /// press came first and dismissed it already.
+    /// A button of `shown` was pressed. Nil when the binding's half of the same press
+    /// came first and dismissed it already. What the button does besides dismissing
+    /// (Keep, Restart Server) is the button's own and runs once either way.
     func dismissedByButton(_ shown: ShownAlert) -> ShownAlert? {
         if let first = firstHalf, first.by == .binding, first.alert == shown {
             firstHalf = nil

@@ -2162,10 +2162,33 @@ panes (`TerminalQuitTeardown`), and the server keeps serving after it: its termi
 processes keep running, the MCP endpoint keeps answering, and with remote access on the LAN server
 keeps listening, with no window open and no Dock icon. The next window finds all of it again.
 
-The app has no way to stop the server yet; a menu item for it comes with the next change. To stop
-it by hand, run `pkill -x wietty-server`, which sends SIGTERM (the server closes every terminal,
+To stop the server, choose "Quit and Stop Server" (⌥⌘Q) in the app menu, just above "Quit
+Wietty" (`QuitAndStopCommand`). It sends `server.stop` on the local store, waits at most two
+seconds for the control socket to go, then quits the app the ordinary way, so the panes close as at
+any quit (`ServerControl.stopAndQuit`). With no server to stop it is a plain quit, and so it is
+when the request gets no answer or the server still answers after two seconds. A server that
+refuses ("This server cannot be stopped by request.") is said in the window's alert, and the app
+stays. Plain ⌘Q stays what it was: the window closes and the server keeps serving. Without a
+window, stop it by hand: `pkill -x wietty-server` sends SIGTERM (the server closes every terminal,
 removes both sockets and exits 0), or quit the `wietty-server` process in Activity Monitor. A client
 can also send `server.stop` on the local control socket.
+
+**A server of another build.** The window compares the build the server names in its `settings`
+part (`server.build`) with its own (`BuildIdentity.current`) once the local store is connected.
+A server from another build, most often an older one still running after an update, is asked
+about in the window's alert, "The server is from another build of Wietty.", followed by
+"Restarting it closes 1 terminal." or "Restarting it closes N terminals." when it has open
+terminals (rows with a session that has not ended), with two buttons. Keep, the default and the
+cancel button, leaves it running and is remembered for that build until the app quits, in memory
+only. Restart Server stops it through `server.stop`, waits at most two seconds for it to go, then
+finds or launches this app's own server and starts the local store on it (`ServerControl.restart`);
+the store is unreachable for that moment and keeps the old rows, and once the new server's
+state arrives, a selected row it no longer lists is replaced as any row that left is
+(`TerminalSelection`). A refusal, an old server that does not go, or a new one that does not come up is
+said in the alert ("Could not start the server." when the server gave no words), and nothing is
+tried again. Nothing is asked for a server that names no build, nor when either identity is not
+known (`BuildIdentity.isKnown`, which fails for a build that could not find its own images), since
+two such identities say nothing of the code behind them (`ServerMismatch.asks`).
 
 **A test host launches nothing.** The app is the host of `WiettyTests`, and under a test host
 `ServerRuntime.start` neither probes nor launches, so the test host's window shows an unreachable
@@ -2234,7 +2257,11 @@ starts is ended before the test ends, if need be by a SIGKILL of the pid it spaw
 `ServerLauncherTests` checks what a child is started with (default dispositions for SIGINT and SIGPIPE
 though the app ignores them, an empty mask, `/`, `/dev/null`, no inherited descriptor) with a small
 Perl program, and that a child is reaped and its status reported. `ServerRuntimeTests` covers the
-probe, the wait and the sentence with fakes.
+probe, the wait and the sentence with fakes. `ServerControlTests` covers the stop, the restart and
+Quit and Stop Server with the package's store on a fake link, a fake launcher and a scripted probe,
+the terminate call injected, and `ServerProcessTests.aRestartThroughTheWindowEndsOnANewServer` runs
+a restart on real processes: a server with an open terminal stopped through `server.stop`, a new one
+launched through the app's launcher on the same directory, and the same store connected to it.
 
 ## Where the terminal lives
 

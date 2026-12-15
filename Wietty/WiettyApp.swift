@@ -55,6 +55,10 @@ struct WiettyApp: App {
     /// `promptTemplates` is: ⌘P and the app-menu item that flip it are declared in
     /// `commands` below, which cannot reach a view's `@State`.
     @State private var promptTemplatePresentation = PromptTemplatePresentation()
+    /// The window's own sentence and question for its one alert. Owned here rather than
+    /// by `ContentView` because Quit and Stop Server, declared in `commands`, says a
+    /// refused stop in it. See `WindowNotice`.
+    @State private var windowNotice = WindowNotice()
 
     /// The main window's scene id, shared by the three places that reopen or focus it.
     /// A literal repeated per site fails silently at runtime when one of them is
@@ -111,7 +115,8 @@ struct WiettyApp: App {
                         preferences: preferences, terminals: terminals,
                         remoteConnections: remoteConnections, remoteWorkspaces: remoteWorkspaces,
                         localWorkspaces: localWorkspaces, localRequests: localRequests, bells: bells, router: router, promptTemplates: promptTemplates,
-                        promptTemplatePresentation: promptTemplatePresentation)
+                        promptTemplatePresentation: promptTemplatePresentation,
+                        windowNotice: windowNotice)
                 .preferredColorScheme(.dark)
                 .updateAlerts(updates)
                 .task {
@@ -138,6 +143,7 @@ struct WiettyApp: App {
             // order: the item lands between them, where the issue's menu shows it.
             PromptTemplatesCommand(presentation: promptTemplatePresentation)
             GroupCommand(store: localWorkspaces, requests: localRequests)
+            QuitAndStopCommand(store: localWorkspaces, runtime: runtime, notice: windowNotice)
         }
         // No `Settings` scene. There is one window, and settings is one of the things
         // its pane can show, so a second window would be the only part of the app that
@@ -200,6 +206,37 @@ struct PromptTemplatesCommand: Commands {
                 presentation.show()
             }
             .keyboardShortcut("p", modifiers: .command)
+        }
+    }
+}
+
+/// The app menu's "Quit and Stop Server" (⌥⌘Q): stops this Mac's server, then quits.
+/// Plain ⌘Q ("Quit Wietty") stays the system's and closes the window only, leaving the
+/// server running.
+///
+/// Placed `before: .appTermination`, the group of the system's Quit item, which it
+/// does not replace, so it sits just above "Quit Wietty". `ServerControl.stopAndQuit`
+/// does the work: `server.stop` on the local store, a wait of at most two seconds for
+/// the server's socket to go, then the ordinary quit (`NSApp.terminate`), so the panes'
+/// teardown still runs. With no server to stop it is a plain quit; a refusal is said in
+/// the window's alert and the app stays.
+struct QuitAndStopCommand: Commands {
+    let store: WorkspaceStore
+    let runtime: ServerRuntime
+    /// Where a refusal is said.
+    let notice: WindowNotice
+
+    var body: some Commands {
+        CommandGroup(before: .appTermination) {
+            Button("Quit and Stop Server") {
+                let control = ServerControl(store: store, runtime: runtime)
+                let notice = notice
+                Task {
+                    await control.stopAndQuit(say: { notice.serverFailed($0) },
+                                              terminate: { NSApp.terminate(nil) })
+                }
+            }
+            .keyboardShortcut("q", modifiers: [.command, .option])
         }
     }
 }
