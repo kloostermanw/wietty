@@ -275,4 +275,7 @@ prompt templates) and the legacy `UserDefaults` domain resolve into a sandbox in
 shared with the guard that stops `PTYProcessLauncher` spawning real processes, and both
 the sandbox directory and the defaults suite have fixed names that are emptied as a run
 starts rather than unique names that would pile up, because a test host is routinely
-killed rather than allowed to exit.
+killed rather than allowed to exit. Since making the sandbox empties it, only a test host makes it:
+`SettingsDirectory` does not even name it in any other process, so a Wietty or a
+`wietty-server` started beside a test run, with the same temporary directory, leaves that
+run's settings, lock and sockets alone.
