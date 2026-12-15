@@ -305,7 +305,7 @@ final class RemoteControlFixture {
         let source = ControlStateSource(store: store)
         try PaddedStateCheck.verify(source, padded: rows > 0)
         let dispatcher = ControlDispatcher(store: store)
-        let token = RemoteAccessToken(defaults: defaults)
+        let token = RemoteAccessToken.temporary()
         let events = withEvents ? ControlEventHub(store: store) : nil
         let control = served
             ? RemoteControlChannel(source: source, dispatcher: dispatcher, events: events,

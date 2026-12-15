@@ -15,6 +15,17 @@ package enum SettingsDirectory {
                 environment: ProcessInfo.processInfo.environment, home: NSHomeDirectory())
     }
 
+    /// Whether `WIETTY_CONFIG_DIR` moved the directory. A server of a moved directory
+    /// reads no `UserDefaults`: no old settings are migrated and no token is taken over,
+    /// so it shares nothing with the Wietty installed beside it.
+    package static var isMoved: Bool {
+        isMoved(testHost: TestHost.isActive, environment: ProcessInfo.processInfo.environment)
+    }
+
+    package static func isMoved(testHost: Bool, environment: [String: String]) -> Bool {
+        !testHost && !(environment[environmentKey] ?? "").isEmpty
+    }
+
     package static func resolve(testHost: Bool, sandbox: URL, environment: [String: String],
                                 home: String) -> URL {
         if testHost { return sandbox }

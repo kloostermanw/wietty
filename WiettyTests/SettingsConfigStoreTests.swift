@@ -62,7 +62,7 @@ import WiettyCore
 
     // MARK: Secrets stay out
 
-    /// The remote access token is a secret and stays in `UserDefaults`. A plaintext
+    /// The remote access token is a secret and has a file of its own. A plaintext
     /// config file the user is invited to edit must never hold it.
     @Test func theRemoteTokenIsNeverWrittenToTheConfigFile() throws {
         let config = WiettyConfigFile.temporary()
@@ -72,7 +72,8 @@ import WiettyCore
         store.remoteEnabled = true            // force a settings write
 
         let text = (try? String(contentsOf: config.url, encoding: .utf8)) ?? ""
-        #expect(!text.contains(token))
+        let leaked = text.contains(token)
+        #expect(!leaked)
         #expect(!(try config.read()).keys.contains { $0.contains("token") })
     }
 
@@ -429,17 +430,69 @@ import WiettyCore
         #expect(store2.approvedCommands[id] == ["FOO=bar make build"])
     }
 
-    /// The remote token is not migrated: it stays exactly where it was.
-    @Test func migrationLeavesTheRemoteTokenInUserDefaults() {
+    /// The remote token is not migrated into the config file: it has its own.
+    @Test func theRemoteTokenPersistsAcrossStores() {
         let defaults = makeDefaults()
         let config = WiettyConfigFile.temporary()
         let storeFx = SettingsFixture(defaults: defaults, config: config, service: FakeTerminalService())
         let store = storeFx.store
         let token = store.remoteToken.value
-        // A fresh store on the same defaults sees the same token, proving it persisted
-        // in UserDefaults rather than only in memory.
+        // A fresh store on the same config sees the same token, proving it persisted
+        // rather than only in memory.
         let store2Fx = SettingsFixture(defaults: defaults, config: config, service: FakeTerminalService())
         let store2 = store2Fx.store
-        #expect(store2.remoteToken.value == token)
+        let same = store2.remoteToken.value == token
+        #expect(same)
+    }
+
+    // MARK: The token's file and the legacy defaults
+
+    /// A store told not to read the old `UserDefaults` starts as a fresh install, takes
+    /// no token from them and removes none of their keys, even after a write.
+    @Test func aStoreWithoutLegacyDefaultsReadsAndRemovesNoOldKey() throws {
+        let defaults = makeDefaults()
+        let oldToken = "0123456789abcdef0123456789abcdef"
+        defaults.set(9100, forKey: "wietty.remotePort")
+        defaults.set(oldToken, forKey: "wietty.remote.token")
+        let config = WiettyConfigFile.temporary()
+
+        let store = ProjectStore(defaults: defaults, config: config, legacyDefaults: false,
+                                 service: FakeTerminalService())
+        let fresh = ProjectStore(defaults: makeDefaults(), config: WiettyConfigFile.temporary(),
+                                 service: FakeTerminalService())
+        #expect(store.remotePort == RemoteServer.defaultPort)
+        #expect(store.remotePort == fresh.remotePort)
+        #expect(store.mcpPort == fresh.mcpPort)
+        #expect(store.remoteEnabled == fresh.remoteEnabled)
+        #expect(store.checkIntervals == fresh.checkIntervals)
+        #expect(store.agents == fresh.agents)
+        #expect(store.approvedCommands.isEmpty)
+        #expect(store.projects.isEmpty)
+
+        store.remoteEnabled = true
+        #expect(store.settingsWriter.lastError == nil)
+        #expect(FileManager.default.fileExists(atPath: config.url.path))
+        #expect(defaults.object(forKey: "wietty.remotePort") as? Int == 9100)
+        let tokenKept = defaults.string(forKey: "wietty.remote.token") == oldToken
+        #expect(tokenKept)
+        let notTaken = store.remoteToken.value != oldToken
+        #expect(notTaken)
+    }
+
+    @Test func theTokensFileIsBesideTheConfig() {
+        let directory = makeFolder()
+        let config = WiettyConfigFile(url: directory.appendingPathComponent("config"))
+        let store = ProjectStore(defaults: makeDefaults(), config: config, service: FakeTerminalService())
+        _ = store.remoteToken.value
+        let file = directory.appendingPathComponent("remote-token")
+        #expect(FileManager.default.fileExists(atPath: file.path))
+    }
+
+    @Test func aTokenThatCannotBeSavedRaisesANotice() {
+        let unwritable = WiettyConfigFile(url: URL(fileURLWithPath: "/dev/null/wietty/config"))
+        let store = ProjectStore(defaults: makeDefaults(), config: unwritable, service: FakeTerminalService())
+        _ = store.remoteToken.value
+        let raised = store.notices.messages.filter { $0 == "Could not save the remote access token." }
+        #expect(raised.count == 1)
     }
 }

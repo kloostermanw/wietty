@@ -98,7 +98,7 @@ private final class LinkServer {
     static func start() async throws -> LinkServer {
         let suite = "test.remote-link.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
-        let token = RemoteAccessToken(defaults: defaults)
+        let token = RemoteAccessToken.temporary()
         let store = ProjectStore(defaults: defaults, service: FakeTerminalService())
         let state = HubState()
         let hub = PaneStreamHub(startTimer: true)

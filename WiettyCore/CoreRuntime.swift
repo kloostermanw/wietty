@@ -95,7 +95,10 @@ package final class CoreRuntime {
         self.stack = stack
         monitor = overrides.monitor ?? stack.monitor
 
+        // A moved settings directory reads none of the defaults the installed Wietty
+        // keeps; a test that hands its own suite reads that suite.
         let store = ProjectStore(defaults: overrides.defaults ?? TestHost.defaults, config: overrides.config,
+                                 legacyDefaults: overrides.defaults != nil || !SettingsDirectory.isMoved,
                                  service: stack.service, jobEvents: stack.pollJobs)
         stack.followScrollbackSetting(of: store)
         self.store = store

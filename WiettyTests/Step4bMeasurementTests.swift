@@ -361,7 +361,7 @@ struct Step4bMeasurementTests {
         let suite = "test.step4b.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { UserDefaults().removePersistentDomain(forName: suite) }
-        let token = RemoteAccessToken(defaults: defaults)
+        let token = RemoteAccessToken.temporary()
         let store = ProjectStore(defaults: defaults, service: FakeTerminalService())
         let rig = Rig(census: true)
         defer { rig.close() }
