@@ -17,4 +17,13 @@ struct BuildIdentityTests {
         #expect(BuildIdentity.uuid(ofImage: "NoSuchImage") == nil)
         #expect(BuildIdentity.joined([nil, nil]) == "unknown+unknown")
     }
+
+    @Test func theProcessesOwnIdentityIsKnown() {
+        #expect(BuildIdentity.isKnown(BuildIdentity.current))
+    }
+
+    @Test(arguments: ["unknown+unknown", "A+unknown", "unknown+B", "A", "A+B+C", "+B", ""])
+    func anIdentityThatMissesAnImageIsNotKnown(_ identity: String) {
+        #expect(!BuildIdentity.isKnown(identity))
+    }
 }
