@@ -13,6 +13,8 @@ import Observation
 package final class TestSupervisor {
     private var byProject: [UUID: [ManagedProcess]] = [:]
     private let launcher: ProcessLaunching
+    /// Set by `endAll`: the server is stopping.
+    @ObservationIgnored private var isEnded = false
 
     /// Latest working-tree fingerprint observed per workspace (nil until the
     /// first `.workingTree` check runs).
@@ -80,6 +82,15 @@ package final class TestSupervisor {
         byProject[projectId] = kept
     }
 
+    /// The server stops: every test of every workspace is sent SIGTERM and will
+    /// launch nothing again (`ManagedProcess.endForShutdown`), and no test starts
+    /// after it. Returns the process groups that were signalled, for
+    /// `ProcessShutdown` to wait on.
+    package func endAll() -> [pid_t] {
+        isEnded = true
+        return byProject.values.flatMap { $0 }.compactMap { $0.endForShutdown() }
+    }
+
     /// Starts one test and reports whether it actually launched. `start()` refuses a
     /// test that is already in flight, and the baseline is stamped only on a launch
     /// that happened: rebasing it for a refused call would let the in-flight run,
@@ -89,7 +100,7 @@ package final class TestSupervisor {
     /// the distinction resolve the test first.
     @discardableResult
     package func run(projectId: UUID, name: String) -> Bool {
-        guard let test = test(projectId: projectId, name: name), test.start() else { return false }
+        guard !isEnded, let test = test(projectId: projectId, name: name), test.start() else { return false }
         runFingerprint[projectId, default: [:]][name] = currentFingerprint[projectId]
         return true
     }

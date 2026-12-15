@@ -88,7 +88,7 @@ package final class ManagedProcess: Identifiable {
 
     @discardableResult
     package func start() -> Bool {
-        guard state == .idle || state == .finished || state.isFailed else { return false }
+        guard !isShutDown, state == .idle || state == .finished || state.isFailed else { return false }
         stopRequested = false
         recentRestarts.removeAll() // a manual start re-enables a capped process
         daemonRestartAttempts = 0
@@ -97,6 +97,7 @@ package final class ManagedProcess: Identifiable {
     }
 
     package func restart() {
+        guard !isShutDown else { return }
         recentRestarts.removeAll()
         daemonRestartAttempts = 0
         // Already tearing down: the in-flight teardown owns the relaunch, so just
@@ -143,7 +144,7 @@ package final class ManagedProcess: Identifiable {
     }
 
     package func stop() {
-        guard isAlive else { return }
+        guard !isShutDown, isAlive else { return }
         // Already tearing down: cancel any pending relaunch (a restart may have set
         // it) so the in-flight teardown settles idle, without launching a duplicate
         // stop command.
@@ -161,6 +162,24 @@ package final class ManagedProcess: Identifiable {
         stopRequested = true
         pendingRestart = false
         handle?.send(signal: SIGKILL)
+    }
+
+    /// The server stops: sends SIGTERM to the live process's group and returns that
+    /// group, for `ProcessShutdown` to wait on and kill what is left. From here the
+    /// process launches nothing again, not on its exit (`auto_restart`, a pending
+    /// restart), not on a start, a probe or a stop command. Nil when nothing runs, or
+    /// on a second call, which signals nothing: the group may be gone and its number
+    /// another's. An ordinary Stop is `stop()`, with its own grace.
+    package func endForShutdown() -> pid_t? {
+        guard !isShutDown else { return nil }
+        isShutDown = true
+        stopRequested = true
+        pendingRestart = false
+        escalation?.cancel()
+        escalation = nil
+        guard let handle else { return nil }
+        handle.send(signal: SIGTERM)
+        return handle.processGroup
     }
 
     /// Empties the output buffer. The process keeps running; only its captured
@@ -182,7 +201,7 @@ package final class ManagedProcess: Identifiable {
         // config; a status probe must not flip it back to running/idle and
         // lose that badge). A steady-state `.running` daemon must still be
         // re-probeable so we can notice if it went down externally.
-        guard config.kind == .daemon, let statusCommand = config.status,
+        guard !isShutDown, config.kind == .daemon, let statusCommand = config.status,
               state != .starting, state != .stopping, state != .orphaned else { return }
         // Composed once: the blocking check must inspect the very string that runs.
         let statusScript = script(statusCommand)
@@ -347,12 +366,16 @@ package final class ManagedProcess: Identifiable {
     /// Set by `markOrphaned()`, cleared by `unmarkOrphaned()`: the process may not
     /// relaunch its command by itself. See `markOrphaned()`.
     private var isOrphaned = false
+    /// Set by `endForShutdown()`, never cleared: the server is stopping, and nothing
+    /// here launches again.
+    private var isShutDown = false
 
     private var isAlive: Bool {
         switch state { case .starting, .running, .stopping, .orphaned: return true; default: return false }
     }
 
     private func launchMain() {
+        guard !isShutDown else { return }
         let vars = variables()
         let script = script(config.command)
         let unresolved = blocking(script, vars)

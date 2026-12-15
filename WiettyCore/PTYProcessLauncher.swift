@@ -243,4 +243,6 @@ package final class PTYHandle: ProcessHandle, @unchecked Sendable {
     private let pid: pid_t
     package init(pid: pid_t) { self.pid = pid }
     package func send(signal: Int32) { killpg(pid, signal) }
+    /// The child leads its own group (`POSIX_SPAWN_SETPGROUP` with 0).
+    package var processGroup: pid_t? { pid }
 }

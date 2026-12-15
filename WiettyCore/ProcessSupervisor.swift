@@ -15,6 +15,8 @@ package final class ProcessSupervisor {
     @ObservationIgnored private var orphanWatches: [ObjectIdentifier: (token: UUID, watch: Task<Void, Never>)] = [:]
     private let launcher: ProcessLaunching
     private let graceInterval: Duration
+    /// Set by `endAll`: the server is stopping.
+    @ObservationIgnored private var isEnded = false
 
     package init(launcher: ProcessLaunching = PTYProcessLauncher(), graceInterval: Duration = .seconds(5)) {
         self.launcher = launcher
@@ -95,6 +97,15 @@ package final class ProcessSupervisor {
         byProject[projectId] = kept
     }
 
+    /// The server stops: every process of every workspace is sent SIGTERM and will
+    /// launch nothing again (`ManagedProcess.endForShutdown`), and no process this
+    /// supervisor is handed later starts by itself. Returns the process groups that
+    /// were signalled, for `ProcessShutdown` to wait on.
+    package func endAll() -> [pid_t] {
+        isEnded = true
+        return byProject.values.flatMap { $0 }.compactMap { $0.endForShutdown() }
+    }
+
     /// Re-probes every daemon that has a status command.
     package func refreshStatuses() {
         for processes in byProject.values {
@@ -164,6 +175,7 @@ package final class ProcessSupervisor {
     /// commands are expected to be idempotent (e.g. `sail up -d` on an already
     /// up stack is a no-op).
     private func autoStart(_ process: ManagedProcess) {
+        guard !isEnded else { return }
         if process.config.kind == .daemon, process.config.status != nil {
             process.probeStatus()
             if process.state == .running { return }

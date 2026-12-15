@@ -521,6 +521,101 @@ import WiettyShared
         runtime.store.scrollbackLines = 4321
         #expect(runtime.stack.ghosttyService?.scrollbackLines() == 4321)
     }
+
+    // MARK: - A stop ends the managed processes
+
+    /// A runtime whose supervisors launch for real, with one workspace in the place
+    /// whose one process runs the shell script `script`, which writes its pid to the
+    /// returned file and then becomes a `sleep 300`.
+    private func runtimeWithSleeper(_ place: Place, script: String) throws -> (CoreRuntime, ManagedProcess, URL) {
+        var spawning = overrides(place)
+        spawning.launcher = PTYProcessLauncher(spawnsFromTestHost: true)
+        let runtime = try CoreRuntime(overrides: spawning)
+        let folder = try workspaceFolder(in: place)
+        let pidFile = folder.appendingPathComponent("pid")
+        let scriptFile = folder.appendingPathComponent("sleeper.sh")
+        try Data((script.replacingOccurrences(of: "PIDFILE", with: "'\(pidFile.path)'") + "\n").utf8)
+            .write(to: scriptFile)
+        let project = try runtime.store.addProject(url: folder)
+        let config = WorkspaceConfig(name: nil, agents: [], terminals: [],
+                                     processes: ["sleeper": ProcessConfig(command: "/bin/sh '\(scriptFile.path)'",
+                                                                          kind: .longRunning, autoRestart: true)],
+                                     tests: [:], checks: [:])
+        runtime.store.processes.apply(config, projectId: project.id, directory: project.url)
+        let process = try #require(runtime.store.processes.process(projectId: project.id, name: "sleeper"))
+        return (runtime, process, pidFile)
+    }
+
+    /// The pid the script wrote, once it is there (at most five seconds).
+    private func writtenPid(_ file: URL) async throws -> pid_t {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while true {
+            if let text = try? String(contentsOf: file, encoding: .utf8),
+               let pid = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)) { return pid }
+            try #require(ContinuousClock.now < deadline, "the sleeper never wrote its pid")
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    /// Whether `pid` is gone within `limit`, polled.
+    private func gone(_ pid: pid_t, within limit: Duration) async -> Bool {
+        let deadline = ContinuousClock.now + limit
+        while kill(pid, 0) == 0 || errno != ESRCH {
+            guard ContinuousClock.now < deadline else { return false }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return true
+    }
+
+    /// Runs the sleeper of `script`, stops the runtime and says how long the stop took
+    /// and whether the sleeper and its group were gone soon after. A sleeper still
+    /// there at the end is killed, so no run leaves one behind.
+    private func stopEnds(script: String) async throws -> (took: Duration, pidGone: Bool, groupGone: Bool) {
+        let place = try Place()
+        let (runtime, process, pidFile) = try runtimeWithSleeper(place, script: script)
+        #expect(process.start())
+        let pid = try await writtenPid(pidFile)
+        let group = getpgid(pid)
+        defer {
+            // Through the process first: a sleeper killed behind its back would be
+            // restarted (`auto_restart`).
+            process.kill()
+            if kill(pid, 0) == 0 { kill(pid, SIGKILL) }
+            if group > 0 { killpg(group, SIGKILL) }
+        }
+        #expect(group > 0)
+        let started = ContinuousClock.now
+        runtime.stop()
+        let took = ContinuousClock.now - started
+        let pidGone = await gone(pid, within: .milliseconds(500))
+        let groupGone = await gone(-group, within: .milliseconds(500))
+        // The exit the launcher reports after the stop restarts nothing: the process
+        // settles, with no new launch.
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(process.state == ProcessState.idle)
+        return (took, pidGone, groupGone)
+    }
+
+    /// `stop` ends a running managed process and its process group: a `sleep 300` that
+    /// takes SIGTERM is gone at once, and the process restarts nothing though it has
+    /// `auto_restart`.
+    @Test func aStopEndsARunningProcess() async throws {
+        let bound = CoreRuntime.jobShutdownBound
+        let result = try await stopEnds(script: "echo $$ > PIDFILE\nexec /bin/sleep 300")
+        #expect(result.pidGone)
+        #expect(result.groupGone)
+        #expect(result.took < bound + .milliseconds(500), "the stop took \(result.took)")
+    }
+
+    /// A process that ignores SIGTERM is killed once the bound is spent, and `stop`
+    /// returns within about the bound.
+    @Test func aStopKillsAProcessThatIgnoresTermination() async throws {
+        let bound = CoreRuntime.jobShutdownBound
+        let result = try await stopEnds(script: "trap '' TERM\necho $$ > PIDFILE\nexec /bin/sleep 300")
+        #expect(result.pidGone)
+        #expect(result.groupGone)
+        #expect(result.took < bound + .milliseconds(500), "the stop took \(result.took)")
+    }
 }
 
 /// The window's callback in the core's launch, with a client on the real socket. Not on
