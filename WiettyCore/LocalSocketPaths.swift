@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Darwin
 
@@ -35,6 +36,37 @@ package enum LocalSocketPaths {
     package static func control(pid: pid_t = getpid(),
                                 in directory: String = NSTemporaryDirectory()) throws -> String {
         try fitted(slashed(directory) + "wty-\(pid)-\(controlSuffix).sock")
+    }
+
+    /// The control channel's fixed name in a settings directory.
+    package static let fixedControlName = "control.sock"
+    /// The terminal stream's fixed name in a settings directory.
+    package static let fixedStreamName = "stream.sock"
+
+    /// Where the server of the settings directory `directory` listens, for the server
+    /// that binds and for every app that connects: `control.sock` and `stream.sock` in
+    /// it. When either does not fit a socket address (`PrivateSocket.check`), both move
+    /// to `temporary` as `wty-d<hash>-ctl.sock` and `wty-d<hash>.sock`, the hash being
+    /// 16 hex digits of the SHA-256 of the directory's standardised path. Decided for
+    /// both together, so the two are always side by side. Empty paths when nothing fits.
+    ///
+    /// The `d` keeps a hash of digits only from reading as a pid to `sweep`.
+    package static func fixed(in directory: URL,
+                              temporary: String = NSTemporaryDirectory()) -> LocalEndpoints {
+        let standard = directory.standardizedFileURL.path
+        let base = slashed(standard)
+        let inside = LocalEndpoints(control: base + fixedControlName, stream: base + fixedStreamName)
+        if fits(inside) { return inside }
+        let digest = SHA256.hash(data: Data(standard.utf8))
+        let hash = digest.prefix(8).map { String(format: "%02x", $0) }.joined()
+        let outside = LocalEndpoints(control: slashed(temporary) + "wty-d\(hash)-\(controlSuffix).sock",
+                                     stream: slashed(temporary) + "wty-d\(hash).sock")
+        return fits(outside) ? outside : LocalEndpoints(control: "", stream: "")
+    }
+
+    private static func fits(_ endpoints: LocalEndpoints) -> Bool {
+        (try? PrivateSocket.check(endpoints.control)) != nil
+            && (try? PrivateSocket.check(endpoints.stream)) != nil
     }
 
     /// What stands where a bridge's name has its sequence.
@@ -118,7 +150,7 @@ package enum LocalSocketPaths {
 
     /// The pid in `wty-<digits>.sock`, `wty-<digits>-<digits>.sock` or
     /// `wty-<digits>-ctl.sock`, nil for any other name.
-    static func ownerPid(ofName name: String) -> pid_t? {
+    package static func ownerPid(ofName name: String) -> pid_t? {
         guard name.hasPrefix("wty-"), name.hasSuffix(".sock") else { return nil }
         let middle = name.dropFirst(4).dropLast(5)
         let parts = middle.split(separator: "-", omittingEmptySubsequences: false)
