@@ -9,6 +9,16 @@ package enum ServerLockError: Error, Equatable {
     case failed(Int32)
 }
 
+extension ServerLockError: CustomStringConvertible {
+    /// What a user reads after "Could not start the server: ".
+    package var description: String {
+        switch self {
+        case .held: "another Wietty serves this settings directory"
+        case .failed(let code): "could not lock \(ServerLock.fileName) (\(String(cString: strerror(code))))"
+        }
+    }
+}
+
 /// The exclusive lock of one settings directory (issue #84, phase 5): whoever holds it
 /// is that directory's server, and takes it before binding anything, so a second server
 /// never replaces the first one's sockets.

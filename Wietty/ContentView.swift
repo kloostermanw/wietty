@@ -222,9 +222,10 @@ struct ContentView: View {
         // the local store's `settings`, after the launch's sentence was made. Said once
         // when it arrives, as a setup error was at launch, and only when it is what
         // `terminals.setupError` says: the window's own failure, said at launch, wins.
+        // A sentence still shown is kept (`WindowNotice.serverSetupErrorArrived`).
         .onChange(of: localWorkspaces.settings?.server?.setupError) { _, setupError in
             if let setupError, terminals.setupError == setupError {
-                windowNotice.sentence = setupError
+                windowNotice.serverSetupErrorArrived(setupError)
             }
         }
         // Every connection's store is read for its events, and the reader of a store

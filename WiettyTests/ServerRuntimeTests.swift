@@ -108,6 +108,39 @@ import WiettyShared
         #expect(!isSocket(path))
     }
 
+    /// The headline with real parts: the test host's own core holds the sandbox's lock,
+    /// so a second runtime made the launch's way hosts none and is a window on that
+    /// core. Its local store connects to the host's control socket and is sent the
+    /// `settings` part with the server's `server`, and starting and tearing the window
+    /// down removes nothing of the host's.
+    @Test @MainActor func aSecondRuntimeIsAWindowOnTheHostsCore() async throws {
+        let hosts = CoreRuntime.defaultEndpoints(in: SettingsDirectory.url)
+        try #require(!hosts.control.isEmpty)
+        // The launch may still be under way when the first test runs.
+        await controlUntil("the host's control socket") { isSocket(hosts.control) }
+
+        let window = ServerRuntime()
+        try #require(!window.hostsCore)
+        #expect(window.failure == nil)
+        #expect(window.endpoints == hosts)
+
+        let store = WorkspaceStore.local(path: { window.endpoints.control },
+                                         requestTimeout: .seconds(10), retryDelay: .seconds(3600))
+        defer { store.stop() }
+        var calls = 0
+        await window.start(panes: nil, whenControlIsUp: {
+            calls += 1
+            store.start()
+        })
+        #expect(calls == 1)
+        await controlUntil("the host's settings part") { store.settings?.server != nil }
+        #expect(store.settings?.server != nil)
+
+        TerminalQuitTeardown.run(closePanes: {}, stopCore: window.stopCore)
+        #expect(isSocket(hosts.control))
+        #expect(isSocket(hosts.stream))
+    }
+
     /// A runtime that hosts its core starts it: the control socket listens, and what
     /// the window is handed is the core's.
     @Test @MainActor func aRuntimeThatHostsStartsItsCore() async throws {
@@ -141,10 +174,11 @@ import WiettyShared
     /// local store is still started, so the section says it is unreachable.
     @Test @MainActor func anotherLockFailureIsTheWindowsSentence() async throws {
         let endpoints = testCoreEndpoints(prefix: "sr")
-        let runtime = ServerRuntime(make: { throw ServerLockError.failed(13) }, endpoints: endpoints)
+        let runtime = ServerRuntime(make: { throw ServerLockError.failed(EACCES) }, endpoints: endpoints)
         #expect(!runtime.hostsCore)
         let failure = try #require(runtime.failure)
         #expect(failure.hasPrefix("Could not start the server: "))
+        #expect(failure == "Could not start the server: could not lock server.lock (\(String(cString: strerror(EACCES))))")
         #expect(runtime.endpoints == endpoints)
         var calls = 0
         await runtime.start(panes: nil, whenControlIsUp: { calls += 1 })

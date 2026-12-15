@@ -9,6 +9,13 @@ struct ServerLockTests {
         return url.appendingPathComponent(ServerLock.fileName)
     }
 
+    /// What a user reads after "Could not start the server: ", never the case's name.
+    @Test func theDescriptionsAreSentences() {
+        #expect(String(describing: ServerLockError.held) == "another Wietty serves this settings directory")
+        #expect(String(describing: ServerLockError.failed(EACCES))
+                == "could not lock server.lock (\(String(cString: strerror(EACCES))))")
+    }
+
     @Test func aSecondTakerIsRefused() throws {
         let url = try scratch()
         let first = try ServerLock(at: url)

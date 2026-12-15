@@ -55,6 +55,12 @@ take the lock is the window's own sentence, "Could not start the server: " and t
 (`ServerRuntime.failure`), said at launch with the window's other sentences; the window then has no
 server, and its local section is unreachable.
 
+That is the limit of this piece. A window on another Wietty's core lives on that Wietty: when it
+quits, the window loses its Local section and its panes' streams, and it does not take the lock over
+(nothing tries it again), so it has to be relaunched. Both windows share the window's own files
+(`frontend`, `ghostty.cfg`, the prompt templates) with no coordination, so the last write wins, and
+each window rings a bell of the shared core, so one bell can notify twice.
+
 `TerminalStack` is handed the stream socket's path and a way to read the server's startup failure,
 and nothing else of the core. It builds the surface host, checks the helper, and makes the panes on the stream's
 socket. `GhosttyStack` holds no
