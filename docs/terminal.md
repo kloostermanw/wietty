@@ -2170,7 +2170,8 @@ Wietty" (`QuitAndStopCommand`). It sends `server.stop` on the local store, waits
 seconds in all (the request's answer and the control socket going), then quits the app the ordinary
 way, so the panes close as at any quit (`ServerControl.stopAndQuit`). With no server to stop it is a
 plain quit, and so it is when the request gets no answer in that time or the server still answers
-after it. The stop ends every terminal, managed process, test and check of the server. While a stop
+after it. A server that did not answer then keeps running, and keeps the directory's lock, after
+the app has quit: stop that one by hand (below). The stop ends every terminal, managed process, test and check of the server. While a stop
 or a restart runs the item is disabled and a second one does nothing (`ServerRuntime.isControlling`).
 A window whose server was stopped by another window (two windows on one settings directory) stays
 unreachable until its app is launched again: nothing launches a server for it in the meantime. A server that
