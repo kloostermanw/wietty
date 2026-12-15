@@ -145,7 +145,8 @@ The app is split in two, and the split is enforced by the compiler rather than b
   core must read the same directory and the same temporary directory to name the same two),
   builds the `GhosttyStack` with the profile saved in `terminal-profile.json`, makes the
   `ProjectStore` on the stack's service and job poll, wires the profile's keeper and sweeps
-  the pid named sockets older builds left. The remote access token is a file beside `config`,
+  the pid named sockets whose owner is gone: those older builds left and the bridge sockets
+  of windows that died (which, since a server lives long, wait for the next server's start). The remote access token is a file beside `config`,
   `remote-token` (mode 0600, exactly 32 hex digits), kept by `RemoteAccessToken` and never
   logged: a first read with no file takes over the token older builds kept in `UserDefaults`,
   a file that exists but cannot be read is never written over, and a token that cannot be
@@ -160,8 +161,11 @@ The app is split in two, and the split is enforced by the compiler rather than b
   for the core's life. Its
   `start(whenControlIsUp:)` runs the launch in order (the periodic refresh, clearing dead
   sessions, the monitor handed the store's `handle`, the control socket, `whenControlIsUp`,
-  the other servers), and `stop()` stops the control channel, closes every terminal and stops
-  the stream server; a `start` after it is not supported. Its `setupError` is the stream
+  the other servers), and `stop()` stops the control channel, then ends every managed process, test
+  and check (SIGTERM to each process group, SIGKILL after 800 ms, at most `jobShutdownBound`,
+  1 s, in all, through the supervisors' `endAll` and `ProcessShutdown`; an ended process
+  launches nothing again; a daemon whose start command has exited has nothing to end, and its
+  stop command is not run), then closes every terminal and stops the stream server; a `start` after it is not supported. Its `setupError` is the stream
   socket's only, and reaches every window as `settings.server.setupError`. The core imports
   neither SwiftUI nor AppKit, and must not start. A failure nobody waits for (the settings file
   unreadable at launch, a failed save on a `didSet`, a `wietty.json` that could not be rewritten
@@ -171,7 +175,9 @@ The app is split in two, and the split is enforced by the compiler rather than b
   `wietty-server`, a process of its own (phase 5 of issue #84), which the app finds or
   launches and never hosts. Every child the core starts gets default signal dispositions and
   an empty mask: `RawPTY` resets them between fork and exec, `PTYProcessLauncher` through
-  `POSIX_SPAWN_SETSIGDEF` and `POSIX_SPAWN_SETSIGMASK`.
+  `POSIX_SPAWN_SETSIGDEF` and `POSIX_SPAWN_SETSIGMASK`. `PTYProcessLauncher` opens the pty's
+  slave with `O_NOCTTY`, so the server, a session leader with no controlling terminal, never
+  acquires a managed process's pty as one.
 - **`wietty-server/`** is that process: a few lines of `main` on `WiettyCore` (`CoreRuntime`,
   its `onServerStop`, `RunLoop.main.run()`), a `tool` target copied into the app's
   `Contents/MacOS` beside `wietty-pty` and signed as it is, finding its frameworks through
@@ -202,8 +208,10 @@ The app is split in two, and the split is enforced by the compiler rather than b
   the lock's holder, and when ten more probes find nobody the server is launched again
   (`relaunchAfter`), within the one limit of 100 probes; any other exit fails at once. When
   none came up it sets `failure`, "Could not start the server.", which `serverAnswered()`
-  clears when the local store connects later, and then it calls `whenControlIsUp`. A test
-  host probes and launches nothing. The teardown, which needs AppKit, closes the panes only,
+  clears when the local store connects later, and then it calls `whenControlIsUp`. The wait
+  of `start` counts as a control under way (`isControlling`), so Quit and Stop Server is
+  disabled and a stop or a restart does nothing until it ends. A launch that failed is logged
+  (category `server`). A test host probes and launches nothing. The teardown, which needs AppKit, closes the panes only,
   and the server keeps running after ⌘Q, with its terminals, MCP and the LAN server.
   `ServerControl` stops it: the app menu's "Quit and Stop Server" (⌥⌘Q, `QuitAndStopCommand`,
   `CommandGroup(before: .appTermination)`) runs `stopAndQuit`, which sends `server.stop` on
@@ -297,7 +305,10 @@ The app is split in two, and the split is enforced by the compiler rather than b
   for MCP, by the `show_terminal` event it sends the local store once the row is in the state;
   the window selects that row at once, with no hold. One `ControlEventRouter` reads the events
   of every section's store (banners, withdrawals, `show_terminal`), and `TypedKeyAttention`
-  sends `terminal.clear_attention` once per bell for a key typed in either pane. The window's
+  sends `terminal.clear_attention` once per bell for a key typed in either pane. Notifications
+  need a window: bells, OSC 9 and 777 and program status are posted by a window from its
+  stores' events, so what rings while no window is open posts nothing, and the next window
+  shows only the row's marker. The window's
   one alert shows, in this order, its own sentence (`WindowNotice`, owned by `WiettyApp`
   because Quit and Stop Server says a refusal in it: at launch libghostty's or the helper's
   setup error and the window's settings failure, joined by blank lines; then, each joined to
