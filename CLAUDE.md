@@ -34,7 +34,10 @@ Which side of the remote protocol lives where decides which repo a bug belongs i
   answered `invalid`, and `onTerminalProfile` hands the profile to `TerminalProfileKeeper`,
   which applies it to every open model and saves it as `terminal-profile.json` in the settings
   directory, raising a notice for a save that failed; the stack starts with that file's
-  profile, so a server with no window attached answers with the last one a window sent),
+  profile, so a server with no window attached answers with the last one a window sent)
+  and stops the serving process (`server.stop`, local only in the same way: answered `{}`
+  first, then `onServerStop` runs once, 100 ms later, and refused `failed` while nobody set
+  that handler, as in the app, which hosts its own core),
   `ControlStateSource`, whose `jobs` part lists them and whose `config` part carries, per
   workspace, what its `wietty.json` holds as applied, its sync, the lines that wait for approval
   and its read error (one observation scope for the whole part, entries told apart by comparing
@@ -131,15 +134,35 @@ The app is split in two, and the split is enforced by the compiler rather than b
   `ControlEventHub`) and follows the store's `remoteEnabled`, `remotePort` and `mcpPort` by
   observation, one change at a time and in order, so a setting takes effect whoever changed it.
   The local control server is not a setting and no change of one stops it. `CoreRuntime`
-  builds and starts all of it by itself: it raises the descriptor limit, names both sockets
-  (`LocalEndpoints`, from `LocalSocketPaths`), builds the `GhosttyStack` with the profile saved
-  in `terminal-profile.json`, makes the `ProjectStore` on the stack's service and job poll,
-  wires the profile's keeper and sweeps the sockets of runs that are gone. Its
+  builds and starts all of it by itself. Before anything else, the store included, it takes
+  the settings directory's lock (`ServerLock`, an `flock` on `server.lock` opened with
+  `O_CLOEXEC`; a held lock throws `ServerLockError.held` with nothing written or bound), so
+  a settings directory has one server. The lock is held for the core's life and `stop()` does
+  not release it. Then it raises the descriptor limit, names both sockets
+  (`CoreRuntime.defaultEndpoints(in:)`, which is `LocalSocketPaths.fixed`: `control.sock` and
+  `stream.sock` in the settings directory, or both as `wty-d<hash>` names in the temporary
+  directory when one is too long for a socket address, as under a test host; a window and its
+  core must read the same directory and the same temporary directory to name the same two),
+  builds the `GhosttyStack` with the profile saved in `terminal-profile.json`, makes the
+  `ProjectStore` on the stack's service and job poll, wires the profile's keeper and sweeps
+  the pid named sockets older builds left. The remote access token is a file beside `config`,
+  `remote-token` (mode 0600, exactly 32 hex digits), kept by `RemoteAccessToken` and never
+  logged: a first read with no file takes over the token older builds kept in `UserDefaults`,
+  a file that exists but cannot be read is never written over, and a token that cannot be
+  saved is the notice "Could not save the remote access token.". `ProjectStore`'s
+  `legacyDefaults` says whether it may read the old `UserDefaults` keys at all, and
+  `CoreRuntime` turns it off when `WIETTY_CONFIG_DIR` moved the directory
+  (`SettingsDirectory.isMoved`, never under a test host), so a build run beside an installed
+  Wietty shares no setting and no token with it. The `settings` part's `server` (`ServerInfo`)
+  carries `BuildIdentity.current` (the linker's UUIDs of the loaded `WiettyCore` and
+  `WiettyShared`, joined by `+`; `BuildIdentity.isKnown` is false for one that misses an
+  image, and such an identity must not be compared) and the core's `setupError`, both fixed
+  for the core's life. Its
   `start(whenControlIsUp:)` runs the launch in order (the periodic refresh, clearing dead
   sessions, the monitor handed the store's `handle`, the control socket, `whenControlIsUp`,
   the other servers), and `stop()` stops the control channel, closes every terminal and stops
   the stream server; a `start` after it is not supported. Its `setupError` is the stream
-  socket's only. The core imports
+  socket's only, and reaches every window as `settings.server.setupError`. The core imports
   neither SwiftUI nor AppKit, and must not start. A failure nobody waits for (the settings file
   unreadable at launch, a failed save on a `didSet`, a `wietty.json` that could not be rewritten
   for a caller with nobody to tell) is raised as a notice of `ProjectStore.notices`
@@ -154,13 +177,19 @@ The app is split in two, and the split is enforced by the compiler rather than b
   core. A launch with no `frontend` moves the window's lines from `config` once and leaves
   them there, unread. An unreadable file or a failed save is `UIPreferences.failure`, which
   the window shows in its own alert as a `WindowNotice`, never as a notice of the server),
-  `ServerRuntime` (the frontend's one hold on the core: it makes a `CoreRuntime`, offers its
-  `endpoints` and `setupError`, and `start(panes:whenControlIsUp:)` makes the quit teardown
-  once and runs the core's start; the teardown, which needs AppKit, closes the panes and then
-  stops the core), `TerminalStack` (the window's half of the terminals: the surface host,
+  `ServerRuntime` (the frontend's one hold on the core: it makes a `CoreRuntime`, or none
+  when another Wietty's core holds the settings directory's lock, and is then a window on
+  that core through the same fixed sockets, `hostsCore` false. It offers `endpoints` and
+  `failure`, which is "Could not start the server: " and `ServerLockError`'s description for
+  any other failure to make the core. `start(panes:whenControlIsUp:)` makes the quit teardown
+  once and runs the core's start when it hosts one, else calls `whenControlIsUp` at once; the
+  teardown, which needs AppKit, closes the panes and then stops the core it hosts and nothing
+  else. A window on another Wietty's core loses its section when that Wietty quits and does
+  not take the lock over), `TerminalStack` (the window's half of the terminals: the surface host,
   `TerminalPanes` on the core's stream socket, the helper's path, the two settings kept in
   `ghostty.cfg`, and `setupError`, which is libghostty's failure, else the missing helper,
-  else the core's; a broken libghostty or a missing helper no longer stops the core's
+  else the server's, read each time from the local store's `settings.server.setupError`
+  (`coreSetupError`); a broken libghostty or a missing helper no longer stops the core's
   terminals, which the iPad and the browser still show),
   `TerminalProfileSender` (what tells the server the terminal profile: the host's
   `terminalProfile`, read from the ghostty configuration, sent as `terminal.set_profile` each
@@ -234,8 +263,11 @@ The app is split in two, and the split is enforced by the compiler rather than b
   the window selects that row at once, with no hold. One `ControlEventRouter` reads the events
   of every section's store (banners, withdrawals, `show_terminal`), and `TypedKeyAttention`
   sends `terminal.clear_attention` once per bell for a key typed in either pane. The window's
-  one alert shows, in this order, its own sentence (`WindowNotice`: libghostty's setup error,
-  "Select a terminal first, then pick a prompt template."), the oldest notice of the local
+  one alert shows, in this order, its own sentence (`WindowNotice`: at launch libghostty's or the
+  helper's setup error, the window's settings failure and `ServerRuntime.failure`, joined by
+  blank lines; the server's setup error once the local store's `settings` bring it, joined to
+  a sentence still shown by `serverSetupErrorArrived`; "Select a terminal first, then pick a
+  prompt template."), the oldest notice of the local
   store it has not dismissed, and a failed action (`ActionAlert.shown`). OK on a notice sends
   `notice.dismiss` once through the local section's `SectionRequests`, with no banner for a
   refusal, and the window keeps the id dismissed until the state no longer lists it.
