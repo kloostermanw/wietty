@@ -26,9 +26,12 @@ package enum SettingsDirectory {
         !testHost && !(environment[environmentKey] ?? "").isEmpty
     }
 
-    package static func resolve(testHost: Bool, sandbox: URL, environment: [String: String],
+    /// `sandbox` is evaluated only for a test host: making `TestHost.sandbox` empties it,
+    /// and a server or an app launched beside a test run, with the same `TMPDIR`, would
+    /// otherwise remove that run's settings, lock and sockets.
+    package static func resolve(testHost: Bool, sandbox: @autoclosure () -> URL, environment: [String: String],
                                 home: String) -> URL {
-        if testHost { return sandbox }
+        if testHost { return sandbox() }
         if let moved = environment[environmentKey], !moved.isEmpty {
             return URL(fileURLWithPath: moved, isDirectory: true)
         }
