@@ -2150,13 +2150,22 @@ of its own (`POSIX_SPAWN_SETSID`), so it has no controlling terminal and is in n
 process group nor its session; no descriptor of the app (`POSIX_SPAWN_CLOEXEC_DEFAULT`), with
 `/dev/null` on its standard streams; every signal at its default action and an empty signal mask
 (`POSIX_SPAWN_SETSIGDEF`, `POSIX_SPAWN_SETSIGMASK`), since an ignored signal and the mask are
-inherited across `exec`; and `/` as its working directory. A child that exits while the app runs is
+inherited across `exec`; and `/` as its working directory. The server keeps the environment of the
+window that launched it for as long as it runs: a first launch from a shell or from Xcode gives that
+shell's environment to every terminal opened later, also from a window started from the Finder.
+Stopping the server and starting Wietty again resets it. A child that exits while the app runs is
 reaped (a dispatch source on its exit, then `waitpid`), so it leaves no zombie, and its status is
 handed back on the main actor.
 
-**What quitting does.** The window closes its panes (`TerminalQuitTeardown`) and nothing else: the
-server and its terminals keep running, and the next window finds them. Nothing in the app stops the
-server yet; `server.stop` or SIGTERM does.
+**What quitting does.** Quitting Wietty closes the window and nothing else. The window closes its
+panes (`TerminalQuitTeardown`), and the server keeps serving after it: its terminals and managed
+processes keep running, the MCP endpoint keeps answering, and with remote access on the LAN server
+keeps listening, with no window open and no Dock icon. The next window finds all of it again.
+
+The app has no way to stop the server yet; a menu item for it comes with the next change. To stop
+it by hand, run `pkill -x wietty-server`, which sends SIGTERM (the server closes every terminal,
+removes both sockets and exits 0), or quit the `wietty-server` process in Activity Monitor. A client
+can also send `server.stop` on the local control socket.
 
 **A test host launches nothing.** The app is the host of `WiettyTests`, and under a test host
 `ServerRuntime.start` neither probes nor launches, so the test host's window shows an unreachable

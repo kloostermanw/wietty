@@ -52,6 +52,12 @@ cards, terminals, processes and logs as the local section. The iPad app
 ([wietty-ios](https://github.com/kloostermanw/wietty-ios)) is a client of the same protocol.
 See `docs/remote-access.md`.
 
+Your terminals, processes, the MCP endpoint and the LAN server run in Wietty's server
+(`wietty-server`), which the app starts and which keeps running after you quit Wietty. With remote
+access on, the LAN server therefore keeps listening after Wietty is quit: quitting does not turn it
+off, turning remote access off in Settings does. To stop the server by hand, run
+`pkill -x wietty-server` or quit it in Activity Monitor; see `docs/terminal.md`, "What quitting does".
+
 ## Build
 
 This project uses [XcodeGen](https://github.com/yonaskolb/XcodeGen). `project.yml` is the source
