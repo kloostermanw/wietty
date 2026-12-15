@@ -63,13 +63,13 @@ package final class ControlDispatcher {
         self.primaryAddress = primaryAddress
     }
 
-    /// The seven methods that change the server's settings and agent list, `notice.dismiss`
-    /// and `terminal.set_profile`. Only a session of the local socket may call them: any other
+    /// The seven methods that change the server's settings and agent list, `notice.dismiss`,
+    /// `terminal.set_profile` and `server.stop`. Only a session of the local socket may call them: any other
     /// is answered as for a method that does not exist.
     package static let localOnlyMethods: Set<String> = [
         ControlMethod.settingsUpdate, ControlMethod.settingsRestartMCP, ControlMethod.settingsRemoteAccess,
         ControlMethod.agentCreate, ControlMethod.agentUpdate, ControlMethod.agentMove, ControlMethod.agentDelete,
-        ControlMethod.noticeDismiss, ControlMethod.terminalSetProfile,
+        ControlMethod.noticeDismiss, ControlMethod.terminalSetProfile, ControlMethod.serverStop,
     ]
 
     /// What `settings.restart_mcp` does. Set by whoever owns the MCP host.
@@ -78,6 +78,13 @@ package final class ControlDispatcher {
     /// What `terminal.set_profile` does with a profile it accepted, handed with the
     /// params as they arrived. Set by whoever owns the terminals.
     package var onTerminalProfile: @MainActor (TerminalProfile, TerminalProfileSettings) -> Void = { _, _ in }
+
+    /// What `server.stop` does once it has been answered. Set by whoever owns the
+    /// process; while nil the method is refused, as in an app that hosts its own core.
+    package var onServerStop: (@MainActor () -> Void)?
+
+    /// How long after the answer the handler runs, so the answer is on its way first.
+    package var stopDelay: Duration = .milliseconds(100)
 
     /// The address `settings.remote_access` builds its URL on.
     private let primaryAddress: @MainActor () -> String?
@@ -233,6 +240,16 @@ package final class ControlDispatcher {
                     throw ControlError(code: Code.invalid, message: "Invalid \(refusal.field).")
                 }
                 onTerminalProfile(profile, settings)
+                return .success(ControlJSON.emptyObject)
+            case ControlMethod.serverStop:
+                guard let handler = onServerStop else {
+                    throw ControlError(code: Code.failed, message: "This server cannot be stopped by request.")
+                }
+                let delay = stopDelay
+                Task { @MainActor in
+                    try? await Task.sleep(for: delay)
+                    handler()
+                }
                 return .success(ControlJSON.emptyObject)
             default:
                 return .failure(Self.unknownMethod)

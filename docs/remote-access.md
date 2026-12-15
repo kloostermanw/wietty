@@ -941,6 +941,16 @@ One method dismisses one of the server's notices (2.6.0). Like the seven above i
 
 An id that is not in the list is answered `{}` too: the notice is gone, which is what was asked. The `notices` part a dismissal causes is sent before the answer, so a client that has been answered no longer holds the notice.
 
+### Stopping the server
+
+One method asks the server to stop. Like the settings it is served on the Unix socket only: a WebSocket connection is answered `unknown-method`, as by a server that does not have it, and nothing is stopped.
+
+| Method | Params | Result | Errors |
+|---|---|---|---|
+| `server.stop` | none, whatever comes with it is not read | `{}` | `failed` "This server cannot be stopped by request." when nobody owns the process's stop (the app, which hosts its own core) |
+
+The answer is written first. The server runs its stop handler once, a short while after answering (100 ms), so the answer is on its way before the process goes. A client that is answered `{}` should expect the connection to end.
+
 ### The terminal profile
 
 One method hands the server the terminal profile (2.7.0): what a terminal of this Mac answers a
@@ -1119,6 +1129,7 @@ part that is left out is not `null`: an optional that is nil is not in the JSON.
 | `notification_source` | string | `osc-9-777` or `osc-7501` |
 | `remote` | object | `enabled` (bool), `port` (integer) and optional `error` (string), the reason the remote server did not start |
 | `mcp` | object | `port` (integer, the configured one), `status` (`stopped`, `starting`, `running` or `failed`), optional `status_port` (integer, the port the status speaks of, left out for `stopped`) and optional `message` (string, the reason of `failed`) |
+| `server` | object, optional | who serves: `build` (string, the build identity of the running server) and optional `setup_error` (string, why no terminal can be opened, from the core's setup). Fixed for the life of the server, so it never changes the part. Absent from a server that does not send it (before this change) and from a core that was given no identity |
 
 The remote access token is not in the part, and neither is the URL that holds it.
 
@@ -1161,7 +1172,7 @@ and safe to show.
 | `not-found` | server | no workspace, group or row has that id, no job has that name, no log subscription has that id, or no agent has that id |
 | `invalid` | server | params that are missing or malformed, a kind this Mac cannot open, a folder that cannot be added (missing, not a folder, already a workspace), a blank name, a path `fs.list` cannot list, a job that is already running, a restart of a test or a check, a ninth log subscription, an unknown `notification_source`, an empty agent name or command, an agent position outside the list, a terminal profile value the server refuses, or a message that could not be read (also one that is too large) |
 | `failed` | server | the store refused. The message is the store's own, the words a local failure shows. |
-| `unknown-method` | server | a method the server does not have, or one of the nine local only methods (the seven of "Settings and agents", `notice.dismiss` and `terminal.set_profile`) asked over a WebSocket |
+| `unknown-method` | server | a method the server does not have, or one of the ten local only methods (the seven of "Settings and agents", `notice.dismiss`, `terminal.set_profile` and `server.stop`) asked over a WebSocket |
 | `timeout` | client | no response within the request timeout |
 | `connection-lost` | client | the link closed before the response, or there is none |
 | `invalid` | client | a request too large to send, or an answer that could not be read |

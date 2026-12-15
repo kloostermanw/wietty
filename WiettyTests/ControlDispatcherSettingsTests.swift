@@ -282,12 +282,15 @@ import WiettyShared
         ControlMethod.agentDelete: #"{"agent":"00000000-0000-0000-0000-000000000001"}"#,
     ]
 
-    /// The seven, `notice.dismiss` and `terminal.set_profile`, which have tests of their own
-    /// (`ControlDispatcherNoticeTests`, `ControlDispatcherProfileTests`).
-    @Test func theSevenNoticeDismissAndSetProfileAreTheLocalOnlyMethods() {
+    /// The seven, `notice.dismiss`, `terminal.set_profile` and `server.stop`, which have tests of
+    /// their own (`ControlDispatcherNoticeTests`, `ControlDispatcherProfileTests`,
+    /// `ControlDispatcherServerStopTests`).
+    @Test func localOnlyMethodsAreTen() {
         #expect(ControlDispatcher.localOnlyMethods
-            == Set(Self.validParams.keys).union([ControlMethod.noticeDismiss, ControlMethod.terminalSetProfile]))
-        #expect(ControlDispatcher.localOnlyMethods.count == 9)
+            == Set(Self.validParams.keys).union([ControlMethod.noticeDismiss, ControlMethod.terminalSetProfile,
+                                                 ControlMethod.serverStop]))
+        #expect(ControlDispatcher.localOnlyMethods.count == 10)
+        #expect(ControlDispatcher.localOnlyMethods.contains(ControlMethod.serverStop))
     }
 
     @Test(arguments: ["settings.update", "settings.restart_mcp", "settings.remote_access",

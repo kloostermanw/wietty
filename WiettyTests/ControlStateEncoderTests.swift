@@ -1671,6 +1671,23 @@ private func oneMoreTurn() async {
         #expect(part == (try settingsText(store)))
     }
 
+    @Test func theSettingsPartCarriesTheServer() throws {
+        let store = settingsStore()
+        let info = ServerInfo(build: "A+B", setupError: "x")
+        let source = ControlStateSource(store: store, serverInfo: info)
+        let value = try ControlJSON.decode(ServerSettings.self, from: try #require(source.parts()[ControlPart.settings]))
+        #expect(value.server == info)
+        #expect(value == ControlStateEncoder.settings(from: store, server: info))
+    }
+
+    @Test func noServerInfoIsNotEncoded() throws {
+        let store = settingsStore()
+        let source = ControlStateSource(store: store)
+        let data = try #require(source.parts()[ControlPart.settings])
+        #expect(!String(decoding: data, as: UTF8.self).contains("\"server\""))
+        #expect(try ControlJSON.decode(ServerSettings.self, from: data).server == nil)
+    }
+
     @Test func theSourceOffersTheSettingsPartLikeAnyOther() throws {
         let store = settingsStore()
         let source = ControlStateSource(store: store)

@@ -169,8 +169,9 @@ package enum ControlStateEncoder {
 
     /// The `settings` part: the server's settings, as the Settings window shows them. The
     /// remote access token is read nowhere here. Optionals that are nil are left out of
-    /// the JSON by the model's own encoding.
-    package static func settings(from store: ProjectStore) -> ServerSettings {
+    /// the JSON by the model's own encoding. `server` is the server's own identity, fixed
+    /// for the life of the core, so it never makes the part change.
+    package static func settings(from store: ProjectStore, server: ServerInfo? = nil) -> ServerSettings {
         let mcp: MCPState = switch store.mcpStatus {
         case .stopped:
             MCPState(port: store.mcpPort, status: MCPState.Status.stopped)
@@ -190,7 +191,7 @@ package enum ControlStateEncoder {
             notificationSource: store.notificationSource.rawValue,
             remote: RemoteAccessState(enabled: store.remoteEnabled, port: store.remotePort,
                                       error: store.remoteStartupError),
-            mcp: mcp)
+            mcp: mcp, server: server)
     }
 
     /// The `notices` part: the server's open notices, oldest first, `[]` with none. Only a
@@ -301,6 +302,7 @@ package final class ControlStateSource {
 
     private let store: ProjectStore
     private let maxMessageSize: Int
+    private let serverInfo: ServerInfo?
     private let marks = OSAllocatedUnfairLock(initialState: Marks())
     private var cached: [String: Data] = [:]
     /// Each workspace's entry of the `jobs` part, by workspace: its encoding, or nil
@@ -357,10 +359,15 @@ package final class ControlStateSource {
     /// and not over. For tests and logs.
     package var subscriberCount: Int { subscribers.count }
 
-    /// - Parameter maxMessageSize: the most bytes the `state` message of a part may
-    ///   have. A test passes a small one.
-    package init(store: ProjectStore, maxMessageSize: Int = ControlProtocol.maxMessageSize) {
+    /// - Parameters:
+    ///   - maxMessageSize: the most bytes the `state` message of a part may
+    ///     have. A test passes a small one.
+    ///   - serverInfo: the `server` object of the `settings` part. Fixed for the life of
+    ///     the source and read by that part's encode only.
+    package init(store: ProjectStore, maxMessageSize: Int = ControlProtocol.maxMessageSize,
+                 serverInfo: ServerInfo? = nil) {
         self.store = store
+        self.serverInfo = serverInfo
         self.maxMessageSize = maxMessageSize
     }
 
@@ -427,7 +434,7 @@ package final class ControlStateSource {
         case ControlPart.workspaces: offer(part, ControlStateEncoder.workspaces(from: store))
         case ControlPart.agents: offer(part, ControlStateEncoder.agents(from: store))
         case ControlPart.groups: offer(part, ControlStateEncoder.groups(from: store))
-        case ControlPart.settings: offer(part, ControlStateEncoder.settings(from: store))
+        case ControlPart.settings: offer(part, ControlStateEncoder.settings(from: store, server: serverInfo))
         case ControlPart.notices: offer(part, ControlStateEncoder.notices(from: store))
         default: nil
         }

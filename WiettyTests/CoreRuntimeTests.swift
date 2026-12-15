@@ -327,6 +327,43 @@ import WiettyShared
         await finish(runtime)
     }
 
+    @Test func theSettingsPartNamesThisBuildAndTheSetupError() async throws {
+        let place = try Place()
+        let runtime = CoreRuntime(overrides: overrides(place))
+        // Also when a check below fails; a second stop does nothing.
+        defer { runtime.stop() }
+        await runtime.start()
+        let client = WorkspaceStore.local(path: { runtime.endpoints.control },
+                                          requestTimeout: .seconds(10), retryDelay: .seconds(3600))
+        defer { client.stop() }
+        client.start()
+        await controlUntil("the settings part") { client.settings != nil }
+        let server = try #require(client.settings?.server)
+        #expect(server.build == BuildIdentity.current)
+        #expect(server.setupError == runtime.setupError)
+        await finish(runtime)
+    }
+
+    @Test func onServerStopReachesTheDispatcher() async throws {
+        let place = try Place()
+        let runtime = CoreRuntime(overrides: overrides(place))
+        // Also when a check below fails; a second stop does nothing.
+        defer { runtime.stop() }
+        var stops = 0
+        runtime.onServerStop = { stops += 1 }
+        await runtime.start()
+        let servers = try #require(runtime.servers)
+        servers.controlDispatcher.stopDelay = .zero
+
+        let answer = await servers.controlDispatcher.handle(
+            method: ControlMethod.serverStop, params: ControlJSON.emptyObject, local: true)
+        #expect(try answer.get() == ControlJSON.emptyObject)
+        await controlUntil("the stop handler") { stops == 1 }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(stops == 1)
+        await finish(runtime)
+    }
+
     @Test func theStoresScrollbackReachesTheService() throws {
         let place = try Place()
         let runtime = CoreRuntime(overrides: overrides(place))
