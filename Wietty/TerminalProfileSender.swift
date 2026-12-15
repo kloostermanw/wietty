@@ -124,22 +124,39 @@ final class TerminalProfileSender {
     /// until the calling task is cancelled. Not a poll: the store's `state` is observed,
     /// as `BellTap.firstState` observes it, and each change wakes the loop to look again.
     static func follow(_ store: WorkspaceStore, with sender: TerminalProfileSender) async {
+        await follow(state: { store.state }, with: sender)
+    }
+
+    /// `follow` on any observed state, for a test to drive.
+    ///
+    /// The store sets its `state` only when it changes, so every wake is a change. A
+    /// wake that finds the store connected as it was at the last look means it left
+    /// `.connected` and came back before the loop looked again (a drop and a reconnect
+    /// within one wake, as a restarted server can make): that is a new connection, and
+    /// the sender is told so, or the new server would never be sent the profile.
+    static func follow(state: @escaping @MainActor () -> WorkspaceStoreState,
+                       with sender: TerminalProfileSender) async {
         var wasConnected = false
+        var woken = false
         while !Task.isCancelled {
-            let connected = isConnected(store.state)
-            if connected != wasConnected {
+            let connected = isConnected(state())
+            if connected, wasConnected, woken {
+                sender.disconnected()
+                sender.connected()
+            } else if connected != wasConnected {
                 wasConnected = connected
                 if connected { sender.connected() } else { sender.disconnected() }
             }
-            await withCheckedContinuation { (woken: CheckedContinuation<Void, Never>) in
+            await withCheckedContinuation { (wake: CheckedContinuation<Void, Never>) in
                 // Registered in the same turn as the look above, so no change can fall
                 // between the two. `onChange` is called once, before the change.
                 withObservationTracking {
-                    _ = store.state
+                    _ = state()
                 } onChange: {
-                    woken.resume()
+                    wake.resume()
                 }
             }
+            woken = true
         }
     }
 }
