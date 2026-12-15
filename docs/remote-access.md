@@ -1652,8 +1652,15 @@ wifi, on both the served and controlling side:
   directory was moved (`WIETTY_CONFIG_DIR`) reads no `UserDefaults` at all, so
   it generates a token of its own and never takes over the installed Wietty's.
   A file that cannot be written leaves the token for that run only, and the
-  server says "Could not save the remote access token." as a notice. A remote
-  connection stores its own copy of the target instance's token.
+  server says "Could not save the remote access token." as a notice. A file
+  that is there but cannot be read (no permission, an I/O error) is never
+  replaced, since it may hold the token every paired device has: the run uses
+  a token in memory only (the old `UserDefaults` one where it may be read, else
+  a new one) and raises the same notice. A file whose content is not a token
+  (anything but 32 hex digits) is replaced by a new one, and so is an old
+  `UserDefaults` value that is not one. A file readable by anyone but the user
+  is narrowed to mode 0600 when it is read. A remote connection stores its own
+  copy of the target instance's token.
 - Traffic is plain HTTP and WebSocket on the LAN. It is not encrypted, for
   either the browser client or instance to instance control traffic.
 

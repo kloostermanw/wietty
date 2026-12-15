@@ -28,9 +28,21 @@ package final class RemoteAccessToken: @unchecked Sendable {
     package var value: String {
         lock.withLock {
             if let cached { return cached }
-            let token = Self.read(file) ?? legacy?.string(forKey: Self.legacyKey).flatMap(Self.valid)
-                ?? Self.randomToken()
-            if Self.read(file) != token { failed = !Self.write(token, to: file) }
+            let state = Self.read(file)
+            if case let .holds(kept?) = state {
+                cached = kept
+                return kept
+            }
+            let token = legacy?.string(forKey: Self.legacyKey).flatMap(Self.valid) ?? Self.randomToken()
+            switch state {
+            case .unreadable:
+                // A file is there but could not be read: it may hold the token every
+                // paired device has, so it is never replaced. This run's token lives in
+                // memory only, and the failure is said as a failed save.
+                failed = true
+            case .absent, .holds:
+                failed = !Self.write(token, to: file)
+            }
             cached = token
             return token
         }
@@ -54,17 +66,47 @@ package final class RemoteAccessToken: @unchecked Sendable {
         return candidate == value
     }
 
-    /// The token the file holds, or nil for no file, an unreadable one, or one whose
-    /// text is not a token.
-    private static func read(_ file: URL) -> String? {
-        guard let data = try? Data(contentsOf: file),
-              let text = String(data: data, encoding: .utf8) else { return nil }
-        return valid(text.trimmingCharacters(in: .whitespacesAndNewlines))
+    /// What the file is: not there, there but unreadable, or read (with its token, or
+    /// nil when its text is not one).
+    private enum FileState {
+        case absent
+        case unreadable
+        case holds(String?)
     }
 
-    /// The text when it is a token (not empty, ASCII hex digits only), else nil.
+    /// Larger than any token file; a file this long is not one.
+    private static let readLimit = 4096
+
+    /// Reads the file. Only "no such file" is `absent`: any other failure (no
+    /// permission, an I/O error, a directory) is `unreadable`. A file read whose mode
+    /// lets anyone but the user in is narrowed to 0600; a failure of that is ignored.
+    private static func read(_ file: URL) -> FileState {
+        let fd = open(file.path, O_RDONLY | O_CLOEXEC)
+        if fd < 0 { return errno == ENOENT ? .absent : .unreadable }
+        defer { close(fd) }
+        var bytes = [UInt8]()
+        var buffer = [UInt8](repeating: 0, count: 1024)
+        while bytes.count <= readLimit {
+            let n = buffer.withUnsafeMutableBytes { Foundation.read(fd, $0.baseAddress, $0.count) }
+            if n < 0 {
+                if errno == EINTR { continue }
+                return .unreadable
+            }
+            if n == 0 { break }
+            bytes.append(contentsOf: buffer[0..<n])
+        }
+        var info = stat()
+        if fstat(fd, &info) == 0, info.st_mode & 0o077 != 0 { _ = fchmod(fd, 0o600) }
+        guard bytes.count <= readLimit, let text = String(bytes: bytes, encoding: .utf8) else {
+            return .holds(nil)
+        }
+        return .holds(valid(text.trimmingCharacters(in: .whitespacesAndNewlines)))
+    }
+
+    /// The text when it is a token as every build has made one (32 ASCII hex digits),
+    /// else nil. Either case is taken, so a hand edit to capitals is kept.
     private static func valid(_ text: String) -> String? {
-        guard !text.isEmpty, text.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return nil }
+        guard text.utf8.count == 32, text.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return nil }
         return text
     }
 

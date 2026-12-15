@@ -36,7 +36,8 @@ import WiettyCore
         let first = token.value
         let stable = token.value == first
         #expect(stable)
-        #expect(isHexToken(first))
+        let hex = isHexToken(first)
+        #expect(hex)
         let written = contents(of: file) == first
         #expect(written)
         #expect(!token.saveFailed)
@@ -90,7 +91,8 @@ import WiettyCore
         defaults.set(old, forKey: Self.legacyKey)
 
         let value = RemoteAccessToken(file: file, legacy: nil).value
-        #expect(isHexToken(value))
+        let hex = isHexToken(value)
+        #expect(hex)
         let generated = value != old
         #expect(generated)
     }
@@ -110,10 +112,14 @@ import WiettyCore
 
     @Test func matchesComparesWithTheValue() {
         let token = RemoteAccessToken(file: freshFile(), legacy: nil)
-        #expect(token.matches(token.value))
-        #expect(!token.matches(nil))
-        #expect(!token.matches(""))
-        #expect(!token.matches("wrong"))
+        let matchesValue = token.matches(token.value)
+        #expect(matchesValue)
+        let matchesNil = token.matches(nil)
+        #expect(!matchesNil)
+        let matchesEmpty = token.matches("")
+        #expect(!matchesEmpty)
+        let matchesOther = token.matches("wrong")
+        #expect(!matchesOther)
     }
 
     @Test func anUnwritableDirectoryKeepsTheTokenForThisRun() {
@@ -122,7 +128,8 @@ import WiettyCore
         let first = token.value
         let stable = token.value == first
         #expect(stable)
-        #expect(isHexToken(first))
+        let hex = isHexToken(first)
+        #expect(hex)
         #expect(token.saveFailed)
     }
 
@@ -132,15 +139,98 @@ import WiettyCore
                                                 withIntermediateDirectories: true)
         try Data("\n".utf8).write(to: file)
         let value = RemoteAccessToken(file: file, legacy: nil).value
-        #expect(isHexToken(value))
+        let hex = isHexToken(value)
+        #expect(hex)
         let written = contents(of: file) == value
         #expect(written)
 
         try Data("not a token\n".utf8).write(to: file)
         let other = RemoteAccessToken(file: file, legacy: nil).value
-        #expect(isHexToken(other))
+        let otherHex = isHexToken(other)
+        #expect(otherHex)
         let rewritten = contents(of: file) == other
         #expect(rewritten)
+    }
+
+    /// Hex of the wrong length is not a token any build made: replaced like garbage.
+    @Test func hexOfTheWrongLengthIsReplaced() throws {
+        for text in ["abcd\n", String(repeating: "a", count: 33) + "\n"] {
+            let file = freshFile()
+            try write(text, to: file, mode: 0o600)
+            let value = RemoteAccessToken(file: file, legacy: nil).value
+            let hex = isHexToken(value)
+            #expect(hex)
+            let replaced = contents(of: file) == value
+            #expect(replaced)
+        }
+    }
+
+    /// A file that is there but cannot be read may hold the token every paired device
+    /// has: it is not replaced, the token of this run is in memory only, and the failure
+    /// is said as a failed save.
+    @Test func anUnreadableFileIsKeptAndTheTokenLivesForThisRun() throws {
+        let file = freshFile()
+        let kept = "00112233445566778899aabbccddeeff"
+        try write(kept + "\n", to: file, mode: 0o000)
+        defer { chmod(file.path, 0o600) }
+
+        let token = RemoteAccessToken(file: file, legacy: nil)
+        let first = token.value
+        let stable = token.value == first
+        #expect(stable)
+        let hex = isHexToken(first)
+        #expect(hex)
+        #expect(token.saveFailed)
+
+        let defaults = suite()
+        let old = "0123456789abcdef0123456789abcdef"
+        defaults.set(old, forKey: Self.legacyKey)
+        let withLegacy = RemoteAccessToken(file: file, legacy: defaults)
+        let takenForTheRun = withLegacy.value == old
+        #expect(takenForTheRun)
+        #expect(withLegacy.saveFailed)
+
+        chmod(file.path, 0o600)
+        let untouched = contents(of: file) == kept
+        #expect(untouched)
+    }
+
+    @Test func aWideModeIsNarrowedOnRead() throws {
+        let file = freshFile()
+        let kept = "00112233445566778899aabbccddeeff"
+        try write(kept + "\n", to: file, mode: 0o644)
+
+        let value = RemoteAccessToken(file: file, legacy: nil).value
+        let same = value == kept
+        #expect(same)
+        let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
+        let mode = (attributes[.posixPermissions] as? NSNumber)?.intValue
+        #expect(mode == 0o600)
+        let unchanged = contents(of: file) == kept
+        #expect(unchanged)
+    }
+
+    @Test func anEmptyOrNonHexLegacyValueIsNotTaken() {
+        for old in ["", "not a token, not hex at all!!!!!"] {
+            let file = freshFile()
+            let defaults = suite()
+            defaults.set(old, forKey: Self.legacyKey)
+            let value = RemoteAccessToken(file: file, legacy: defaults).value
+            let hex = isHexToken(value)
+            #expect(hex)
+            let notTaken = value != old
+            #expect(notTaken)
+            let written = contents(of: file) == value
+            #expect(written)
+        }
+    }
+
+    /// Writes `text` to `file`, making its directory, and gives it `mode`.
+    private func write(_ text: String, to file: URL, mode: Int) throws {
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: file)
+        try FileManager.default.setAttributes([.posixPermissions: mode], ofItemAtPath: file.path)
     }
 }
 
