@@ -278,4 +278,5 @@ starts rather than unique names that would pile up, because a test host is routi
 killed rather than allowed to exit. Since making the sandbox empties it, only a test host makes it:
 `SettingsDirectory` does not even name it in any other process, so a Wietty or a
 `wietty-server` started beside a test run, with the same temporary directory, leaves that
-run's settings, lock and sockets alone.
+run's settings alone. The test host itself launches no server, so nothing holds the sandbox's
+lock or binds its sockets unless a test does.

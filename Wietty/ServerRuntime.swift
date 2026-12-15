@@ -1,116 +1,127 @@
+import Darwin
 import Foundation
 import WiettyCore
 
-/// The frontend's one hold on the core. What it calls of the core is make
-/// (`CoreRuntime.init`), start and stop, and what it is handed back is the two socket
-/// paths (`endpoints`). Everything else of the core, the store, the terminals and the
-/// servers, `CoreRuntime` builds and starts by itself, and every view reads the core's
-/// data over the local control channel, as a client of this Mac's own core. That
-/// includes the core's setup error, which is the local store's
-/// `settings.server.setupError`.
+/// The frontend's hold on this Mac's server: where it listens (`endpoints`), and the
+/// finding or launching of it. The server is `wietty-server`, a process of its own
+/// that serves one settings directory; every view reads its data over the local
+/// control channel and every pane of this Mac reaches a terminal over its stream
+/// socket. The window names no core object: it imports `WiettyCore` for values and
+/// helpers that start nothing (`LocalEndpoints`, `LocalSocketPaths`,
+/// `SettingsDirectory`, `TestHost`, `ServerExit`).
 ///
-/// One core serves a settings directory, and it holds that directory's lock. When
-/// another app's core holds it, making the core throws `ServerLockError.held`, this app
-/// hosts none (`hostsCore` is false), and it is a window on that core through the
-/// directory's fixed sockets, the same `endpoints` that core listens on. Any other
-/// failure to make the core is the window's own sentence (`failure`).
+/// **Find or launch.** `start` probes the control socket with a real connect
+/// (`connects`). When nothing answers it launches the server (`ServerLauncher`) and
+/// probes every 50 ms, at most 100 times (5 s), until it answers. A child that exits
+/// 75 lost the race for the directory's lock to another server, launched by another
+/// window at the same moment, and the wait goes on for that one. A child that exits
+/// with anything else ends the wait at once. A server that did not come up is the
+/// window's own sentence (`failure`, "Could not start the server."), and the local
+/// section then says it is unreachable.
 ///
-/// The one file of the frontend that names a core type in code (`FrontendBoundaryTests`
-/// holds that).
+/// **The quit.** The server is left running: its terminals are its own and outlive
+/// the window. What the quit does is the window's: `TerminalQuitTeardown` closes the
+/// panes.
 ///
-/// Owned by `WiettyApp` rather than by `ContentView`. It is here for what comes next:
-/// phase 5 has the app find a core process that is already running, start one if there
-/// is none, attach, and offer an explicit stop (issue #84). A view cannot be the thing
-/// that adopts a process it did not start, and a core whose lifetime is a view's quietly
-/// becomes one again the moment a second scene exists.
+/// **A test host** launches nothing and probes nothing: its window shows an
+/// unreachable local section. A test that needs a core makes one in the test process
+/// (`TestCore`).
 ///
-/// What stays here is the quit teardown, which needs AppKit: it closes the window's
-/// panes, then stops the core when this app hosts it, and nothing else.
+/// Owned by `WiettyApp` rather than by `ContentView`: what runs is the app's
+/// business, and a view's lifetime is not.
 @MainActor
 @Observable
 final class ServerRuntime {
-    /// The core, when this app hosts it. Nil when another app's core serves the
-    /// settings directory (its lock is held): this app is then a window on that one.
-    @ObservationIgnored private let core: CoreRuntime?
-    /// Where the directory's server listens, whoever it is.
+    /// How long the wait sleeps between two probes.
+    static let probeInterval: Duration = .milliseconds(50)
+    /// How many probes the wait makes before it gives up: 5 s.
+    static let probeLimit = 100
+    /// The window's sentence for a server that did not come up.
+    static let launchFailure = "Could not start the server."
+
+    /// Where the settings directory's server listens.
     let endpoints: LocalEndpoints
-    /// Why no server could be started, for the window's own alert, or nil.
-    let failure: String?
-    /// Closes the panes and stops the core when the app quits. Made by the first
-    /// `start`, and held here so it lives as long as the app does. Read only, for tests.
+    /// Why no server was reached, for the window's own alert, or nil. Set by `start`.
+    private(set) var failure: String?
+    /// Closes the panes when the app quits. Made by the first `start`, and held here
+    /// so it lives as long as the app does. Read only, for tests.
     @ObservationIgnored private(set) var quitTeardown: TerminalQuitTeardown?
 
-    /// Whether this app hosts the core, rather than being a window on another app's.
-    var hostsCore: Bool { core != nil }
+    @ObservationIgnored private let launcher: any ServerLaunching
+    @ObservationIgnored private let probe: @MainActor (String) -> Bool
+    @ObservationIgnored private let sleep: @MainActor (Duration) async -> Void
+    @ObservationIgnored private let testHost: Bool
 
-    /// The launch's runtime: the core with none of a test's overrides, or a window on
-    /// the core that holds the settings directory's lock. Made while the app builds its
-    /// object graph, so before any terminal can be opened. Never throws.
-    ///
-    /// The endpoints are named from `SettingsDirectory.url` and the temporary directory,
-    /// as the core names its own (`CoreRuntime.defaultEndpoints(in:)`), so a window finds
-    /// the other app's core where it listens.
-    convenience init() {
-        self.init(make: { try CoreRuntime() },
-                  endpoints: CoreRuntime.defaultEndpoints(in: SettingsDirectory.url))
+    /// - Parameters:
+    ///   - endpoints: the server's sockets, named from `SettingsDirectory.url` and the
+    ///     temporary directory, as the server names its own.
+    ///   - launcher: starts the server when none answers.
+    ///   - probe: whether something accepts a connection on the control socket.
+    ///   - sleep: the wait between two probes.
+    ///   - testHost: true launches nothing and probes nothing.
+    init(endpoints: LocalEndpoints = LocalSocketPaths.fixed(in: SettingsDirectory.url),
+         launcher: any ServerLaunching = ServerLauncher(),
+         probe: @escaping @MainActor (String) -> Bool = ServerRuntime.connects,
+         sleep: @escaping @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) },
+         testHost: Bool = TestHost.isActive) {
+        self.endpoints = endpoints
+        self.launcher = launcher
+        self.probe = probe
+        self.sleep = sleep
+        self.testHost = testHost
     }
 
-    /// - Parameter make: makes the core. A held lock (`ServerLockError.held`) is no
-    ///   failure: another app's core serves the directory. Anything else it throws is
-    ///   `failure`.
-    /// - Parameter endpoints: where that other core listens, used when no core is made.
-    init(make: () throws -> CoreRuntime, endpoints: LocalEndpoints) {
-        var made: CoreRuntime?
-        var sentence: String?
+    /// Whether a server answers on the control socket now. An empty path (one that
+    /// could not be named) never does, and is not probed.
+    func isUp() -> Bool { !endpoints.control.isEmpty && probe(endpoints.control) }
+
+    /// Finds the server or launches it and waits for its socket. False, with `failure`
+    /// set, when none came up; true, with `failure` nil, when one answers.
+    @discardableResult
+    func findOrLaunch() async -> Bool {
+        failure = nil
+        if isUp() { return true }
+        let child = ChildStatus()
         do {
-            made = try make()
-        } catch ServerLockError.held {
-            // Another Wietty serves this directory. Its sockets are these endpoints.
+            try launcher.launch(exited: { child.code = $0 })
         } catch {
-            sentence = "Could not start the server: \(error)"
+            failure = Self.launchFailure
+            return false
         }
-        core = made
-        self.endpoints = made?.endpoints ?? endpoints
-        failure = sentence
+        for _ in 0..<Self.probeLimit {
+            await sleep(Self.probeInterval)
+            if isUp() { return true }
+            // A child that lost the lock leaves the wait to the server that has it.
+            if let code = child.code, code != ServerExit.lockHeld { break }
+        }
+        failure = Self.launchFailure
+        return false
     }
 
-    /// - Parameter core: the core to hold. Only a test hands one in, made with its own
-    ///   sockets, ports and files; the launch's is made by `init()`.
-    convenience init(core: CoreRuntime) {
-        self.init(make: { core }, endpoints: core.endpoints)
-    }
-
-    /// What the quit teardown runs after the panes: stops the core when this app hosts
-    /// it, and does nothing otherwise (a window stops, unlinks and sweeps nothing it
-    /// does not own). Holds the core weakly. Read by `start` and by tests.
-    var stopCore: @MainActor () -> Void {
-        { [weak core] in core?.stop() }
-    }
-
-    /// Makes the quit teardown, once, then starts the core (`CoreRuntime.start`) when
-    /// this app hosts it, or else calls `whenControlIsUp` at once: another app's core is
-    /// already listening, or nothing is, and the store then says so. A second call
-    /// makes nothing new in the core and calls `whenControlIsUp` again.
+    /// Makes the quit teardown, once, then finds or launches the server (nothing under
+    /// a test host), then calls `whenControlIsUp`, also when no server came up: the
+    /// local section's store is started in it, and says so as an unreachable section.
+    /// A second call makes no second teardown.
     ///
-    /// The window runs its own steps (the memory monitor, the setup error, its wiring)
-    /// before calling this, so that none of them comes after the core's monitor has
-    /// started.
-    ///
-    /// - Parameter panes: the window's panes, closed at quit before the core stops.
-    ///   Nil when the window has none (libghostty or the helper failed).
-    /// - Parameter whenControlIsUp: called once the core's control socket has been
-    ///   started, before anything here is awaited. The window starts its local
-    ///   section's store in it, so that store finds a socket that listens and does not
-    ///   wait for the other servers. Called also when the socket could not be bound:
-    ///   the store then says so, as an unreachable section.
+    /// - Parameter panes: the window's panes, closed at quit. Nil when the window has
+    ///   none (libghostty or the helper failed).
     func start(panes: TerminalPanes?, whenControlIsUp: @MainActor () -> Void = {}) async {
-        if quitTeardown == nil {
-            quitTeardown = TerminalQuitTeardown(panes: panes, stopCore: stopCore)
-        }
-        if let core {
-            await core.start(whenControlIsUp: whenControlIsUp)
-        } else {
-            whenControlIsUp()
-        }
+        if quitTeardown == nil { quitTeardown = TerminalQuitTeardown(panes: panes) }
+        if !testHost { await findOrLaunch() }
+        whenControlIsUp()
+    }
+
+    /// Whether something accepts a connection on the Unix socket at `path`: a real
+    /// connect, closed at once. A server that holds the lock but does not listen yet,
+    /// and a socket file a dead server left (the connect is refused), are not up.
+    static func connects(_ path: String) -> Bool {
+        guard let fd = LocalControlLink.connectedSocket(at: path) else { return false }
+        close(fd)
+        return true
+    }
+
+    /// The exit status of the child a wait launched, once it has been reaped.
+    @MainActor private final class ChildStatus {
+        var code: Int32?
     }
 }

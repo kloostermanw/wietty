@@ -8,10 +8,10 @@ import WiettyShared
 /// The core built and started by itself (`CoreRuntime`): the stack, the store and the
 /// servers, the launch's order, and the teardown.
 ///
-/// The test host is the app, which runs a core of its own in this process, so every
-/// runtime here is made with overrides for all that could meet it: both sockets on
-/// paths of the test's own, the remote server and the MCP host on 127.0.0.1 and ports
-/// the system chooses, a defaults suite, a config and a profile file of its own.
+/// Many cores run in the test process, so every runtime here is made with overrides
+/// for all that could meet another: both sockets on paths of the test's own, the remote
+/// server and the MCP host on 127.0.0.1 and ports the system chooses, a defaults suite,
+/// a config and a profile file of its own.
 @Suite(.serialized) @MainActor struct CoreRuntimeTests {
     private let suites = DefaultsSuites()
 
@@ -447,7 +447,8 @@ import WiettyShared
     }
 
     /// The launch's core listens on the settings directory's fixed names and locks its
-    /// `server.lock`. Not by making a default core here: the test host has one.
+    /// `server.lock`. Not by making a default core here: that would take the test
+    /// host's sandbox and its sockets.
     @Test func theDefaultEndpointsAreTheFixedNamesOfTheSettingsDirectory() {
         let url = TestScratch.root.appendingPathComponent("settings-\(UUID().uuidString.prefix(8))",
                                                           isDirectory: true)
@@ -489,5 +490,76 @@ import WiettyShared
         defer { runtime.stop() }
         runtime.store.scrollbackLines = 4321
         #expect(runtime.stack.ghosttyService?.scrollbackLines() == 4321)
+    }
+}
+
+/// The window's callback in the core's launch, with a client on the real socket. Not on
+/// the main actor, as `CoreRuntimeTests` is: the client's reads block, and the session
+/// answers there. Moved from `ServerRuntimeTests`, which no longer holds a core.
+@Suite struct CoreRuntimeControlTests {
+    /// Box for what the callback saw, read after `start` returned.
+    private final class Seen: @unchecked Sendable {
+        var calls = 0
+        var mcpStatus: MCPServerStatus?
+        var client: ControlSocketClient?
+        var connectError: (any Error)?
+    }
+
+    private func isSocket(_ path: String) -> Bool {
+        var info = stat()
+        return lstat(path, &info) == 0 && info.st_mode & S_IFMT == S_IFSOCK
+    }
+
+    /// `whenControlIsUp` is called once the core's control socket listens and before
+    /// the MCP host has started: inside it the status is still `stopped` and a client
+    /// connects to the socket. That client is then served. A second start makes
+    /// nothing new and calls the callback again.
+    @Test func whenControlIsUpComesAfterTheSocketAndBeforeTheMCPHost() async throws {
+        let pair = try await MainActor.run { try TestCore() }
+        let store = await pair.core.store
+        let path = await pair.core.endpoints.control
+        let seen = Seen()
+        await pair.core.start(whenControlIsUp: {
+            seen.calls += 1
+            seen.mcpStatus = store.mcpStatus
+            // A connect only: the session answers on this actor, so no reply is
+            // waited for here.
+            do { seen.client = try ControlSocketClient(path: path) } catch { seen.connectError = error }
+        })
+        #expect(seen.calls == 1)
+        #expect(seen.mcpStatus == .stopped)
+        #expect(seen.connectError == nil)
+        // Not `#require`: the servers are stopped on every way out (a `defer` cannot
+        // await).
+        guard let client = seen.client else {
+            Issue.record("no client connected")
+            await pair.end()
+            return
+        }
+        client.send(.hello(protocolVersion: ControlProtocol.version))
+        #expect(client.next() == .hello(protocolVersion: ControlProtocol.version))
+        guard case .state(ControlPart.workspaces, _) = client.nextWorkspaces() else {
+            Issue.record("no workspaces part came")
+            await pair.end()
+            return
+        }
+        // The MCP host was started after the callback.
+        await controlUntil("the MCP host running") {
+            if case .running = store.mcpStatus { true } else { false }
+        }
+        client.close()
+
+        guard let servers = await pair.core.servers else {
+            Issue.record("no servers")
+            await pair.end()
+            return
+        }
+        await pair.core.start(whenControlIsUp: { seen.calls += 1 })
+        #expect(seen.calls == 2)
+        #expect(await pair.core.servers === servers)
+        #expect(await servers.localControlServer?.isRunning == true)
+
+        await pair.end()
+        #expect(!isSocket(path))
     }
 }

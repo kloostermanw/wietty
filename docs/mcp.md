@@ -197,12 +197,13 @@ unless scoped. Send a trailing newline in `send_input` text to submit a command.
 
 Workspace ids are persisted, so they stay stable across app restarts. A session id
 is opaque: a `gt:` id the app mints when it spawns the terminal. It is stable for as
-long as that terminal lives, which is at most as long as the app runs: the terminal
-is a pseudo terminal Wietty owns, so quitting ends it and a session opened in a
-previous launch is gone.
+long as that terminal lives, which is at most as long as the server
+(`wietty-server`) runs: the terminal is a pseudo terminal the server owns, so
+stopping the server ends it and a session opened by an earlier server is gone.
+Quitting the window does not end it.
 
 What invalidates a session id is the terminal going away: the row being closed, the
-command exiting, or Wietty quitting. The id then
+command exiting, or the server stopping. The id then
 resolves to nothing, the app drops or reopens the row, and tools that target it
 report that the session was not found. A client that caches session ids should
 treat "not found" as "re-list", not as a transient error to retry.

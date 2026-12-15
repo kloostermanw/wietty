@@ -27,6 +27,17 @@ import WiettyShared
         /// What every server launched on this directory wrote to standard output and error.
         var output: URL { url.appendingPathComponent("server-output") }
         var endpoints: LocalEndpoints { LocalSocketPaths.fixed(in: url) }
+        /// What a server launched on this directory is given, and nothing of the test
+        /// host's: with the XCTest variables it would take itself for a test host and
+        /// empty the sandbox this suite runs in.
+        var environment: [String: String] {
+            [
+                "HOME": home.path,
+                "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+                "TMPDIR": NSTemporaryDirectory(),
+                SettingsDirectory.environmentKey: url.path,
+            ]
+        }
 
         init() throws {
             let name = "wsv-" + UUID().uuidString.prefix(8).lowercased()
@@ -107,19 +118,12 @@ import WiettyShared
     }
 
     /// A `wietty-server` of the test host's bundle on a settings directory of the
-    /// test's own. Its environment is built here and holds nothing of the test host's:
-    /// with the XCTest variables it would take itself for a test host and empty the
-    /// sandbox this suite runs in.
+    /// test's own, with the directory's `environment`.
     private func launch(in directory: ServerDirectory) throws -> RunningServer {
         let server = try #require(Bundle.main.url(forAuxiliaryExecutable: "wietty-server"))
         let process = Process()
         process.executableURL = server
-        process.environment = [
-            "HOME": directory.home.path,
-            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
-            "TMPDIR": NSTemporaryDirectory(),
-            SettingsDirectory.environmentKey: directory.url.path,
-        ]
+        process.environment = directory.environment
         process.standardInput = FileHandle.nullDevice
         // Both streams into one file of the test's, which a test reads for emptiness:
         // a server that starts and stops writes nothing (and so no secret) to either.
@@ -306,12 +310,12 @@ import WiettyShared
 
     /// The server is no test host and leaves the test host's sandbox alone, though both
     /// have the same temporary directory: after a server started and stopped, a file of
-    /// the sandbox is still there, and so are the host's control socket and its lock.
+    /// the sandbox is still there, no socket was bound in it and its lock is free. (The
+    /// test host serves nothing itself: it launches no server.)
     @Test func theTestHostsSandboxIsLeftAlone() async throws {
         let sandbox = SettingsDirectory.url
-        let host = CoreRuntime.defaultEndpoints(in: sandbox)
+        let host = LocalSocketPaths.fixed(in: sandbox)
         try #require(!host.control.isEmpty)
-        await controlUntil("the host's control socket") { exists(host.control) }
         let marker = sandbox.appendingPathComponent("server-process-\(UUID().uuidString)")
         try Data().write(to: marker)
         defer { try? FileManager.default.removeItem(at: marker) }
@@ -321,14 +325,17 @@ import WiettyShared
         let server = try launch(in: directory)
         defer { server.end() }
         try await ready(directory, server)
+        #expect(!exists(host.control))
+        #expect(!exists(host.stream))
         server.process.terminate()
         let exited = await server.exits(within: .seconds(5))
         #expect(exited)
 
         #expect(exists(marker.path))
-        #expect(exists(host.control))
-        #expect(throws: ServerLockError.held) {
-            _ = try ServerLock(at: CoreRuntime.defaultLock(in: sandbox))
+        #expect(!exists(host.control))
+        // Taken and let go at once: nobody held it.
+        #expect(throws: Never.self) {
+            _ = try ServerLock(at: sandbox.appendingPathComponent(ServerLock.fileName))
         }
     }
 
@@ -351,5 +358,102 @@ import WiettyShared
         let attributes = try FileManager.default.attributesOfItem(atPath: token.path)
         #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
         #expect(try Data(contentsOf: directory.output).isEmpty)
+    }
+
+    // MARK: - Through the app's launcher
+
+    /// The app's launcher on the test host's `wietty-server`, with the directory's
+    /// environment in place of the test host's.
+    private func launcher(for directory: ServerDirectory) throws -> ServerLauncher {
+        let server = try #require(Bundle.main.url(forAuxiliaryExecutable: "wietty-server"))
+        return ServerLauncher(executable: server, environment: directory.environment)
+    }
+
+    /// Ends a server the launcher spawned, if it still runs, and reaps it: SIGTERM, up
+    /// to five seconds, then SIGKILL of that pid. Returns its exit status when it was
+    /// reaped here, nil when it was gone already (the launcher reaped it). Synchronous,
+    /// for a `defer`; it blocks the main actor, so the launcher's own reaping cannot
+    /// run meanwhile.
+    @discardableResult
+    private func end(_ pid: pid_t) -> Int32? {
+        guard kill(pid, 0) == 0 else { return nil }
+        kill(pid, SIGTERM)
+        let deadline = Date(timeIntervalSinceNow: 5)
+        var status: Int32 = 0
+        while Date() < deadline {
+            let result = waitpid(pid, &status, WNOHANG)
+            if result == pid { return status & 0x7f == 0 ? (status >> 8) & 0xff : -1 }
+            if result == -1 { return nil }
+            usleep(10_000)
+        }
+        Issue.record("wietty-server \(pid) ignored SIGTERM and was killed")
+        kill(pid, SIGKILL)
+        waitpid(pid, &status, 0)
+        return -1
+    }
+
+    /// Waits (at most ten seconds) for the directory's control socket to accept, with
+    /// the window's own probe.
+    private func probed(_ directory: ServerDirectory, sourceLocation: SourceLocation = #_sourceLocation) async throws {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !ServerRuntime.connects(directory.endpoints.control) {
+            try #require(ContinuousClock.now < deadline, "the control socket never accepted",
+                         sourceLocation: sourceLocation)
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    /// The server the app launches comes up, outlives the launcher that started it, is
+    /// in a session of its own with no controlling terminal, and stops on SIGTERM.
+    @Test func theLaunchedServerOutlivesItsLauncherInASessionOfItsOwn() async throws {
+        let directory = try ServerDirectory()
+        defer { directory.remove() }
+        var launcher: ServerLauncher? = try launcher(for: directory)
+        let pid = try #require(launcher).spawn(exited: { _ in })
+        var ended = false
+        defer { if !ended { end(pid) } }
+        try await probed(directory)
+
+        launcher = nil
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(kill(pid, 0) == 0)
+        #expect(ServerRuntime.connects(directory.endpoints.control))
+        #expect(getsid(pid) == pid)
+        #expect(getsid(pid) != getsid(0))
+        let ps = Process()
+        ps.executableURL = URL(fileURLWithPath: "/bin/ps")
+        ps.arguments = ["-o", "tty=", "-p", String(pid)]
+        let pipe = Pipe()
+        ps.standardOutput = pipe
+        try ps.run()
+        ps.waitUntilExit()
+        let tty = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        #expect(tty == "??")
+
+        ended = true
+        #expect(end(pid) == ServerExit.stopped)
+        #expect(!exists(directory.endpoints.control))
+    }
+
+    /// Two windows at the same moment both find no server and both launch one on the
+    /// same directory: one child takes the lock and serves, the other exits 75, and
+    /// the launcher reports that status.
+    @Test func twoLaunchesAtOnceEndOnOneServer() async throws {
+        let directory = try ServerDirectory()
+        defer { directory.remove() }
+        let first = try launcher(for: directory)
+        let second = try launcher(for: directory)
+        var statuses: [Int: Int32] = [:]
+        let pids = [try first.spawn(exited: { statuses[0] = $0 }),
+                    try second.spawn(exited: { statuses[1] = $0 })]
+        defer { pids.forEach { end($0) } }
+        try await probed(directory)
+        await controlUntil("one of the two exited") { !statuses.isEmpty }
+        #expect(statuses.count == 1)
+        #expect(Array(statuses.values) == [ServerExit.lockHeld])
+        let serving = statuses[0] == nil ? 0 : 1
+        #expect(kill(pids[serving], 0) == 0)
+        #expect(ServerRuntime.connects(directory.endpoints.control))
     }
 }

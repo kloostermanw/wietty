@@ -555,9 +555,9 @@ package final class GhosttyService: TerminalService {
         }
     }
 
-    /// Tears every terminal down. Called on app teardown (after every pane has been
-    /// closed, `TerminalQuitTeardown`) and by tests, so a leaked pty does not outlive
-    /// the app.
+    /// Tears every terminal down. Called when the core stops (`CoreRuntime.stop`, the
+    /// server's `server.stop` or a signal) and by tests, so a leaked pty does not
+    /// outlive the server.
     package func closeAll() {
         for (session, terminal) in terminals {
             terminal.relay.stop()

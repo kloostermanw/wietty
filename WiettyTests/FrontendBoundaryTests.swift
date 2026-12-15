@@ -1,11 +1,11 @@
 import Foundation
 import Testing
 
-/// The frontend takes the core in one place only: `ServerRuntime`, which makes the core
-/// (`CoreRuntime`), starts it and stops it. Every other file of `Wietty/` reaches the
-/// store's data over the local control channel (the local section's `WorkspaceStore`)
-/// and a terminal over the stream's socket, so phase 5 can move the core into a process
-/// of its own without touching a view.
+/// The frontend names no core object: the core is `wietty-server`, a process of its own,
+/// which `ServerRuntime` finds or launches. Every file of `Wietty/` reaches the store's
+/// data over the local control channel (the local section's `WorkspaceStore`) and a
+/// terminal over the stream's socket. What the frontend still uses of `WiettyCore` are
+/// values and helpers that start nothing.
 ///
 /// The check reads the sources as text. A line names a core type when one of
 /// `forbiddenNames` stands in its code part, which is what comes before the first `//`,
@@ -16,7 +16,7 @@ import Testing
 /// for, and a line that holds `//` inside a string literal is cut there (a miss, never a
 /// false alarm).
 @Suite struct FrontendBoundaryTests {
-    /// A line of a frontend file other than `ServerRuntime.swift` that names a core type.
+    /// A line of a frontend file that names a core type.
     struct Violation: Equatable, CustomStringConvertible {
         /// The path below the directory that was read, such as `ContentView.swift`.
         let file: String
@@ -41,9 +41,6 @@ import Testing
                                  "LocalControlServer", "ControlDispatcher", "ControlStateSource",
                                  "ControlEventHub", "TerminalProfileKeeper", "GhosttyMonitor"]
 
-    /// The only file allowed to name them in code.
-    static let allowedFile = "ServerRuntime.swift"
-
     /// `Wietty/`, found from this file's own path: `WiettyTests/` and `Wietty/` are
     /// siblings at the repository's root.
     static var frontendDirectory: URL {
@@ -54,8 +51,8 @@ import Testing
     }
 
     /// Every `.swift` file under `directory`, read, with each line that names a core
-    /// type outside a comment, in a file other than `allowedFile`. Also returns how many
-    /// files were read, so a directory that is not there cannot pass as a clean one.
+    /// type outside a comment. Also returns how many files were read, so a directory
+    /// that is not there cannot pass as a clean one.
     static func violations(in directory: URL) throws -> (files: Int, found: [Violation]) {
         // Not `\b`: Swift's default word boundary does not break at a `.` between
         // letters, so `ProjectStore.member` would pass. Nor a lookbehind, which Swift's
@@ -76,9 +73,6 @@ import Testing
         for url in paths {
             files += 1
             let relative = String(url.path.dropFirst(base.count)).trimmingPrefix("/")
-            // By its path below the directory, so a file of the same name in a
-            // subdirectory is not exempt.
-            guard relative != allowedFile else { continue }
             let source = try String(contentsOf: url, encoding: .utf8)
             for (index, line) in source.components(separatedBy: "\n").enumerated() {
                 let code = line.components(separatedBy: "//").first ?? ""
@@ -90,18 +84,18 @@ import Testing
         return (files, found)
     }
 
-    @Test func onlyTheServerRuntimeNamesACoreTypeInCode() throws {
+    @Test func noFileNamesACoreTypeInCode() throws {
         let result = try Self.violations(in: Self.frontendDirectory)
         // The frontend has well over a hundred files; a handful would mean the
         // directory was not the one meant.
         #expect(result.files > 50)
         #expect(result.found.isEmpty,
-                "A core type is named outside ServerRuntime.swift: \(result.found.map(\.description))")
+                "A core type is named in the frontend: \(result.found.map(\.description))")
     }
 
     /// The check finds a line that names a core type, in a copy of a real source, by
-    /// file, line and name, and passes a comment that names one, a longer word that
-    /// holds one, and the same line in the one file allowed to.
+    /// file, line and name, and passes a comment that names one and a longer word that
+    /// holds one. `ServerRuntime.swift` is no exception any more.
     @Test func aLineNamingACoreTypeInAScratchCopyIsFound() throws {
         let scratch = TestScratch.root.appendingPathComponent("boundary-\(UUID().uuidString)", isDirectory: true)
         let nested = scratch.appendingPathComponent("Nested", isDirectory: true)
@@ -121,7 +115,7 @@ import Testing
             core,
         ]).joined(separator: "\n")
         try edited.write(to: nested.appendingPathComponent("NavBarView.swift"), atomically: true, encoding: .utf8)
-        try store.write(to: scratch.appendingPathComponent(Self.allowedFile), atomically: true, encoding: .utf8)
+        try core.write(to: scratch.appendingPathComponent("ServerRuntime.swift"), atomically: true, encoding: .utf8)
         // A file that is not Swift is not read.
         try store.write(to: scratch.appendingPathComponent("Notes.txt"), atomically: true, encoding: .utf8)
 
@@ -131,6 +125,7 @@ import Testing
         #expect(result.found == [
             Violation(file: "Nested/NavBarView.swift", line: lines.count + 5, name: "ProjectStore", text: store),
             Violation(file: "Nested/NavBarView.swift", line: lines.count + 6, name: "CoreRuntime", text: core),
+            Violation(file: "ServerRuntime.swift", line: 1, name: "CoreRuntime", text: core),
         ])
     }
 

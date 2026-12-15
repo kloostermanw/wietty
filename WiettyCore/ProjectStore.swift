@@ -1795,7 +1795,7 @@ package final class ProjectStore: SettingsPairSource {
     /// nothing here for that to mean: a terminal is a PTY this process owns, so a
     /// row dropped without a close leaves a live shell, its pty, its socket file,
     /// its helper process and its surface running with nothing able to name any of
-    /// them until the app quits. See `releaseOrphaned`.
+    /// them until the server stops. See `releaseOrphaned`.
     package func removeTerminal(_ ref: TerminalRef, in project: Project) {
         guard let pIndex = projects.firstIndex(where: { $0.id == project.id }),
               let tIndex = projects[pIndex].terminals.firstIndex(where: { $0.id == ref.id })
@@ -1814,7 +1814,7 @@ package final class ProjectStore: SettingsPairSource {
     /// The store records a session id nowhere but on its row, so a row removed
     /// without a close leaves a live shell, its pty, its socket file, its helper
     /// process and its libghostty surface running with no UI able to name any of
-    /// them until the app quits. Unconditional now: a terminal is a PTY this
+    /// them until the server stops. Unconditional now: a terminal is a PTY this
     /// process owns, so there is never anywhere else for the user to find it.
     ///
     /// Fire and forget, and it has to be: every caller is a synchronous UI action

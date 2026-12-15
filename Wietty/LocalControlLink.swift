@@ -65,6 +65,37 @@ final class LocalControlLink: ControlLink, Sendable {
         connection.stop()
     }
 
+    /// A connected socket, or nil. Every failure is the same to the link's
+    /// owner: no connection, try again later. Also the window's probe of whether a
+    /// server listens (`ServerRuntime.connects`), which closes it at once.
+    static func connectedSocket(at path: String) -> Int32? {
+        var address = sockaddr_un()
+        let bytes = Array(path.utf8)
+        // With room for the terminating zero.
+        guard bytes.count < MemoryLayout.size(ofValue: address.sun_path) else { return nil }
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return nil }
+        // A child this process spawns must not inherit the socket. Not atomic
+        // with `socket()`: Darwin has no `SOCK_CLOEXEC`.
+        _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
+        // A server that goes away mid write must not raise SIGPIPE.
+        var suppress: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &suppress, socklen_t(MemoryLayout<Int32>.size))
+        address.sun_family = sa_family_t(AF_UNIX)
+        address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: bytes) }
+        let result = withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        guard result == 0 else {
+            close(fd)
+            return nil
+        }
+        return fd
+    }
+
     /// The socket and what runs on it. Apart from the link, so that the reading
     /// thread and the queue hold this and not the link: a link nobody holds any
     /// more is released, and its `deinit` ends the connection.
@@ -164,7 +195,7 @@ final class LocalControlLink: ControlLink, Sendable {
         // MARK: The queue
 
         private func connect() {
-            let fd = Self.connectedSocket(at: path)
+            let fd = LocalControlLink.connectedSocket(at: path)
             let opened: Bool = lock.withLock {
                 guard case .connecting = phase else { return false }
                 guard let fd else {
@@ -196,36 +227,6 @@ final class LocalControlLink: ControlLink, Sendable {
             }
             thread.name = "eu.kloosterman.wietty.local-control-link"
             thread.start()
-        }
-
-        /// A connected socket, or nil. Every failure is the same to the link's
-        /// owner: no connection, try again later.
-        private static func connectedSocket(at path: String) -> Int32? {
-            var address = sockaddr_un()
-            let bytes = Array(path.utf8)
-            // With room for the terminating zero.
-            guard bytes.count < MemoryLayout.size(ofValue: address.sun_path) else { return nil }
-            let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-            guard fd >= 0 else { return nil }
-            // A child this process spawns must not inherit the socket. Not atomic
-            // with `socket()`: Darwin has no `SOCK_CLOEXEC`.
-            _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
-            // A server that goes away mid write must not raise SIGPIPE.
-            var suppress: Int32 = 1
-            setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &suppress, socklen_t(MemoryLayout<Int32>.size))
-            address.sun_family = sa_family_t(AF_UNIX)
-            address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
-            withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: bytes) }
-            let result = withUnsafePointer(to: &address) { pointer in
-                pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
-                }
-            }
-            guard result == 0 else {
-                close(fd)
-                return nil
-            }
-            return fd
         }
 
         private static func writeAll(_ bytes: [UInt8], to fd: Int32) -> Bool {

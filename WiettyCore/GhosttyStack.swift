@@ -209,10 +209,9 @@ package final class GhosttyStack {
         // terminator, but the terminal's model has already parsed both and reports
         // the bell (`onModelEvent` above), so this hook stays unwired.
 
-        // Tearing every terminal down at quit belongs to `TerminalQuitTeardown`,
-        // which `ServerRuntime` owns, and which calls `shutDown()`. It needs
-        // `NSApplication` and this stack is on its way to a target with no AppKit
-        // in it.
+        // Tearing every terminal down belongs to whoever stops the core
+        // (`CoreRuntime.stop`, which calls `shutDown()`): the server process on
+        // `server.stop` or a signal. The window's quit closes its panes only.
         server.start()
 
         self.service = service
@@ -286,9 +285,8 @@ package final class GhosttyStack {
         { [weak self] in self?.ghosttyService?.jobEvents() ?? [] }
     }
 
-    /// Tears the stack down at quit: every terminal, and then the local socket
-    /// server, whose socket file goes with it. The panes are closed before this
-    /// (`TerminalQuitTeardown`).
+    /// Tears the stack down when the core stops (`CoreRuntime.stop`): every terminal,
+    /// and then the local socket server, whose socket file goes with it.
     /// Idempotent. It does not wait for the server's connection threads; each ends
     /// on its own once its socket is shut down.
     package func shutDown() {
