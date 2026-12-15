@@ -50,8 +50,9 @@ package final class GhosttyStack {
         }
     }
 
-    /// - Parameter localSocketPath: where `localServer` binds. `CoreRuntime` passes
-    ///   `LocalSocketPaths.server()`; a path that cannot be bound is a startup error.
+    /// - Parameter localSocketPath: where `localServer` binds. `CoreRuntime` passes its
+    ///   endpoints' stream path (the settings directory's `stream.sock`, or its
+    ///   fallback); a path that cannot be bound is a startup error.
     /// - Parameter startupFailure: why the core could not give this stack what it
     ///   needs, or nil when it could: the socket path could not be made
     ///   (`CoreRuntime`). libghostty and the bundled helper are the window's, and a

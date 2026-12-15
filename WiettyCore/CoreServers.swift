@@ -114,9 +114,9 @@ package final class CoreServers {
     /// A socket that cannot be bound is logged and leaves the server nil. The window's
     /// local section is its client, and then shows that it is unreachable.
     ///
-    /// - Parameter path: where the socket is. Nil on the real launch:
-    ///   `LocalSocketPaths.control()`, a path that names this process. A test passes one
-    ///   of its own.
+    /// - Parameter path: where the socket is. `CoreRuntime` passes its endpoints'
+    ///   control path (the settings directory's `control.sock`, or its fallback), and a
+    ///   test one of its own. Nil names this process (`LocalSocketPaths.control()`).
     package func startControl(path: String? = nil) {
         guard localControlServer == nil else { return }
         do {

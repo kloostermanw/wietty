@@ -40,7 +40,8 @@ final class LocalControlLink: ControlLink, Sendable {
     let events: AsyncStream<ControlLinkEvent>
     private let connection: Connection
 
-    /// `path` is the server's socket, `LocalSocketPaths.control()` in the app.
+    /// `path` is the server's socket, the settings directory's `control.sock` (or its
+    /// fallback) in the app (`ServerRuntime.endpoints`).
     /// Nothing is opened before `start()`.
     init(path: String) {
         let (events, continuation) = AsyncStream.makeStream(of: ControlLinkEvent.self, bufferingPolicy: .unbounded)
@@ -306,7 +307,7 @@ extension WorkspaceStore {
     ///
     /// - Parameter path: where the server listens, asked for every link. Nil (no
     ///   path fits a socket address) leaves the store `.unreachable` for good.
-    ///   `LocalSocketPaths.control()` in the app.
+    ///   The settings directory's `control.sock` (or its fallback) in the app.
     /// - Parameter requestTimeout: how long a request may go unanswered, and a link
     ///   without its first state. Nil in the app, which leaves it to the package's
     ///   own default. A test passes one.

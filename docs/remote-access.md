@@ -250,7 +250,8 @@ byte and the payload, then the type byte (the same values, `0x01` for JSON), the
 the payload. A length of zero is a frame the reader refuses.
 
 **The local socket.** `LocalStreamServer` speaks that framing on a Unix socket at
-`<tmp>/wty-<pid>.sock` (`LocalSocketPaths`), for the serving Mac's own panes: each
+`stream.sock` in the settings directory, or at `<tmp>/wty-d<hash>.sock` when that path
+is too long for a socket (`LocalSocketPaths.fixed(in:)`), for the serving Mac's own panes: each
 local terminal's pane is a client of it, through the pane's `LocalSocketLink`, and
 renders what it receives in its libghostty surface (`docs/terminal.md`, "The link
 and the bridge"). There is no token on this socket. The path must be absolute. The
@@ -527,7 +528,7 @@ and the store goes the way of any drop (see "Limits").
 
 | | Remote | Local |
 |---|---|---|
-| Carrier | `WS /control?token=...&protocol=1`, text messages | a Unix socket, `wty-<pid>-ctl.sock` in the user's temporary directory |
+| Carrier | `WS /control?token=...&protocol=1`, text messages | a Unix socket, `control.sock` in the settings directory (or `wty-d<hash>-ctl.sock` in the user's temporary directory) |
 | Admission | the token at the upgrade | the socket's permissions (mode 0600, and a peer of another user is closed before a byte is read), no token |
 | Framing | one message per WebSocket text message | four bytes of big endian length (the type byte plus the JSON), the type byte `0x01`, the JSON |
 | Runs | while remote access is on | always |
@@ -565,9 +566,13 @@ from a host it cannot reach: a refused upgrade answers 400 Bad Request, never 40
 has the route but was made with no control channel answers 404 to a good token, as a
 server from before the channel does.
 
-**The Unix socket.** The path is `LocalSocketPaths.control()`. It names the process,
-so a second Wietty has its own, and the launch sweep removes the socket of a process
-that is gone. At most 256 connections are served at once, and one more is closed at
+**The Unix socket.** The path is `control.sock` in the settings directory, or
+`wty-d<hash>-ctl.sock` in the temporary directory when that path is too long for a
+socket, the hash taken from the directory's path (`LocalSocketPaths.fixed(in:)`). It is
+the settings directory's, not the process's: the one server of that directory holds its
+lock (`server.lock`), and a second Wietty on the same settings is a client of that
+server's socket (`docs/terminal.md`, "One server per settings directory"). A stale file
+left by a server that died is replaced when the next one binds. At most 256 connections are served at once, and one more is closed at
 its accept with nothing sent. A frame with another type byte, or with no JSON, is
 treated as a frame that is no message.
 

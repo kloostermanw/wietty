@@ -67,15 +67,35 @@ import WiettyShared
     /// the window's side is fine: with no stream there is no terminal to show.
     @Test func theCoresErrorShowsWhenTheWindowsSideIsFine() {
         let stack = TerminalStack(ghosttyHost: FakeSurfaceHost(), helperPath: "/usr/bin/true",
-                                  streamPath: testServerSocketPath(), coreSetupError: "no stream")
+                                  streamPath: testServerSocketPath(), coreSetupError: { "no stream" })
         #expect(stack.setupError == "no stream")
+    }
+
+    /// The server's setup error arrives over the control channel after the window has
+    /// connected, so it is read each time: nil, then a sentence, and `setupError`
+    /// follows. The window's own failures still come first.
+    @Test func theCoresErrorIsReadEachTime() {
+        final class Box { var error: String? }
+        let box = Box()
+        let stack = TerminalStack(ghosttyHost: FakeSurfaceHost(), helperPath: "/usr/bin/true",
+                                  streamPath: testServerSocketPath(), coreSetupError: { box.error })
+        #expect(stack.setupError == nil)
+        box.error = "no stream"
+        #expect(stack.setupError == "no stream")
+        box.error = nil
+        #expect(stack.setupError == nil)
+
+        let withoutHelper = TerminalStack(ghosttyHost: FakeSurfaceHost(), helperPath: nil,
+                                          streamPath: testServerSocketPath(), coreSetupError: { box.error })
+        box.error = "no stream"
+        #expect(withoutHelper.setupError == TerminalError.ghosttyHelperMissing.errorDescription)
     }
 
     /// The window's own failure wins over the core's: a missing helper is said first,
     /// as before, since without it no surface would reach the stream anyway.
     @Test func theWindowsOwnErrorWinsOverTheCores() {
         let stack = TerminalStack(ghosttyHost: FakeSurfaceHost(), helperPath: nil,
-                                  streamPath: testServerSocketPath(), coreSetupError: "no stream")
+                                  streamPath: testServerSocketPath(), coreSetupError: { "no stream" })
         #expect(stack.setupError == TerminalError.ghosttyHelperMissing.errorDescription)
     }
 
@@ -87,7 +107,7 @@ import WiettyShared
     @Test func panesNeedTheRealHost() {
         let connections = RemoteConnectionsStore(defaults: UserDefaults(suiteName: UUID().uuidString)!)
         let stack = TerminalStack(ghosttyHost: FakeSurfaceHost(), helperPath: "/usr/bin/true",
-                                  streamPath: testServerSocketPath(), coreSetupError: nil,
+                                  streamPath: testServerSocketPath(), coreSetupError: { nil },
                                   remoteConnections: connections)
         #expect(stack.panes == nil)
     }

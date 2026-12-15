@@ -60,9 +60,10 @@ final class LocalWindow {
     init() async throws {
         folder = TestScratch.root.appendingPathComponent("window-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        stack = GhosttyStack.testing(models: models)
+        let core = GhosttyStack.testing(models: models)
+        stack = core
         terminals = TerminalStack(ghosttyHost: FakeSurfaceHost(), helperPath: "/usr/bin/true",
-                                  streamPath: stack.localSocketPath, coreSetupError: stack.setupError)
+                                  streamPath: core.localSocketPath, coreSetupError: { [weak core] in core?.setupError })
         store = ProjectStore(defaults: UserDefaults(suiteName: suite)!,
                              config: WiettyConfigFile.temporary(), service: stack.service,
                              gitProvider: FakeGitInfoProvider())

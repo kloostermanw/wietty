@@ -14,7 +14,8 @@ func testCoreEndpoints(prefix: String = "cr") -> LocalEndpoints {
 
 /// A core of the test's own and the window's terminal stack on it, wired as the app
 /// wires the two (`WiettyApp.init`): the stack's panes connect to the core's stream
-/// socket. The one place the test target writes that wiring.
+/// socket. The one place the test target writes that wiring. The core takes no lock
+/// (`CoreRuntime.Overrides.lock`), so any number of these run beside the host's.
 ///
 /// The test host is the app, which runs a core of its own in this process, so the core
 /// here is made with overrides for all that could meet it: both sockets on paths of the
@@ -62,9 +63,15 @@ final class TestCore {
         overrides.config = WiettyConfigFile(url: directory.appendingPathComponent("config"))
         overrides.profileFile = profileFile
         if let models { overrides.makeScreenModel = models.make }
-        core = CoreRuntime(overrides: overrides)
+        // No lock: the sockets are the test's own, and the test host's core holds the
+        // sandbox's lock.
+        let made = try CoreRuntime(overrides: overrides)
+        core = made
+        // The app reads the server's setup error from the local store's `settings`; with
+        // no store here, from the core itself.
         terminals = TerminalStack(ghosttyHost: host, helperPath: helperPath,
-                                  streamPath: core.endpoints.stream, coreSetupError: core.setupError,
+                                  streamPath: made.endpoints.stream,
+                                  coreSetupError: { [weak made] in made?.setupError },
                                   remoteConnections: remoteConnections)
     }
 

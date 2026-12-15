@@ -28,15 +28,35 @@ The terminals have two halves, one per target, and each is built by one type.
 | The core's | `CoreRuntime` (`WiettyCore/CoreRuntime.swift`) | the `GhosttyStack` (`GhosttyService`, the `PaneStreamHub`, the `GhosttyMonitor` and the stream's `LocalStreamServer`), the `ProjectStore` on that service, and `CoreServers` |
 | The window's | `TerminalStack` (`Wietty/TerminalStack.swift`) | the libghostty surface host, the `TerminalPanes` that make every surface, the bundled helper's path, and the two settings kept in `ghostty.cfg` (`DesktopNotificationSetting`, `GhosttyColorSettings`) |
 
-`CoreRuntime` raises the descriptor limit, names both of its sockets (`LocalSocketPaths.control()`
-and `LocalSocketPaths.server()`, handed out as `LocalEndpoints`), builds the stack with the terminal
-profile saved last (`TerminalProfileFile`), makes the store on the stack's service and job poll,
-points the store's scrollback setting at the stack, makes the profile's keeper, and last sweeps the
-sockets a dead run left. The frontend reaches it only through `ServerRuntime` (`Wietty/ServerRuntime.swift`), its
-one hold on the core, which calls three things of it: make, start and stop.
+`CoreRuntime` first takes the settings directory's lock (`ServerLock`, the file `server.lock` in
+it), before it writes or binds anything, then raises the descriptor limit, names both of its sockets
+(`CoreRuntime.defaultEndpoints(in:)`, handed out as `LocalEndpoints`), builds the stack with the
+terminal profile saved last (`TerminalProfileFile`), makes the store on the stack's service and job
+poll, points the store's scrollback setting at the stack, makes the profile's keeper, and last sweeps
+the sockets a dead run left. The frontend reaches it only through `ServerRuntime`
+(`Wietty/ServerRuntime.swift`), its one hold on the core, which calls three things of it: make, start
+and stop.
 
-`TerminalStack` is handed the stream socket's path and the core's startup failure, and nothing else
-of the core. It builds the surface host, checks the helper, and makes the panes on the stream's
+**One server per settings directory.** The lock is an exclusive `flock`, which the kernel drops when
+the process ends however it ends, so nothing stale is ever left to clear; the core holds it for as
+long as it lives. The sockets have fixed names in the settings directory, `control.sock` and
+`stream.sock` (`LocalSocketPaths.fixed(in:)`). When either does not fit a socket address, both move
+to the temporary directory as `wty-d<hash>-ctl.sock` and `wty-d<hash>.sock`, the hash taken from the
+directory's path, which is what a test host's sandbox gets. A window and its core name the two paths
+from the same inputs (`SettingsDirectory.url` and the temporary directory), and nothing else guards
+that they agree: a differently spelled or symlinked directory long enough for the fallback would hash
+to other names. A socket file a core that died left at either path is replaced when the next core
+binds, since binding renames the new socket onto the path, and the lock makes that core the only
+server. A second Wietty started on the same settings directory finds the lock held
+(`ServerLockError.held`), hosts no core and is a window on the first one's core through those two
+sockets (`ServerRuntime.hostsCore` is false), until the server becomes a process of its own. Such a
+window sweeps nothing, and at quit it closes its own panes and stops nothing. Any other failure to
+take the lock is the window's own sentence, "Could not start the server: " and the error
+(`ServerRuntime.failure`), said at launch with the window's other sentences; the window then has no
+server, and its local section is unreachable.
+
+`TerminalStack` is handed the stream socket's path and a way to read the server's startup failure,
+and nothing else of the core. It builds the surface host, checks the helper, and makes the panes on the stream's
 socket. `GhosttyStack` holds no
 surface host: the core makes no surface. The protocols (`TerminalService`, `ScreenStreaming`,
 `SessionMonitoring`) stay because they are test seams: a fake service, a fake hub and a
@@ -46,26 +66,30 @@ action reaches when the core's stream socket could not be made or bound, so the 
 actionable message rather than a crash at each call site.
 
 **The launch**, in `WiettyApp.init` and then the window's `task`: `ServerRuntime` makes the core
-(the descriptor limit, the stack, the store, then the sweep); `TerminalStack` is made on
-`endpoints.stream` with the core's `setupError`; the local section's `WorkspaceStore` is made on `endpoints.control` (an empty
-path, one the core could not name, is a section that is unreachable). The window then runs its own
-steps (the memory monitor, the setup error, its wiring) and calls `ServerRuntime.start`, which makes
-the quit teardown once and runs `CoreRuntime.start`: the periodic refresh, clearing the dead sessions,
-the monitor handed the store's `handle`, the control socket, the window's `whenControlIsUp` (which
-starts the local section's store), then the MCP host and the remote server.
+(the lock, the descriptor limit, the stack, the store, then the sweep), or finds the lock held and
+makes none; the local section's `WorkspaceStore` is made on `endpoints.control` (an empty path, one
+the core could not name, is a section that is unreachable); `TerminalStack` is made on
+`endpoints.stream`, reading the server's setup error from that store's `settings`. The window then
+runs its own steps (the memory monitor, the setup error, its wiring) and calls `ServerRuntime.start`,
+which makes the quit teardown once and, when this app hosts the core, runs `CoreRuntime.start`: the
+periodic refresh, clearing the dead sessions, the monitor handed the store's `handle`, the control
+socket, the window's `whenControlIsUp` (which starts the local section's store), then the MCP host
+and the remote server. A window on another app's core calls `whenControlIsUp` at once.
 
 **The quit.** `TerminalQuitTeardown`, made by `ServerRuntime.start`, closes the window's panes, then
-stops the core (`CoreRuntime.stop`), which stops the control channel, closes every terminal and
-stops the stream server, unlinking both sockets.
+stops the core (`CoreRuntime.stop`) when this app hosts it, which stops the control channel, closes
+every terminal and stops the stream server, unlinking both sockets. The lock is freed when the core is
+released or the process ends.
 
 **Two startup failures, each its owner's.** libghostty that would not start or a missing helper is
 the window's: the window says so and its pane shows nothing, and the core's terminals run all the
 same, so rows still start and the iPad and the browser still show them. A stream socket that could
-not be made or bound is the core's (`ServerRuntime.setupError`, from `CoreRuntime.setupError`):
-every open is refused with that reason, and the control channel still serves. `TerminalStack` is
-handed the core's failure and its `setupError` is the first of the three, in this order: libghostty,
-the helper, the core's socket. That one sentence is what the window shows at launch and what the
-pane shows in place of a terminal.
+not be made or bound is the core's (`CoreRuntime.setupError`): every open is refused with that
+reason, and the control channel still serves and carries it to every window as the `settings` part's
+`server.setupError`, since the core may be another app's. `TerminalStack.setupError` is the first of
+the three, in this order: libghostty, the helper, the server's socket, the last read from the local
+store each time. That one sentence is what the pane shows in place of a terminal. The window shows
+its own two at launch, and the server's once its `settings` arrive.
 
 The pane in the main window (`RightTerminalView`, drawn in
 `docs/AsciiScreens/ContentView.md`) is not only for local terminals: a remote session tapped
@@ -1594,21 +1618,24 @@ shell reaches its first read, exactly as typing into a slow terminal does.
 
 ## The sockets, and what they cost
 
-Two kinds of Unix socket carry a terminal to its pane, both in the per user temp directory:
+Two kinds of Unix socket carry a terminal to its pane:
 
-- **The server's socket**, one for the app: `LocalStreamServer` listens at `wty-<pid>.sock`
-  (`LocalSocketPaths.server()`) and speaks the stream's framing (`docs/remote-access.md`, "The local
-  socket"). `GhosttyStack` binds and starts it at launch, whether or not remote access is on, and
-  stops it at quit. Every pane's link connects to it.
-- **Each bridge's socket**, one per local terminal: `TerminalBridge` listens at `wty-<pid>-<n>.sock`
-  (`LocalSocketPaths.bridge(_:)`, with a sequence number per process) and accepts one client, the
+- **The server's socket**, one for the settings directory: `LocalStreamServer` listens at
+  `stream.sock` in it, or at its fallback `wty-d<hash>.sock` in the per user temp directory when that
+  path is too long (`LocalSocketPaths.fixed(in:)`, see "One server per settings directory" above), and
+  speaks the stream's framing (`docs/remote-access.md`, "The local socket"). `GhosttyStack` binds and
+  starts it at launch, whether or not remote access is on, and stops it at quit. Every pane's link
+  connects to it, a second Wietty's on the same settings directory too.
+- **Each bridge's socket**, one per pane, in the per user temp directory: `TerminalBridge` listens at
+  `wty-<pid>-<n>.sock` (`LocalSocketPaths.bridge(_:)`, with a sequence number per process) and accepts
+  one client, the
   surface's helper, with raw bytes and no framing. A second client is closed.
 
-A third socket sits beside them and carries no terminal: `LocalControlServer` listens at
-`wty-<pid>-ctl.sock` (`LocalSocketPaths.control()`) for the control channel, the workspace list and
-the terminal actions, in the same framing with JSON frames only. `CoreServers` starts it at launch,
+A third socket sits beside the server's and carries no terminal: `LocalControlServer` listens at
+`control.sock` in the settings directory, or at its fallback `wty-d<hash>-ctl.sock`, for the control
+channel, the workspace list and the terminal actions, in the same framing with JSON frames only. `CoreServers` starts it at launch,
 whether or not remote access is on, and stops it at quit. It is bound privately and checks every
-peer as the stream's server does, it is swept by the same rule, and each of its connections costs
+peer as the stream's server does, and each of its connections costs
 the app one descriptor and one thread. A write to a client that reads nothing for 5 seconds ends
 that client's connection, and never holds the main actor, which only queues what it writes.
 
@@ -1700,8 +1727,9 @@ only in what carries the messages. The protocol, both transports and their limit
 spends roughly half of it. The names are short for that reason. A path that does not fit, or is not
 absolute, fails loudly rather than binding a truncated one, which would leave a client connecting to
 a socket nobody listens on; the check covers the temporary bind path below as well, which is the
-longer of the two. A server socket that cannot be made or bound is a startup error (see "Failing to
-start").
+longer of the two. The settings directory's two fixed names move to the temp directory together when
+either does not fit, and only when the fallback does not fit either are both paths empty. A server
+socket that cannot be made or bound is a startup error (see "Failing to start").
 
 **Both are bound privately** (`PrivateSocket.listen`). The mode of a socket file comes from the
 process wide umask at `bind`, and `fchmod` does not reach a socket's file on macOS. So the socket is
@@ -1724,23 +1752,28 @@ server serves terminals with no token: a child holding its listener could accept
 and one holding a connection could read a terminal.
 
 **The sweep at launch.** Because the names carry the owner's pid, `LocalSocketPaths.sweep`, which
-`CoreRuntime` runs as it is made, removes exactly the `wty-` sockets whose process is gone (`kill(pid,
-0)` fails with `ESRCH`), and never those of a second Wietty running alongside. It removes only a
+`CoreRuntime` runs as it is made (in the temp directory, and in the settings directory when it names
+its own sockets), removes exactly the `wty-` sockets whose process is gone (`kill(pid,
+0)` fails with `ESRCH`), and never those of a second Wietty running alongside. The server's and the
+control channel's sockets of older builds had such names; the fixed names and their `wty-d`
+fallbacks carry no pid and are never swept, and a stale one is replaced by the next bind instead. A
+window on another app's core makes no core and so sweeps nothing. It removes only a
 socket whose name is exactly one of the three forms (the server's, a bridge's, the control
 channel's), and follows no symbolic link. It also removes a
 `.wty-` bind directory a crash left behind, when it is older than an hour and holds nothing but at
 most its socket, and the `ipx-` sockets of older builds, which carry no pid and are swept by age (one
 hour, `LocalSocketPaths.staleAge`). At quit `TerminalQuitTeardown` closes every pane, which stops
-every bridge, then stops the core (`CoreRuntime.stop`), which stops the control channel's server,
-closes every terminal and stops the stream's server, so a clean quit leaves nothing to sweep.
+every bridge, then stops the core (`CoreRuntime.stop`) when the app hosts it, which stops the control
+channel's server, closes every terminal and stops the stream's server, so a clean quit leaves nothing
+to sweep.
 
 **Each live local terminal costs the app four descriptors**: its pty's master, the socket its bridge
 accepted from the helper, its link's socket and the server's end of it, plus what libghostty's surface
 holds. The bridge's listener is closed as soon as the helper has connected, since it accepts only one
 (its file stays until the bridge stops). An app launched from the Finder gets a soft limit of 256 open
 descriptors, which a few dozen terminals would reach, so the app raises the soft `RLIMIT_NOFILE` at
-launch (`DescriptorLimit.raise`, called first in `CoreRuntime.init`, which `WiettyApp.init` makes
-first) to 8192, or to the hard limit or
+launch (`DescriptorLimit.raise`, called in `CoreRuntime.init` right after the lock is taken, which
+`WiettyApp.init` makes first) to 8192, or to the hard limit or
 `kern.maxfilesperproc` when either is lower, falling back to lower values when the system refuses
 one, and logs the limit before and after. A limit already above 8192 is left alone. A spawned child
 closes every inherited descriptor up to that limit (`RawPTY.spawn`), which costs about 1.2 ms at 8192.
@@ -1788,10 +1821,18 @@ has no panes, and the core's service is the real one. When both are wrong, libgh
 first, because it is the more fundamental failure and a build with that problem usually has the
 helper problem too.
 
-`TerminalStack` is handed the core's failure (`coreSetupError`) and reports the first of the three:
-libghostty, then the helper, then the core's socket, since without a helper no surface would reach
-the socket anyway. `ContentView` surfaces that one sentence on launch rather than waiting for the
-first click, and `TerminalPaneView` shows it in place of a terminal.
+`TerminalStack` is handed a way to read the server's failure (`coreSetupError`, in the app the local
+store's `settings.server.setupError`, since the server may be another app's core) and reports the
+first of the three: libghostty, then the helper, then the server's socket, since without a helper no
+surface would reach the socket anyway. The server's is read each time, because it arrives over the
+control channel after the window has connected. `ContentView` surfaces the window's own sentence on
+launch rather than waiting for the first click, and the server's once its `settings` arrive
+(an `onChange`, when no failure of the window's own comes first), and `TerminalPaneView` shows the
+one sentence in place of a terminal.
+
+A server that could not be started at all (the settings directory's lock could not be taken for a
+reason other than being held, `ServerRuntime.failure`) is said at launch after the window's own two
+sentences, as "Could not start the server: " and the error.
 
 A stack that failed to build still answers the hub's session census, with an empty set rather than
 leaving the hook nil. The distinction matters: `.unknown` means the query failed and must not end a
