@@ -73,10 +73,24 @@ package struct PTYProcessLauncher: ProcessLaunching {
         // 1 and 2 and none of the app's sockets or files (issue 85). Nothing
         // else is meant to reach it: the master and the slave's own number are
         // closed there anyway.
+        //
+        // `POSIX_SPAWN_SETSIGDEF` with every signal and `POSIX_SPAWN_SETSIGMASK` with
+        // none give the child every signal at its default action and none blocked, as
+        // `RawPTY` does for a terminal between fork and exec. An ignored disposition and
+        // a blocked mask both survive exec, so without this the shell would inherit what
+        // the server was left with (the `xcodebuild` test host blocks SIGHUP, SIGINT and
+        // SIGQUIT), and a stop's SIGINT and SIGTERM could reach nothing.
         var attr: posix_spawnattr_t? = nil
         posix_spawnattr_init(&attr)
-        posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT))
+        posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT
+                                              | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK))
         posix_spawnattr_setpgroup(&attr, 0)
+        var defaults = sigset_t()
+        sigfillset(&defaults)
+        posix_spawnattr_setsigdefault(&attr, &defaults)
+        var mask = sigset_t()
+        sigemptyset(&mask)
+        posix_spawnattr_setsigmask(&attr, &mask)
 
         // 4. Build argv: `<shell> -l -c "cd <dir> && (command<newline>)"`. The
         // closing parenthesis goes on a line of its own, so a command whose last
