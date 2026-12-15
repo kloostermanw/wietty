@@ -110,8 +110,8 @@ package final class CoreRuntime {
         LocalSocketPaths.sweep()
     }
 
-    /// What `server.stop` does once it has been answered. Set before `start`; while nil the
-    /// method is refused.
+    /// What `server.stop` does once it has been answered. Read by `start`, so a value set after it is
+    /// ignored; while nil the method is refused.
     package var onServerStop: (@MainActor () -> Void)?
 
     /// Why no terminal can be opened, or nil: the stream socket could not be bound.
