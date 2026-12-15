@@ -6,6 +6,12 @@ import WiettyShared
 /// type's `init`, `start` and `stop`, and what it is handed back is `endpoints`. Phase 5
 /// step 2 of issue #84 makes those three a process to find or launch.
 ///
+/// One core serves a settings directory. It takes the directory's lock (`ServerLock`,
+/// `server.lock`) before it makes anything else, the store included, so a second core
+/// on the same directory throws `ServerLockError.held` having written and bound
+/// nothing, and listens on the directory's fixed socket names (`defaultEndpoints`). The
+/// lock is held for as long as this object lives.
+///
 /// The stack's only startup failure is its stream socket's (`setupError`): libghostty
 /// and the bundled helper are the frontend's, and a frontend says what is wrong with
 /// them itself.
@@ -13,8 +19,12 @@ import WiettyShared
 package final class CoreRuntime {
     /// What a test replaces. The launch passes none.
     package struct Overrides {
-        /// Both sockets' paths in place of `LocalSocketPaths`' (which name this process).
+        /// Both sockets' paths in place of the settings directory's (`defaultEndpoints`).
         package var endpoints: LocalEndpoints?
+        /// The lock to take before anything is bound. Nil with `endpoints` given takes
+        /// none (a test's own sockets are shared with nobody); nil without them is the
+        /// settings directory's `server.lock`.
+        package var lock: URL?
         /// The address `RemoteServer` binds.
         package var remoteHost = "0.0.0.0"
         /// The remote server's port in place of the store's (0, a port the system chooses).
@@ -47,17 +57,46 @@ package final class CoreRuntime {
     /// The servers, made by the first `start`.
     package private(set) var servers: CoreServers?
 
+    /// The settings directory's lock, held for the core's life. Nil for a test's own
+    /// sockets with no lock given.
+    private let lock: ServerLock?
     private let monitor: any SessionMonitoring
     private let profiles: TerminalProfileKeeper
     private let remoteHost: String
     private let remotePort: Int?
     private let mcpPort: Int?
 
-    /// Builds the stack, the store and the keeper of the terminal profile, and starts
-    /// nothing a client could reach but the stream socket, which the stack binds.
-    /// Raises the open descriptor limit first, and sweeps the sockets of runs that are
-    /// gone.
-    package init(overrides: Overrides = Overrides()) {
+    /// Where the core of the settings directory `directory` listens: its fixed names
+    /// (`LocalSocketPaths.fixed(in:)`), or their fallback in the temporary directory
+    /// when the directory's path is too long for a socket.
+    ///
+    /// A window and its core must name the same two paths, so both call this with
+    /// `SettingsDirectory.url` and the same temporary directory (`NSTemporaryDirectory()`,
+    /// from the same `TMPDIR`). Nothing else guards that: a differently spelled or
+    /// symlinked directory long enough for the fallback hashes to other names.
+    package static func defaultEndpoints(in directory: URL) -> LocalEndpoints {
+        LocalSocketPaths.fixed(in: directory)
+    }
+
+    /// The lock of the settings directory `directory`, `server.lock` in it.
+    package static func defaultLock(in directory: URL) -> URL {
+        directory.appendingPathComponent(ServerLock.fileName)
+    }
+
+    /// Takes the lock, then builds the stack, the store and the keeper of the terminal
+    /// profile, and starts nothing a client could reach but the stream socket, which
+    /// the stack binds. Raises the open descriptor limit, and sweeps the sockets of
+    /// runs that are gone.
+    ///
+    /// - Throws: `ServerLockError` when the lock is not taken (`.held`: another core
+    ///   serves the directory), before anything is written or bound.
+    package init(overrides: Overrides = Overrides()) throws {
+        // First of all: whoever holds the lock is the directory's one server, and only
+        // it may write the directory's files (the store generates the remote access
+        // token on a first launch) or bind its sockets.
+        let lockURL = overrides.lock
+            ?? (overrides.endpoints == nil ? Self.defaultLock(in: SettingsDirectory.url) : nil)
+        lock = try lockURL.map { try ServerLock(at: $0) }
         // Before anything opens a descriptor in numbers: every live terminal costs
         // several, and a process launched from the Finder may hold only 256.
         let descriptors = DescriptorLimit.raise()
@@ -69,12 +108,15 @@ package final class CoreRuntime {
         if let given = overrides.endpoints {
             endpoints = given
         } else {
-            do {
-                endpoints = LocalEndpoints(control: try LocalSocketPaths.control(),
-                                           stream: try LocalSocketPaths.server())
-            } catch {
-                endpoints = LocalEndpoints(control: "", stream: "")
-                socketFailure = .localSocketFailed(String(describing: error))
+            // A socket file a core that died left at either path needs no unlink here:
+            // binding renames the new socket onto the path (`PrivateSocket.listen`),
+            // which replaces it, and holding the lock makes this the only server.
+            endpoints = Self.defaultEndpoints(in: SettingsDirectory.url)
+            if endpoints.control.isEmpty || endpoints.stream.isEmpty {
+                socketFailure = .localSocketFailed("""
+                    the path of the settings directory (\(SettingsDirectory.url.path)) is too long for a \
+                    socket, and so is the temporary directory's
+                    """)
             }
         }
         self.endpoints = endpoints
@@ -106,8 +148,13 @@ package final class CoreRuntime {
         profiles = TerminalProfileKeeper(file: profileFile,
                                          apply: { [weak stack] in stack?.profile = $0 },
                                          raise: { [weak store] in store?.notices.raise($0) })
-        // Unconditional: the sweep removes only a socket whose owner's pid is gone.
+        // Unconditional: the sweep removes only a socket whose owner's pid is gone,
+        // which older builds named in the temporary directory. It never removes a fixed
+        // name or a `wty-d` fallback.
         LocalSocketPaths.sweep()
+        if overrides.endpoints == nil {
+            LocalSocketPaths.sweep(in: SettingsDirectory.url.path)
+        }
     }
 
     /// What `server.stop` does once it has been answered. Read by `start`, so a value set after it is
@@ -153,6 +200,9 @@ package final class CoreRuntime {
     /// which unlinks both sockets. Synchronous, because the quit runs it from a
     /// notification. The MCP host and the remote server end with the process.
     /// A `start` after `stop` is not supported: the stream server stays stopped.
+    ///
+    /// The lock is not freed here: it is freed when the core is released or the
+    /// process ends.
     package func stop() {
         servers?.stopControl()
         stack.shutDown()

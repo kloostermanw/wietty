@@ -184,9 +184,13 @@ struct ContentView: View {
             // way a failed terminal action is, so the message is visible on launch
             // rather than only after the first click that fails. There is nothing to
             // fall back to, so this message is all the user gets. The window's own
-            // settings file that could not be read is said with it, not under it.
+            // settings file that could not be read is said with it, not under it, and
+            // so is a server that could not be started. The server's own setup error
+            // is not known yet (it arrives over the control channel): the `onChange`
+            // below says it when it does.
             if let sentence = WindowNotice.atLaunch(setupError: terminals.setupError,
-                                                    settingsFailure: preferences.failure) {
+                                                    settingsFailure: preferences.failure,
+                                                    serverFailure: runtime.failure) {
                 windowNotice.sentence = sentence
             }
             // The selection is already wired, by `TerminalSelectionWiring` while the
@@ -213,6 +217,15 @@ struct ContentView: View {
         // failure is the `.task`'s.
         .onChange(of: preferences.failure) { _, failure in
             windowNotice.settingsFailed(failure)
+        }
+        // The server's setup error (its stream socket could not be bound) arrives with
+        // the local store's `settings`, after the launch's sentence was made. Said once
+        // when it arrives, as a setup error was at launch, and only when it is what
+        // `terminals.setupError` says: the window's own failure, said at launch, wins.
+        .onChange(of: localWorkspaces.settings?.server?.setupError) { _, setupError in
+            if let setupError, terminals.setupError == setupError {
+                windowNotice.sentence = setupError
+            }
         }
         // Every connection's store is read for its events, and the reader of a store
         // that went or was replaced (an edited connection gets a new one) is ended.

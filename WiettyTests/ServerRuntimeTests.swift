@@ -5,9 +5,10 @@ import WiettyCore
 import WiettyShared
 @testable import Wietty
 
-/// What is left of the runtime: the frontend's hold on the core (make, start, stop) and
-/// the quit teardown. The core's launch and its order are `CoreRuntimeTests`', the
-/// servers and how they follow the settings `CoreServersTests`'.
+/// What is left of the runtime: the frontend's hold on the core (make, start, stop),
+/// the window on another app's core when the settings directory's lock is held, and the
+/// quit teardown. The core's launch and its order are `CoreRuntimeTests`', the servers
+/// and how they follow the settings `CoreServersTests`'.
 @Suite struct ServerRuntimeTests {
     private func isSocket(_ path: String) -> Bool {
         var info = stat()
@@ -15,19 +16,28 @@ import WiettyShared
     }
 
     /// The test host is the app, and the app's `start` runs at its launch: its own
-    /// control socket, named by this process's pid, answers a `hello`. The socket is
-    /// the host's own and what it serves is the host's sandboxed store.
-    @Test func theAppsOwnStartServesItsControlSocket() async throws {
-        let path = try LocalSocketPaths.control()
+    /// control socket, the sandbox's fixed name (or its fallback in the temporary
+    /// directory, since the sandbox's path is long), answers a `hello`, and its core
+    /// holds the sandbox's lock. The socket is the host's own and what it serves is the
+    /// host's sandboxed store.
+    @Test @MainActor func theAppsOwnStartServesItsControlSocket() async throws {
+        let path = CoreRuntime.defaultEndpoints(in: SettingsDirectory.url).control
+        try #require(!path.isEmpty)
         // The launch may still be under way when the first test runs.
         await controlUntil("the host's control socket") { isSocket(path) }
-        let client = try ControlSocketClient(path: path)
-        client.send(.hello(protocolVersion: ControlProtocol.version))
-        #expect(client.next() == .hello(protocolVersion: ControlProtocol.version))
-        guard case .state(ControlPart.workspaces, _) = client.nextWorkspaces() else {
-            Issue.record("no workspaces part came")
-            return
+        #expect(throws: ServerLockError.held) {
+            _ = try ServerLock(at: CoreRuntime.defaultLock(in: SettingsDirectory.url))
         }
+        let client = try ControlSocketClient(path: path)
+        // The reads block, and the host's session answers on the main actor.
+        let reply = await Task.detached {
+            client.send(.hello(protocolVersion: ControlProtocol.version))
+            let hello = client.next()
+            guard case .state(ControlPart.workspaces, _) = client.nextWorkspaces() else { return (hello, false) }
+            return (hello, true)
+        }.value
+        #expect(reply.0 == .hello(protocolVersion: ControlProtocol.version))
+        #expect(reply.1, "no workspaces part came")
     }
 
     /// Box for what the window's callback saw, read after `start` returned.
@@ -98,6 +108,49 @@ import WiettyShared
         #expect(!isSocket(path))
     }
 
+    /// A runtime that hosts its core starts it: the control socket listens, and what
+    /// the window is handed is the core's.
+    @Test @MainActor func aRuntimeThatHostsStartsItsCore() async throws {
+        let pair = try TestCore()
+        let runtime = ServerRuntime(core: pair.core)
+        #expect(runtime.hostsCore)
+        #expect(runtime.failure == nil)
+        #expect(runtime.endpoints == pair.core.endpoints)
+        await runtime.start(panes: pair.terminals.panes)
+        #expect(isSocket(runtime.endpoints.control))
+        await pair.end()
+    }
+
+    /// The settings directory's lock is held by another app's core: this app hosts
+    /// none and is a window on that one, through the directory's sockets. That is no
+    /// failure, the window's local store is started all the same, and the quit
+    /// teardown is made (it closes the window's panes).
+    @Test @MainActor func aHeldLockMakesAWindowOnTheOtherCore() async {
+        let endpoints = testCoreEndpoints(prefix: "sr")
+        let runtime = ServerRuntime(make: { throw ServerLockError.held }, endpoints: endpoints)
+        #expect(!runtime.hostsCore)
+        #expect(runtime.failure == nil)
+        #expect(runtime.endpoints == endpoints)
+        var calls = 0
+        await runtime.start(panes: nil, whenControlIsUp: { calls += 1 })
+        #expect(calls == 1)
+        #expect(runtime.quitTeardown != nil)
+    }
+
+    /// Any other failure to take the lock is said in the window's own alert, and the
+    /// local store is still started, so the section says it is unreachable.
+    @Test @MainActor func anotherLockFailureIsTheWindowsSentence() async throws {
+        let endpoints = testCoreEndpoints(prefix: "sr")
+        let runtime = ServerRuntime(make: { throw ServerLockError.failed(13) }, endpoints: endpoints)
+        #expect(!runtime.hostsCore)
+        let failure = try #require(runtime.failure)
+        #expect(failure.hasPrefix("Could not start the server: "))
+        #expect(runtime.endpoints == endpoints)
+        var calls = 0
+        await runtime.start(panes: nil, whenControlIsUp: { calls += 1 })
+        #expect(calls == 1)
+    }
+
     /// The quit teardown is made by the first `start`, once: a second start keeps it.
     @Test @MainActor func theQuitTeardownIsMadeOnce() async throws {
         let pair = try TestCore()
@@ -111,14 +164,32 @@ import WiettyShared
         await pair.end()
     }
 
-    /// What the window is handed is the core's: the two sockets it connects to, and
-    /// the core's own startup failure (none here).
-    @Test @MainActor func theEndpointsAndTheSetupErrorAreTheCores() throws {
+    /// A window on another app's core owns no socket: at quit it closes its panes and
+    /// stops nothing, so the other core's socket files are where they were. A runtime
+    /// that hosts its core stops it, which unlinks both of its sockets.
+    @Test @MainActor func aWindowOnAnotherCoreStopsNothingAtQuit() async throws {
+        let endpoints = testCoreEndpoints(prefix: "sr")
+        for path in [endpoints.control, endpoints.stream] {
+            try #require(FileManager.default.createFile(atPath: path, contents: Data()))
+        }
+        defer {
+            unlink(endpoints.control)
+            unlink(endpoints.stream)
+        }
+        let window = ServerRuntime(make: { throw ServerLockError.held }, endpoints: endpoints)
+        var closes = 0
+        TerminalQuitTeardown.run(closePanes: { closes += 1 }, stopCore: window.stopCore)
+        #expect(closes == 1)
+        #expect(FileManager.default.fileExists(atPath: endpoints.control))
+        #expect(FileManager.default.fileExists(atPath: endpoints.stream))
+
         let pair = try TestCore()
-        defer { pair.shutDown() }
-        let runtime = ServerRuntime(core: pair.core)
-        #expect(runtime.endpoints == pair.core.endpoints)
-        #expect(runtime.setupError == nil)
-        #expect(runtime.setupError == pair.core.setupError)
+        let host = ServerRuntime(core: pair.core)
+        await host.start(panes: nil)
+        #expect(isSocket(host.endpoints.control))
+        TerminalQuitTeardown.run(closePanes: {}, stopCore: host.stopCore)
+        #expect(!FileManager.default.fileExists(atPath: host.endpoints.control))
+        #expect(!FileManager.default.fileExists(atPath: host.endpoints.stream))
+        await pair.end()
     }
 }

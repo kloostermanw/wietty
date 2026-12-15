@@ -84,7 +84,7 @@ import WiettyShared
         let monitor = RecordingMonitor()
         var overrides = overrides(place)
         overrides.monitor = monitor
-        let runtime = CoreRuntime(overrides: overrides)
+        let runtime = try CoreRuntime(overrides: overrides)
         // Also when a check below fails; a second stop does nothing.
         defer { runtime.stop() }
         var controlUp = false
@@ -116,7 +116,7 @@ import WiettyShared
         let monitor = RecordingMonitor()
         var overrides = overrides(place, defaults: defaults)
         overrides.monitor = monitor
-        let runtime = CoreRuntime(overrides: overrides)
+        let runtime = try CoreRuntime(overrides: overrides)
         // Also when a check below fails; a second stop does nothing.
         defer { runtime.stop() }
         #expect(runtime.store.projects.flatMap(\.terminals).map(\.sessionId) == [dead])
@@ -143,7 +143,7 @@ import WiettyShared
 
     @Test func aSecondStartMakesNothingNew() async throws {
         let place = try Place()
-        let runtime = CoreRuntime(overrides: overrides(place))
+        let runtime = try CoreRuntime(overrides: overrides(place))
         // Also when a check below fails; a second stop does nothing.
         defer { runtime.stop() }
         var calls = 0
@@ -163,7 +163,7 @@ import WiettyShared
 
     @Test func stopClosesTheTerminalsAndUnlinksBothSockets() async throws {
         let place = try Place()
-        let runtime = CoreRuntime(overrides: overrides(place))
+        let runtime = try CoreRuntime(overrides: overrides(place))
         // Also when a check below fails; a second stop does nothing.
         defer { runtime.stop() }
         await runtime.start()
@@ -232,7 +232,7 @@ import WiettyShared
                 releases.record(lstat(control, &info) == 0)
             }
         }
-        let runtime = CoreRuntime(overrides: overrides)
+        let runtime = try CoreRuntime(overrides: overrides)
         // Also when a check below fails; a second stop does nothing.
         defer { runtime.stop() }
         await runtime.start()
@@ -258,7 +258,7 @@ import WiettyShared
         defer { unlink(blocker) }
         let paths = testCoreEndpoints()
         let endpoints = LocalEndpoints(control: paths.control, stream: blocker + "/s.sock")
-        let runtime = CoreRuntime(overrides: overrides(place, endpoints: endpoints))
+        let runtime = try CoreRuntime(overrides: overrides(place, endpoints: endpoints))
         // Also when a check below fails; a second stop does nothing.
         defer { runtime.stop() }
         let reason = try #require(runtime.setupError)
@@ -280,7 +280,7 @@ import WiettyShared
     @Test func anEmptyControlPathIsAnUnreachableSection() async throws {
         let place = try Place()
         let endpoints = LocalEndpoints(control: "", stream: testCoreEndpoints().stream)
-        let runtime = CoreRuntime(overrides: overrides(place, endpoints: endpoints))
+        let runtime = try CoreRuntime(overrides: overrides(place, endpoints: endpoints))
         // Also when a check below fails; a second stop does nothing.
         defer { runtime.stop() }
         let here = FileManager.default.currentDirectoryPath
@@ -303,7 +303,7 @@ import WiettyShared
         let place = try Place()
         let unusual = TerminalProfileSettingsTests.unusual
         try place.profileFile.write(unusual.settings)
-        let runtime = CoreRuntime(overrides: overrides(place))
+        let runtime = try CoreRuntime(overrides: overrides(place))
         // Also when a check below fails; a second stop does nothing.
         defer { runtime.stop() }
         #expect(runtime.stack.profile == unusual)
@@ -311,7 +311,7 @@ import WiettyShared
 
     @Test func aProfileRequestReachesTheStackAndTheFile() async throws {
         let place = try Place()
-        let runtime = CoreRuntime(overrides: overrides(place))
+        let runtime = try CoreRuntime(overrides: overrides(place))
         // Also when a check below fails; a second stop does nothing.
         defer { runtime.stop() }
         await runtime.start()
@@ -329,7 +329,7 @@ import WiettyShared
 
     @Test func theSettingsPartNamesThisBuildAndTheSetupError() async throws {
         let place = try Place()
-        let runtime = CoreRuntime(overrides: overrides(place))
+        let runtime = try CoreRuntime(overrides: overrides(place))
         // Also when a check below fails; a second stop does nothing.
         defer { runtime.stop() }
         await runtime.start()
@@ -346,7 +346,7 @@ import WiettyShared
 
     @Test func onServerStopReachesTheDispatcher() async throws {
         let place = try Place()
-        let runtime = CoreRuntime(overrides: overrides(place))
+        let runtime = try CoreRuntime(overrides: overrides(place))
         // Also when a check below fails; a second stop does nothing.
         defer { runtime.stop() }
         var stops = 0
@@ -364,9 +364,127 @@ import WiettyShared
         await finish(runtime)
     }
 
+    /// Whether a client connects to the Unix socket at `path`.
+    private func connects(to path: String) -> Bool {
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        withUnsafeMutableBytes(of: &addr.sun_path) { $0.copyBytes(from: Array(path.utf8)) }
+        addr.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+        return withUnsafePointer(to: &addr) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        } == 0
+    }
+
+    /// A socket file nobody listens on, as a core that died leaves one: bound, then
+    /// closed without an unlink.
+    private func leaveStaleSocket(at path: String) throws {
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        try #require(fd >= 0)
+        defer { close(fd) }
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        withUnsafeMutableBytes(of: &addr.sun_path) { $0.copyBytes(from: Array(path.utf8)) }
+        addr.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+        let bound = withUnsafePointer(to: &addr) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        try #require(bound == 0)
+    }
+
+    /// A second core on the same lock is refused before it binds anything: neither of
+    /// its socket paths exists afterwards, and the first core's are untouched.
+    @Test func theLockIsTakenBeforeAnythingIsBound() throws {
+        let place = try Place()
+        let lock = place.directory.appendingPathComponent(ServerLock.fileName)
+        var first = overrides(place)
+        first.lock = lock
+        let runtime = try CoreRuntime(overrides: first)
+        defer { runtime.stop() }
+        let other = testCoreEndpoints()
+        var second = overrides(place, endpoints: other)
+        second.lock = lock
+
+        #expect(throws: ServerLockError.held) { _ = try CoreRuntime(overrides: second) }
+
+        #expect(!FileManager.default.fileExists(atPath: other.control))
+        #expect(!FileManager.default.fileExists(atPath: other.stream))
+        #expect(isSocket(runtime.endpoints.stream))
+    }
+
+    /// The lock is the core's for its life: once it is stopped and let go, another
+    /// core takes the same lock.
+    @Test func aCoreThatEndsFreesTheLock() throws {
+        let place = try Place()
+        let lock = place.directory.appendingPathComponent(ServerLock.fileName)
+        var first = overrides(place)
+        first.lock = lock
+        var runtime: CoreRuntime? = try CoreRuntime(overrides: first)
+        runtime?.stop()
+        runtime = nil
+        var second = overrides(place)
+        second.lock = lock
+
+        let next = try CoreRuntime(overrides: second)
+        next.stop()
+    }
+
+    /// Sockets of a test's own are shared with nobody, so with no lock given none is
+    /// taken: two such cores are both made.
+    @Test func endpointsOfTheTestsOwnTakeNoLock() throws {
+        let place = try Place()
+        let one = try CoreRuntime(overrides: overrides(place))
+        defer { one.stop() }
+        let two = try CoreRuntime(overrides: overrides(place))
+        defer { two.stop() }
+        #expect(one.endpoints != two.endpoints)
+    }
+
+    /// The launch's core listens on the settings directory's fixed names and locks its
+    /// `server.lock`. Not by making a default core here: the test host has one.
+    @Test func theDefaultEndpointsAreTheFixedNamesOfTheSettingsDirectory() {
+        let url = TestScratch.root.appendingPathComponent("settings-\(UUID().uuidString.prefix(8))",
+                                                          isDirectory: true)
+        #expect(CoreRuntime.defaultEndpoints(in: url) == LocalSocketPaths.fixed(in: url))
+        #expect(CoreRuntime.defaultLock(in: url) == url.appendingPathComponent("server.lock"))
+    }
+
+    /// A core that died leaves its socket files behind. The core that holds the lock
+    /// is the directory's only server, and binding replaces both files: it starts and
+    /// listens on both paths.
+    @Test func aCoreStartsOverTheSocketsADeadOneLeft() async throws {
+        let place = try Place()
+        let endpoints = testCoreEndpoints()
+        try leaveStaleSocket(at: endpoints.control)
+        try leaveStaleSocket(at: endpoints.stream)
+        defer {
+            unlink(endpoints.control)
+            unlink(endpoints.stream)
+        }
+        #expect(isSocket(endpoints.control) && !connects(to: endpoints.control))
+        #expect(isSocket(endpoints.stream) && !connects(to: endpoints.stream))
+        var given = overrides(place, endpoints: endpoints)
+        given.lock = place.directory.appendingPathComponent(ServerLock.fileName)
+        let runtime = try CoreRuntime(overrides: given)
+        defer { runtime.stop() }
+        #expect(runtime.setupError == nil)
+
+        await runtime.start()
+
+        #expect(connects(to: endpoints.control))
+        #expect(connects(to: endpoints.stream))
+        await finish(runtime)
+    }
+
     @Test func theStoresScrollbackReachesTheService() throws {
         let place = try Place()
-        let runtime = CoreRuntime(overrides: overrides(place))
+        let runtime = try CoreRuntime(overrides: overrides(place))
         // Also when a check below fails; a second stop does nothing.
         defer { runtime.stop() }
         runtime.store.scrollbackLines = 4321

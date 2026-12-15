@@ -130,6 +130,13 @@ The files are plaintext, so no secret is ever written to them.
   `UserDefaults`, neither the token nor the old settings. See remote-access.md,
   "Security".
 - Each remote **connection token** stays in the Keychain (see remote-access.md).
+- **The server's lock and sockets** are beside them too: `server.lock`, which the one
+  server of the directory holds for as long as it runs and which is never removed, and
+  `control.sock` and `stream.sock`, its two sockets (in the temporary directory instead
+  when the directory's path is too long for a socket). The lock is taken before anything
+  else is written, so two Wiettys on one directory never both write these files: the
+  second is a window on the first one's server. See terminal.md, "One server per
+  settings directory".
 - **Runtime and UI state** stays in `UserDefaults`: sidebar section collapse
   (`SectionCollapseState`), update check state (`UpdateService`), and remote
   connection metadata (`wietty.remote.connections`).

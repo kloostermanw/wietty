@@ -4,7 +4,8 @@ import Foundation
 /// Tears every terminal down when the app quits, because nothing else will: the
 /// window's panes first, then the core (`CoreRuntime.stop`, through `ServerRuntime`),
 /// which stops the control channel, closes every terminal and stops the stream server,
-/// unlinking both sockets.
+/// unlinking both sockets. A window on another app's core stops nothing: its
+/// `stopCore` does nothing.
 ///
 /// A PTY the app spawned cannot outlive it usefully, and an object still alive at
 /// exit gets no `deinit`, so without this every pane's bridge socket and the core's

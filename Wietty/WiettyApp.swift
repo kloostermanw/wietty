@@ -17,7 +17,8 @@ struct WiettyApp: App {
     /// that closes the panes and stops it when the app quits. Owned here rather than by
     /// `ContentView`, because what runs is the app's business and phase 5 makes it
     /// outlive any window. The one thing of the frontend that holds the core (see
-    /// `ServerRuntime`).
+    /// `ServerRuntime`), or none when another Wietty's core serves the settings
+    /// directory.
     @State private var runtime: ServerRuntime
     @State private var updates = UpdateService()
     @State private var remoteConnections: RemoteConnectionsStore
@@ -62,29 +63,32 @@ struct WiettyApp: App {
     static let mainWindowID = "main"
 
     init() {
-        // The core first: it raises the descriptor limit, sweeps the sockets of runs
-        // that are gone, and names the two sockets the window connects to.
+        // The core first: it takes the settings directory's lock, raises the
+        // descriptor limit, sweeps the sockets of runs that are gone, and names the two
+        // sockets the window connects to. When another Wietty's core holds the lock,
+        // none is made here and the window connects to that one's sockets.
         let core = ServerRuntime()
         _runtime = State(wrappedValue: core)
+        // The local section's store before the stack, which reads the server's setup
+        // error from its `settings`. Its socket is the core's; an empty path is one
+        // the core could not name, which the store finds unreachable.
+        let local = WorkspaceStore.local(path: {
+            let path = core.endpoints.control
+            return path.isEmpty ? nil : path
+        })
+        _localWorkspaces = State(wrappedValue: local)
         // Before the stack, which builds the remote panes on it.
         let connections = RemoteConnectionsStore()
-        let stack = TerminalStack(streamPath: core.endpoints.stream, coreSetupError: core.setupError,
+        let stack = TerminalStack(streamPath: core.endpoints.stream,
+                                  coreSetupError: { local.settings?.server?.setupError },
                                   remoteConnections: connections)
         _terminals = State(wrappedValue: stack)
         let paneSelection = TerminalSelection()
         let paneRouter = PaneRouter()
         _selection = State(wrappedValue: paneSelection)
         _router = State(wrappedValue: paneRouter)
-        // Before any scene exists. See `TerminalSelectionWiring`.
-        //
-        // The local section's store is made first, because the selection names one
-        // of its rows. Its socket is the core's; an empty path is one the core could
-        // not name, which the store finds unreachable.
-        let local = WorkspaceStore.local(path: {
-            let path = core.endpoints.control
-            return path.isEmpty ? nil : path
-        })
-        _localWorkspaces = State(wrappedValue: local)
+        // Before any scene exists. See `TerminalSelectionWiring`. The selection names
+        // one of the local store's rows.
         TerminalSelectionWiring.connect(selection: paneSelection, router: paneRouter, local: local)
         // Converted in the closure, so the sender compares profiles, not their wire form.
         let configuration = stack.configuration

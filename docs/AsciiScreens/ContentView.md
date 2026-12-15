@@ -948,11 +948,16 @@ message, and the workspace stays where it was.
 
 The error alert can appear on launch, before the user has clicked anything: a notice
 the server raised at launch (an unreadable settings file), and the window's own
-sentence, which one thing sets from the `.task`: `terminals.setupError`, which is
-libghostty or the bundled helper failing to start, or the local stream socket that
-every pane connects to failing to bind. There is nothing to fall back
-to, so that message is all the user gets and it has to say what they can do about
-it.
+sentence, which the `.task` sets (`WindowNotice.atLaunch`): `terminals.setupError`,
+which is libghostty or the bundled helper failing to start, the window's settings file
+that could not be read, and a server that could not be started at all
+(`runtime.failure`, "Could not start the server: " and the error), joined by blank
+lines. The local stream socket that every pane connects to failing to bind is the
+server's, and arrives with the local store's `settings` (`server.setupError`) after
+the launch: an `onChange` of it sets the window's sentence once when it arrives, when
+it is what `terminals.setupError` says (no failure of the window's own comes first).
+There is nothing to fall back to, so that message is all the user gets and it has to
+say what they can do about it.
 
 Alongside the six alerts, `ContentView` hosts four sheets. Two are the section's management: Manage groups… (`ManageGroupsSheet`, see `ManageGroupsSheet.md`) and the `+`'s folder browser (`DirectoryBrowserView`, see `DirectoryBrowserView.md`). The other two follow. `ConfigApprovalView`, on
 `approvalAsked` (a `WorkspaceAddress`: the section and the workspace), asks whether the
@@ -980,12 +985,15 @@ row shown it reports through the window's own sentence (`WindowNotice`) rather t
 
 The view holds no `ProjectStore` and no core object, and is handed none: the core
 (`CoreRuntime`) is made and held by `ServerRuntime`, the one file of the frontend
-that names a core type (`FrontendBoundaryTests` fails for any other). The `.task`
+that names a core type (`FrontendBoundaryTests` fails for any other), or not made at
+all when another Wietty's core holds the settings directory's lock, and this window
+is then a window on that core. The `.task`
 runs the window's own steps first (the memory monitor, the setup error as the
-window's own sentence, `terminals.setupError`, which says libghostty, the helper or
-the core's stream socket, in that order, and the wiring of typed keys, pane
-closes and the stores' events), then awaits `runtime.start(panes:)`, which makes the
-quit teardown once and runs the core's steps in this order: the periodic refresh,
+window's own sentence, `terminals.setupError`, which says libghostty or the helper,
+then the window's settings failure and `runtime.failure`, and the wiring of typed
+keys, pane closes and the stores' events), then awaits `runtime.start(panes:)`, which
+makes the quit teardown once and, when this app hosts the core, runs the core's
+steps in this order (a window on another core calls `whenControlIsUp` at once): the periodic refresh,
 `clearDeadSessions()`, the session monitor handed the store's `handle`, then the
 servers, calling `whenControlIsUp` (which starts `localWorkspaces`) once the control
 socket listens. Nothing of the window runs after the monitor has started
