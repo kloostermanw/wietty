@@ -958,7 +958,7 @@ One method asks the server to stop. Like the settings it is served on the Unix s
 
 | Method | Params | Result | Errors |
 |---|---|---|---|
-| `server.stop` | none, whatever comes with it is not read | `{}` | `failed` "This server cannot be stopped by request." when nobody owns the process's stop (the app, which hosts its own core) |
+| `server.stop` | none, whatever comes with it is not read | `{}` | `failed` "This server cannot be stopped by request." when nobody owns the process's stop (a `CoreRuntime` no handler was given, which today is only one made in a test; `wietty-server` always gives one) |
 
 The answer is written first. The server runs its stop handler once, a short while after answering (100 ms), so the answer is on its way before the process goes. A client that is answered `{}` should expect the connection to end.
 

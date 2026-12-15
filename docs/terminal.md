@@ -1516,7 +1516,12 @@ an ioctl. The failure is silent and does not look like a spawn bug: the shell re
 `tpgid = 0`, cannot open `/dev/tty`, and has `monitor` off, so `^C` reaches nothing. The foreground
 command keeps running while the session echoes keystrokes and executes none of them, which reads as a
 hang. `forkpty` does the `setsid` and the `TIOCSCTTY` itself. `PTYProcessLauncher` may keep using
-`posix_spawn`, because a logged managed process has no interactive job control to lose.
+`posix_spawn`, because a logged managed process has no interactive job control to lose. It opens the
+pty's slave with `O_NOCTTY`: the server is a session leader with no controlling terminal, and such a
+process acquires a terminal it opens without that flag, so the first managed process's pty would
+become the server's controlling terminal and every managed process a background group of it (a
+program that sets raw mode on its input could then be stopped with SIGTTOU or SIGTTIN). `forkpty`
+gives the parent no terminal of its own.
 
 **`killpg` fails with ESRCH until the child's `setsid` lands.** `forkpty` performs it inside the child,
 so between the parent returning from the fork and the child reaching that call the child is still in
@@ -1771,9 +1776,12 @@ channel's), and follows no symbolic link. It also removes a
 `.wty-` bind directory a crash left behind, when it is older than an hour and holds nothing but at
 most its socket, and the `ipx-` sockets of older builds, which carry no pid and are swept by age (one
 hour, `LocalSocketPaths.staleAge`). At quit `TerminalQuitTeardown` closes every pane, which stops
-every bridge, so a clean quit leaves no bridge socket to sweep. A server that stops (`CoreRuntime.stop`)
-stops the control channel's server, closes every terminal and stops the stream's server, so a clean
-stop leaves nothing either.
+every bridge, so a clean quit leaves no bridge socket to sweep. A window that crashed leaves its
+bridge sockets, and the sweep of the next server removes them, since their owner's pid is gone;
+because a server now runs for a long time, across many windows, those stay in the temp directory
+until the next server starts. A server that stops (`CoreRuntime.stop`)
+stops the control channel's server, ends every managed process, test and check, closes every
+terminal and stops the stream's server, so a clean stop leaves nothing either.
 
 **Each live local terminal costs the app four descriptors**: its pty's master, the socket its bridge
 accepted from the helper, its link's socket and the server's end of it, plus what libghostty's surface
@@ -2171,17 +2179,29 @@ seconds in all (the request's answer and the control socket going), then quits t
 way, so the panes close as at any quit (`ServerControl.stopAndQuit`). With no server to stop it is a
 plain quit, and so it is when the request gets no answer in that time or the server still answers
 after it. A server that did not answer then keeps running, and keeps the directory's lock, after
-the app has quit: stop that one by hand (below). The stop ends every terminal, managed process, test and check of the server. While a stop
-or a restart runs the item is disabled and a second one does nothing (`ServerRuntime.isControlling`).
+the app has quit: stop that one by hand (below). The stop ends every terminal, managed process, test and check of the server.
+The control socket goes first, then each job's process group is sent SIGTERM, and SIGKILL when it
+is still there after 800 ms (`ProcessShutdown`); the server waits for them at most one second in all
+(`CoreRuntime.jobShutdownBound`), so a job that ignores SIGTERM does not outlive it, and nothing it
+ran is restarted. A daemon whose start command has exited has no process of the server's to end,
+and its service keeps running. While a stop
+or a restart runs the item is disabled and a second one does nothing (`ServerRuntime.isControlling`),
+and so it is while the window still waits for the server it found or launched at its start, so the
+app never quits leaving a server that comes up after it with no window.
 A window whose server was stopped by another window (two windows on one settings directory) stays
 unreachable until its app is launched again: nothing launches a server for it in the meantime. A server that
 refuses ("This server cannot be stopped by request.") is said in the window's alert, and the app
 stays. Plain ⌘Q stays what it was: the window closes and the server keeps serving. Without a
-window, stop it by hand: `pkill -x wietty-server` sends SIGTERM (the server closes every terminal,
+window, stop it by hand: `pkill -x wietty-server` sends SIGTERM (the server ends every managed process, test and check, closes every terminal,
 removes both sockets and exits 0), or quit the `wietty-server` process in Activity Monitor. `pkill`
 stops the server of every settings directory on the Mac, so with a build running beside an installed
 Wietty (`WIETTY_CONFIG_DIR`) pick the one process in Activity Monitor or by its pid instead. A client
 can also send `server.stop` on the local control socket.
+
+While no window is open nothing becomes a notification: a bell, an OSC 9 or OSC 777 notification
+and a program status reach the user only through a window, which reads them as events
+(`ControlEventRouter`, `docs/notifications.md`). What the server's terminals and agents ring after
+⌘Q posts nothing, and the next window shows only the row's attention marker (🔔) and its status.
 
 **A server of another build.** The window compares the build the server names in its `settings`
 part (`server.build`) with its own (`BuildIdentity.current`) once the local store is connected.
@@ -2200,7 +2220,12 @@ tried again. Nothing is asked for a server that names no build, nor when either 
 known (`BuildIdentity.isKnown`, which fails for a build that could not find its own images), since
 two such identities say nothing of the code behind them (`ServerMismatch.asks`). Like Quit and Stop
 Server, a restart ends every managed process, test and check as well as every terminal, though the
-sentence counts terminals only. Two apps of different builds on one settings directory each ask
+sentence counts terminals only. An old server whose app bundle was moved or deleted since it
+started, or that ran from a translocated copy, keeps serving, but every terminal it opens afterwards
+is given a terminfo directory that no longer exists (`BundledTerminfo.directory` is resolved once,
+from the bundle the server was launched from), so ncurses programs fail there; a bundle replaced in
+place at the same path is fine. The alert comes as soon as the window connects, and Keep is what
+leaves a server in that state. Two apps of different builds on one settings directory each ask
 about the other's server, and nothing settles that for them: each restart is a press of its own, so
 it never loops by itself.
 
@@ -2290,9 +2315,9 @@ stack. The app holds the pane's side of the stream: `GhosttySurfaceHost`, the on
 libghostty and an `NSView`, the panes that make every surface and its bridge (`TerminalPanes`,
 `TerminalBridge`, `LocalSocketLink`), the pane's grid (`PaneGrid`, `OwnPaneGrid`) and the padding the
 host reads (`GhosttyPadding`). The core holds no surface host at all. The pane's bytes reach the core's terminal only through the stream. The
-split is not for reuse. It is so the compiler refuses an import of the UI on the side that will become
-a separate process in phase 5 of issue
-#84, years before the process is cut.
+split is not for reuse. It is so the compiler refuses an import of the UI on the side that is a
+separate process, `wietty-server` (phase 5 of issue #84), whose executable links `WiettyCore` and
+no window.
 
 Two seams follow from it and are worth knowing before changing this code.
 

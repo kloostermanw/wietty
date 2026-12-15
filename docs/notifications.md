@@ -238,6 +238,14 @@ announced when it is back: what is still open shows as the row's 🔔 and its st
 The rules a watcher of successive states needed for that (the first state adopted in
 silence, what was known kept through a drop) went with it.
 
+For the same reason nothing is posted while no window is open. The server is a process
+of its own and keeps running after ⌘Q, with its terminals and agents, but it posts
+nothing itself: a notification is posted by a window, from the events its stores read.
+A bell, an OSC 9 or OSC 777 notification or a program status raised while no window is
+open reaches nobody, and the next window, which is sent none of the past events, shows
+only the row's 🔔 and its status. That is a limit of the server process (phase 5 of
+issue #84), not a rule of `BellAlert`.
+
 Two Macs that are both the user's each post a banner for one bell, as they did. So
 does an iPad whose app is in the foreground and connected to the Mac that rang: it
 reads the same events, posts its own notification unless its pane shows the row, and

@@ -298,8 +298,8 @@ enum LocalWorkspaces {
 }
 
 extension WorkspaceStore {
-    /// The store of this Mac's own section: the control channel of this app's core,
-    /// over its Unix socket.
+    /// The store of this Mac's own section: the control channel of this Mac's server
+    /// (`wietty-server`), over its Unix socket.
     ///
     /// It has no probe. There is no HTTP beside a Unix socket to ask why a link
     /// closed, and nothing to learn: no token to be wrong, and no older server to be
