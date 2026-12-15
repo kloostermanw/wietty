@@ -44,6 +44,11 @@ the keys you type reach the session.
    reach the session. Colors and screen updates render live.
 6. Turn the toggle off to stop the server. Open pages can no longer connect.
 
+The LAN server runs in Wietty's server process (`wietty-server`), not in the window. With
+remote access on it keeps listening after Wietty is quit, so quitting does not turn it off:
+turning remote access off in Settings does (or stopping the server, see "What quitting does"
+in `docs/terminal.md`).
+
 If the server cannot start (for example the remote port is already in use),
 the Settings section shows the error instead of a URL, so you can pick a free
 port.

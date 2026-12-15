@@ -76,7 +76,11 @@ or
 claude mcp add --scope user --transport http wietty http://127.0.0.1:7433/mcp
 ```
 
-The app must be running for the endpoint to be reachable.
+The endpoint is served by Wietty's server (`wietty-server`), not by the window. The server
+starts with the first Wietty window and keeps running after the window is quit, so the
+endpoint answers with no window open and no Dock icon. It is reachable for as long as the
+server runs; stopping the server (see "What quitting does" in `docs/terminal.md`) takes it
+away.
 
 ## Tools
 
