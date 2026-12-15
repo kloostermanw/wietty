@@ -8,7 +8,8 @@ import WiettyShared
 /// (`server.build`), and the window knows its own (`BuildIdentity.current`). A server
 /// that differs runs other code than this window was built with, most often an older
 /// server still running after an update. The window then asks once whether to restart
-/// it ("Restart Server") or leave it ("Keep"); a restart closes every terminal it has.
+/// it ("Restart Server") or leave it ("Keep"); a restart closes every terminal it has
+/// and ends every managed process, test and check.
 enum ServerMismatch {
     /// The button that stops the server and launches this app's own.
     static let restart = "Restart Server"
@@ -39,6 +40,39 @@ enum ServerMismatch {
     static func asks(server: String?, own: String, kept: Set<String>) -> Bool {
         guard let server, BuildIdentity.isKnown(server), BuildIdentity.isKnown(own) else { return false }
         return server != own && !kept.contains(server)
+    }
+
+    /// What the window does with its question when the local store's server is known.
+    enum Step: Equatable {
+        /// Put this question up.
+        case ask(WindowChoice)
+        /// Take the question shown back: the server it asked about is no longer there.
+        case takeBack
+        /// Leave the alert as it is.
+        case nothing
+    }
+
+    /// The window's decision for the server it is connected to.
+    ///
+    /// - Parameters:
+    ///   - server: the build the connected server names, or nil while the store is not
+    ///     connected (a question shown then stays: a drop says nothing of the server).
+    ///   - own: this window's build.
+    ///   - kept: the builds Keep was pressed for.
+    ///   - shown: the question the window has up, or nil.
+    ///   - terminals: the open terminals, for the sentence.
+    ///
+    /// A server that `asks` is asked about, unless a question about that build is up
+    /// already. A server that does not ask (this window's build, a kept one, one not
+    /// known) takes back a question still up.
+    static func step(server: String?, own: String, kept: Set<String>, shown: WindowChoice?,
+                     terminals: Int) -> Step {
+        guard let server else { return .nothing }
+        if asks(server: server, own: own, kept: kept) {
+            if shown?.build == server { return .nothing }
+            return .ask(.mismatch(build: server, terminals: terminals))
+        }
+        return shown == nil ? .nothing : .takeBack
     }
 
     /// How many terminals a restart closes: the rows, over all workspaces, that have a

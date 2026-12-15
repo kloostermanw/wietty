@@ -141,13 +141,14 @@ which it does not replace:
 ```
 
 ⌘Q closes the window only and leaves the server running. Quit and Stop Server sends
-`server.stop` on the local store, waits at most two seconds for the server's control
-socket to go, then quits the ordinary way (`NSApp.terminate`), so the panes are closed as
+`server.stop` on the local store, waits at most two seconds in all for the answer and for
+the server's control socket to go, then quits the ordinary way (`NSApp.terminate`), so the panes are closed as
 at any quit (`ServerControl.stopAndQuit`). With no server to stop it is a plain quit, and
 so it is when the request gets no answer or the server is still up after two seconds. A
 refusal ("This server cannot be stopped by request.") is said in the window's alert and
-the app stays. It owns `WindowNotice` above the window for that reason: a scene's
-`commands` cannot reach a view's `@State`.
+the app stays. The item is disabled while a stop or a restart runs
+(`ServerRuntime.isControlling`). The app owns `WindowNotice` above the window for that
+reason: a scene's `commands` cannot reach a view's `@State`.
 
 The menu item opens or focuses the main window before setting the override, the way a
 tapped bell notification does, since the window can be closed while the app runs and a
@@ -882,13 +883,14 @@ means) is taken back.
   (windowNotice.choice != nil, and no window sentence before it)
 ```
 
-Keep is the cancel action and the default button (`.keyboardShortcut(.defaultAction)`),
-so neither Return nor Escape restarts a server: Restart Server is the destructive one and
-is only ever clicked. Keep remembers the build in memory (`keptBuilds`) until the app
+Keep is marked as the default action (`.keyboardShortcut(.defaultAction)`) and the cancel
+action (`role: .cancel`), and Restart Server as the destructive one. Which key reaches which
+button is SwiftUI's, and only a look at the running app shows it. Keep remembers the build in memory (`keptBuilds`) until the app
 quits, and nothing is written. Restart Server runs `ServerControl.restart`: `server.stop`
-on the local store, a wait of at most two seconds for the old server to go, then this
-app's own is found or launched (`ServerRuntime.findOrLaunch`) and the local store is
-started on it. A refusal, an old server that does not go, or a new one that does not come
+on the local store, a wait of at most five seconds in all for the old server to go, then
+this app's own is found or launched (`ServerRuntime.findOrLaunch`) and the local store is
+started on it. It ends every managed process, test and check as well as every terminal,
+though the sentence counts terminals only. A refusal, an old server that does not go, or a new one that does not come
 up is the window's sentence (the refusal's words, else "Could not start the server."),
 and nothing is tried again. A restarted server has this window's build, so the question
 does not come back. Either button is one press as OK is, paired by `PresentedAlert`, and

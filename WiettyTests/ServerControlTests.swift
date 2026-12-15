@@ -63,9 +63,24 @@ import WiettyShared
                                    requestTimeout: .seconds(3600), retryDelay: .seconds(3600))
         }
 
+        /// The time the stop's budget is read from. Still unless the request's wait
+        /// moves it.
+        var clock = ContinuousClock.now
+        /// Whether the request's wait ends at once, having taken the whole of what it was
+        /// given (a server that never answers), instead of lasting until it is cancelled.
+        var requestWaitRunsOut = false
+
         var control: ServerControl {
             let world = world
-            return ServerControl(store: store, runtime: runtime, sleep: { await world.sleep($0) })
+            return ServerControl(store: store, runtime: runtime, sleep: { await world.sleep($0) },
+                                 requestWait: { [unowned self] duration in
+                                     if requestWaitRunsOut {
+                                         clock += duration
+                                     } else {
+                                         try? await Task.sleep(for: .seconds(3600))
+                                     }
+                                 },
+                                 now: { [unowned self] in clock })
         }
 
         var link: FakeControlLink { links[links.count - 1] }
@@ -116,7 +131,7 @@ import WiettyShared
     }
 
     @Test func stopGivesUpAfterTwoSeconds() async {
-        let rig = Rig(answers: Array(repeating: true, count: 100))
+        let rig = Rig(answers: Array(repeating: true, count: 200))
         await rig.connect()
         let control = rig.control
         let stop = Task { await control.stop() }
@@ -171,6 +186,48 @@ import WiettyShared
         #expect(ServerControl.refusal(ControlError(code: "failed", message: "")) == "No reason was given (failed).")
     }
 
+    /// An error that is not the channel's says nothing anybody is shown: it is taken as
+    /// no answer, so the stop waits for the socket to go.
+    @Test func anErrorThatIsNotTheChannelsIsNoRefusal() {
+        struct Other: Error {}
+        #expect(ServerControl.refusal(Other()) == nil)
+        #expect(ServerControl.refusal(CancellationError()) == nil)
+    }
+
+    /// A server that is connected and never answers holds the stop no longer than its
+    /// budget: the request's wait takes all of it, so no probe interval is left.
+    @Test func aRequestThatIsNeverAnsweredEndsWithinTheBudget() async {
+        let rig = Rig(answers: Array(repeating: true, count: 200))
+        await rig.connect()
+        rig.requestWaitRunsOut = true
+        #expect(await rig.control.stop() == .unanswered)
+        #expect(rig.world.sleeps.isEmpty)
+        #expect(rig.requests.filter { $0.method == ControlMethod.serverStop }.count == 1)
+    }
+
+    /// The same request, gone while the request waited: stopped.
+    @Test func aServerThatGoesWhileTheRequestWaitsIsStopped() async {
+        let rig = Rig(answers: [true, false])
+        await rig.connect()
+        rig.requestWaitRunsOut = true
+        #expect(await rig.control.stop() == .stopped)
+        #expect(rig.world.sleeps.isEmpty)
+    }
+
+    /// Restart Server waits five seconds for the old server to go, Quit and Stop Server
+    /// two.
+    @Test func restartWaitsLongerThanQuit() async {
+        #expect(ServerControl.stopLimit * 50 == 2000)
+        #expect(ServerControl.restartStopLimit * 50 == 5000)
+        let rig = Rig(answers: Array(repeating: true, count: 200))
+        await rig.connect()
+        let control = rig.control
+        let restart = Task { await control.restart() }
+        await rig.answerStop()
+        #expect(await restart.value == .failed("Could not start the server."))
+        #expect(rig.world.sleeps.count == ServerControl.restartStopLimit)
+    }
+
     // MARK: Restart
 
     @Test func restartStopsThenLaunchesThenStartsTheStore() async {
@@ -213,7 +270,7 @@ import WiettyShared
     /// An old server still answering after two seconds is not restarted, and nothing
     /// is tried again.
     @Test func aServerThatDoesNotGoIsNotRestarted() async {
-        let rig = Rig(answers: Array(repeating: true, count: 100))
+        let rig = Rig(answers: Array(repeating: true, count: 200))
         await rig.connect()
         let control = rig.control
         let restart = Task { await control.restart() }
@@ -269,7 +326,7 @@ import WiettyShared
 
     /// A server still up after two seconds does not keep the app from quitting.
     @Test func quitAfterTwoSecondsAllTheSame() async {
-        let rig = Rig(answers: Array(repeating: true, count: 100))
+        let rig = Rig(answers: Array(repeating: true, count: 200))
         await rig.connect()
         let quit = await stopAndQuit(rig)
         #expect(quit.terminated == 1)
@@ -284,6 +341,59 @@ import WiettyShared
     }
 
     /// A refusal is said, in the server's words, and the app stays.
+    /// A server that never answers: the app quits once the budget is spent, and the
+    /// request's late refusal changes nothing.
+    @Test func quitWhenTheRequestIsNeverAnswered() async {
+        let rig = Rig(answers: Array(repeating: true, count: 200))
+        await rig.connect()
+        rig.requestWaitRunsOut = true
+        let quit = await stopAndQuit(rig, answer: .none)
+        #expect(quit.terminated == 1)
+        #expect(rig.world.sleeps.isEmpty)
+        await rig.answerStop(with: Self.refusal)
+        for _ in 0..<20 { await Task.yield() }
+        #expect(quit.said.isEmpty)
+        #expect(quit.terminated == 1)
+    }
+
+    /// A second Quit and Stop Server while the first waits does nothing: one request,
+    /// one quit. A restart meanwhile does nothing either.
+    @Test func aSecondRunWhileOneIsUnderWayDoesNothing() async {
+        let rig = Rig(answers: [true, false])
+        await rig.connect()
+        let quit = Quit()
+        let control = rig.control
+        let first = Task {
+            await control.stopAndQuit(say: { quit.said.append($0) }, terminate: { quit.terminated += 1 })
+        }
+        await controlUntil("the first request") { rig.requests.contains { $0.method == ControlMethod.serverStop } }
+        #expect(rig.runtime.isControlling)
+        await control.stopAndQuit(say: { quit.said.append($0) }, terminate: { quit.terminated += 1 })
+        #expect(await control.restart() == .busy)
+        #expect(quit.terminated == 0)
+        await rig.answerStop()
+        await first.value
+        #expect(quit.terminated == 1)
+        #expect(rig.requests.filter { $0.method == ControlMethod.serverStop }.count == 1)
+        #expect(rig.launcher.launches == 0)
+        #expect(!rig.runtime.isControlling)
+    }
+
+    /// The same for a restart under way: Quit and Stop Server does nothing until it ends.
+    @Test func quitDuringARestartDoesNothing() async {
+        let rig = Rig(answers: [true, false, false, true])
+        await rig.connect()
+        let quit = Quit()
+        let control = rig.control
+        let restart = Task { await control.restart() }
+        await controlUntil("the restart's request") { rig.requests.contains { $0.method == ControlMethod.serverStop } }
+        await control.stopAndQuit(say: { quit.said.append($0) }, terminate: { quit.terminated += 1 })
+        #expect(quit.terminated == 0)
+        await rig.answerStop()
+        #expect(await restart.value == .restarted)
+        #expect(!rig.runtime.isControlling)
+    }
+
     @Test func aRefusedStopIsSaidAndNothingQuits() async {
         let rig = Rig(answers: [true, true])
         await rig.connect()
