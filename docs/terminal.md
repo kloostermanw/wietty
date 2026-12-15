@@ -2170,7 +2170,9 @@ when the request gets no answer or the server still answers after two seconds. A
 refuses ("This server cannot be stopped by request.") is said in the window's alert, and the app
 stays. Plain ⌘Q stays what it was: the window closes and the server keeps serving. Without a
 window, stop it by hand: `pkill -x wietty-server` sends SIGTERM (the server closes every terminal,
-removes both sockets and exits 0), or quit the `wietty-server` process in Activity Monitor. A client
+removes both sockets and exits 0), or quit the `wietty-server` process in Activity Monitor. `pkill`
+stops the server of every settings directory on the Mac, so with a build running beside an installed
+Wietty (`WIETTY_CONFIG_DIR`) pick the one process in Activity Monitor or by its pid instead. A client
 can also send `server.stop` on the local control socket.
 
 **A server of another build.** The window compares the build the server names in its `settings`
