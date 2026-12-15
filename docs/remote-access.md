@@ -1632,8 +1632,17 @@ wifi, on both the served and controlling side:
 - A shared token is required on every HTTP request and on every WebSocket
   handshake (`/attach` and `/control`), whether the caller is a browser or
   another Wietty instance. A missing or wrong token is rejected. The
-  token is generated on first use and persisted; a remote connection stores
-  its own copy of the target instance's token.
+  token is generated on first use and kept in the settings directory, in
+  `remote-token` beside `config` (`RemoteAccessToken`), a file of mode 0600
+  that only the user can read. It is read once per run and never logged. A
+  launch that finds no file takes, once, the token older builds kept in
+  `UserDefaults` (`wietty.remote.token`) and writes it to the file, leaving
+  the old value in place for an older build. A server whose settings
+  directory was moved (`WIETTY_CONFIG_DIR`) reads no `UserDefaults` at all, so
+  it generates a token of its own and never takes over the installed Wietty's.
+  A file that cannot be written leaves the token for that run only, and the
+  server says "Could not save the remote access token." as a notice. A remote
+  connection stores its own copy of the target instance's token.
 - Traffic is plain HTTP and WebSocket on the LAN. It is not encrypted, for
   either the browser client or instance to instance control traffic.
 

@@ -122,7 +122,12 @@ Lists are flattened into indexed keys, all in `config`:
 
 The files are plaintext, so no secret is ever written to them.
 
-- The **remote access token** stays in `UserDefaults` (`wietty.remote.token`).
+- The **remote access token** is in a file of its own beside them, `remote-token`
+  (mode 0600), never in `config`. A first launch with no such file takes the token
+  older builds kept in `UserDefaults` (`wietty.remote.token`) and leaves that key in
+  place. A moved settings directory (`WIETTY_CONFIG_DIR`) takes nothing from
+  `UserDefaults`, neither the token nor the old settings. See remote-access.md,
+  "Security".
 - Each remote **connection token** stays in the Keychain (see remote-access.md).
 - **Runtime and UI state** stays in `UserDefaults`: sidebar section collapse
   (`SectionCollapseState`), update check state (`UpdateService`), and remote
@@ -213,6 +218,12 @@ The window's two settings that were in `UserDefaults` (the sound and the sidebar
 width) go into that same first write of `config`, and only into that one, so the
 window's move above finds them there; the store writes them in no later write and
 keeps their lines as it keeps any other line of the window's.
+
+A store made with `legacyDefaults: false` reads none of those keys and removes none:
+with no file it starts as a fresh install and seeds `config` from the defaults.
+`CoreRuntime` makes it so when `WIETTY_CONFIG_DIR` moved the settings directory
+(`SettingsDirectory.isMoved`, never under a test host), so a build run beside an
+installed Wietty shares nothing with it through `UserDefaults`.
 
 If `config` is present but cannot be read (a bad encoding, a half-written file, a
 permission problem), Wietty does not treat that as "no settings": it loads the

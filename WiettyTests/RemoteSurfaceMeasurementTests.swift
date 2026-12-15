@@ -1372,7 +1372,7 @@ struct RemoteSurfaceMeasurementTests {
         let suite = "test.step5.pane.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { UserDefaults().removePersistentDomain(forName: suite) }
-        let token = RemoteAccessToken(defaults: defaults)
+        let token = RemoteAccessToken.temporary()
         let projects = ProjectStore(defaults: defaults, service: FakeTerminalService())
         let streams = StreamRig()
         defer { streams.hub.stop() }
@@ -2427,7 +2427,7 @@ private final class ServerRig {
     static func start() async throws -> ServerRig {
         let suite = "test.step5.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
-        let token = RemoteAccessToken(defaults: defaults)
+        let token = RemoteAccessToken.temporary()
         let store = ProjectStore(defaults: defaults, service: FakeTerminalService())
         let rig = StreamRig()
         let server = RemoteServer(store: store, streamer: rig.hub, token: token, host: "127.0.0.1", port: 0)

@@ -28,6 +28,20 @@ import Testing
         #expect(url.path == "/Users/x/.config/wietty")
     }
 
+    @Test func theEnvironmentMeansTheDirectoryIsMoved() {
+        #expect(SettingsDirectory.isMoved(testHost: false, environment: ["WIETTY_CONFIG_DIR": "/x"]))
+    }
+
+    @Test func anEmptyVariableOrNoneIsNotMoved() {
+        #expect(!SettingsDirectory.isMoved(testHost: false, environment: ["WIETTY_CONFIG_DIR": ""]))
+        #expect(!SettingsDirectory.isMoved(testHost: false, environment: [:]))
+    }
+
+    @Test func aTestHostIsNeverMoved() {
+        #expect(!SettingsDirectory.isMoved(testHost: true, environment: ["WIETTY_CONFIG_DIR": "/x"]))
+        #expect(!SettingsDirectory.isMoved)
+    }
+
     @Test func aRunOfTheSuiteResolvesToTheSandbox() {
         #expect(SettingsDirectory.url == TestHost.sandbox)
         #expect(WiettyConfigFile.defaultURL == TestHost.sandbox.appendingPathComponent("config"))

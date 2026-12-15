@@ -187,7 +187,6 @@ package final class ProjectStore: SettingsPairSource {
         Self.shellJobNames.contains(jobName)
     }
 
-    private let defaults: UserDefaults
     /// The settings file this store reads and writes (`config`). Package for tests.
     package let configFile: WiettyConfigFile
     /// Every settings write goes through this, so the file keeps one order.
@@ -222,8 +221,9 @@ package final class ProjectStore: SettingsPairSource {
 
     /// Every old `UserDefaults` key this store migrated out of, cleared once the
     /// config file has been seeded so nothing reads them again. The remote token is a
-    /// secret and is not managed here at all: `RemoteAccessToken` keeps it in
-    /// `UserDefaults`, so it is neither in this list nor ever written to the file.
+    /// secret and is not managed here at all: `RemoteAccessToken` keeps it in a file of
+    /// its own (`remote-token`) and leaves the old key where it was, so it is neither in
+    /// this list nor ever written to the config file.
     private var migratedDefaultsKeys: [String] {
         [storageKey, retiredBadgeKey, bellSoundKey, intervalsKey, remoteEnabledKey,
          mcpPortKey, remotePortKey, sidebarWidthKey, agentsKey, approvedCommandsKey]
@@ -604,8 +604,8 @@ package final class ProjectStore: SettingsPairSource {
     ///
     /// Entry by entry, so one bad entry costs that entry rather than the list, and
     /// only entries that could actually start something are kept.
-    private static func loadAgents(_ defaults: UserDefaults, key: String) -> [AgentDefinition] {
-        guard let data = defaults.data(forKey: key) else { return [.claude] }
+    private static func loadAgents(_ defaults: UserDefaults?, key: String) -> [AgentDefinition] {
+        guard let data = defaults?.data(forKey: key) else { return [.claude] }
         let stored = (try? JSONDecoder().decode([FailableAgentDefinition].self, from: data)) ?? []
         return stored.compactMap(\.agent).filter(\.isValid)
     }
@@ -697,6 +697,7 @@ package final class ProjectStore: SettingsPairSource {
     package init(
         defaults: UserDefaults = TestHost.defaults,
         config: WiettyConfigFile? = nil,
+        legacyDefaults: Bool = true,
         service: TerminalService,
         jobEvents: @escaping @MainActor () -> [MonitorEvent] = { [] },
         gitProvider: GitInfoProviding = GitInfoService(),
@@ -705,7 +706,6 @@ package final class ProjectStore: SettingsPairSource {
         checkSupervisor: CheckSupervisor = CheckSupervisor(),
         now: @escaping @MainActor () -> ContinuousClock.Instant = { ContinuousClock.now }
     ) {
-        self.defaults = defaults
         let file = config ?? Self.defaultConfig(for: defaults)
         self.configFile = file
         self.settingsWriter = SettingsWriter(file: file)
@@ -716,12 +716,16 @@ package final class ProjectStore: SettingsPairSource {
         self.processes = processSupervisor
         self.testSupervisor = testSupervisor
         self.checkSupervisor = checkSupervisor
-        // The secret stays in `UserDefaults`; the config file never holds it.
-        self.remoteToken = RemoteAccessToken(defaults: defaults)
+        // The secret has a file of its own beside the config, which never holds it.
+        // Older builds kept it in `UserDefaults`, read only when `legacyDefaults` says so.
+        self.remoteToken = RemoteAccessToken(
+            file: file.url.deletingLastPathComponent().appendingPathComponent(RemoteAccessToken.fileName),
+            legacy: legacyDefaults ? defaults : nil)
 
         // The file is the source of truth once it exists. Its absence means the first
         // launch since settings moved here (or a fresh install, or the user deleted
-        // it), and only then are the old `UserDefaults` keys read, to migrate them.
+        // it), and only then are the old `UserDefaults` keys read, to migrate them, and
+        // only when `legacyDefaults` allows it.
         //
         // A read that throws is a file that is present but unreadable (bad encoding, a
         // partial write, a permission change). It is treated as neither of those: the
@@ -742,6 +746,10 @@ package final class ProjectStore: SettingsPairSource {
         // Read from the file (empty means defaults) whenever there is a file, readable
         // or not; migrate from `UserDefaults` only when there is genuinely no file.
         let migrating = !fileExisted && readError == nil
+        // Where the old keys are read from while migrating. Nil when the caller said not
+        // to read them (`legacyDefaults`): the store then starts as a fresh install, and
+        // no old key is removed.
+        let old: UserDefaults? = legacyDefaults ? defaults : nil
 
         // The window's two settings that lived in `UserDefaults` go into the seed
         // write below, because the migration removes those keys once it has seeded
@@ -749,10 +757,10 @@ package final class ProjectStore: SettingsPairSource {
         // file of its own yet (`FrontendSettingsFile`).
         var windowPairs: [(key: String, value: String)] = []
         if migrating {
-            if let sound = defaults.string(forKey: bellSoundKey) {
+            if let sound = old?.string(forKey: bellSoundKey) {
                 windowPairs.append((SettingsKeys.bellSound, sound))
             }
-            let storedWidth = defaults.double(forKey: sidebarWidthKey)
+            let storedWidth = old?.double(forKey: sidebarWidthKey) ?? 0
             if storedWidth != 0 { windowPairs.append((SettingsKeys.sidebarWidth, String(storedWidth))) }
         }
         self.migratedWindowPairs = windowPairs
@@ -772,20 +780,20 @@ package final class ProjectStore: SettingsPairSource {
         } else {
             // New with the file: no build wrote it to `UserDefaults`.
             self.notificationSource = .desktopNotifications
-            if let arr = defaults.array(forKey: intervalsKey) as? [Int], arr.count == 3 {
+            if let arr = old?.array(forKey: intervalsKey) as? [Int], arr.count == 3 {
                 self.checkIntervals = CheckIntervals(fast: arr[0], normal: arr[1], slow: arr[2]).clamped()
             } else {
                 self.checkIntervals = .default
             }
-            self.remoteEnabled = defaults.bool(forKey: remoteEnabledKey)
-            let storedMCPPort = defaults.integer(forKey: mcpPortKey)
+            self.remoteEnabled = old?.bool(forKey: remoteEnabledKey) ?? false
+            let storedMCPPort = old?.integer(forKey: mcpPortKey) ?? 0
             self.mcpPort = storedMCPPort == 0 ? MCPServerHost.defaultPort : Self.clampPort(storedMCPPort)
-            let storedRemotePort = defaults.integer(forKey: remotePortKey)
+            let storedRemotePort = old?.integer(forKey: remotePortKey) ?? 0
             self.remotePort = storedRemotePort == 0 ? RemoteServer.defaultPort : Self.clampPort(storedRemotePort)
             // New with the file: no build wrote it to `UserDefaults`.
             self.scrollbackLines = TerminalScrollback.defaultLines
-            self.agents = Self.loadAgents(defaults, key: agentsKey)
-            let storedApprovals = defaults.dictionary(forKey: approvedCommandsKey) as? [String: [String]] ?? [:]
+            self.agents = Self.loadAgents(old, key: agentsKey)
+            let storedApprovals = old?.dictionary(forKey: approvedCommandsKey) as? [String: [String]] ?? [:]
             self.approvedCommands = storedApprovals.reduce(into: [UUID: Set<String>]()) {
                 guard let id = UUID(uuidString: $1.key) else { return }
                 $0[id] = Set($1.value)
@@ -801,7 +809,7 @@ package final class ProjectStore: SettingsPairSource {
         // Loads workspaces (from the file, or by migrating the old bookmarks) and
         // reconciles every one that has a `wietty.json`, which needs the approvals
         // read just above.
-        load(cfg: cfg, migrating: migrating)
+        load(cfg: cfg, migrating: migrating, from: old)
 
         if let readError {
             // Present but unreadable: refuse to write until the next launch reads it
@@ -816,11 +824,20 @@ package final class ProjectStore: SettingsPairSource {
             // write includes the workspaces it just migrated. The keys are removed only
             // if that write succeeded: a failed seed must stay repeatable, not destroy
             // the only remaining copy.
-            if persistSettings() {
-                for key in migratedDefaultsKeys { defaults.removeObject(forKey: key) }
+            if persistSettings(), let old {
+                for key in migratedDefaultsKeys { old.removeObject(forKey: key) }
             }
         }
+
+        // Read once now, so a token that cannot be saved is said at launch rather than
+        // on the first remote request.
+        _ = remoteToken.value
+        if remoteToken.saveFailed { notices.raise(Self.tokenSaveFailed) }
     }
+
+    /// The notice for a remote access token whose file could not be written: it then
+    /// lives for this run only.
+    private static let tokenSaveFailed = "Could not save the remote access token."
 
     // MARK: - Reading settings from the config file
 
@@ -2792,8 +2809,8 @@ package final class ProjectStore: SettingsPairSource {
         }
     }
 
-    private func load(cfg: [String: String], migrating: Bool) {
-        projects = migrating ? Self.migrateWorkspaces(from: defaults, key: storageKey)
+    private func load(cfg: [String: String], migrating: Bool, from old: UserDefaults?) {
+        projects = migrating ? Self.migrateWorkspaces(from: old, key: storageKey)
                              : Self.workspaces(from: cfg)
         for project in projects {
             if ConfigFile.exists(in: project.url) {
@@ -2847,8 +2864,8 @@ package final class ProjectStore: SettingsPairSource {
     /// The old `[Data]` of security-scoped bookmarks, resolved to paths once so the
     /// next write is plain text. A bookmark that no longer resolves is dropped, the
     /// same as the previous loader did.
-    private static func migrateWorkspaces(from defaults: UserDefaults, key: String) -> [Project] {
-        guard let dataArray = defaults.array(forKey: key) as? [Data] else { return [] }
+    private static func migrateWorkspaces(from defaults: UserDefaults?, key: String) -> [Project] {
+        guard let dataArray = defaults?.array(forKey: key) as? [Data] else { return [] }
         let decoder = JSONDecoder()
         return dataArray.compactMap { data -> Project? in
             guard let record = try? decoder.decode(StoredProject.self, from: data) else { return nil }

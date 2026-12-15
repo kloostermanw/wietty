@@ -184,7 +184,7 @@ private final class Client: @unchecked Sendable {
                        closeGrace: Duration = RemoteServer.defaultCloseGrace) async throws -> Running {
         let suite = "test.remote.attach.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
-        let token = RemoteAccessToken(defaults: defaults)
+        let token = RemoteAccessToken.temporary()
         let store = ProjectStore(defaults: defaults, service: FakeTerminalService())
         let server = RemoteServer(store: store, streamer: streamer, token: token,
                                   host: "127.0.0.1", port: 0, closeGrace: closeGrace)
