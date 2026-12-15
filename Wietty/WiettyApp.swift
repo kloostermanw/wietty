@@ -219,7 +219,7 @@ struct PromptTemplatesCommand: Commands {
 /// does the work: `server.stop` on the local store, a wait of at most two seconds for
 /// the server's socket to go, then the ordinary quit (`NSApp.terminate`), so the panes'
 /// teardown still runs. With no server to stop it is a plain quit; a refusal is said in
-/// the window's alert and the app stays.
+/// the window's alert and the app stays. Disabled while a stop or a restart runs.
 struct QuitAndStopCommand: Commands {
     let store: WorkspaceStore
     let runtime: ServerRuntime
@@ -237,6 +237,8 @@ struct QuitAndStopCommand: Commands {
                 }
             }
             .keyboardShortcut("q", modifiers: [.command, .option])
+            // While a stop or a restart is under way (`ServerRuntime.isControlling`).
+            .disabled(runtime.isControlling)
         }
     }
 }

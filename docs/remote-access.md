@@ -962,7 +962,7 @@ One method asks the server to stop. Like the settings it is served on the Unix s
 
 The answer is written first. The server runs its stop handler once, a short while after answering (100 ms), so the answer is on its way before the process goes. A client that is answered `{}` should expect the connection to end.
 
-This Mac's window sends it for "Quit and Stop Server" in the app menu and for Restart Server in the alert about a server of another build (`ServerControl`), then probes the control socket until it no longer answers, for at most two seconds. A connection that ends before the answer is no refusal: the window goes on waiting for the socket to go.
+This Mac's window sends it for "Quit and Stop Server" in the app menu and for Restart Server in the alert about a server of another build (`ServerControl`), then probes the control socket until it no longer answers: at most two seconds in all for Quit and Stop Server and five for Restart Server, the wait for the answer included. A connection that ends before the answer, or an answer that does not come in that time, is no refusal: the window goes on waiting for the socket to go with what is left of the time, and an answer that comes later is ignored.
 
 ### The terminal profile
 

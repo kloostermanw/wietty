@@ -243,13 +243,14 @@ struct ContentView: View {
         // `settings` (sent before `workspaces`) and its rows are both in, so the sentence
         // counts the terminals a restart closes. Asked again on every connection to a
         // build that is neither this window's nor kept; a question about another build is
-        // taken back (`ServerMismatch.asks`).
+        // taken back (`ServerMismatch.step`).
         .onChange(of: connectedServerBuild) { _, build in
-            if ServerMismatch.asks(server: build, own: BuildIdentity.current, kept: keptBuilds), let build {
-                windowNotice.choice = .mismatch(
-                    build: build, terminals: ServerMismatch.openTerminals(in: localWorkspaces.workspaces))
-            } else if build != nil, windowNotice.choice != nil {
-                windowNotice.choice = nil
+            switch ServerMismatch.step(server: build, own: BuildIdentity.current, kept: keptBuilds,
+                                       shown: windowNotice.choice,
+                                       terminals: ServerMismatch.openTerminals(in: localWorkspaces.workspaces)) {
+            case .ask(let choice): windowNotice.choice = choice
+            case .takeBack: windowNotice.choice = nil
+            case .nothing: break
             }
         }
         // Every connection's store is read for its events, and the reader of a store
@@ -571,6 +572,7 @@ struct ContentView: View {
     private func restartServer() {
         let control = ServerControl(store: localWorkspaces, runtime: runtime)
         Task {
+            // `.busy` (a stop or a restart already under way) says nothing.
             if case .failed(let sentence) = await control.restart() {
                 windowNotice.serverFailed(sentence)
             }

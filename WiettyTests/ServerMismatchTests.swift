@@ -83,4 +83,40 @@ import WiettyShared
         #expect(ServerMismatch.openTerminals(in: workspaces) == 3)
         #expect(ServerMismatch.openTerminals(in: []) == 0)
     }
+    // MARK: The window's decision
+
+    private func step(_ server: String?, kept: Set<String> = [], shown: WindowChoice? = nil,
+                      terminals: Int = 2) -> ServerMismatch.Step {
+        ServerMismatch.step(server: server, own: own, kept: kept, shown: shown, terminals: terminals)
+    }
+
+    @Test func aConnectionToAnotherBuildAsks() {
+        #expect(step(other) == .ask(.mismatch(build: other, terminals: 2)))
+    }
+
+    /// Keep, then the store drops and connects again to the same server: not asked again.
+    @Test func aKeptBuildIsNotAskedAgainAcrossAReconnect() {
+        #expect(step(nil, kept: [other]) == .nothing)
+        #expect(step(other, kept: [other]) == .nothing)
+    }
+
+    /// A question still up when the store connects to a server of this window's build
+    /// (restarted by other means) is taken back.
+    @Test func aConnectionToTheWindowsOwnBuildTakesTheQuestionBack() {
+        #expect(step(own, shown: .mismatch(build: other, terminals: 1)) == .takeBack)
+        #expect(step(own) == .nothing)
+    }
+
+    /// Not connected, or a server whose identity is not known: nothing.
+    @Test func nothingForNoServerOrAnUnknownIdentity() {
+        #expect(step(nil) == .nothing)
+        #expect(step(nil, shown: .mismatch(build: other, terminals: 1)) == .nothing)
+        #expect(step("unknown+unknown") == .nothing)
+    }
+
+    /// The same question already up is left, also with another count of terminals.
+    @Test func nothingWhileTheSameQuestionIsShown() {
+        #expect(step(other, shown: .mismatch(build: other, terminals: 1), terminals: 3) == .nothing)
+        #expect(step(third, shown: .mismatch(build: other, terminals: 1)) == .ask(.mismatch(build: third, terminals: 2)))
+    }
 }

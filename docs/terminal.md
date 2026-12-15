@@ -2135,8 +2135,11 @@ the lock but does not listen yet is not up, and neither is a socket file a dead 
 refuses the connect (the launched server binds over it). When something answers, nothing is
 launched. Otherwise it launches the server (`ServerLauncher`) and probes every 50 ms, at most 100
 times (5 s), until it answers. A child that exits 75 lost the race for the lock to a server another
-window launched at the same moment, and the wait goes on, for that one answers. A child that exits
-with any other status ends the wait at once. A server that did not come up (it could not be
+window launched at the same moment, and the wait goes on, for that one answers. When 10 more
+probes (500 ms) find nobody after such an exit, the holder of the lock went without listening (most
+often a server still on its way out, which holds the lock until its process exits, as after Restart
+Server), and the server is launched again, within the same 100 probes (`ServerRuntime.relaunchAfter`),
+so at most ten launches in all. A child that exits with any other status ends the wait at once. A server that did not come up (it could not be
 launched, it exited, or 5 s passed) is the window's own sentence, "Could not start the server."
 (`ServerRuntime.failure`, shown in the window's alert once the wait is over), and the local section
 says it is unreachable. The local section's store is started when the wait is over, either way.
@@ -2164,9 +2167,13 @@ keeps listening, with no window open and no Dock icon. The next window finds all
 
 To stop the server, choose "Quit and Stop Server" (⌥⌘Q) in the app menu, just above "Quit
 Wietty" (`QuitAndStopCommand`). It sends `server.stop` on the local store, waits at most two
-seconds for the control socket to go, then quits the app the ordinary way, so the panes close as at
-any quit (`ServerControl.stopAndQuit`). With no server to stop it is a plain quit, and so it is
-when the request gets no answer or the server still answers after two seconds. A server that
+seconds in all (the request's answer and the control socket going), then quits the app the ordinary
+way, so the panes close as at any quit (`ServerControl.stopAndQuit`). With no server to stop it is a
+plain quit, and so it is when the request gets no answer in that time or the server still answers
+after it. The stop ends every terminal, managed process, test and check of the server. While a stop
+or a restart runs the item is disabled and a second one does nothing (`ServerRuntime.isControlling`).
+A window whose server was stopped by another window (two windows on one settings directory) stays
+unreachable until its app is launched again: nothing launches a server for it in the meantime. A server that
 refuses ("This server cannot be stopped by request.") is said in the window's alert, and the app
 stays. Plain ⌘Q stays what it was: the window closes and the server keeps serving. Without a
 window, stop it by hand: `pkill -x wietty-server` sends SIGTERM (the server closes every terminal,
@@ -2180,17 +2187,21 @@ part (`server.build`) with its own (`BuildIdentity.current`) once the local stor
 A server from another build, most often an older one still running after an update, is asked
 about in the window's alert, "The server is from another build of Wietty.", followed by
 "Restarting it closes 1 terminal." or "Restarting it closes N terminals." when it has open
-terminals (rows with a session that has not ended), with two buttons. Keep, the default and the
-cancel button, leaves it running and is remembered for that build until the app quits, in memory
-only. Restart Server stops it through `server.stop`, waits at most two seconds for it to go, then
-finds or launches this app's own server and starts the local store on it (`ServerControl.restart`);
+terminals (rows with a session that has not ended), with two buttons. Keep, marked as the default and the
+cancel action, leaves it running and is remembered for that build until the app quits, in memory
+only. Restart Server stops it through `server.stop`, waits at most five seconds in all for it to go
+(`ServerControl.restartStopLimit`), then finds or launches this app's own server and starts the local store on it (`ServerControl.restart`);
 the store is unreachable for that moment and keeps the old rows, and once the new server's
 state arrives, a selected row it no longer lists is replaced as any row that left is
 (`TerminalSelection`). A refusal, an old server that does not go, or a new one that does not come up is
 said in the alert ("Could not start the server." when the server gave no words), and nothing is
 tried again. Nothing is asked for a server that names no build, nor when either identity is not
 known (`BuildIdentity.isKnown`, which fails for a build that could not find its own images), since
-two such identities say nothing of the code behind them (`ServerMismatch.asks`).
+two such identities say nothing of the code behind them (`ServerMismatch.asks`). Like Quit and Stop
+Server, a restart ends every managed process, test and check as well as every terminal, though the
+sentence counts terminals only. Two apps of different builds on one settings directory each ask
+about the other's server, and nothing settles that for them: each restart is a press of its own, so
+it never loops by itself.
 
 **A test host launches nothing.** The app is the host of `WiettyTests`, and under a test host
 `ServerRuntime.start` neither probes nor launches, so the test host's window shows an unreachable
@@ -2259,11 +2270,14 @@ starts is ended before the test ends, if need be by a SIGKILL of the pid it spaw
 `ServerLauncherTests` checks what a child is started with (default dispositions for SIGINT and SIGPIPE
 though the app ignores them, an empty mask, `/`, `/dev/null`, no inherited descriptor) with a small
 Perl program, and that a child is reaped and its status reported. `ServerRuntimeTests` covers the
-probe, the wait and the sentence with fakes. `ServerControlTests` covers the stop, the restart and
-Quit and Stop Server with the package's store on a fake link, a fake launcher and a scripted probe,
-the terminate call injected, and `ServerProcessTests.aRestartThroughTheWindowEndsOnANewServer` runs
+probe, the wait, the launch again after a held lock and the sentence with fakes. `ServerControlTests`
+covers the stop (a request never answered included), the restart, Quit and Stop Server and the
+guard against two at once with the package's store on a fake link, a fake launcher and a scripted
+probe, the terminate call injected, and `ServerProcessTests.aRestartThroughTheWindowEndsOnANewServer` runs
 a restart on real processes: a server with an open terminal stopped through `server.stop`, a new one
-launched through the app's launcher on the same directory, and the same store connected to it.
+launched through the app's launcher on the same directory, and the same store connected to it. That
+is the ordinary path; a new child losing the lock to an old server still on its way out is covered by
+the fakes only, since staging a real server that is slow to exit would take sleeps.
 
 ## Where the terminal lives
 
