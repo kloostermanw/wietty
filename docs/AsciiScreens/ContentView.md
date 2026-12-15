@@ -485,8 +485,8 @@ Every section is rendered by `WorkspaceSectionView`, which reads its store's
 `state` and `workspaces` in its body. The Local section is one too
 (`WorkspaceSectionView.Place.local`): its store is `localWorkspaces`, a
 `WorkspaceStore` the app makes on `LocalControlLink`, the control channel of this
-Mac's own core over its Unix socket (`WorkspaceStore.local`). `ContentView` starts
-it once `ServerRuntime` has that socket listening. What the channel does not carry
+Mac's own server over its Unix socket (`WorkspaceStore.local`). `ContentView` starts
+it once `ServerRuntime` has found the server or launched it, or given up. What the channel does not carry
 (processes, tests, checks and the config flags) reaches the section beside the store,
 as a `LocalSection`. A card's collapse and the order of the
 cards are the channel's, in every section: the card draws `Workspace.collapsed`, and
@@ -949,10 +949,12 @@ message, and the workspace stays where it was.
 The error alert can appear on launch, before the user has clicked anything: a notice
 the server raised at launch (an unreadable settings file), and the window's own
 sentence, which the `.task` sets (`WindowNotice.atLaunch`): `terminals.setupError`,
-which is libghostty or the bundled helper failing to start, the window's settings file
-that could not be read, and a server that could not be started at all
-(`runtime.failure`, "Could not start the server: " and the error), joined by blank
-lines. The local stream socket that every pane connects to failing to bind is the
+which is libghostty or the bundled helper failing to start, and the window's settings
+file that could not be read, joined by a blank line. A server that did not come up
+(`runtime.failure`, "Could not start the server.") is known only once `runtime.start`
+has waited for it, up to 5 seconds: an `onChange` of it joins it to the sentence still
+shown (`WindowNotice.serverFailed`). Under a test host nothing is launched and this
+never appears. The local stream socket that every pane connects to failing to bind is the
 server's, and arrives with the local store's `settings` (`server.setupError`) after
 the launch: an `onChange` of it sets the window's sentence once when it arrives, when
 it is what `terminals.setupError` says (no failure of the window's own comes first).
@@ -984,22 +986,20 @@ row the pane shows, of any section, through that section's `sendText` (`terminal
 row shown it reports through the window's own sentence (`WindowNotice`) rather than dropping the text. See `PromptTemplatePickerView.md`.
 
 The view holds no `ProjectStore` and no core object, and is handed none: the core
-(`CoreRuntime`) is made and held by `ServerRuntime`, the one file of the frontend
-that names a core type (`FrontendBoundaryTests` fails for any other), or not made at
-all when another Wietty's core holds the settings directory's lock, and this window
-is then a window on that core. The `.task`
-runs the window's own steps first (the memory monitor, the setup error as the
-window's own sentence, `terminals.setupError`, which says libghostty or the helper,
-then the window's settings failure and `runtime.failure`, and the wiring of typed
-keys, pane closes and the stores' events), then awaits `runtime.start(panes:)`, which
-makes the quit teardown once and, when this app hosts the core, runs the core's
-steps in this order (a window on another core calls `whenControlIsUp` at once): the periodic refresh,
-`clearDeadSessions()`, the session monitor handed the store's `handle`, then the
-servers, calling `whenControlIsUp` (which starts `localWorkspaces`) once the control
-socket listens. Nothing of the window runs after the monitor has started
-that ran before it. Clearing the dead sessions raises no notice: a PTY the app spawned cannot survive the app
-quitting, so a `gt:` session id is dead on every single launch, and a notice for
-that every time would be noise rather than news. The rows survive; only the ids
+runs in `wietty-server`, a process of its own, which `ServerRuntime` finds or
+launches, and no file of the frontend names a core type (`FrontendBoundaryTests`).
+The `.task` runs the window's own steps first (the memory monitor, the setup error as
+the window's own sentence, `terminals.setupError`, which says libghostty or the
+helper, then the window's settings failure, and the wiring of typed keys, pane closes
+and the stores' events), then awaits `runtime.start(panes:)`, which makes the quit
+teardown once, probes the server's control socket, launches the server when nothing
+answers and waits for it (every 50 ms, at most 5 seconds), and then calls
+`whenControlIsUp`, which starts `localWorkspaces`, also when no server came up. The
+server runs its own launch (the periodic refresh, `clearDeadSessions()`, the session
+monitor, then its servers) in its process. Clearing the dead sessions raises no
+notice: a PTY cannot survive the server that spawned it, so a `gt:` session id is dead
+on every start of a server, and a notice for that every time would be noise rather
+than news. The rows survive; only the ids
 this build could have minted are cleared. See `ProjectStore.clearDeadSessions()`.
 
 Update related alerts are added separately by `UpdateAlertModifier`. See

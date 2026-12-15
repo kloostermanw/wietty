@@ -7,8 +7,8 @@ import WiettyShared
 /// settings kept in `ghostty.cfg` (desktop notifications and the colours).
 ///
 /// The other half, each terminal's PTY, its screen model and the stream the panes read
-/// it from, is the core's (`ServerRuntime` makes and starts it, or another app's core
-/// serves it). This type is handed only the stream socket's path, which the panes
+/// it from, is the server's (`wietty-server`, which `ServerRuntime` finds or
+/// launches). This type is handed only the stream socket's path, which the panes
 /// connect to, and a way to read the server's setup error.
 ///
 /// It stays a layer of its own because building the surface host is a step that can
@@ -80,7 +80,7 @@ struct TerminalStack {
     ///   connects to.
     /// - Parameter coreSetupError: the server's own startup failure, read each time
     ///   `setupError` is and said after the window's own. The app reads it from the
-    ///   local store's `settings`, since the server may be another app's.
+    ///   local store's `settings`, since the server is a process of its own.
     /// - Parameter remoteConnections: the connections a pane of another Mac reads its
     ///   connection from at every attempt. Nil: no pane of another Mac can be made.
     init(ghosttyHost: (any GhosttyConfiguring)? = nil,

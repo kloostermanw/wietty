@@ -13,12 +13,11 @@ struct WiettyApp: App {
     /// Which row of this Mac the pane shows. Owned here rather than by `ContentView`
     /// for the reason `router` is. See `TerminalSelection`.
     @State private var selection: TerminalSelection
-    /// The core (its store, its terminals, the MCP and LAN servers), and the teardown
-    /// that closes the panes and stops it when the app quits. Owned here rather than by
-    /// `ContentView`, because what runs is the app's business and phase 5 makes it
-    /// outlive any window. The one thing of the frontend that holds the core (see
-    /// `ServerRuntime`), or none when another Wietty's core serves the settings
-    /// directory.
+    /// Finds this Mac's server (`wietty-server`, its store, its terminals, the MCP and
+    /// LAN servers) or launches it, and holds the teardown that closes the panes when
+    /// the app quits, leaving the server running. Owned here rather than by
+    /// `ContentView`, because what runs is the app's business and outlives any window.
+    /// See `ServerRuntime`.
     @State private var runtime: ServerRuntime
     @State private var updates = UpdateService()
     @State private var remoteConnections: RemoteConnectionsStore
@@ -26,7 +25,7 @@ struct WiettyApp: App {
     /// This Mac's own workspaces, as a client of its own core: a `WorkspaceStore` on
     /// the control channel's Unix socket (`LocalControlLink`), which the local
     /// section is drawn from. Made here and started by the window once
-    /// `ServerRuntime` has the socket listening.
+    /// `ServerRuntime` has found the server, or given up.
     @State private var localWorkspaces: WorkspaceStore
     /// The local section's management requests and the message of the last that
     /// failed. Owned here rather than by `ContentView` because the Group submenu in
@@ -63,23 +62,26 @@ struct WiettyApp: App {
     static let mainWindowID = "main"
 
     init() {
-        // The core first: it takes the settings directory's lock, raises the
-        // descriptor limit, sweeps the sockets of runs that are gone, and names the two
-        // sockets the window connects to. When another Wietty's core holds the lock,
-        // none is made here and the window connects to that one's sockets.
-        let core = ServerRuntime()
-        _runtime = State(wrappedValue: core)
+        // Every pane holds descriptors (its bridge, its helper's socket, its link), and
+        // a process launched from the Finder may hold only 256. The server raises its
+        // own limit.
+        DescriptorLimit.raise()
+        // The server's two sockets, named from the settings directory as the server
+        // names them. Nothing is launched or probed here: the window's `task` does that
+        // (`ServerRuntime.start`).
+        let server = ServerRuntime()
+        _runtime = State(wrappedValue: server)
         // The local section's store before the stack, which reads the server's setup
-        // error from its `settings`. Its socket is the core's; an empty path is one
-        // the core could not name, which the store finds unreachable.
+        // error from its `settings`. An empty path is one that could not be named,
+        // which the store finds unreachable.
         let local = WorkspaceStore.local(path: {
-            let path = core.endpoints.control
+            let path = server.endpoints.control
             return path.isEmpty ? nil : path
         })
         _localWorkspaces = State(wrappedValue: local)
         // Before the stack, which builds the remote panes on it.
         let connections = RemoteConnectionsStore()
-        let stack = TerminalStack(streamPath: core.endpoints.stream,
+        let stack = TerminalStack(streamPath: server.endpoints.stream,
                                   coreSetupError: { local.settings?.server?.setupError },
                                   remoteConnections: connections)
         _terminals = State(wrappedValue: stack)

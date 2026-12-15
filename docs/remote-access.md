@@ -305,9 +305,9 @@ in the middle of a frame, never a corrupt stream, and has to connect again. This
 is what keeps a pane that stopped reading from parking the hub's delivery queue,
 which every remote viewer of every terminal shares. Inbound, a message may be up
 to 1 MiB; a frame the reader refuses after the `hello` closes the socket with no
-reply. `GhosttyStack` builds and starts this server at launch, whether or not
-remote access is on, and stops it at quit; every local terminal's pane is one
-of its clients (see `docs/terminal.md`).
+reply. `GhosttyStack` builds and starts this server when `wietty-server` starts,
+whether or not remote access is on, and stops it when the server stops; every
+local terminal's pane is one of its clients (see `docs/terminal.md`).
 
 **Order.** `hello`, then `resize` and `snapshot`, then live `data`. A session
 that names no live terminal gets `hello` and `ended`. When no snapshot can be
@@ -570,8 +570,9 @@ server from before the channel does.
 `wty-d<hash>-ctl.sock` in the temporary directory when that path is too long for a
 socket, the hash taken from the directory's path (`LocalSocketPaths.fixed(in:)`). It is
 the settings directory's, not the process's: the one server of that directory holds its
-lock (`server.lock`), and a second Wietty on the same settings is a client of that
-server's socket (`docs/terminal.md`, "One server per settings directory"). A stale file
+lock (`server.lock`), and every window on the same settings is a client of that
+server's socket; a window that finds none answering launches `wietty-server`
+(`docs/terminal.md`, "One server per settings directory" and "The server process"). A stale file
 left by a server that died is replaced when the next one binds. At most 256 connections are served at once, and one more is closed at
 its accept with nothing sent. A frame with another type byte, or with no JSON, is
 treated as a frame that is no message.
@@ -673,7 +674,7 @@ learns of nothing but what the state still shows (`needs_attention`, `status`). 
 own documents describe it (`documentation/Notifications.md` in wietty-ios).
 
 `CoreServers.stopControl()` stops the event hub together with the local control server,
-and is called only at quit. A `RemoteServer` left running after it would get no events.
+and is called only when the server stops. A `RemoteServer` left running after it would get no events.
 
 A 2.0.0 client ignores all of this: the `event` messages, the `status` field of a row
 and the `agents` part.

@@ -13,12 +13,13 @@ func testCoreEndpoints(prefix: String = "cr") -> LocalEndpoints {
 }
 
 /// A core of the test's own and the window's terminal stack on it, wired as the app
-/// wires the two (`WiettyApp.init`): the stack's panes connect to the core's stream
-/// socket. The one place the test target writes that wiring. The core takes no lock
-/// (`CoreRuntime.Overrides.lock`), so any number of these run beside the host's.
+/// wires the two (`WiettyApp.init` on the server's endpoints): the stack's panes connect
+/// to the core's stream socket. The one place the test target writes that wiring. The
+/// core takes no lock (`CoreRuntime.Overrides.lock`), so any number of these run at once.
 ///
-/// The test host is the app, which runs a core of its own in this process, so the core
-/// here is made with overrides for all that could meet it: both sockets on paths of the
+/// The app makes no core: its server is a process of its own, and the test host
+/// launches none. A test that needs a core makes this one in the test process, with
+/// overrides for all that could meet another test's: both sockets on paths of the
 /// test's own, the remote server and the MCP host on 127.0.0.1 and ports the system
 /// chooses, a defaults suite, a config and a profile file of its own. The models start
 /// from `profile`, written to that file before the core is made, as the app's core
@@ -63,8 +64,7 @@ final class TestCore {
         overrides.config = WiettyConfigFile(url: directory.appendingPathComponent("config"))
         overrides.profileFile = profileFile
         if let models { overrides.makeScreenModel = models.make }
-        // No lock: the sockets are the test's own, and the test host's core holds the
-        // sandbox's lock.
+        // No lock: the sockets are the test's own, and many of these run in one process.
         let made = try CoreRuntime(overrides: overrides)
         core = made
         // The app reads the server's setup error from the local store's `settings`; with

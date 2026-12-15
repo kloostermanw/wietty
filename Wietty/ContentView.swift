@@ -4,9 +4,8 @@ import WiettyCore
 import WiettyShared
 
 struct ContentView: View {
-    /// What makes and starts the core (its store and `CoreServers`), owned by the app
-    /// rather than this view. This view starts it and reaches nothing of it beyond
-    /// that. See `ServerRuntime`.
+    /// What finds this Mac's server or launches it, owned by the app rather than this
+    /// view. This view starts it and shows its `failure`. See `ServerRuntime`.
     let runtime: ServerRuntime
     /// Which row of this Mac the pane shows, and the session it has. Owned by the
     /// app. See `TerminalSelection`.
@@ -176,21 +175,19 @@ struct ContentView: View {
                minHeight: SidebarWidth.windowMinimumHeight)
         .navigationTitle("")
         .task {
-            // The window's own steps come first, before the core's monitor starts in
-            // `runtime.start`: nothing of the window that ran before the monitor
-            // started may run after it.
+            // The window's own steps come first, before `runtime.start` waits for the
+            // server: none of them waits for it.
             memory.start()
             // libghostty or the bundled helper failing to start is reported the same
             // way a failed terminal action is, so the message is visible on launch
             // rather than only after the first click that fails. There is nothing to
             // fall back to, so this message is all the user gets. The window's own
-            // settings file that could not be read is said with it, not under it, and
-            // so is a server that could not be started. The server's own setup error
-            // is not known yet (it arrives over the control channel): the `onChange`
-            // below says it when it does.
+            // settings file that could not be read is said with it, not under it. A
+            // server that did not come up is not known yet (`runtime.start` waits for
+            // it), nor is the server's own setup error (it arrives over the control
+            // channel): the `onChange`s below say each when it is.
             if let sentence = WindowNotice.atLaunch(setupError: terminals.setupError,
-                                                    settingsFailure: preferences.failure,
-                                                    serverFailure: runtime.failure) {
+                                                    settingsFailure: preferences.failure) {
                 windowNotice.sentence = sentence
             }
             // The selection is already wired, by `TerminalSelectionWiring` while the
@@ -199,17 +196,22 @@ struct ContentView: View {
             wireTypedKeys()
             wirePaneCloses()
             startEvents()
-            // The core's part, in its order: the periodic refresh, clearing the dead
-            // sessions of the last launch, the monitor, then the servers. The local
-            // section's store is started as soon as the core's control server listens,
-            // and before the other servers are awaited, so the sidebar fills without
-            // waiting for a port to be bound.
+            // Finds this Mac's server or launches it and waits for its control socket
+            // (nothing under a test host). The local section's store is started once
+            // the wait is over, also when no server came up: the section then says it
+            // is unreachable.
             await runtime.start(panes: terminals.panes, whenControlIsUp: { localWorkspaces.start() })
             // Before the stores exist, so every section is drawn with its state.
             remoteBusy.keep(remoteConnections.connections.map(\.id))
             remoteRequests.keep(remoteConnections.connections.map(\.id))
             remoteWorkspaces.sync()
             followRemoteEvents()
+        }
+        // No server came up (`runtime.failure`), known once `runtime.start` has waited,
+        // after the launch's sentence. A sentence still shown is kept
+        // (`WindowNotice.serverFailed`).
+        .onChange(of: runtime.failure) { _, failure in
+            windowNotice.serverFailed(failure)
         }
         // A save of the window's own settings failed (`UIPreferences.failure`). Once
         // per run of failures, because this fires only when the value changes: a save
@@ -934,9 +936,9 @@ struct ContentView: View {
     /// (`followRemoteEvents`). Idempotent: `task` can run again for the same window,
     /// and a store's events have one reader.
     ///
-    /// Called before `runtime.start` starts the core's monitor, so the tap has
-    /// somewhere to go before any bell can ring. An event raised before this ran
-    /// waits in the store.
+    /// Called before `runtime.start` starts the local store, so the tap has somewhere
+    /// to go before any bell can ring. An event raised before this ran waits in the
+    /// store.
     private func startEvents() {
         bells.onTap = { target in showBell(target) }
         guard eventRouter == nil else { return }

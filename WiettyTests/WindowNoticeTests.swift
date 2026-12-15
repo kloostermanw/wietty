@@ -6,40 +6,37 @@ import Testing
 /// fail later: no sentence hides another.
 @Suite @MainActor struct WindowNoticeTests {
     @Test func atLaunchNeitherIsNothing() {
-        #expect(WindowNotice.atLaunch(setupError: nil, settingsFailure: nil, serverFailure: nil) == nil)
+        #expect(WindowNotice.atLaunch(setupError: nil, settingsFailure: nil) == nil)
     }
 
     @Test func atLaunchEitherAlone() {
-        #expect(WindowNotice.atLaunch(setupError: "libghostty failed.", settingsFailure: nil, serverFailure: nil)
+        #expect(WindowNotice.atLaunch(setupError: "libghostty failed.", settingsFailure: nil)
                 == "libghostty failed.")
-        #expect(WindowNotice.atLaunch(setupError: nil, settingsFailure: "Could not read the window's settings.",
-                                      serverFailure: nil)
+        #expect(WindowNotice.atLaunch(setupError: nil, settingsFailure: "Could not read the window's settings.")
                 == "Could not read the window's settings.")
     }
 
     /// The setup error no longer hides an unreadable `frontend`'s sentence.
     @Test func atLaunchBothAreJoinedByABlankLine() {
         #expect(WindowNotice.atLaunch(setupError: "libghostty failed.",
-                                      settingsFailure: "Could not read the window's settings.",
-                                      serverFailure: nil)
+                                      settingsFailure: "Could not read the window's settings.")
                 == "libghostty failed.\n\nCould not read the window's settings.")
     }
 
-    /// The server that could not be started is said after the window's own two, each
-    /// part left out when nil.
-    @Test func atLaunchTheServersFailureComesLast() {
-        let server = "Could not start the server: could not lock server.lock (Permission denied)"
-        #expect(WindowNotice.atLaunch(setupError: nil, settingsFailure: nil, serverFailure: server) == server)
-        #expect(WindowNotice.atLaunch(setupError: "libghostty failed.", settingsFailure: nil,
-                                      serverFailure: server)
-                == "libghostty failed.\n\n\(server)")
-        #expect(WindowNotice.atLaunch(setupError: nil, settingsFailure: "Could not read the window's settings.",
-                                      serverFailure: server)
-                == "Could not read the window's settings.\n\n\(server)")
-        #expect(WindowNotice.atLaunch(setupError: "libghostty failed.",
-                                      settingsFailure: "Could not read the window's settings.",
-                                      serverFailure: server)
-                == "libghostty failed.\n\nCould not read the window's settings.\n\n\(server)")
+    /// No server came up, known after the launch's sentence: with nothing shown it is
+    /// the sentence, a sentence still shown is kept with it joined by a blank line, and
+    /// nil changes nothing.
+    @Test func aServerFailureIsJoinedToTheSentenceShown() {
+        let notice = WindowNotice()
+        notice.serverFailed(nil)
+        #expect(notice.sentence == nil)
+        notice.serverFailed("Could not start the server.")
+        #expect(notice.sentence == "Could not start the server.")
+        let shown = WindowNotice()
+        shown.sentence = "libghostty failed."
+        shown.serverFailed("Could not start the server.")
+        shown.serverFailed("Could not start the server.")
+        #expect(shown.sentence == "libghostty failed.\n\nCould not start the server.")
     }
 
     /// The server's setup error arrives after the launch: with nothing shown it is the

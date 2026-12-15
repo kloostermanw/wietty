@@ -139,8 +139,8 @@ placeholder instead, drawn by `RightTerminalView` and not by this view (see
 `ContentView.md`).
 
 At quit `TerminalQuitTeardown` closes every pane (each stops its link and bridge and destroys
-its surface), then stops the core, which stops the control channel's server and closes every
-terminal. After that the registry opens nothing: a
+its surface), and nothing else: the terminals are the server's and keep running. After that the
+registry opens nothing: a
 view that appears that late gets a pane that is already closed and makes no surface.
 
 ## Layout

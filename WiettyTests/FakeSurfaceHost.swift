@@ -168,7 +168,7 @@ extension GhosttyOverrideFile {
 
 /// A server socket path for a stack a test builds: `wty-<pid>-<n>.sock`, with `n` from
 /// a million up so it never meets a bridge's number. The suite builds many stacks in
-/// the app's one process, beside the host's own core on the sandbox's fixed names. A stack
+/// the app's one process. A stack
 /// stops its server (and unlinks this) when it is shut down or released; one that a
 /// test leaked until the process ended is removed by the next launch's
 /// `LocalSocketPaths.sweep`, which recognises the name and finds its pid gone.

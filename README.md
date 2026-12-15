@@ -6,9 +6,11 @@ agents, and supervised processes. Clicking a row shows its terminal in the pane 
 Per workspace configuration lives in a `wietty.json` file that the app reads (and, for terminals
 and agents, keeps in sync).
 
-Terminals run inside Wietty. Each one is a pseudo terminal the app owns, rendered by Ghostty,
-which needs nothing installed: no iTerm2, no tmux, not even Ghostty.app. They do not survive quitting
-the app, so every row's session is cleared on launch and reopens on the next click. If you have a
+Terminals run inside Wietty. Each one is a pseudo terminal owned by Wietty's server
+(`wietty-server`, which the app launches when none runs), rendered by Ghostty, which needs nothing
+installed: no iTerm2, no tmux, not even Ghostty.app. Quitting the window leaves them running. They do
+not survive the server, so every row's session is cleared when a server starts and reopens on the
+next click. If you have a
 Ghostty configuration file, its font, theme, cursor, and keybindings are used here too. See
 `docs/terminal.md`.
 
@@ -191,8 +193,8 @@ or stop; the dot updates on the next refresh.
 ### Output
 
 Click a process row to open its log window: a resizable, read only, auto scrolling view of the
-process output. The log is an in memory buffer capped at roughly the last 5000 lines and is
-cleared when the app quits.
+process output. The log is an in memory buffer of the server capped at roughly the last 5000 lines
+and is cleared when the server stops.
 
 ### Environment and PATH
 
