@@ -41,10 +41,11 @@ packages:
   # `notices` part, the `notice.dismiss` method (`NoticeParams`), a row's `ended`
   # and `WorkspaceStore`'s `notices` and `dismissNotice`.
   # 2.7.0 adds `terminal.set_profile`: `TerminalProfileSettings` and
-  # `WorkspaceStore.setTerminalProfile`.
+  # `WorkspaceStore.setTerminalProfile`. The revision adds `ServerInfo` and `server.stop`
+  # (branch feature/issue-84-phase-5-step-2-server-info), until it is released.
   WiettyShared:
     url: https://github.com/kloostermanw/wietty-shared
-    exactVersion: "2.7.0"
+    revision: 1d2c76949215a7910e4b0cc6e967d9d8feacd59d
   # The libghostty embedding API is explicitly unstable: pin exactly, never a range.
   #
   # Unconditional on the app target on purpose, even though it is the largest
