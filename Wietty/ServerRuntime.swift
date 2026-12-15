@@ -53,8 +53,9 @@ final class ServerRuntime {
     let endpoints: LocalEndpoints
     /// Why no server was reached, for the window's own alert, or nil. Set by `start`.
     private(set) var failure: String?
-    /// A stop or a restart of the server is under way (`ServerControl`). Another one
-    /// does nothing meanwhile, and Quit and Stop Server is drawn disabled.
+    /// A stop or a restart of the server is under way (`ServerControl`), or the wait of
+    /// `start` for the server it found or launched. A stop or a restart does nothing
+    /// meanwhile, and Quit and Stop Server is drawn disabled.
     private(set) var isControlling = false
     /// Closes the panes when the app quits. Made by the first `start`, and held here
     /// so it lives as long as the app does. Read only, for tests.
@@ -170,13 +171,21 @@ final class ServerRuntime {
     /// Makes the quit teardown, once, then finds or launches the server (nothing under
     /// a test host), then calls `whenControlIsUp`, also when no server came up: the
     /// local section's store is started in it, and says so as an unreachable section.
-    /// A second call makes no second teardown.
+    /// A second call makes no second teardown. While it finds or launches, it counts as
+    /// a control under way (`isControlling`), so Quit and Stop Server waits for it.
     ///
     /// - Parameter panes: the window's panes, closed at quit. Nil when the window has
     ///   none (libghostty or the helper failed).
     func start(panes: TerminalPanes?, whenControlIsUp: @MainActor () -> Void = {}) async {
         if quitTeardown == nil { quitTeardown = TerminalQuitTeardown(panes: panes) }
-        if !testHost { await findOrLaunch() }
+        if !testHost {
+            // The wait counts as a control under way: Quit and Stop Server pressed now
+            // would find no server yet, quit, and leave the one coming up with no window.
+            // Ended only by the call that began it.
+            let owns = beginControlling()
+            await findOrLaunch()
+            if owns { endControlling() }
+        }
         whenControlIsUp()
     }
 

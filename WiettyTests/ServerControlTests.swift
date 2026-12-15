@@ -401,4 +401,65 @@ import WiettyShared
         #expect(quit.terminated == 0)
         #expect(quit.said == ["This server cannot be stopped by request."])
     }
+
+    // MARK: The launch wait
+
+    /// A sleep that suspends until the test opens it, and returns at once after.
+    @MainActor final class SleepGate {
+        private var waiting: [CheckedContinuation<Void, Never>] = []
+        private var opened = false
+        var isSleeping: Bool { !waiting.isEmpty }
+
+        func sleep() async {
+            guard !opened else { return }
+            await withCheckedContinuation { waiting.append($0) }
+        }
+
+        func open() {
+            opened = true
+            let resumed = waiting
+            waiting = []
+            resumed.forEach { $0.resume() }
+        }
+    }
+
+    /// Quit and Stop Server pressed while `start` still waits for the server it
+    /// launched does nothing: the wait counts as a control under way, so the app does
+    /// not quit and leave a server coming up with no window. A restart meanwhile is
+    /// busy. Once the wait ended the flag is clear.
+    @Test func quitDuringTheLaunchWaitDoesNothing() async {
+        let records = Records()
+        let launcher = RecordingLauncher(records: records)
+        let world = ServerRuntimeTests.World(answers: [false])
+        let gate = SleepGate()
+        let runtime = ServerRuntime(endpoints: testCoreEndpoints(prefix: "sc"), launcher: launcher,
+                                    probe: { world.probe($0) }, sleep: { _ in await gate.sleep() },
+                                    testHost: false)
+        #expect(!runtime.isControlling)
+        var calls = 0
+        let start = Task { await runtime.start(panes: nil, whenControlIsUp: { calls += 1 }) }
+        await controlUntil("the launch wait sleeping") { gate.isSleeping }
+        #expect(launcher.launches == 1)
+        #expect(runtime.isControlling)
+
+        let store = WorkspaceStore(makeLink: { FakeControlLink() },
+                                   requestTimeout: .seconds(3600), retryDelay: .seconds(3600))
+        let control = ServerControl(store: store, runtime: runtime, sleep: { _ in })
+        var said: [String] = []
+        var terminated = 0
+        await control.stopAndQuit(say: { said.append($0) }, terminate: { terminated += 1 })
+        #expect(terminated == 0)
+        #expect(said.isEmpty)
+        // Only while the wait still counts: a restart that went ahead would wait on the
+        // gate for good, and the run would hang instead of failing.
+        if runtime.isControlling { #expect(await control.restart() == .busy) }
+        #expect(launcher.launches == 1)
+
+        world.answers = [true]
+        gate.open()
+        await start.value
+        #expect(calls == 1)
+        #expect(runtime.failure == nil)
+        #expect(!runtime.isControlling)
+    }
 }
