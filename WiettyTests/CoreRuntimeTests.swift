@@ -79,6 +79,36 @@ import WiettyShared
         return folder
     }
 
+    /// `controlIsUp` is true from a start that bound the control socket until the stop.
+    @Test func theControlSocketIsUpFromTheStartToTheStop() async throws {
+        let place = try Place()
+        let runtime = try CoreRuntime(overrides: overrides(place))
+        defer { runtime.stop() }
+        #expect(!runtime.controlIsUp)
+        await runtime.start()
+        #expect(runtime.controlIsUp)
+        runtime.stop()
+        #expect(!runtime.controlIsUp)
+        await finish(runtime)
+    }
+
+    /// A control path under a regular file cannot be bound: the start carries on, and
+    /// `controlIsUp` says nobody can reach the core.
+    @Test func aControlSocketThatCannotBeBoundIsNotUp() async throws {
+        let place = try Place()
+        // In the temporary directory, not the sandbox: `sun_path` holds 104 bytes.
+        let file = NSTemporaryDirectory() + "crf-\(UUID().uuidString.prefix(8))"
+        try Data().write(to: URL(fileURLWithPath: file))
+        defer { unlink(file) }
+        let endpoints = LocalEndpoints(control: file + "/c.sock", stream: testCoreEndpoints().stream)
+        let runtime = try CoreRuntime(overrides: overrides(place, endpoints: endpoints))
+        defer { runtime.stop() }
+        await runtime.start()
+        #expect(!runtime.controlIsUp)
+        #expect(runtime.servers != nil)
+        await finish(runtime)
+    }
+
     @Test func theLaunchRunsInOrder() async throws {
         let place = try Place()
         let monitor = RecordingMonitor()

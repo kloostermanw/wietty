@@ -1535,7 +1535,12 @@ resets every disposition to `SIG_DFL` and clears the mask before the exec, using
 async-signal-safe calls. This is measured, not defensive: the `xcodebuild test` host blocks `SIGHUP`,
 `SIGINT` and `SIGQUIT`, and a shell inheriting that mask can be neither interrupted nor hung up, which
 made `terminate()` a no-op under the test host. In production it would leak whatever signal state the
-process that launched Wietty happened to leave behind into the user's shell.
+process that launched Wietty happened to leave behind into the user's shell. A managed process,
+test or check (`PTYProcessLauncher`) gets the same through `posix_spawn`'s own attributes,
+`POSIX_SPAWN_SETSIGDEF` with every signal and `POSIX_SPAWN_SETSIGMASK` with none, and git and the
+other probes run through Foundation's `Process`, whose child starts with default dispositions and an
+empty mask by itself (`InheritedSignalTests` checks all three). Without that, a stop's `SIGINT` and
+`SIGTERM` would reach nothing that inherited them ignored, and the stop would wait out its grace.
 
 **A child inherits every descriptor that is not `FD_CLOEXEC`, and almost none in Wietty are.** So the
 child closes every descriptor from 3 up to `getdtablesize()`, read before the fork, and keeps only the
@@ -2178,14 +2183,20 @@ next client is sent the same rows with the same sessions.
 | Status | When |
 | --- | --- |
 | 0 | Stopped by request: `server.stop` on the control channel (a local session only), answered first and acted on 100 ms later, or SIGTERM or SIGINT. It stops the control channel, closes every terminal and stops the stream server, which unlinks both sockets. |
-| 1 | The core could not be made: the lock file could not be opened or locked. One line on standard error says why. |
+| 1 | The core could not be made (the lock file could not be opened or locked), or its control socket could not be bound once it started. In the second case it stops the core first, so it neither holds the lock unreachable nor leaves the stream socket behind. The reason is logged (below) and written as one line on standard error. |
 | 75 | Another server holds the directory's lock (`EX_TEMPFAIL`). It has written, bound and printed nothing, and the first server is not disturbed. |
 
-SIGHUP and SIGPIPE are ignored. A SIGKILL ends the terminals with the process (their ptys close, so
+Every signal it handles (SIGTERM, SIGINT, SIGHUP, SIGPIPE) is caught by a handler that does nothing,
+never ignored: an ignored disposition is inherited across `exec` by every child, while a caught one
+is reset to the default there. A dispatch source still sees a caught SIGTERM or SIGINT, a caught
+SIGPIPE still turns a write into `EPIPE`, and SIGHUP and SIGPIPE do nothing more. A SIGKILL ends the terminals with the process (their ptys close, so
 each shell is sent SIGHUP) and leaves both socket files behind. Nothing has to clean them up: the
 lock went with the process, and the next server binds a new socket onto each path, which replaces
-the old one. A server that starts and stops writes nothing to standard output or standard error;
-the core's own logging goes to the unified log.
+the old one. A server that starts and stops writes nothing to standard output or standard error.
+It logs to the unified log as the core does, subsystem `eu.kloosterman.wietty`, category `server`:
+the settings directory it serves at the start, the cause of a stop by request or signal, and the
+reason it could not start, each in the clear (none names a secret). That is where the reason of a
+server the app launched is found, since the app gives it `/dev/null` for its standard streams.
 
 **Its run loop** is the main run loop (`RunLoop.main.run()`). The core runs on the main actor, which
 is the main dispatch queue, and schedules its timers and file descriptor sources on dispatch queues
@@ -2200,8 +2211,13 @@ a home of the test's own, `PATH`, `TMPDIR` and `WIETTY_CONFIG_DIR`). With the te
 variables the server would take itself for a test host and use, and empty, the sandbox the suite
 runs in. It checks that the build the server reports (`server.build`) is known and equals the test
 process's own, that a terminal outlives its client, that a second server exits 75 and leaves the
-first answering, that `server.stop` and SIGTERM each exit 0 and remove both sockets, and that the
-server leaves the test host's sandbox alone, though both have the same temporary directory. Through
+first answering, that `server.stop` and SIGTERM each exit 0 and remove both sockets, that the
+server leaves the test host's sandbox alone, though both have the same temporary directory, that a
+stopped managed process (`sleep 30`) ends at once rather than after its grace, that SIGHUP and
+SIGPIPE leave it serving, and that a control socket that cannot be bound (a directory with a file
+in it at `control.sock`) and a lock that cannot be made (a directory of mode 0500) each exit 1 with
+one line on standard error. Its terminal test types a command through each of two clients, the
+second after the first has gone, and sees both commands' marks made. Through
 the app's own `ServerLauncher`, with that environment injected, it checks that the server comes up,
 outlives the launcher, has a session of its own and no controlling terminal, and that two launches
 at once on one directory end with one server and one child that exited 75. Every server a test
