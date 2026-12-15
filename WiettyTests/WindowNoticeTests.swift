@@ -37,6 +37,9 @@ import Testing
         shown.serverFailed("Could not start the server.")
         shown.serverFailed("Could not start the server.")
         #expect(shown.sentence == "libghostty failed.\n\nCould not start the server.")
+        // The failure cleared later (`ServerRuntime.serverAnswered`): the alert still up stays.
+        shown.serverFailed(nil)
+        #expect(shown.sentence == "libghostty failed.\n\nCould not start the server.")
     }
 
     /// The server's setup error arrives after the launch: with nothing shown it is the

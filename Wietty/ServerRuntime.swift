@@ -17,7 +17,8 @@ import WiettyCore
 /// window at the same moment, and the wait goes on for that one. A child that exits
 /// with anything else ends the wait at once. A server that did not come up is the
 /// window's own sentence (`failure`, "Could not start the server."), and the local
-/// section then says it is unreachable.
+/// section then says it is unreachable. A server that answers later, once the local
+/// store connects, clears it (`serverAnswered`).
 ///
 /// **The quit.** The server is left running: its terminals are its own and outlive
 /// the window. What the quit does is the window's: `TerminalQuitTeardown` closes the
@@ -96,6 +97,13 @@ final class ServerRuntime {
         }
         failure = Self.launchFailure
         return false
+    }
+
+    /// The local section's store reached its connected state: a server answers after
+    /// all, also one that came up after the wait gave up, so a stored `failure` goes.
+    /// What the window shows is its own (`WindowNotice`): an alert still up stays.
+    func serverAnswered() {
+        failure = nil
     }
 
     /// Makes the quit teardown, once, then finds or launches the server (nothing under

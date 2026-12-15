@@ -34,9 +34,10 @@ import Testing
         #expect(errno == ESRCH)
     }
 
-    /// What the child starts with: every signal at its default action though this
-    /// process ignores SIGINT and SIGPIPE, none blocked though this thread blocks
-    /// SIGUSR2, `/` as its working directory, `/dev/null` on its standard output, no
+    /// What the child starts with: SIGUSR2 at its default action and not blocked though
+    /// this process ignores it and this thread blocks it at the spawn (and so every
+    /// signal, since the launcher resets them all alike), no signal blocked at all, `/`
+    /// as its working directory, `/dev/null` on its standard output, no
     /// descriptor of this process, and the environment it was handed. Perl reads them,
     /// since a shell does not report a signal ignored on its entry.
     @Test func theChildStartsClean() async throws {
@@ -56,8 +57,7 @@ import Testing
             my $blocked = `/bin/ps -o blocked= -p $$`; $blocked =~ s/\\s//g;
             my @null = stat("/dev/null"); my @stdout = stat(STDOUT);
             my $held = open(my $h, "<&=", $ARGV[1]) ? "open" : "closed";
-            print $out "INT=" . ($SIG{INT} // "") . "\\n";
-            print $out "PIPE=" . ($SIG{PIPE} // "") . "\\n";
+            print $out "USR2=" . ($SIG{USR2} // "DEFAULT") . "\\n";
             print $out "BLOCKED=$blocked\\n";
             print $out "CWD=" . getcwd() . "\\n";
             print $out "STDOUT=" . ($stdout[6] == $null[6] ? "null" : "other") . "\\n";
@@ -68,24 +68,33 @@ import Testing
                                       arguments: ["-e", script, report, String(held)],
                                       environment: ["PATH": "/usr/bin:/bin", "WIETTY_LAUNCH_MARK": "here"])
         var status: Int32?
-        // Ignore and block for the spawn only, and put back what was there.
-        var oldInt = sigaction(), oldPipe = sigaction(), ignore = sigaction()
-        ignore.__sigaction_u.__sa_handler = SIG_IGN
-        sigaction(SIGINT, &ignore, &oldInt)
-        sigaction(SIGPIPE, &ignore, &oldPipe)
-        var block = sigset_t(), oldMask = sigset_t()
-        sigemptyset(&block)
-        sigaddset(&block, SIGUSR2)
-        pthread_sigmask(SIG_BLOCK, &block, &oldMask)
-        let spawned = Result { try launcher.spawn(exited: { status = $0 }) }
-        pthread_sigmask(SIG_SETMASK, &oldMask, nil)
-        sigaction(SIGINT, &oldInt, nil)
-        sigaction(SIGPIPE, &oldPipe, nil)
-        _ = try spawned.get()
+        try Self.withSIGUSR2IgnoredAndBlocked {
+            _ = try launcher.spawn(exited: { status = $0 })
+        }
 
         await controlUntil("perl's exit") { status != nil }
         #expect(status == 0)
         let lines = try String(contentsOfFile: report, encoding: .utf8).split(separator: "\n").map(String.init)
-        #expect(lines == ["INT=", "PIPE=", "BLOCKED=0", "CWD=/", "STDOUT=null", "HELD=closed", "MARK=here"])
+        #expect(lines == ["USR2=DEFAULT", "BLOCKED=0", "CWD=/", "STDOUT=null", "HELD=closed", "MARK=here"])
+    }
+
+    /// Ignores SIGUSR2 in this process and blocks it on this thread while `body` runs,
+    /// and restores both. The mask is per thread, so blocking touches no other test.
+    /// The disposition is process wide, which is why it is SIGUSR2 and only around the
+    /// spawn: no code of this repository sends, handles or ignores SIGUSR2
+    /// (`InheritedSignalTests` uses SIGUSR1), so a process another test spawns in that
+    /// span of microseconds inherits an ignored signal that no test sends.
+    private static func withSIGUSR2IgnoredAndBlocked(_ body: () throws -> Void) rethrows {
+        let previous = signal(SIGUSR2, SIG_IGN)
+        var blocked = sigset_t()
+        sigemptyset(&blocked)
+        sigaddset(&blocked, SIGUSR2)
+        var old = sigset_t()
+        pthread_sigmask(SIG_BLOCK, &blocked, &old)
+        defer {
+            pthread_sigmask(SIG_SETMASK, &old, nil)
+            signal(SIGUSR2, previous)
+        }
+        try body()
     }
 }
