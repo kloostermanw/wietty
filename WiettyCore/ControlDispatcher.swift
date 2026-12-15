@@ -80,7 +80,8 @@ package final class ControlDispatcher {
     package var onTerminalProfile: @MainActor (TerminalProfile, TerminalProfileSettings) -> Void = { _, _ in }
 
     /// What `server.stop` does once it has been answered. Set by whoever owns the
-    /// process; while nil the method is refused, as in an app that hosts its own core.
+    /// process (`wietty-server` always does); while nil the method is refused, which
+    /// today happens only for a `CoreRuntime` nobody gave a handler, such as a test's.
     package var onServerStop: (@MainActor () -> Void)?
 
     /// How long after the answer the handler runs, so the answer is on its way first.

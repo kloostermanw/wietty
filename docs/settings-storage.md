@@ -223,9 +223,15 @@ that could not be saved is retried on the next launch rather than losing the old
 values. Deleting the file resets these settings to their defaults on the next launch,
 which is the same "delete to reset" the `ghostty.cfg` override already had.
 The window's two settings that were in `UserDefaults` (the sound and the sidebar
-width) go into that same first write of `config`, and only into that one, so the
-window's move above finds them there; the store writes them in no later write and
-keeps their lines as it keeps any other line of the window's.
+width) go into that same first write of `config`, and only into that one; the store
+writes them in no later write and keeps their lines as it keeps any other line of the
+window's. The window's move above finds them there only on a later launch: the window
+starts before any server exists, so on the first launch after updating from a build
+that predates `config` it finds neither `frontend` nor `config` and runs on its
+defaults, and the server it launches moves the old values into `config` meanwhile.
+When that first run changes nothing of the window's, the next launch moves them into
+`frontend`; when it does change something, it writes `frontend` with its defaults
+and the change, and the moved sound and sidebar width are never read.
 
 A store made with `legacyDefaults: false` reads none of those keys and removes none:
 with no file it starts as a fresh install and seeds `config` from the defaults.

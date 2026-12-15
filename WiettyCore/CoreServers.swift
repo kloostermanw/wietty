@@ -22,9 +22,9 @@ import WiettyShared
 /// `stopControl` whatever the settings say, so no change of settings can cut the
 /// window off from its own core.
 ///
-/// At quit only the local control server and the hub are stopped (`stopControl`, by
-/// the frontend's quit teardown). The MCP host and the remote server die with the
-/// process.
+/// When the server stops only the local control server and the hub are stopped
+/// (`stopControl`, by `CoreRuntime.stop`). The MCP host and the remote server die with
+/// the process.
 @MainActor
 package final class CoreServers {
     /// The state of the control channel, encoded once for every client of both
@@ -176,8 +176,8 @@ package final class CoreServers {
     }
 
     /// Stops everything this object runs, and waits for the MCP host to let go of its
-    /// port. Nothing is followed after it. For tests: the app stops only the control
-    /// channel, at quit (`stopControl()`).
+    /// port. Nothing is followed after it. For tests: the server stops only the control
+    /// channel, when it stops (`stopControl()`, by `CoreRuntime.stop`).
     package func stop() async {
         following = false
         await settled()
