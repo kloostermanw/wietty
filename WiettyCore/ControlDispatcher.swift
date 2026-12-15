@@ -86,6 +86,10 @@ package final class ControlDispatcher {
     /// How long after the answer the handler runs, so the answer is on its way first.
     package var stopDelay: Duration = .milliseconds(100)
 
+    /// Whether a `server.stop` has been taken. A second one is answered like the first
+    /// and schedules nothing, so the handler runs once.
+    private var stopScheduled = false
+
     /// The address `settings.remote_access` builds its URL on.
     private let primaryAddress: @MainActor () -> String?
 
@@ -245,6 +249,8 @@ package final class ControlDispatcher {
                 guard let handler = onServerStop else {
                     throw ControlError(code: Code.failed, message: "This server cannot be stopped by request.")
                 }
+                guard !stopScheduled else { return .success(ControlJSON.emptyObject) }
+                stopScheduled = true
                 let delay = stopDelay
                 Task { @MainActor in
                     try? await Task.sleep(for: delay)

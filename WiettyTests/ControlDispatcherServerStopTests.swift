@@ -61,4 +61,15 @@ import WiettyShared
         try await Task.sleep(for: .milliseconds(30))
         #expect(rig.calls.count == 1)
     }
+
+    @Test func aSecondServerStopIsAnsweredAndCallsNothingMore() async throws {
+        let rig = Rig()
+        let first = await rig.stop()
+        let second = await rig.stop()
+        #expect(try first.get() == ControlJSON.emptyObject)
+        #expect(try second.get() == ControlJSON.emptyObject)
+        for _ in 0..<50 where rig.calls.count == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(rig.calls.count == 1)
+    }
 }

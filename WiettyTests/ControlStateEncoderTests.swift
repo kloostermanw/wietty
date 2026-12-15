@@ -1680,6 +1680,24 @@ private func oneMoreTurn() async {
         #expect(value == ControlStateEncoder.settings(from: store, server: info))
     }
 
+    @Test func theServerIsOnTheWireUnderItsSnakeCaseKeys() throws {
+        let source = ControlStateSource(store: settingsStore(), serverInfo: ServerInfo(build: "A+B", setupError: "x"))
+        let data = try #require(source.parts()[ControlPart.settings])
+        let object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let server = try #require(object["server"] as? [String: Any])
+        #expect(server["build"] as? String == "A+B")
+        #expect(server["setup_error"] as? String == "x")
+    }
+
+    @Test func aServerWithNoSetupErrorLeavesTheKeyOut() throws {
+        let source = ControlStateSource(store: settingsStore(), serverInfo: ServerInfo(build: "A+B", setupError: nil))
+        let data = try #require(source.parts()[ControlPart.settings])
+        let object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let server = try #require(object["server"] as? [String: Any])
+        #expect(server["setup_error"] == nil)
+        #expect(Array(server.keys) == ["build"])
+    }
+
     @Test func noServerInfoIsNotEncoded() throws {
         let store = settingsStore()
         let source = ControlStateSource(store: store)
