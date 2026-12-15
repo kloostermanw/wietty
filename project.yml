@@ -166,6 +166,12 @@ targets:
         codeSign: false
         copy:
           destination: executables
+      # The server, copied beside the helper in the same way (see wietty-pty above).
+      - target: wietty-server
+        embed: true
+        codeSign: false
+        copy:
+          destination: executables
     postCompileScripts:
       # Compile the bundled xterm-ghostty terminfo. Wietty renders with
       # libghostty, so the truthful TERM is xterm-ghostty, but that name is only
@@ -243,6 +249,36 @@ targets:
           ENABLE_HARDENED_RUNTIME: YES
           OTHER_CODE_SIGN_FLAGS: "--timestamp"
           CODE_SIGN_INJECT_BASE_ENTITLEMENTS: NO
+  # The server: everything Wietty does that needs no window, as a process of its own
+  # (issue #84, phase 5). A few lines of `main` on WiettyCore, which the app embeds,
+  # so it finds the framework through the bundle's Frameworks directory.
+  wietty-server:
+    type: tool
+    platform: macOS
+    sources: [wietty-server]
+    dependencies:
+      - target: WiettyCore
+        embed: false
+    settings:
+      base:
+        PRODUCT_NAME: wietty-server
+        SWIFT_VERSION: "6.0"
+        SWIFT_PACKAGE_NAME: wietty
+        LD_RUNPATH_SEARCH_PATHS: "@executable_path/../Frameworks"
+        # Signed as the helper is: an unsigned executable inside a signed bundle
+        # breaks the seal on the bundle that contains it.
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGNING_REQUIRED: YES
+        CODE_SIGNING_ALLOWED: YES
+      # Developer ID for Release, as on WiettyCore above.
+      configs:
+        Release:
+          CODE_SIGN_STYLE: Manual
+          DEVELOPMENT_TEAM: FP5KVVVJLP
+          CODE_SIGN_IDENTITY: "Developer ID Application"
+          ENABLE_HARDENED_RUNTIME: YES
+          OTHER_CODE_SIGN_FLAGS: "--timestamp"
+          CODE_SIGN_INJECT_BASE_ENTITLEMENTS: NO
   WiettyTests:
     type: bundle.unit-test
     platform: macOS
@@ -285,6 +321,7 @@ schemes:
         WiettyCore: all
         Wietty: all
         wietty-pty: all
+        wietty-server: all
         WiettyTests: [test]
     test:
       targets:

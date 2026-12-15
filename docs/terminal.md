@@ -2113,6 +2113,63 @@ A first resolve of this package can park indefinitely on a keychain prompt, with
 empty artifacts directory. It is not the "cannot lock ref" failure and clearing caches does not help.
 `CLAUDE.md` carries the workaround under "A first build can hang on package resolution".
 
+## The server process
+
+`wietty-server` (`wietty-server/main.swift`) is everything `WiettyCore` does as a process of its
+own (issue #84, phase 5): a few lines of `main` that make a `CoreRuntime`, set its `onServerStop`,
+start it and keep the main run loop. It is a `tool` target in `project.yml`, signed as `wietty-pty`
+is and copied by the same kind of `copy` block into `Contents/MacOS` of the app bundle, beside the
+helper. It imports Foundation and `WiettyCore` only. It finds the framework, and the package's
+`WiettyShared` framework the core links, through its run path `@executable_path/../Frameworks`, the
+bundle's `Frameworks` directory, so it runs only from inside the app bundle. **The app does not
+launch it yet**: it still hosts its own core in its own process.
+
+**One server per settings directory.** Its directory is `SettingsDirectory.url`: the one
+`WIETTY_CONFIG_DIR` names, else `~/.config/wietty`. Before it makes anything else it takes the
+directory's lock (`ServerLock`), an exclusive `flock` on `server.lock`, which the kernel drops when
+the process ends, however it ends. It then listens on two fixed sockets in the directory:
+`control.sock` (the control channel, `LocalControlServer`) and `stream.sock` (the terminal stream,
+`LocalStreamServer`). When either path is too long for a socket address, both move to the temporary
+directory as `wty-d<hash>-ctl.sock` and `wty-d<hash>.sock`, the hash taken from the directory's path
+(`LocalSocketPaths.fixed(in:)`), so whoever connects names the same two paths from the same
+directory and the same `TMPDIR`. A directory moved by `WIETTY_CONFIG_DIR` shares nothing with the
+Wietty installed beside it: no `UserDefaults` are read, no old settings are migrated and no remote
+access token is taken over, so its `remote-token` is its own (see `docs/settings-storage.md`).
+
+Its terminals are its own, not a client's: a client that disconnects leaves them running, and the
+next client is sent the same rows with the same sessions.
+
+**How it ends**, by its exit status (`ServerExit`):
+
+| Status | When |
+| --- | --- |
+| 0 | Stopped by request: `server.stop` on the control channel (a local session only), answered first and acted on 100 ms later, or SIGTERM or SIGINT. It stops the control channel, closes every terminal and stops the stream server, which unlinks both sockets. |
+| 1 | The core could not be made: the lock file could not be opened or locked. One line on standard error says why. |
+| 75 | Another server holds the directory's lock (`EX_TEMPFAIL`). It has written, bound and printed nothing, and the first server is not disturbed. |
+
+SIGHUP and SIGPIPE are ignored. A SIGKILL ends the terminals with the process (their ptys close, so
+each shell is sent SIGHUP) and leaves both socket files behind. Nothing has to clean them up: the
+lock went with the process, and the next server binds a new socket onto each path, which replaces
+the old one. A server that starts and stops writes nothing to standard output or standard error;
+the core's own logging goes to the unified log.
+
+**Its run loop** is the main run loop (`RunLoop.main.run()`). The core runs on the main actor, which
+is the main dispatch queue, and schedules its timers and file descriptor sources on dispatch queues
+of its own, so `dispatchMain()` would serve all of today's core as well. The run loop serves the
+main queue too, and also anything scheduled on the run loop itself, which `dispatchMain()` never
+runs, so a `Timer` added to the core later fires in the server as it does in the app. Should the run
+loop ever return for want of a source, `dispatchMain()` follows it and keeps the main queue served.
+
+`ServerProcessTests` launches the real executable of the test host's bundle on a settings directory
+of the test's own under the temporary directory, with an environment of four variables only (`HOME`,
+a home of the test's own, `PATH`, `TMPDIR` and `WIETTY_CONFIG_DIR`). With the test host's XCTest
+variables the server would take itself for a test host and use, and empty, the sandbox the suite
+runs in. It checks that the build the server reports (`server.build`) is known and equals the test
+process's own, that a terminal outlives its client, that a second server exits 75 and leaves the
+first answering, that `server.stop` and SIGTERM each exit 0 and remove both sockets, and that the
+server leaves the test host's sandbox alone, though both have the same temporary directory. Every
+server a test starts is ended before the test ends, if need be by a SIGKILL of the pid it spawned.
+
 ## Where the terminal lives
 
 The terminal is split over the two targets along the stream. `WiettyCore`, a framework target that
