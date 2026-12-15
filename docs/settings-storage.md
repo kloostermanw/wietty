@@ -123,7 +123,8 @@ Lists are flattened into indexed keys, all in `config`:
 The files are plaintext, so no secret is ever written to them.
 
 - The **remote access token** is in a file of its own beside them, `remote-token`
-  (mode 0600), never in `config`. A first launch with no such file takes the token
+  (mode 0600, narrowed to that when a wider file is read), never in `config`. A file
+  that is there but cannot be read is never replaced (see remote-access.md). A first launch with no such file takes the token
   older builds kept in `UserDefaults` (`wietty.remote.token`) and leaves that key in
   place. A moved settings directory (`WIETTY_CONFIG_DIR`) takes nothing from
   `UserDefaults`, neither the token nor the old settings. See remote-access.md,
