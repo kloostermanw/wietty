@@ -129,9 +129,9 @@ struct SettingsView: View {
         // whatever the window has left under the bar and the tab control.
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         // State that arrives replaces a draft that was not edited (`SettingDraft`).
-        .onChange(of: local.settings) { _, settings in
-            if let settings { drafts.arrive(settings) }
-        }
+        // Keyed on what is resolved, so a reconnect with the settings the store kept
+        // (a page made while not connected) still brings them.
+        .onChange(of: server) { _, content in drafts.arrive(content) }
     }
 
     @ViewBuilder private var content: some View {
@@ -820,9 +820,15 @@ struct NotificationSettings: View {
             permission = await bells.permission()
             desktopNotifications.refresh()
         }
-        .onChange(of: local.settings?.notificationSource) { _, arrived in
-            if let arrived { source.arrive(arrived) }
+        .onChange(of: resolved) { _, content in
+            if let arrived = content.arrived { source.arrive(arrived.notificationSource) }
         }
+    }
+
+    /// What the local store resolves to, which the draft follows (a reconnect with the
+    /// settings the store kept is a change of this, not of `settings`).
+    private var resolved: ServerSettingsContent {
+        .resolve(local.settings, connected: local.state == .connected)
     }
 
     /// The installed sounds, plus whatever is stored if it is not among them. A

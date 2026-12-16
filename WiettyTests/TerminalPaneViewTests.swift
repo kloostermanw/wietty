@@ -419,6 +419,17 @@ private let sources: [SectionSource] = [.local, .connection(otherMac)]
                                             sectionConnected: false) == .empty)
     }
 
+    /// Through the view's own composition: a local row of a store that is not connected
+    /// still opens its pane (the link goes on underneath) and draws `serverGone`.
+    @Test func aLocalRowOfAStoreThatIsNotConnectedKeepsItsPaneAndDrawsServerGone() {
+        let inputs = TerminalPaneInputs.make(
+            setupError: nil, row: RowAddress(source: .local, terminal: selected),
+            workspaces: state(of: row(session: "s1")), lastSession: nil, actingOn: nil,
+            connected: false)
+        #expect(inputs.opens != nil)
+        #expect(inputs.content(pane: .live) == .serverGone)
+    }
+
     @Test func aRowOfAnotherMacIsDrawnAsBefore() {
         let remote = RowAddress(source: .connection(otherMac), terminal: selected)
         #expect(TerminalPaneContent.resolve(setupError: nil, row: remote, state: row(session: "s1"),

@@ -91,7 +91,10 @@ not be made or bound is the core's (`CoreRuntime.setupError`): every open is ref
 reason, and the control channel still serves and carries it to every window as the `settings` part's
 `server.setupError`, since the core is a process of its own. `TerminalStack.setupError` is the first of
 the three, in this order: libghostty, the helper, the server's socket, the last read from the local
-store each time. That one sentence is what the pane shows in place of a terminal. The window shows
+store each time. That one sentence is what the pane shows in place of a terminal. The
+server's part of it reads
+nothing while the local store is not connected, so a dead server's old error does not hide the
+pane's "The server is not reachable." The window shows
 its own two at launch, and the server's once its `settings` arrive.
 
 The pane in the main window (`RightTerminalView`, drawn in
@@ -1675,7 +1678,8 @@ of its own, so the server's 5 second rule never meets a main actor that is busy.
 probe: a link that closes (the server stopped, `ENOENT` or `ECONNREFUSED` on the connect, or a
 refusal at the server's cap of 256 connections) makes the section say that it is unreachable, and
 another link is asked for every second (`LocalWorkspaces.retryDelay`). The store stays
-`unreachable` between two attempts, and never flips to `connecting` while it waits. A request is given the 15
+`unreachable` through every retry until a handshake completes, and never flips to `connecting`
+while it waits. A request is given the 15
 seconds a store of another Mac gives. `git.refresh` does not come near that: `ControlDispatcher`
 starts the refresh and answers at once, and what the refresh finds arrives as state. Requests of
 one connection are answered one at a time, so an awaited refresh would have held every terminal

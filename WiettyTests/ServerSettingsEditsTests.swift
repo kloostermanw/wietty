@@ -61,6 +61,27 @@ import WiettyShared
         #expect(ServerSettingsContent.resolve(settings, connected: false).mcpStatus == .stopped)
     }
 
+    /// A page made while not connected seeds its drafts with the defaults. The store
+    /// reconnecting with the settings it kept is no change of `settings`, but it is one of
+    /// what the page resolves to, and the drafts take the server's values.
+    @Test func aReconnectWithTheKeptSettingsBringsThemToADraftMadeWhileNotConnected() {
+        let held = ServerSettings.sample
+        let before = ServerSettingsContent.resolve(held, connected: false)
+        #expect(before.shown != held)
+        var drafts = ServerFieldDrafts(before.shown)
+        var source = SettingDraft(before.shown.notificationSource)
+        let after = ServerSettingsContent.resolve(held, connected: true)
+        #expect(before != after)
+        drafts.arrive(after)
+        if let arrived = after.arrived { source.arrive(arrived.notificationSource) }
+        #expect(drafts == ServerFieldDrafts(held))
+        #expect(source.value == held.notificationSource)
+        // Not connected brings nothing.
+        var kept = ServerFieldDrafts(held)
+        kept.arrive(before)
+        #expect(kept == ServerFieldDrafts(held))
+    }
+
     /// One workspace with one running terminal, and one group, served on a local store.
     private func servedWithATerminal() async -> ServedStore {
         let served = await ServedStore.local()
@@ -92,6 +113,7 @@ import WiettyShared
         #expect(GroupCommand.items(of: store).count == 2)
         served.drop()
         await controlUntil("the store dropping") { store.state != .connected }
+        #expect(store.groups != nil)
         #expect(GroupCommand.items(of: store).count == 1)
         store.stop()
     }
