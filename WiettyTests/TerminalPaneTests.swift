@@ -2594,5 +2594,5 @@ private final class Rig {
 private func drawn(_ pane: TerminalPane) -> TerminalPaneContent {
     TerminalPaneContent.resolve(setupError: nil, row: RowAddress(source: pane.ref.source, terminal: UUID()),
                                 state: nil, lastSession: pane.ref.session, exited: false, acting: false,
-                                pane: pane.state)
+                                pane: pane.state, sectionConnected: true)
 }

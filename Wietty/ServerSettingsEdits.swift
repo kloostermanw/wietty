@@ -7,10 +7,11 @@ import WiettyShared
 /// What the Settings page's server fields draw, from the local section's store. Pure.
 ///
 /// The server's settings reach this window as the `settings` part, which only the
-/// local socket sends. Until it has arrived (the store is not connected yet, or the
+/// local socket sends. While the store is not connected (not yet, or the server is gone,
+/// whatever the store still holds of its last state) and until the part has arrived (the
 /// socket could not be bound) the fields are drawn disabled under one line saying so.
 enum ServerSettingsContent: Equatable {
-    /// No `settings` part: not connected, or no local socket.
+    /// The store is not connected, or has no `settings` part (no local socket).
     case unreachable
     case settings(ServerSettings)
 
@@ -18,8 +19,11 @@ enum ServerSettingsContent: Equatable {
     /// while `unreachable`.
     static let unreachableText = "The local server is not reachable."
 
-    static func resolve(_ settings: ServerSettings?) -> ServerSettingsContent {
-        settings.map { .settings($0) } ?? .unreachable
+    /// - Parameter connected: whether the local store is connected. The store keeps its
+    ///   last `settings` across a drop, and a server that is gone has none.
+    static func resolve(_ settings: ServerSettings?, connected: Bool) -> ServerSettingsContent {
+        guard connected, let settings else { return .unreachable }
+        return .settings(settings)
     }
 
     /// The values the fields draw: the state's, or while unreachable the server's

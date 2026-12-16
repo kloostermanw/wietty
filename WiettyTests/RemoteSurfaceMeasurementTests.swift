@@ -1525,7 +1525,8 @@ struct RemoteSurfaceMeasurementTests {
         step("session-ended", ended && current()?.surfaceView != nil && offScreen
              && TerminalPaneContent.resolve(setupError: nil, row: RowAddress(source: refB.source, terminal: terminal),
                                             state: rows(refB.session)[0].terminals[0], lastSession: nil,
-                                            exited: false, acting: false, pane: current()?.state)
+                                            exited: false, acting: false, pane: current()?.state,
+                                            sectionConnected: true)
                 == .stopped(isAgent: false, canRestart: true))
 
         // The last hide.

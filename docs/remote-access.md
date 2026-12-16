@@ -1270,7 +1270,8 @@ fails the requests in flight and asks `GET /api/hello` why.
 | 404 | incompatible, with server version 0: a server from before the channel | no |
 | anything else, or none | unreachable | after 2 seconds, for as long as it takes |
 
-A local store has no probe: it is unreachable at once and tries again.
+A local store has no probe: it is unreachable at once and tries again. It stays `unreachable`
+between two attempts (wietty-shared 2.8.1), and never shows `connecting` while it waits to retry.
 
 The token is in the URL of the WebSocket and of the probe and nowhere else. No log
 line and no error text of either side carries it. CFNetwork itself logs the URL of a

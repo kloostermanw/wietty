@@ -588,6 +588,11 @@ Restart button instead (`TerminalPaneContent.stopped`, issue #70); see
 surface under that screen until it is hidden. None of this costs a reader anything: `readOutput`
 answers from the model, which does not care what is displayed.
 
+While the local store is not connected (the server is gone or not reached) a row of this Mac draws
+`TerminalPaneContent.serverGone`, "The server is not reachable.", before anything its stale state
+says, the stopped screen included. The pane and its link stay open underneath and go on
+reconnecting. A row of another Mac is drawn as before.
+
 The reopen is what frees the model, through `TerminalService.discard`. It is a protocol method with a
 default that does nothing, and `ProjectStore.activate` calls it on the old id before opening the
 replacement.
@@ -1669,7 +1674,8 @@ A failure nobody waits for (a save that failed after an action succeeded) is rai
 of its own, so the server's 5 second rule never meets a main actor that is busy. The store has no
 probe: a link that closes (the server stopped, `ENOENT` or `ECONNREFUSED` on the connect, or a
 refusal at the server's cap of 256 connections) makes the section say that it is unreachable, and
-another link is asked for every second (`LocalWorkspaces.retryDelay`). A request is given the 15
+another link is asked for every second (`LocalWorkspaces.retryDelay`). The store stays
+`unreachable` between two attempts, and never flips to `connecting` while it waits. A request is given the 15
 seconds a store of another Mac gives. `git.refresh` does not come near that: `ControlDispatcher`
 starts the refresh and answers at once, and what the refresh finds arrives as state. Requests of
 one connection are answered one at a time, so an awaited refresh would have held every terminal

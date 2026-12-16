@@ -602,10 +602,11 @@ struct ContentView: View {
     }
 
     /// What the alert shows now, or nil for no alert. The local store's notices
-    /// count for none while it has no `notices` part.
+    /// count for none while it has no `notices` part, nor while it is not connected.
     private var shownAlert: ShownAlert? {
         ActionAlert.shown(window: windowNotice.sentence, choice: windowNotice.choice,
-                          notices: localWorkspaces.notices ?? [], dismissed: dismissedNotices,
+                          notices: localWorkspaces.state == .connected ? (localWorkspaces.notices ?? []) : [],
+                          dismissed: dismissedNotices,
                           failure: actionFailure)
     }
 

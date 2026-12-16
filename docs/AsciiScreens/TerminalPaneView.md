@@ -67,6 +67,14 @@ reconnecting, a row of another Mac        waiting, a row of another Mac
 │                                │        │                                │
 └────────────────────────────────┘        └────────────────────────────────┘
 
+server gone, a row of this Mac only
+┌────────────────────────────────┐
+│                                │
+│              [ϟ/]              │
+│  The server is not reachable.  │  while the local store is not connected,
+│                                │  before any stopped screen
+└────────────────────────────────┘
+
 transit, and ended while held back
 ┌────────────────────────────────┐
 │                                │

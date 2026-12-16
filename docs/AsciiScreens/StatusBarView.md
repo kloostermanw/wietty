@@ -39,6 +39,13 @@ Legend:
   `ServerSettingsContent.mcpStatus`). A status this build does not know reads as
   stopped, and so does a store with no `settings` part yet (not connected, or no
   local socket).
+- While the local store is not connected (the server is gone or not reached) the item reads
+  stopped and its Restart is disabled, whatever the store still holds, and the right side
+  counts nothing (`StatusBarContainer.counts(of:)`):
+
+```
+⚠ MCP stopped ⟳ (disabled)                                          ▤ 412 MB
+```
 - The symbol and its colour come from `MCPServerStatus.health`, through
   `StatusBarView.symbol(for:)` and `StatusBarView.color(for:)`. The MCP tab of
   Settings uses the same two functions, so both places say it the same way.
