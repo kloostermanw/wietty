@@ -1,8 +1,10 @@
 import Foundation
 import Darwin
 
-/// Launches shell commands under a pseudo-terminal via `posix_spawn`, placing the
-/// child in its own process group so signals reach the whole tree. Output from
+/// Launches shell commands under a pseudo-terminal via `forkpty` through `PTYFork`,
+/// the child leading a session and a process group of its own with the pty as its
+/// controlling terminal, so signals reach the whole tree and the child dies with
+/// the process that holds the master. Output from
 /// the pty master is streamed to `onOutput`; termination is reaped on a
 /// background thread and reported via `onExit`. Callbacks are hopped to the main
 /// actor, and every chunk the child wrote before it exited is delivered before
@@ -48,77 +50,29 @@ package struct PTYProcessLauncher: ProcessLaunching {
             throw ProcessLaunchError.spawnRefusedInTestHost
         }
 
-        // 1. Allocate a pty pair.
-        let master = posix_openpt(O_RDWR | O_NOCTTY)
-        guard master >= 0, grantpt(master) == 0, unlockpt(master) == 0,
-              let slavePath = ptsname(master) else {
-            if master >= 0 { close(master) }
-            throw ProcessLaunchError.ptyAllocationFailed
-        }
-        // `O_NOCTTY`: the server is a session leader with no controlling terminal
-        // (`POSIX_SPAWN_SETSID`), and such a process acquires a terminal it opens
-        // without it. The pty would then be the server's controlling terminal, and the
-        // managed process a background group of it (SIGTTOU or SIGTTIN on raw mode).
-        let slave = open(slavePath, O_RDWR | O_NOCTTY)
-        guard slave >= 0 else { close(master); throw ProcessLaunchError.ptyAllocationFailed }
-
-        // 2. File actions: child's stdin/out/err = slave; close master in child.
-        var actions: posix_spawn_file_actions_t? = nil
-        posix_spawn_file_actions_init(&actions)
-        posix_spawn_file_actions_adddup2(&actions, slave, 0)
-        posix_spawn_file_actions_adddup2(&actions, slave, 1)
-        posix_spawn_file_actions_adddup2(&actions, slave, 2)
-        posix_spawn_file_actions_addclose(&actions, slave)
-        posix_spawn_file_actions_addclose(&actions, master)
-
-        // 3. Spawn attrs: new process group (leader), so killpg targets the tree.
-        // `POSIX_SPAWN_CLOEXEC_DEFAULT` closes every descriptor in the child that
-        // the file actions above do not set up, so the child gets the slave on 0,
-        // 1 and 2 and none of the app's sockets or files (issue 85). Nothing
-        // else is meant to reach it: the master and the slave's own number are
-        // closed there anyway.
-        //
-        // `POSIX_SPAWN_SETSIGDEF` with every signal and `POSIX_SPAWN_SETSIGMASK` with
-        // none give the child every signal at its default action and none blocked, as
-        // `RawPTY` does for a terminal between fork and exec. An ignored disposition and
-        // a blocked mask both survive exec, so without this the shell would inherit what
-        // the server was left with (the `xcodebuild` test host blocks SIGHUP, SIGINT and
-        // SIGQUIT), and a stop's SIGINT and SIGTERM could reach nothing.
-        var attr: posix_spawnattr_t? = nil
-        posix_spawnattr_init(&attr)
-        posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT
-                                              | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK))
-        posix_spawnattr_setpgroup(&attr, 0)
-        var defaults = sigset_t()
-        sigfillset(&defaults)
-        posix_spawnattr_setsigdefault(&attr, &defaults)
-        var mask = sigset_t()
-        sigemptyset(&mask)
-        posix_spawnattr_setsigmask(&attr, &mask)
-
-        // 4. Build argv: `<shell> -l -c "cd <dir> && (command<newline>)"`. The
+        // 1. The command line: `<shell> -l -c "cd <dir> && (command<newline>)"`. The
         // closing parenthesis goes on a line of its own, so a command whose last
         // line ends in a `#` comment (or in a here document) does not swallow it.
         let fullCommand = "cd \(shellQuote(directory.path)) && (\(command)\n)"
-        let argv = [shell, "-l", "-c", fullCommand]
-        let cArgv: [UnsafeMutablePointer<CChar>?] = argv.map { strdup($0) } + [nil]
 
-        // 5. Environment: inherit + overrides + TERM.
+        // 2. Environment: inherit + overrides + TERM.
         var mergedEnv = ProcessInfo.processInfo.environment
         for (k, v) in environment { mergedEnv[k] = v }
         if mergedEnv["TERM"] == nil { mergedEnv["TERM"] = "xterm-256color" }
-        let cEnv: [UnsafeMutablePointer<CChar>?] = mergedEnv.map { strdup("\($0)=\($1)") } + [nil]
 
-        var pid: pid_t = 0
-        let rc = posix_spawn(&pid, shell, &actions, &attr, cArgv, cEnv)
-
-        posix_spawn_file_actions_destroy(&actions)
-        posix_spawnattr_destroy(&attr)
-        cArgv.forEach { free($0) }
-        cEnv.forEach { free($0) }
-        close(slave) // parent does not use the slave
-
-        guard rc == 0 else { close(master); throw ProcessLaunchError.spawnFailed(rc) }
+        // 3. Fork on a pty of its own (`PTYFork`): the shell leads a session and a
+        // process group with the pty as its controlling terminal, gets every signal at
+        // its default action and none blocked, and none of the server's descriptors
+        // (issue 85). The controlling terminal is what ends the process with a server
+        // that is killed: the master closes with the server, and the kernel hangs the
+        // session up. `posix_spawn` cannot give a child a controlling terminal
+        // (measured: with `POSIX_SPAWN_SETSID`, zsh has none and survives).
+        guard let child = PTYFork.spawn(shell: shell, arguments: [shell, "-l", "-c", fullCommand],
+                                        environment: mergedEnv, directory: nil, window: nil) else {
+            throw ProcessLaunchError.ptyAllocationFailed
+        }
+        let master = child.master
+        let pid = child.pid
 
         // 6. Stream the master fd. The reads and the exit go through one serial
         // queue, and each hops to the main actor from it, so the main actor sees
@@ -247,6 +201,6 @@ package final class PTYHandle: ProcessHandle, @unchecked Sendable {
     private let pid: pid_t
     package init(pid: pid_t) { self.pid = pid }
     package func send(signal: Int32) { killpg(pid, signal) }
-    /// The child leads its own group (`POSIX_SPAWN_SETPGROUP` with 0).
+    /// The child leads its own session, and so its own group (`PTYFork`).
     package var processGroup: pid_t? { pid }
 }

@@ -7,10 +7,11 @@ import Foundation
 /// bound. It blocks its caller for at most the bound, because the stop is
 /// synchronous and the process exits right after it.
 ///
-/// A managed process gets no hangup when the server exits: it leads a process group
-/// of its own in the server's session, and its pty is not its controlling terminal.
-/// Without this, a quiet one (an idle dev server, a watcher) would outlive the server
-/// and keep its port.
+/// A managed process is hung up by the kernel when a server that is killed goes,
+/// since its pty is its controlling terminal (`PTYFork`). `stop()` still ends them
+/// itself: a hangup is not acted on by a process that ignores it, and a clean stop
+/// should not rely on one. Without this, a quiet one (an idle dev server, a watcher)
+/// would outlive a server that stops cleanly and keep its port.
 package enum ProcessShutdown {
     /// How long a group has, after SIGTERM, before it is sent SIGKILL.
     package static let terminationGrace: Duration = .milliseconds(800)

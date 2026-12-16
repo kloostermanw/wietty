@@ -714,9 +714,64 @@ import WiettyShared
         #expect(await gone(pid, within: .seconds(2)), "the sleeper \(pid) outlived the server")
     }
 
+    /// A server killed with SIGKILL takes its managed processes with it: the kernel
+    /// hangs up a process whose controlling terminal is the pty the server held. Both
+    /// socket files stay, and a second server comes up on them.
+    @Test func aKilledServerTakesItsManagedProcessesWithIt() async throws {
+        let directory = try ServerDirectory()
+        defer { directory.remove() }
+        try writeSleeperWorkspace(directory)
+        let server = try launch(in: directory)
+        defer { server.end() }
+        try await ready(directory, server)
+        let store = await connectedStore(directory)
+        defer { store.stop() }
+        let pid = try await startedSleeper(directory, through: store)
+        defer { if kill(pid, 0) == 0 { kill(pid, SIGKILL) } }
+
+        kill(server.process.processIdentifier, SIGKILL)
+        let exited = await server.exits(within: .seconds(5))
+        #expect(exited)
+        #expect(await gone(pid, within: .seconds(3)), "the sleeper \(pid) outlived a killed server")
+        #expect(exists(directory.endpoints.control))
+        #expect(exists(directory.endpoints.stream))
+        #expect(!accepts(directory.endpoints.control))
+
+        let next = try launch(in: directory)
+        defer { next.end() }
+        try await ready(directory, next)
+    }
+
+    /// The same for a terminal's shell, and a command running in it.
+    @Test func aKilledServerTakesItsTerminalsWithIt() async throws {
+        let directory = try ServerDirectory()
+        defer { directory.remove() }
+        let server = try launch(in: directory)
+        defer { server.end() }
+        try await ready(directory, server)
+        let store = await connectedStore(directory)
+        defer { store.stop() }
+        let workspace = try await store.createWorkspace(at: directory.work.path)
+        let opened = try await store.openTerminal(in: workspace, kind: RowKind.terminal)
+        let file = directory.work.appendingPathComponent("shell-pid")
+        try await store.send(terminal: opened.terminal, text: "echo $$ > '\(file.path)'; sleep 300\r")
+        var pid: pid_t = 0
+        await controlUntil("the shell's pid") {
+            guard let text = try? String(contentsOf: file, encoding: .utf8),
+                  let read = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)) else { return false }
+            pid = read
+            return true
+        }
+        defer { if kill(pid, 0) == 0 { kill(pid, SIGKILL) } }
+
+        kill(server.process.processIdentifier, SIGKILL)
+        #expect(await server.exits(within: .seconds(5)))
+        #expect(await gone(pid, within: .seconds(3)), "the shell \(pid) outlived a killed server")
+    }
+
     /// A server the app launched leads a session with no controlling terminal, and a
-    /// managed process's pty does not become one: the server opens the pty's slave
-    /// with `O_NOCTTY`.
+    /// managed process's pty does not become one: `forkpty` opens the pty's slave
+    /// where the server does not acquire it.
     @Test func aManagedProcessGivesTheServerNoControllingTerminal() async throws {
         let directory = try ServerDirectory()
         defer { directory.remove() }

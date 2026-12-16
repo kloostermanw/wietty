@@ -340,4 +340,49 @@ import WiettyCore
             try await Task.sleep(for: .milliseconds(20))
         }
     }
+
+    /// The shell has the pty as its controlling terminal: `/dev/tty` opens.
+    @Test func theChildHasAControllingTerminal() async throws {
+        let launcher = PTYProcessLauncher(spawnsFromTestHost: true)
+        var output = ""
+        var exit: Int32?
+        _ = try launcher.launch(
+            command: "(: < /dev/tty) 2>/dev/null && echo hasctty || echo noctty",
+            directory: dir, environment: [:],
+            onOutput: { output += $0 }, onExit: { exit = $0 })
+        try await waitUntil { exit != nil && output.contains("ctty") }
+        #expect(output.contains("hasctty"))
+    }
+
+    /// The shell leads a session of its own, so the handle's group is its pid.
+    @Test func theChildLeadsASessionOfItsOwn() async throws {
+        let launcher = PTYProcessLauncher(spawnsFromTestHost: true)
+        var exit: Int32?
+        let handle = try launcher.launch(command: "sleep 30", directory: dir, environment: [:],
+                                         onOutput: { _ in }, onExit: { exit = $0 })
+        let pid = try #require(handle.processGroup)
+        // `forkpty`'s `setsid` runs in the child, a moment after the fork returns.
+        try await waitUntil { getsid(pid) == pid }
+        #expect(getsid(pid) == pid)
+        #expect(getsid(pid) != getsid(0))
+        handle.send(signal: SIGKILL)
+        try await waitUntil { exit != nil }
+    }
+
+    /// A descriptor the launching process holds, not marked close on exec, does not
+    /// reach the child (issue 85).
+    @Test func noDescriptorOfTheLauncherReachesTheChild() async throws {
+        var ends: [Int32] = [0, 0]
+        try #require(pipe(&ends) == 0)
+        defer { close(ends[0]); close(ends[1]) }
+        let launcher = PTYProcessLauncher(spawnsFromTestHost: true)
+        var output = ""
+        var exit: Int32?
+        _ = try launcher.launch(
+            command: "(: >&\(ends[1])) 2>/dev/null && echo fd-open || echo fd-closed",
+            directory: dir, environment: [:],
+            onOutput: { output += $0 }, onExit: { exit = $0 })
+        try await waitUntil { exit != nil && output.contains("fd-") }
+        #expect(output.contains("fd-closed"))
+    }
 }
