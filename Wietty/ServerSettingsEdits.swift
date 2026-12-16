@@ -19,6 +19,11 @@ enum ServerSettingsContent: Equatable {
     /// while `unreachable`.
     static let unreachableText = "The local server is not reachable."
 
+    /// What the local store resolves to: its `settings` while it is connected.
+    @MainActor static func resolve(of store: WorkspaceStore) -> ServerSettingsContent {
+        resolve(store.settings, connected: store.state == .connected)
+    }
+
     /// - Parameter connected: whether the local store is connected. The store keeps its
     ///   last `settings` across a drop, and a server that is gone has none.
     static func resolve(_ settings: ServerSettings?, connected: Bool) -> ServerSettingsContent {

@@ -238,15 +238,14 @@ struct ContentView: View {
         // when it arrives, as a setup error was at launch, and only when it is what
         // `terminals.setupError` says: the window's own failure, said at launch, wins.
         // A sentence still shown is kept (`WindowNotice.serverSetupErrorArrived`).
-        // Keyed on the error only while the store is connected (`terminals.setupError`
-        // reads nothing of a server that is gone), and said once per error, so a
-        // reconnect to a server with the same error does not say it again.
-        .onChange(of: connectedServerSetupError) { _, setupError in
-            if let setupError, terminals.setupError == setupError,
-               saidServerSetupError != setupError {
-                saidServerSetupError = setupError
-                windowNotice.serverSetupErrorArrived(setupError)
-            }
+        // Decided by `ServerSetupErrorStep`: keyed on the error only while the store is
+        // connected (`terminals.setupError` reads nothing of a server that is gone), and
+        // said once per error, so a reconnect to a server with the same error says nothing.
+        .onChange(of: seenServerSetupError) { _, seen in
+            let step = ServerSetupErrorStep.step(seen, stackError: terminals.setupError,
+                                                 said: saidServerSetupError)
+            saidServerSetupError = step.said
+            if let say = step.say { windowNotice.serverSetupErrorArrived(say) }
         }
         // A server from another build: asked once the store is connected, when its
         // `settings` (sent before `workspaces`) and its rows are both in, so the sentence
@@ -608,9 +607,11 @@ struct ContentView: View {
         Task { _ = await control.startServer() }
     }
 
-    /// The server's setup error while the local store is connected, else nil.
-    private var connectedServerSetupError: String? {
-        localWorkspaces.state == .connected ? localWorkspaces.settings?.server?.setupError : nil
+    /// The local store's connection and, while it is connected, its server's setup error.
+    private var seenServerSetupError: ServerSetupErrorStep.Seen {
+        let connected = localWorkspaces.state == .connected
+        return .init(connected: connected,
+                     error: connected ? localWorkspaces.settings?.server?.setupError : nil)
     }
 
     /// What the alert shows now, or nil for no alert. The local store's notices

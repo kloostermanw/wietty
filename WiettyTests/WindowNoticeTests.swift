@@ -132,4 +132,49 @@ import WiettyShared
         #expect(shown(notice) == nil)
         #expect(served.requests.isEmpty)
     }
+
+    // MARK: When the server's setup error is said
+
+    private typealias Seen = ServerSetupErrorStep.Seen
+
+    private func run(_ steps: [(Seen, String?)]) -> [String?] {
+        var said: String?
+        return steps.map { seen, stack in
+            let step = ServerSetupErrorStep.step(seen, stackError: stack, said: said)
+            said = step.said
+            return step.say
+        }
+    }
+
+    @Test func aServerSetupErrorIsSaidOnceAndNotAgainAfterADropAndAReconnect() {
+        let up = Seen(connected: true, error: "no stream")
+        let down = Seen(connected: false, error: nil)
+        #expect(run([(up, "no stream"), (down, nil), (up, "no stream")]) == ["no stream", nil, nil])
+    }
+
+    @Test func aDifferentErrorIsSaidAndNoneSaysNothing() {
+        let first = Seen(connected: true, error: "a")
+        let second = Seen(connected: true, error: "b")
+        let none = Seen(connected: true, error: nil)
+        #expect(run([(first, "a"), (second, "b"), (none, nil)]) == ["a", "b", nil])
+    }
+
+    @Test func theErrorComingBackAfterAServerWithNoneIsSaidAgain() {
+        let up = Seen(connected: true, error: "no stream")
+        let none = Seen(connected: true, error: nil)
+        #expect(run([(up, "no stream"), (none, nil), (up, "no stream")])
+                == ["no stream", nil, "no stream"])
+    }
+
+    @Test func aDropAloneKeepsWhatWasSaid() {
+        let up = Seen(connected: true, error: "no stream")
+        let down = Seen(connected: false, error: nil)
+        #expect(run([(up, "no stream"), (down, nil), (down, nil), (up, "no stream")])
+                == ["no stream", nil, nil, nil])
+    }
+
+    @Test func theStacksOwnDifferentErrorIsNotSaid() {
+        let up = Seen(connected: true, error: "no stream")
+        #expect(run([(up, "libghostty failed.")]) == [nil])
+    }
 }
