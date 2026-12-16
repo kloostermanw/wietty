@@ -116,6 +116,8 @@ struct ContentView: View {
     /// The local store's notices this window has dismissed, kept until the state no
     /// longer lists them (`ActionAlert.pruned`).
     @State private var dismissedNotices: Set<UUID> = []
+    /// The server setup error already said, so a reconnect does not say it again.
+    @State private var saidServerSetupError: String?
 
     var body: some View {
         // Not `HSplitView`. It handed the surplus to the sidebar as the window
@@ -236,8 +238,13 @@ struct ContentView: View {
         // when it arrives, as a setup error was at launch, and only when it is what
         // `terminals.setupError` says: the window's own failure, said at launch, wins.
         // A sentence still shown is kept (`WindowNotice.serverSetupErrorArrived`).
-        .onChange(of: localWorkspaces.settings?.server?.setupError) { _, setupError in
-            if let setupError, terminals.setupError == setupError {
+        // Keyed on the error only while the store is connected (`terminals.setupError`
+        // reads nothing of a server that is gone), and said once per error, so a
+        // reconnect to a server with the same error does not say it again.
+        .onChange(of: connectedServerSetupError) { _, setupError in
+            if let setupError, terminals.setupError == setupError,
+               saidServerSetupError != setupError {
+                saidServerSetupError = setupError
                 windowNotice.serverSetupErrorArrived(setupError)
             }
         }
@@ -599,6 +606,11 @@ struct ContentView: View {
     private func startServer() {
         let control = ServerControl(store: localWorkspaces, runtime: runtime)
         Task { _ = await control.startServer() }
+    }
+
+    /// The server's setup error while the local store is connected, else nil.
+    private var connectedServerSetupError: String? {
+        localWorkspaces.state == .connected ? localWorkspaces.settings?.server?.setupError : nil
     }
 
     /// What the alert shows now, or nil for no alert. The local store's notices

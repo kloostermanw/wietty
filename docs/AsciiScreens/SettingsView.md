@@ -114,7 +114,11 @@ in them, and one line, "The local server is not reachable.", is drawn at the top
 each tab that has one (General, Notifications, Remote and MCP) and of the Agents tab,
 whose list is then empty and whose add form is disabled; the MCP tab's Restart
 and the status bar's are disabled too. Which tab draws the line and whether the fields
-take input are `ServerSettingsContent.notice(on:)` and `acceptsChanges`. The frontend's own
+take input are `ServerSettingsContent.notice(on:)` and `acceptsChanges`.
+Drafts follow what the page resolves to (`ServerSettingsContent`): a page open when the store
+dropped keeps its last drafts, disabled, and a page made while not connected holds the defaults.
+On the change to connected the unedited drafts take the server's values, also when they equal
+the settings the store kept. The frontend's own
 fields (the colours, the bell sound, the prompt templates, the remote connections, the
 notification permission) work as before.
 

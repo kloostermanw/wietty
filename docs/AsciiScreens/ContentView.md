@@ -646,7 +646,8 @@ The Local header's title is the one thing that comes and goes. It exists to tell
 this Mac's workspaces apart from a connection's, so with no connection configured
 there is no second section, the word and its chevron say nothing, and the header
 is drawn untitled, holding only the group picker and the `+` (both where the store
-manages), or not at all while the local store has no `groups` part yet. The refresh
+manages and the store is connected: a dropped store keeps its groups, and neither is drawn
+while the server is gone), or not at all while the local store has no `groups` part yet. The refresh
 button is not in the header at all, it lives in `SidebarTopBar`. Losing the chevron
 loses the only way to expand the section, so a collapse stored under `"local"` is
 ignored while the title is hidden rather than obeyed, and honoured again as soon
@@ -1048,7 +1049,10 @@ shown (`WindowNotice.serverFailed`). Under a test host nothing is launched and t
 never appears. The local stream socket that every pane connects to failing to bind is the
 server's, and arrives with the local store's `settings` (`server.setupError`) after
 the launch: an `onChange` of it sets the window's sentence once when it arrives, when
-it is what `terminals.setupError` says (no failure of the window's own comes first).
+it is what `terminals.setupError` says (no failure of the window's own comes first). It is
+keyed on the error only while the store is connected (`terminals.setupError` reads nothing of a
+server that is gone, and `settings` arrives before the state connects the store), and said once
+per error, so a reconnect does not say it again.
 There is nothing to fall back to, so that message is all the user gets and it has to
 say what they can do about it.
 

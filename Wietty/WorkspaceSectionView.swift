@@ -137,7 +137,9 @@ struct WorkspaceSectionView: View {
             // would be an empty row. No Reconnect: the store tries again by
             // itself, and there is no other Mac to wait for. No spinner: a local
             // action dims the whole sidebar (`ContentView`).
-            let picker = groupPicker
+            let picker = Self.localGroupItems(of: store).map {
+                SectionGroupPicker(items: $0, actions: groupActions)
+            }
             if local.header.title != nil || picker != nil {
                 SidebarSectionHeaderView(
                     title: local.header.title,
@@ -145,8 +147,7 @@ struct WorkspaceSectionView: View {
                     onToggle: { [sections] in
                         sections.setCollapsed(Self.localKey, !sections.isCollapsed(Self.localKey))
                     },
-                    buttons: Self.addButtons(supportsManagement: store.supportsManagement,
-                                             add: groupActions.add),
+                    buttons: Self.localAddButtons(store: store, add: groupActions.add),
                     groupPicker: picker
                 )
             }
@@ -178,6 +179,20 @@ struct WorkspaceSectionView: View {
     static func addButtons(supportsManagement: Bool, add: @escaping () -> Void)
         -> [SidebarSectionHeaderView.ButtonSpec] {
         supportsManagement ? [.init(system: "plus", help: "Add workspace", action: add)] : []
+    }
+
+    /// The local header's `+`: only while the store is connected, since what it browses
+    /// is the folders of a server that may be gone.
+    static func localAddButtons(store: WorkspaceStore, add: @escaping () -> Void)
+        -> [SidebarSectionHeaderView.ButtonSpec] {
+        addButtons(supportsManagement: store.supportsManagement && store.state == .connected,
+                   add: add)
+    }
+
+    /// The local header's picker entries: none while the store is not connected, which
+    /// keeps the groups of a server that is gone.
+    static func localGroupItems(of store: WorkspaceStore) -> [WorkspaceGroupMenuItem]? {
+        store.state == .connected ? groupItems(of: store) : nil
     }
 
     /// The header's group picker, or nil where the store does not manage.

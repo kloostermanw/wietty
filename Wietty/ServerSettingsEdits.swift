@@ -26,6 +26,12 @@ enum ServerSettingsContent: Equatable {
         return .settings(settings)
     }
 
+    /// The settings the fields are matched with when they arrive: the part while the
+    /// store is connected, nil while `unreachable`.
+    var arrived: ServerSettings? {
+        if case let .settings(settings) = self { settings } else { nil }
+    }
+
     /// The values the fields draw: the state's, or while unreachable the server's
     /// defaults, which the disabled fields show until the part arrives.
     @MainActor var shown: ServerSettings {
@@ -171,6 +177,12 @@ struct ServerFieldDrafts: Equatable {
         remoteEnabled = SettingDraft(settings.remote.enabled)
         remotePort = SettingDraft(settings.remote.port)
         mcpPort = SettingDraft(settings.mcp.port)
+    }
+
+    /// What the page resolved to arrives: the change from `unreachable` to settings
+    /// replaces drafts that were not edited, also when the settings equal the kept ones.
+    mutating func arrive(_ content: ServerSettingsContent) {
+        if let settings = content.arrived { arrive(settings) }
     }
 
     mutating func arrive(_ settings: ServerSettings) {

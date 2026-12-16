@@ -119,6 +119,25 @@ import WiettyShared
         #expect(size.width > 0 && size.height > 0)
     }
 
+    /// The local header's `+` and picker are drawn only while the store is connected: a
+    /// dropped store keeps its groups and its management, and a server that is gone
+    /// has nothing to browse.
+    @Test func theLocalHeaderOffersPlusAndPickerOnlyWhileConnected() async {
+        let served = await ServedStore.local()
+        let work = GroupItem(id: UUID(), name: "Work")
+        await served.send(groups: GroupList(groups: [work], selected: nil))
+        let store = served.store
+        let plus = WorkspaceSectionView.localAddButtons(store: store, add: {})
+        #expect(plus.map(\.system) == ["plus"])
+        #expect(WorkspaceSectionView.localGroupItems(of: store)?.count == 2)
+        served.drop()
+        await controlUntil("the store dropping") { store.state != .connected }
+        #expect(store.supportsManagement && store.groups != nil)
+        #expect(WorkspaceSectionView.localAddButtons(store: store, add: {}).isEmpty)
+        #expect(WorkspaceSectionView.localGroupItems(of: store) == nil)
+        store.stop()
+    }
+
     @Test func aHeaderOffersPlusOnlyWhereTheStoreManages() {
         #expect(WorkspaceSectionView.addButtons(supportsManagement: true, add: {}).map(\.system) == ["plus"])
         #expect(WorkspaceSectionView.addButtons(supportsManagement: false, add: {}).isEmpty)
