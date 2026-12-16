@@ -14,7 +14,10 @@ divider is to the bar's left. The sidebar has a top bar as well: `SidebarTopBar`
 with the refresh button, over the scrolling workspace list. It is the
 list's top safe area inset (`sidebarTopBar(buttons:)`) rather than a row stacked
 above it, because the scroll view reaches up into the title bar strip whatever is
-stacked above it, and a stacked bar's buttons took no clicks.
+stacked above it, and a stacked bar's buttons took no clicks. The list scrolls
+under the bar, so the bar is filled: with the sidebar's own background colour when
+one is set, and with the window's background otherwise. A row scrolled up
+disappears behind it and never shows under the traffic lights or the buttons.
 
 The window has no title bar (`.hiddenTitleBar`), and the content runs up under
 where one would be (`ignoresSafeArea(.container, edges: .top)`). So `SidebarTopBar`

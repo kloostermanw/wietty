@@ -8,8 +8,15 @@ import AppKit
 /// sidebar's buttons here, beside the traffic lights, and the pane's title and gear
 /// across the right column. Put on the workspace list with `sidebarTopBar(buttons:)`,
 /// so the buttons stay put while the list scrolls under them.
+///
+/// The row is filled, because the list scrolls under it: with nothing drawn here its
+/// rows showed through, under the traffic lights and the buttons (issue #143). The
+/// fill is the sidebar's own colour when the user set one, and the window's
+/// background otherwise, which is what shows behind a sidebar with no colour.
 struct SidebarTopBar: View {
     let buttons: [SidebarSectionHeaderView.ButtonSpec]
+    /// The sidebar's own background colour, nil when the user set none.
+    var background: Color?
 
     var body: some View {
         HStack(spacing: 4) {
@@ -22,6 +29,7 @@ struct SidebarTopBar: View {
         .frame(height: NavBarView.height)
         .frame(maxWidth: .infinity)
         .background(WindowDragArea())
+        .background(background ?? Color(nsColor: .windowBackgroundColor))
     }
 }
 
@@ -35,8 +43,12 @@ extension View {
     /// bar stacked above the scroll view sat beneath both, and every click on its
     /// buttons went to the scroll view instead. An inset is drawn in front of the
     /// scroll view, and the list starts below it. `TitleBarRowTests` clicks it.
-    func sidebarTopBar(buttons: [SidebarSectionHeaderView.ButtonSpec]) -> some View {
-        safeAreaInset(edge: .top, spacing: 0) { SidebarTopBar(buttons: buttons) }
+    /// `background` is the sidebar's own colour, which fills the bar (`SidebarTopBar`).
+    func sidebarTopBar(buttons: [SidebarSectionHeaderView.ButtonSpec],
+                       background: Color? = nil) -> some View {
+        safeAreaInset(edge: .top, spacing: 0) {
+            SidebarTopBar(buttons: buttons, background: background)
+        }
     }
 }
 
