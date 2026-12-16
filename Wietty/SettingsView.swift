@@ -92,15 +92,12 @@ struct SettingsView: View {
         self.promptTemplates = promptTemplates
         _tab = State(initialValue: tab)
         _remoteLink = State(initialValue: remoteLink)
-        _drafts = State(initialValue: ServerFieldDrafts(ServerSettingsContent.resolve(local.settings,
-                                                                  connected: local.state == .connected).shown))
+        _drafts = State(initialValue: ServerFieldDrafts(ServerSettingsContent.resolve(of: local).shown))
     }
 
     /// What the server's fields draw, read from the local store each time the body is.
     /// Not private, so a test can see what a page over a store resolves to.
-    var server: ServerSettingsContent {
-        .resolve(local.settings, connected: local.state == .connected)
-    }
+    var server: ServerSettingsContent { .resolve(of: local) }
 
     /// The agents the Agents tab lists: the local store's `agents` part, and none while
     /// the server is unreachable. Not private, for the same reason `server` is not.
@@ -676,8 +673,7 @@ struct NotificationSettings: View {
         _testResult = State(initialValue: testResult)
         _requestFailure = State(initialValue: requestFailure)
         _source = State(initialValue: SettingDraft(
-            ServerSettingsContent.resolve(
-                local.settings, connected: local.state == .connected).shown.notificationSource))
+            ServerSettingsContent.resolve(of: local).shown.notificationSource))
     }
 
     /// The picker's selection: the draft, read as a `NotificationSource` (a value this
@@ -756,8 +752,7 @@ struct NotificationSettings: View {
                     Text(source.title).tag(source)
                 }
             }
-            .disabled(!ServerSettingsContent.resolve(
-                local.settings, connected: local.state == .connected).acceptsChanges)
+            .disabled(!ServerSettingsContent.resolve(of: local).acceptsChanges)
             Text("A program can also report what it is doing with OSC 7501: working, waiting on you, finished, or failed. Claude Code does from version 2.1.295. The terminal's row shows it either way, with the program's message when you hover over it.")
                 .font(.caption).foregroundStyle(.secondary)
             Text("Choose OSC 7501 to get a banner when a program starts waiting on you, finishes, or fails. A terminal that reports its status then has its OSC 9 and OSC 777 notifications dropped, because the same agent usually sends both and you would be told twice. A terminal that never reports a status keeps its OSC 9 and OSC 777 banners.")
@@ -820,15 +815,9 @@ struct NotificationSettings: View {
             permission = await bells.permission()
             desktopNotifications.refresh()
         }
-        .onChange(of: resolved) { _, content in
+        .onChange(of: ServerSettingsContent.resolve(of: local)) { _, content in
             if let arrived = content.arrived { source.arrive(arrived.notificationSource) }
         }
-    }
-
-    /// What the local store resolves to, which the draft follows (a reconnect with the
-    /// settings the store kept is a change of this, not of `settings`).
-    private var resolved: ServerSettingsContent {
-        .resolve(local.settings, connected: local.state == .connected)
     }
 
     /// The installed sounds, plus whatever is stored if it is not among them. A

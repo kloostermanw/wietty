@@ -25,7 +25,7 @@ struct StatusBarContainer: View {
     }
 
     var body: some View {
-        let server = ServerSettingsContent.resolve(local.settings, connected: local.state == .connected)
+        let server = ServerSettingsContent.resolve(of: local)
         StatusBarView(mcpStatus: server.mcpStatus,
                       runningProcesses: Self.counts(of: local),
                       memoryBytes: memory.footprintBytes,

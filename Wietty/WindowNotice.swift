@@ -61,6 +61,34 @@ final class WindowNotice {
     }
 }
 
+/// Whether the server's setup error is said now, as a pure step of the window's
+/// `onChange` of the local store's connection and its error.
+///
+/// Said once per error: a drop keeps what was said, so a reconnect to a server with the
+/// same error says nothing. A connected server with no error clears it, so the error
+/// coming back after that is said again.
+enum ServerSetupErrorStep {
+    /// What the window's `onChange` is keyed on, so a change of the connection alone
+    /// (a server that comes back with no error) is a step too.
+    struct Seen: Equatable {
+        let connected: Bool
+        /// The setup error of the connected server's `settings`, nil while not connected.
+        let error: String?
+    }
+
+    /// - Parameter stackError: `TerminalStack.setupError`. The server's is said only when
+    ///   it is what that says (no failure of the window's own comes first).
+    /// - Parameter said: the error already said.
+    /// - Returns: the sentence to say, or nil, and the new value of `said`.
+    static func step(_ seen: Seen, stackError: String?, said: String?)
+        -> (say: String?, said: String?) {
+        guard seen.connected else { return (nil, said) }
+        guard let error = seen.error else { return (nil, nil) }
+        guard stackError == error, said != error else { return (nil, said) }
+        return (error, error)
+    }
+}
+
 /// A question of the window's alert with two buttons: `confirm` acts, `cancel` leaves
 /// things as they are and is the default button, so Return never confirms by accident.
 /// `build` is the server build it asks about, which Keep remembers.
