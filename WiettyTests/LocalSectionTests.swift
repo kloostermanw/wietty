@@ -472,21 +472,43 @@ import WiettyShared
     }
 
     @Test func anOfferIsTheLocalSectionsLine() {
-        #expect(WorkspaceSectionView.localStatusText(.unreachable, offer: .stopped) == "The server was stopped.")
-        #expect(WorkspaceSectionView.localStatusText(.unreachable, offer: .diedAgain) == "The server stopped unexpectedly.")
-        #expect(WorkspaceSectionView.localStatusText(.unreachable, offer: .notStarted) == "The server is not running.")
+        #expect(WorkspaceSectionView.localStatusText(.unreachable,
+            offer: .stopped) == "The server was stopped.")
+        #expect(WorkspaceSectionView.localStatusText(.unreachable,
+            offer: .diedAgain) == "The server stopped unexpectedly.")
+        #expect(WorkspaceSectionView.localStatusText(.unreachable,
+            offer: .notStarted) == "The server is not running.")
         // A connected store draws its cards whatever was offered before.
         #expect(WorkspaceSectionView.localStatusText(.connected, offer: .stopped) == nil)
-        #expect(WorkspaceSectionView.localStatusText(.unreachable, offer: nil) == "Unreachable. Retrying…")
+        #expect(WorkspaceSectionView.localStatusText(.unreachable,
+            offer: nil) == "Unreachable. Retrying…")
+    }
+
+    /// Start Server is drawn only under the offer's own line: not under the incompatible
+    /// line, which is said whatever the offer, and not while connecting or connected.
+    @Test func startServerIsDrawnOnlyUnderTheOffersLine() {
+        let offer = ServerLoss.Reason.stopped
+        let incompatible = WorkspaceStoreState.incompatible(server: 1,
+            client: 2)
+        #expect(WorkspaceSectionView.localOffersStart(.unreachable, offer: offer))
+        #expect(WorkspaceSectionView.localOffersStart(.unauthorized,
+            offer: offer))
+        #expect(!WorkspaceSectionView.localOffersStart(.unreachable, offer: nil))
+        #expect(!WorkspaceSectionView.localOffersStart(incompatible, offer: offer))
+        #expect(WorkspaceSectionView.localStatusText(incompatible, offer: offer) != nil)
+        #expect(!WorkspaceSectionView.localOffersStart(.connecting, offer: offer))
+        #expect(!WorkspaceSectionView.localOffersStart(.connected, offer: offer))
     }
 
     /// Every other state is said, in a remote section's words where they fit.
     @Test func everyOtherStateOfTheLocalStoreHasALine() {
         #expect(WorkspaceSectionView.localStatusText(.unreachable, offer: nil)
                 == WorkspaceSectionView.statusText(.unreachable, name: "Studio"))
-        #expect(WorkspaceSectionView.localStatusText(.unreachable, offer: nil) == "Unreachable. Retrying…")
+        #expect(WorkspaceSectionView.localStatusText(.unreachable, offer: nil)
+                == "Unreachable. Retrying…")
         #expect(WorkspaceSectionView.localStatusText(.unauthorized, offer: nil) != nil)
-        let incompatible = WorkspaceSectionView.localStatusText(.incompatible(server: 2, client: 1), offer: nil)
+        let incompatible = WorkspaceSectionView.localStatusText(
+            .incompatible(server: 2, client: 1), offer: nil)
         #expect(incompatible == "Incompatible: Wietty's core speaks version 2 of the control channel, "
                 + "and this window version 1. Quit Wietty and open it again.")
     }

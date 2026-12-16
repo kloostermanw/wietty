@@ -48,8 +48,10 @@ import WiettyShared
     }
 
     @Test func aSettingsPartIsDrawn() {
-        #expect(ServerSettingsContent.resolve(ServerSettings.sample, connected: true) == .settings(ServerSettings.sample))
-        #expect(ServerSettingsContent.resolve(ServerSettings.sample, connected: true).shown == ServerSettings.sample)
+        #expect(ServerSettingsContent.resolve(ServerSettings.sample,
+            connected: true) == .settings(ServerSettings.sample))
+        #expect(ServerSettingsContent.resolve(ServerSettings.sample,
+            connected: true).shown == ServerSettings.sample)
     }
 
     @Test func aStoreThatIsNotConnectedIsUnreachableWhateverItHolds() {
@@ -130,7 +132,8 @@ import WiettyShared
         #expect(shown.remote == RemoteAccessState(enabled: false, port: RemoteServer.defaultPort))
         #expect(shown.mcp.port == MCPServerHost.defaultPort)
         #expect(ServerSettingsContent.unreachable.mcpStatus == .stopped)
-        #expect(ServerSettingsContent.resolve(ServerSettings.sample, connected: true).mcpStatus == .running(port: 7433))
+        #expect(ServerSettingsContent.resolve(ServerSettings.sample,
+            connected: true).mcpStatus == .running(port: 7433))
     }
 
     @Test func everyKnownMCPStatusMaps() {

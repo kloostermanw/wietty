@@ -417,7 +417,8 @@ private struct TerminalPaneRow: View {
         let seen = Seen(workspaces: view.store?.workspaces ?? [], connected: view.store?.state == .connected)
         let inputs = TerminalPaneInputs.make(setupError: view.setupError, row: view.row,
                                              workspaces: seen.workspaces, lastSession: memory.track.session,
-                                             actingOn: view.busy?.actingOn, connected: seen.connected)
+                                             actingOn: view.busy?.actingOn,
+                                             connected: seen.connected)
         let content = { (pane: RemoteReconnectPolicy.State?) in
             inputs.content(pane: pane)
         }

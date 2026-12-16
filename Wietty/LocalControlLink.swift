@@ -79,7 +79,9 @@ final class LocalControlLink: ControlLink, Sendable {
         var address = sockaddr_un()
         let bytes = Array(path.utf8)
         // With room for the terminating zero.
-        guard bytes.count < MemoryLayout.size(ofValue: address.sun_path) else { return .failure(POSIXError(.ENOENT)) }
+        guard bytes.count < MemoryLayout.size(ofValue: address.sun_path) else {
+            return .failure(POSIXError(.ENOENT))
+        }
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { return .failure(POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)) }
         // A child this process spawns must not inherit the socket. Not atomic

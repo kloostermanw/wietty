@@ -35,7 +35,8 @@ enum ServerLoss {
 
     /// How long after a launch for a death the next death is not launched for.
     static let relaunchGap: TimeInterval = 60
-    static let relaunchedSentence = "The server stopped unexpectedly and was started again. Its terminals ended."
+    static let relaunchedSentence =
+        "The server stopped unexpectedly and was started again. Its terminals ended."
     static let diedAgainSentence = "The server stopped unexpectedly again and was not started."
     static let startTitle = "Start Server"
 
@@ -47,7 +48,8 @@ enum ServerLoss {
         case .stopped: return .offerStart(.stopped)
         case .died:
             guard let lastRelaunch else { return .relaunch }
-            return now.timeIntervalSince(lastRelaunch) >= relaunchGap ? .relaunch : .offerStart(.diedAgain)
+            return now.timeIntervalSince(lastRelaunch) >= relaunchGap
+                ? .relaunch : .offerStart(.diedAgain)
         }
     }
 

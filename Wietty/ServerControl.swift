@@ -122,17 +122,21 @@ struct ServerControl {
         }
     }
 
-    /// Start Server: launches a server whatever the time since the last one. False when
-    /// a control was under way, none came up (`ServerRuntime.failure`) or the new one was
-    /// gone again before the store connected to it (offered, as `lost` does).
-    func startServer() async -> Bool {
-        guard runtime.beginControlling() else { return false }
+    /// Start Server: launches a server whatever the time since the last one. `busy` when a
+    /// control was under way, `nothing` for a window that does not act (a test host),
+    /// `failed` when none came up (`ServerRuntime.failure`), `offered` when the new one
+    /// was gone again before the store connected to it (as `lost` does), else
+    /// `relaunched`: a server answers.
+    func startServer() async -> Loss {
+        guard runtime.reacts else { return .nothing }
+        guard runtime.beginControlling() else { return .busy }
         defer { runtime.endControlling() }
         guard await runtime.findOrLaunch() else {
             runtime.offerStart(.notStarted)
-            return false
+            return .failed
         }
-        return await goneAgain() == nil
+        if let reason = await goneAgain() { return .offered(reason) }
+        return .relaunched
     }
 
     /// After a launch that came up: waits for the store to connect, at most `confirm`
@@ -202,7 +206,12 @@ struct ServerControl {
         store.stop()
         let up = await runtime.findOrLaunch()
         store.start()
-        return up ? .restarted : .failed(runtime.failure ?? ServerRuntime.launchFailure)
+        guard up else {
+            // A store that never connects fires no drop, so nothing else would offer it.
+            runtime.offerStart(.notStarted)
+            return .failed(runtime.failure ?? ServerRuntime.launchFailure)
+        }
+        return .restarted
     }
 
     /// Quit and Stop Server: stops the server and then quits, also when there was no

@@ -68,7 +68,8 @@ import WiettyShared
             let world = world, records = records, made = made, scripted = scripted
             runtime = ServerRuntime(endpoints: testCoreEndpoints(prefix: "sc"), launcher: launcher,
                                     probe: { world.probe($0) },
-                                    presence: { _ in scripted.next.isEmpty ? .stopped : scripted.next.removeFirst() },
+                                    presence: { _ in scripted.next.isEmpty
+                                        ? .stopped : scripted.next.removeFirst() },
                                     sleep: { await world.sleep($0) },
                                     testHost: testHost)
             store = WorkspaceStore(makeLink: {
@@ -146,7 +147,8 @@ import WiettyShared
 
     /// A server that died is launched once, after the settle, and the time is noted.
     @Test func aDeadServerIsLaunched() async {
-        let rig = Rig(answers: [false, true])          // findOrLaunch: not up, then up after one sleep
+        // findOrLaunch: not up, then up after one sleep.
+        let rig = Rig(answers: [false, true])
         rig.presences = [.died, .up]                   // the second is read after the confirm wait
         #expect(await rig.control.lost() == .relaunched)
         #expect(rig.launcher.launches == 1)
@@ -210,7 +212,7 @@ import WiettyShared
         rig.runtime.noteRelaunch(at: earlier)
         rig.runtime.offerStart(.diedAgain)
         rig.presences = [.up]
-        #expect(await rig.control.startServer())
+        #expect(await rig.control.startServer() == .relaunched)
         #expect(rig.launcher.launches == 1)
         #expect(rig.runtime.lastRelaunch == earlier)   // a start by hand is no relaunch for a death
     }
@@ -218,7 +220,7 @@ import WiettyShared
     @Test func startServerThatFailsKeepsAnOffer() async {
         let rig = Rig(answers: [])
         rig.launcher.error = .spawnFailed(ENOENT)
-        #expect(!(await rig.control.startServer()))
+        #expect(await rig.control.startServer() == .failed)
         #expect(rig.runtime.startOffer == .notStarted)
         #expect(rig.runtime.failure == ServerRuntime.launchFailure)
     }
@@ -226,14 +228,24 @@ import WiettyShared
     @Test func startServerDuringAControlDoesNothing() async {
         let rig = Rig(answers: [])
         #expect(rig.runtime.beginControlling())
-        #expect(!(await rig.control.startServer()))
+        #expect(await rig.control.startServer() == .busy)
         #expect(rig.launcher.launches == 0)
         rig.runtime.endControlling()
     }
 
+    /// A window that does not act (a test host) launches and probes nothing.
+    @Test func startServerInATestHostDoesNothing() async {
+        let rig = Rig(answers: [],
+            testHost: true)
+        #expect(await rig.control.startServer() == .nothing)
+        #expect(rig.launcher.launches == 0)
+        #expect(rig.runtime.startOffer == nil)
+    }
+
     // MARK: A server gone again before the store connects
 
-    private static let confirmSleeps = Array(repeating: ServerRuntime.probeInterval, count: ServerControl.confirm)
+    private static let confirmSleeps = Array(repeating: ServerRuntime.probeInterval,
+                                               count: ServerControl.confirm)
 
     @Test func aRelaunchWhoseStoreConnectsNeedsNoWait() async {
         let rig = Rig(answers: [false, true])
@@ -293,7 +305,7 @@ import WiettyShared
     @Test func startServerWhoseServerDiesBeforeTheStoreConnectsIsOffered() async {
         let rig = Rig(answers: [false, true])
         rig.presences = [.died]
-        #expect(!(await rig.control.startServer()))
+        #expect(await rig.control.startServer() == .offered(.diedAgain))
         #expect(rig.launcher.launches == 1)
         #expect(rig.runtime.startOffer == .diedAgain)
     }
@@ -440,6 +452,8 @@ import WiettyShared
         let restart = Task { await control.restart() }
         await rig.answerStop()
         #expect(await restart.value == .failed("Could not start the server."))
+        // A store that never connects fires no drop, so the section is offered the start.
+        #expect(rig.runtime.startOffer == .notStarted)
         #expect(rig.runtime.failure == ServerRuntime.launchFailure)
         // Started again all the same: the section then says it is unreachable.
         #expect(rig.records.all == ["stop request", "launch", "store started"])
@@ -454,6 +468,7 @@ import WiettyShared
         await rig.answerStop(with: Self.refusal)
         #expect(await restart.value == .failed("This server cannot be stopped by request."))
         #expect(rig.launcher.launches == 0)
+        #expect(rig.runtime.startOffer == nil)
         #expect(rig.records.all == ["stop request"])
         #expect(rig.store.state == .connected)
     }
@@ -468,6 +483,7 @@ import WiettyShared
         await rig.answerStop()
         #expect(await restart.value == .failed("Could not start the server."))
         #expect(rig.launcher.launches == 0)
+        #expect(rig.runtime.startOffer == nil)
         #expect(rig.records.all == ["stop request"])
         #expect(rig.requests.filter { $0.method == ControlMethod.serverStop }.count == 1)
     }
@@ -477,6 +493,7 @@ import WiettyShared
         let rig = Rig(answers: [false, false, true])
         await rig.connect()
         #expect(await rig.control.restart() == .restarted)
+        #expect(rig.runtime.startOffer == nil)
         #expect(rig.records.all == ["launch", "store started"])
     }
 

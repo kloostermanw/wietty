@@ -391,7 +391,8 @@ private let sources: [SectionSource] = [.local, .connection(otherMac)]
     @Test func nothingSelectedIsThePlaceholderWhateverElseIsTrue() {
         for pane in [nil, .live, .ended] as [RemoteReconnectPolicy.State?] {
             #expect(TerminalPaneContent.resolve(setupError: nil, row: nil, state: row(session: "s1"),
-                                                lastSession: "s1", exited: true, acting: true, pane: pane,
+                                                lastSession: "s1", exited: true, acting: true,
+                                                    pane: pane,
                                                 sectionConnected: true) == .empty)
         }
     }
@@ -402,7 +403,8 @@ private let sources: [SectionSource] = [.local, .connection(otherMac)]
         let local = RowAddress(source: .local, terminal: selected)
         #expect(TerminalPaneContent.resolve(setupError: nil, row: local, state: row(session: "s1"),
                                             lastSession: nil, exited: false, acting: false,
-                                            pane: .reconnecting, sectionConnected: false) == .serverGone)
+                                            pane: .reconnecting,
+                                                sectionConnected: false) == .serverGone)
         // Also a row that would draw its stopped screen: the state it is drawn from is stale.
         #expect(TerminalPaneContent.resolve(setupError: nil, row: local, state: row(session: "s1"),
                                             lastSession: nil, exited: true, acting: false,
@@ -411,9 +413,11 @@ private let sources: [SectionSource] = [.local, .connection(otherMac)]
 
     @Test func theSetupErrorAndNoSelectionStillWin() {
         let local = RowAddress(source: .local, terminal: selected)
-        #expect(TerminalPaneContent.resolve(setupError: "broken", row: local, state: row(session: "s1"),
+        #expect(TerminalPaneContent.resolve(setupError: "broken", row: local,
+            state: row(session: "s1"),
                                             lastSession: nil, exited: false, acting: false,
-                                            pane: nil, sectionConnected: false) == .unavailable("broken"))
+                                            pane: nil, sectionConnected: false)
+                                                == .unavailable("broken"))
         #expect(TerminalPaneContent.resolve(setupError: nil, row: nil, state: nil, lastSession: nil,
                                             exited: false, acting: false, pane: nil,
                                             sectionConnected: false) == .empty)
@@ -451,7 +455,8 @@ private let sources: [SectionSource] = [.local, .connection(otherMac)]
         }
         #expect(TerminalPaneContent.resolve(setupError: "no libghostty", row: nil, state: nil, lastSession: nil,
                                             exited: false, acting: false, pane: nil,
-                                            sectionConnected: true) == .unavailable("no libghostty"))
+                                            sectionConnected: true)
+                                                == .unavailable("no libghostty"))
     }
 
     // MARK: The surface and the bar

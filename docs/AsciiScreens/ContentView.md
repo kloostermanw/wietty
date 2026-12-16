@@ -158,6 +158,11 @@ a launch is under way.
 
 The line is "The server was stopped.", "The server stopped unexpectedly." or "The server is not
 running." (a launch that brought no server up). A connected store draws its cards and no offer.
+The button is drawn only under the offer's own line (`WorkspaceSectionView.localOffersStart`):
+an unreachable or unauthorized store, never the incompatible line. A Restart Server that leaves
+no new server up offers the start ("The server is not running."), and a Start Server whose
+server is gone again before the store connects also says "The server stopped unexpectedly again
+and was not started." in the window's alert (`ServerControl.startServer`).
 
 ⌘Q closes the window only and leaves the server running. Quit and Stop Server sends
 `server.stop` on the local store, waits at most two seconds in all for the answer and for
