@@ -27,7 +27,7 @@ package enum GhosttyLog {
 /// One pseudo-terminal Wietty owns: the master fd, the child's process group,
 /// and a raw byte stream off the master.
 ///
-/// `PTYProcessLauncher` runs the same spawn sequence for managed processes and is
+/// `PTYProcessLauncher` starts managed processes through the same `PTYFork` and is
 /// deliberately not reused. It decodes output to `String` and keeps no reference
 /// to the master fd, so it cannot be resized, cannot be written to, and cannot
 /// report a foreground job. The two exist side by side because they answer
@@ -144,11 +144,8 @@ package final class RawPTY: @unchecked Sendable {
     /// while executing none of them. Nothing dies, so it reads as a hang rather
     /// than as a spawn bug. `forkpty` does the setsid and the `TIOCSCTTY` itself.
     ///
-    /// `PTYProcessLauncher` can keep using `posix_spawn` because a logged managed
-    /// process has no interactive job control to lose. The limitation is in
-    /// `posix_spawn`'s own API rather than in the child: a program that issues
-    /// `TIOCSCTTY` itself does acquire a ctty. Neither the login shell nor an
-    /// arbitrary command can be relied on to do that, so this side does it.
+    /// The child's side of the fork (the session, the signal state, the descriptors,
+    /// the exec) is `PTYFork`'s, which `PTYProcessLauncher` uses as well.
     ///
     /// The size is applied to the pty as it is created, not after. A full screen
     /// program lays itself out from the size it finds at startup, so a terminal
@@ -175,7 +172,6 @@ package final class RawPTY: @unchecked Sendable {
         // as `cd … &&`, so a command carrying its own quoting cannot be broken by
         // the prefix.
         let argv = command.map { [shell, "-l", "-c", $0] } ?? [shell, "-l", "-i"]
-        let cArgv: [UnsafeMutablePointer<CChar>?] = argv.map { strdup($0) } + [nil]
 
         var merged = ProcessInfo.processInfo.environment
         for (key, value) in environment { merged[key] = value }
@@ -193,74 +189,13 @@ package final class RawPTY: @unchecked Sendable {
         merged["TERM_PROGRAM"] = Self.programName
         merged["TERM_PROGRAM_VERSION"] = AppVersion.current.description
         merged["PWD"] = directory.path
-        let cEnv: [UnsafeMutablePointer<CChar>?] = merged.map { strdup("\($0.key)=\($0.value)") } + [nil]
-        let cShell = strdup(shell)
-        let cDirectory = strdup(directory.path)
-        defer {
-            cArgv.forEach { free($0) }
-            cEnv.forEach { free($0) }
-            free(cShell)
-            free(cDirectory)
-        }
 
-        // The highest descriptor the child might have inherited, read before the
-        // fork for the same reason the strings are built here. Darwin's
-        // `getdtablesize` is the soft `RLIMIT_NOFILE` clamped to
-        // `kern.maxfilesperproc`, and no descriptor can be numbered at or above
-        // it. Closing every one up to it costs about 10 ms at the 61440 a
-        // developer's machine allows, and about 1.2 ms at the 8192 the app raises
-        // its limit to at launch (`DescriptorLimit`), which is why it is not capped
-        // lower: a cap would leak whatever is numbered above it.
-        let descriptorLimit = getdtablesize()
-
-        var window = winsize(ws_row: UInt16(size.rows), ws_col: UInt16(size.cols),
-                            ws_xpixel: 0, ws_ypixel: 0)
-        var master: Int32 = -1
-        let pid = forkpty(&master, nil, nil, &window)
-        guard pid >= 0 else { throw RawPTYError.allocationFailed }
-        if pid == 0 {
-            // Child. `forkpty` has already made this a session leader with the pty
-            // as its controlling terminal, which also makes it a process group
-            // leader, so `terminate` can signal the group and reach the whole tree.
-            //
-            // Inherited signal state is reset before the exec, and it has to be. An
-            // ignored disposition and a blocked signal mask both survive fork *and*
-            // exec, so without this the shell inherits whatever the process that
-            // launched Wietty happened to leave behind. That is measured rather
-            // than theoretical: the `xcodebuild test` host blocks SIGHUP, SIGINT and
-            // SIGQUIT, and a shell that inherits that mask can be neither
-            // interrupted nor hung up, so `^C` reaches nothing and `terminate`
-            // leaves the whole tree running. `signal` and `sigprocmask` are both
-            // async-signal-safe, which is what makes them legal between fork and
-            // exec; the loop is plain arithmetic for the same reason.
-            var number: Int32 = 1
-            while number < NSIG {
-                signal(number, SIG_DFL)
-                number += 1
-            }
-            var unblocked = sigset_t()
-            sigemptyset(&unblocked)
-            sigprocmask(SIG_SETMASK, &unblocked, nil)
-            // The child keeps the pty on 0, 1 and 2 and nothing else. Almost no
-            // descriptor in this app is `FD_CLOEXEC`, so without this the shell
-            // and everything it starts would hold the app's listening sockets,
-            // its viewers' connections and its open files (issue 85). The ones
-            // that are marked still leave a window, since Darwin has no
-            // `SOCK_CLOEXEC` and a fork on another thread can land between the
-            // `socket` and the `fcntl`. `close` is async-signal-safe, and closing
-            // a number that is not open is a harmless `EBADF`.
-            var descriptor: Int32 = 3
-            while descriptor < descriptorLimit {
-                close(descriptor)
-                descriptor += 1
-            }
-            _ = chdir(cDirectory)
-            execve(cShell, cArgv, cEnv)
-            // Only reachable if execve failed. 127 is what a shell reports for a
-            // command it could not run.
-            _exit(127)
+        let window = winsize(ws_row: UInt16(size.rows), ws_col: UInt16(size.cols), ws_xpixel: 0, ws_ypixel: 0)
+        guard let child = PTYFork.spawn(shell: shell, arguments: argv, environment: merged,
+                                        directory: directory.path, window: window) else {
+            throw RawPTYError.allocationFailed
         }
-        return RawPTY(masterFd: master, pid: pid)
+        return RawPTY(masterFd: child.master, pid: child.pid)
     }
 
     /// Starts the byte stream and the reaper. Call once.

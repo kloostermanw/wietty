@@ -1515,13 +1515,17 @@ session leader, but acquiring the ctty needs `ioctl(TIOCSCTTY)` and there is no 
 an ioctl. The failure is silent and does not look like a spawn bug: the shell reports `tty = ??` and
 `tpgid = 0`, cannot open `/dev/tty`, and has `monitor` off, so `^C` reaches nothing. The foreground
 command keeps running while the session echoes keystrokes and executes none of them, which reads as a
-hang. `forkpty` does the `setsid` and the `TIOCSCTTY` itself. `PTYProcessLauncher` may keep using
-`posix_spawn`, because a logged managed process has no interactive job control to lose. It opens the
-pty's slave with `O_NOCTTY`: the server is a session leader with no controlling terminal, and such a
-process acquires a terminal it opens without that flag, so the first managed process's pty would
-become the server's controlling terminal and every managed process a background group of it (a
-program that sets raw mode on its input could then be stopped with SIGTTOU or SIGTTIN). `forkpty`
-gives the parent no terminal of its own.
+hang. `forkpty` does the `setsid` and the `TIOCSCTTY` itself. A managed process is started the same way,
+through the one `PTYFork` that `RawPTY` uses too: `forkpty`, a session of its own and the pty as its
+controlling terminal. That is what ends it with a server that is killed (see "Limitations"): the
+master closes with the server and the kernel hangs the session up. Before, `PTYProcessLauncher` used
+`posix_spawn`, whose child has no controlling terminal and so survived a SIGKILL of the server (a
+program, zsh included, that has none is not hung up). The server is a session leader with no
+controlling terminal, and such a process acquires a terminal it opens without `O_NOCTTY`, which
+would make the first managed process's pty the server's controlling terminal and every managed
+process a background group of it (a program that sets raw mode on its input could then be stopped
+with SIGTTOU or SIGTTIN). `forkpty` opens the slave in the child, so the parent acquires no
+terminal of its own.
 
 **`killpg` fails with ESRCH until the child's `setsid` lands.** `forkpty` performs it inside the child,
 so between the parent returning from the fork and the child reaching that call the child is still in
@@ -1541,8 +1545,8 @@ async-signal-safe calls. This is measured, not defensive: the `xcodebuild test` 
 `SIGINT` and `SIGQUIT`, and a shell inheriting that mask can be neither interrupted nor hung up, which
 made `terminate()` a no-op under the test host. In production it would leak whatever signal state the
 process that launched Wietty happened to leave behind into the user's shell. A managed process,
-test or check (`PTYProcessLauncher`) gets the same through `posix_spawn`'s own attributes,
-`POSIX_SPAWN_SETSIGDEF` with every signal and `POSIX_SPAWN_SETSIGMASK` with none, and git and the
+test or check (`PTYProcessLauncher`) gets the same, since it is started through the same `PTYFork`,
+and git and the
 other probes run through Foundation's `Process`, whose child starts with default dispositions and an
 empty mask by itself (`InheritedSignalTests` checks all three). Without that, a stop's `SIGINT` and
 `SIGTERM` would reach nothing that inherited them ignored, and the stop would wait out its grace.
@@ -1562,8 +1566,8 @@ makes that window irrelevant. On Darwin `getdtablesize()` is the soft `RLIMIT_NO
 whatever is numbered above it.
 
 The other spawn sites get the same answer by other means. `PTYProcessLauncher` (managed processes,
-tests and checks) sets `POSIX_SPAWN_CLOEXEC_DEFAULT`, so its child keeps only the pty slave its file
-actions put on 0, 1 and 2. `ProcessCommandRunner` (the git probes) uses Foundation's
+tests and checks) goes through `PTYFork`, whose child closes the same descriptors, so it keeps only
+the pty on 0, 1 and 2. `ProcessCommandRunner` (the git probes) uses Foundation's
 `Process`, which already closes everything above 2. `InheritedDescriptorTests` holds all three to it
 with a listening socket and a file open and not `FD_CLOEXEC`. The one spawn Wietty does not control is
 libghostty starting the `wietty-pty` helper: what the surface library passes on is its own choice, and
@@ -1861,7 +1865,7 @@ a socket that then stays silent forever.
 
 - **Terminals do not survive their server.** The PTYs are the server process's children. Quitting
   the window leaves them running. A server that stops (`server.stop`, SIGTERM or SIGINT) closes every
-  terminal (`CoreRuntime.stop`, `GhosttyStack.shutDown`), and one killed takes them with it. The
+  terminal (`CoreRuntime.stop`, `GhosttyStack.shutDown`), and one killed takes them with it, managed processes too. The
   window's quit closes its panes on `NSApplication.willTerminateNotification`, synchronously, since an
   object still alive at exit gets no `deinit` and every bridge's socket file would otherwise sit in the
   temp directory until a server's sweep found its owner gone (`TerminalQuitTeardown`).
@@ -2261,7 +2265,9 @@ Every signal it handles (SIGTERM, SIGINT, SIGHUP, SIGPIPE) is caught by a handle
 never ignored: an ignored disposition is inherited across `exec` by every child, while a caught one
 is reset to the default there. A dispatch source still sees a caught SIGTERM or SIGINT, a caught
 SIGPIPE still turns a write into `EPIPE`, and SIGHUP and SIGPIPE do nothing more. A SIGKILL ends the terminals with the process (their ptys close, so
-each shell is sent SIGHUP) and leaves both socket files behind. Nothing has to clean them up: the
+each shell is sent SIGHUP) and leaves both socket files behind. A managed process is hung up the
+same way, since its pty is its controlling terminal as a shell's is (`PTYFork`); a program that
+ignores SIGHUP survives it, which is why `stop()` still ends them itself. Nothing has to clean them up: the
 lock went with the process, and the next server binds a new socket onto each path, which replaces
 the old one. A server that starts and stops writes nothing to standard output or standard error.
 It logs to the unified log as the core does, subsystem `eu.kloosterman.wietty`, category `server`:
