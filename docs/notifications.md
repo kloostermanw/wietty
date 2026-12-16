@@ -74,7 +74,7 @@ The default is on, measured against the linked libghostty rather than assumed, s
 overwhelmingly common case of no config file at all notifies normally.
 
 `PaneStreamHub` can also count `0x07` in a session's byte stream, when its bell
-hook is set (it is not in the app, so it does not look), and that is deliberately
+hook is set (only the tests set it, so the server does not look), and that is deliberately
 not the same code: telling a real bell from a
 `0x07` inside an OSC string needs the escape state only whoever parses the stream
 has. Nothing in the byte stream path parses `OSC 9`. It does parse `OSC 7501`,
@@ -242,9 +242,9 @@ For the same reason nothing is posted while no window is open. The server is a p
 of its own and keeps running after ⌘Q, with its terminals and agents, but it posts
 nothing itself: a notification is posted by a window, from the events its stores read.
 A bell, an OSC 9 or OSC 777 notification or a program status raised while no window is
-open reaches nobody, and the next window, which is sent none of the past events, shows
-only the row's 🔔 and its status. That is a limit of the server process (phase 5 of
-issue #84), not a rule of `BellAlert`.
+open reaches nobody, and the next window, which is sent none of the past events, posts no
+notification for them and shows only the row's 🔔 and its status. That is a limit of the
+server process (phase 5 of issue #84), not a rule of `BellAlert`.
 
 Two Macs that are both the user's each post a banner for one bell, as they did. So
 does an iPad whose app is in the foreground and connected to the Mac that rang: it
@@ -275,8 +275,8 @@ session id carries no row id, so it does not decode and its tap is ignored. It i
 also not withdrawn by this build, since its identifier was made from the session, and
 stays in Notification Center until it is dismissed there.
 
-The tap reopens the main window through `openWindow` (so it works even if that
-window was closed), brings the app forward, and then does exactly what clicking the
+The tap brings the main window forward through `openWindow` (launching the app when it is
+not running, since closing the window quits it), and then does exactly what clicking the
 row does. For a row of this Mac that is the local section's `activate` on the control
 channel, by the rule a click has: a row with a running session is selected at once, any
 other when its activation has answered. A tap can launch the app, and is then handled

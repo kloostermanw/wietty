@@ -44,7 +44,7 @@ Legend:
   counts nothing (`StatusBarContainer.counts(of:)`):
 
 ```
-⚠ MCP stopped ⟳ (disabled)                                          ▤ 412 MB
+⚠ MCP stopped ⟳ (disabled)                              ⚙ 0 running   ▤ 412 MB
 ```
 - The symbol and its colour come from `MCPServerStatus.health`, through
   `StatusBarView.symbol(for:)` and `StatusBarView.color(for:)`. The MCP tab of

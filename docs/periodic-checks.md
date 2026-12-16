@@ -1,6 +1,6 @@
 # Periodic Checks and Scheduling
 
-The Wietty app continuously monitors each workspace through a tiered scheduler that runs six independent checks at different intervals depending on the workspace's state, plus one app-wide poll described separately below.
+Wietty's server (`wietty-server`) continuously monitors each workspace, with or without a window open, through a tiered scheduler that runs six independent checks at different intervals depending on the workspace's state, plus one app-wide poll described separately below.
 
 ## The Workspace Checks
 
@@ -147,5 +147,5 @@ This is a hybrid design: the watcher does not replace polling and does not parse
 Three other real-time systems are not part of this periodic scheduler:
 
   * **Terminal session events:** A terminal's exit (reported by the service that reaps it) and its title and bell (reported by the terminal's model on the server) arrive as they happen and update the app immediately. The foreground job name has no signal at all behind it, which is why it is the one terminal fact that is polled (see "The App-Wide Job Name Poll" above).
-  * **Config file changes:** The app watches the `wietty.json` file in each workspace folder. Changes are detected event-driven and reconciled immediately, without waiting for a scheduled check.
+  * **Config file changes:** The server watches the `wietty.json` file in each workspace folder. Changes are detected event-driven and reconciled immediately, without waiting for a scheduled check.
   * **App self-update check:** The UpdateService checks for new app versions on a separate schedule, unrelated to workspace checks.

@@ -98,6 +98,7 @@ of the first row; they are drawn on two lines above only for width. "Agent stopp
 | `surface(bar:)` | the surface with the bar over its top | a pane of another Mac whose link is down: `reconnecting` or `waiting` |
 | `stopped(isAgent:canRestart:)` | `TerminalStoppedView`, at once | the row has no session; the state of this Mac's section says the session ended; a pane of another Mac whose link ended, or a row of another Mac no state has and no session it last had |
 | `ended(isAgent:canRestart:)` | the same stopped screen, held back for `TerminalPaneView.endedDelay` (250 ms) by `HeldBack` | a pane of this Mac whose link ended, or a row of this Mac no state has and no session it last had |
+| `serverGone` | "The server is not reachable." | a row of this Mac while the local store is not connected, before any other state but `unavailable`; the pane and its link stay open underneath |
 | `transit` | nothing | a pane of this Mac while this window's own action on its row is awaited and the row has nothing to show, or while a pane whose helper went is made again |
 | `refused(message)` | "Cannot show this terminal" and the message, with Reconnect for a pane of this Mac | the pane could not be made, its link was refused, or its helper went |
 
@@ -198,7 +199,7 @@ screen is up redraws it:
 | --- | --- | --- |
 | an agent row | "Agent stopped", "The agent has exited." | yes |
 | a terminal row | "Terminal stopped", "The process has exited." | yes |
-| not in the state | by the session it last had, as this Mac's core knows it (a row of another Mac: "Terminal stopped") | no button |
+| not in the state | "Terminal stopped", "The process has exited.", for a row of either Mac | no button |
 
 A row that is in the state can be restarted whether its session ended or it has none: a
 restart names the row, and starts one that has no session. The row is not in the state for

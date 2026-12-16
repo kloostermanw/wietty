@@ -1,8 +1,9 @@
 # MCP server
 
 Wietty hosts an MCP server so agents (for example Claude Code) can drive
-workspaces and terminal/claude sessions. The server runs inside the app and is
-backed by the live `ProjectStore`, so every result reflects what the UI shows.
+workspaces and terminal/claude sessions. The server runs in Wietty's server process
+(`wietty-server`) and is backed by its live `ProjectStore`, the same state every window of this
+Mac draws, so it answers with no window open.
 
 ## Transport
 
@@ -42,8 +43,9 @@ Restart, which sends `settings.restart_mcp`: the server is stopped, its port let
 and started again on the same one. A port change goes through the same
 `MCPServerHost.restart(port:)`: `CoreServers`, in the core, follows `mcpPort` by
 observation, so the port takes effect whether the Settings page or a client's
-`settings.update` changed it. One host lives as long as the app, owned by
-`CoreServers` rather than by a view, and each start bumps a generation that the server's callbacks are checked against, so a
+`settings.update` changed it. One host lives as long as the server process, owned
+by `CoreServers` rather than by a view, and each start bumps a generation that the server's
+callbacks are checked against, so a
 server that is shutting down cannot report over the one that replaced it.
 
 ### Handshake
@@ -122,7 +124,7 @@ supervised commands with a captured log rather than interactive terminals. The
 id each carries is the same handle the sidebar's "Copy ID for agent" row action
 copies, so a prompt can point an agent straight at another process's output. A
 managed process is read only here (list, and read its recent output or status by
-id); the app itself starts and supervises it.
+id); the server starts and supervises it, at a click in any window or by `auto_start`.
 
 Tests: `list_tests`, `run_test`, `run_all_tests`. `list_tests` is a tests-only
 view, returning the test rows `list_managed_processes` returns without the

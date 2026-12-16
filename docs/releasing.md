@@ -103,6 +103,10 @@ changes for someone who never touched the setting, because that is everyone by d
 > handed to the new terminal: each row opens a fresh terminal the first time you click it. That is a
 > reset, not lost data.
 >
-> Terminals do not survive quitting the app. A row whose terminal is gone reopens on the next click.
+> Terminals now outlive the window. Quitting Wietty with ⌘Q leaves them, your processes, the MCP
+> endpoint and, with remote access on, the LAN server running in Wietty's server. Choose Quit and
+> Stop Server (⌥⌘Q) in the app menu to end them too. After an update, a window that finds the old
+> server still running asks whether to restart it. A row whose terminal is gone, because the server
+> stopped, reopens on the next click.
 > Two windows are also gone: process logs and remote sessions are drawn in the same pane, so the app
 > is one window.

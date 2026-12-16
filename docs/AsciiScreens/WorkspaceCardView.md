@@ -25,8 +25,9 @@ takes:
   unknown and not "sync off": the card then draws no config marker and its menu has no
   Enable config sync. The agent list, a row's program status and the jobs come from the
   section's state as well.
-- `isLocal`: whether the card is this Mac's own, which is what offers Copy ID for
-  agent, which only this Mac's section has.
+- `isLocal`: whether the card is this Mac's own, which is where a process row and a
+  test button offer Copy ID for agent (a `ManagedProcessID` means something only to
+  the serving Mac's MCP). A terminal row offers it in every section.
 - `liveJob`: a process's or a test's row as it is now, by kind and name, from the
   section's store (`WorkspaceSectionView.liveJob`). Only the row's own leaf calls it
   (`LiveJobLeaf`), so a process or test that changes state draws that one row or
@@ -202,14 +203,11 @@ Legend:
   chevron's, so it lines up in the same left gutter as `▾` and the row's label
   aligns with the project name and the pills, checks, and test lines above it.
   There is no leading rule grouping the rows.
-- The `>` and `✦` glyph is green while its terminal or agent is actually running
-  (`ProjectStore.isSessionRunning`: a plain terminal while its shell is live, an
-  agent while its foreground job is the agent rather than the shell), so a live
-  session stays identifiable even when another row is the one selected in the pane.
-  An exited row dims, and a row that is neither yet (unspawned, or not started in
-  this run of the app and not yet answered by the job poll) stays neutral rather than
-  claiming to run. A row the app has just started is green at once, before any poll. This is a positive signal,
-  unlike `runState`, which stays optimistically "running" when it has no job info.
+- The `>` and `✦` glyph is green while the row's `running` is true in its section's
+  state (the serving Mac sets it while a plain terminal's shell lives, and for an agent
+  while its foreground job is the agent), so a live session stays identifiable even
+  when another row is the one selected in the pane. An exited agent row dims, and a
+  row that is neither stays neutral.
 - Hovering a row reveals trailing action buttons. A running terminal or Claude row
   shows stop (■) and restart (↻); one that is not running shows play (▶) in their
   place. Either way a terminal or Claude row ends with a trash (🗑) button. A process
@@ -412,8 +410,9 @@ left empty so the name keeps its place, and the header takes no tap.
 
 When collapsed, the chevron flips and everything below and beside the header is
 hidden: the terminal tree, the Processes group, the Issue/PR pills, the checks
-line, the ahead/behind indicators, and the uncommitted count. The chevron and project name remain, and so
-do the header's `⟳` and `!` markers, which are not gated by the collapsed state:
+line, the test buttons, the ahead/behind indicators, and the uncommitted count. The
+chevron and project name remain, and so do the header's config markers (`⟳`, the
+shield, the triangle) and its `!`, which are not gated by the collapsed state:
 a config change or a freshness check needing attention is worth seeing on a
 collapsed card too.
 
