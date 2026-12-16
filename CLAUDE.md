@@ -242,9 +242,14 @@ The app is split in two, and the split is enforced by the compiler rather than b
   stopped, is never launched, and the local section offers Start Server instead
   (`ServerRuntime.startOffer`: `stopped`, `diedAgain`, or `notStarted` for a launch that
   failed, cleared when a server answers). `startServer()` launches whatever the clock
-  says. After a launch, in both, the control waits up to 3 s (`confirm`) for the store to
-  connect, and a server gone again by then is offered, not reported as started, because
-  a store that never connected fires no state change), `TerminalStack` (the window's half of the terminals: the surface host,
+  says, does nothing under a test host and returns a `Loss` as `lost()` does. After a
+  launch, in both, the control waits up to 3 s (`confirm`) for the store to connect, and
+  a server gone again by then is offered, not reported as started, and said in the
+  window's alert, because a store that never connected fires no state change. For the
+  same reason a restart whose new server does not come up offers `notStarted`. The
+  button is drawn only under the offer's own line, never under the incompatible one
+  (`WorkspaceSectionView.localOffersStart`)),
+  `TerminalStack` (the window's half of the terminals: the surface host,
   `TerminalPanes` on the core's stream socket, the helper's path, the two settings kept in
   `ghostty.cfg`, and `setupError`, which is libghostty's failure, else the missing helper,
   else the server's, read each time from the local store's `settings.server.setupError`
