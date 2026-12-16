@@ -248,8 +248,8 @@ The app is split in two, and the split is enforced by the compiler rather than b
   `TerminalPanes` on the core's stream socket, the helper's path, the two settings kept in
   `ghostty.cfg`, and `setupError`, which is libghostty's failure, else the missing helper,
   else the server's, read each time from the local store's `settings.server.setupError`
-  while that store is connected (`coreSetupError`); a broken libghostty or a missing helper no longer stops the core's
-  terminals, which the iPad and the browser still show),
+  while that store is connected (`coreSetupError`); a broken libghostty or a missing
+  helper no longer stops the core's terminals, which the iPad and the browser still show),
   `TerminalProfileSender` (what tells the server the terminal profile: the host's
   `terminalProfile`, read from the ghostty configuration, sent as `terminal.set_profile` each
   time the local store connects (a wake that finds the store connected as before counts as a
