@@ -62,7 +62,14 @@ final class ServerRuntime {
     @ObservationIgnored private(set) var quitTeardown: TerminalQuitTeardown?
 
     @ObservationIgnored private let launcher: any ServerLaunching
+    /// Why the local section offers Start Server, or nil. Set when a launch failed at
+    /// the start and by `ServerControl` for a server that was stopped or died again;
+    /// cleared when a server answers (`serverAnswered`).
+    private(set) var startOffer: ServerLoss.Reason?
+    /// When this window last launched a server for one that died (`ServerLoss.step`).
+    @ObservationIgnored private(set) var lastRelaunch: Date?
     @ObservationIgnored private let probe: @MainActor (String) -> Bool
+    @ObservationIgnored private let presenceProbe: @MainActor (String) -> ServerPresence
     @ObservationIgnored private let sleep: @MainActor (Duration) async -> Void
     @ObservationIgnored private let testHost: Bool
 
@@ -71,16 +78,19 @@ final class ServerRuntime {
     ///     temporary directory, as the server names its own.
     ///   - launcher: starts the server when none answers.
     ///   - probe: whether something accepts a connection on the control socket.
+    ///   - presence: what a connect to the control socket says of the server.
     ///   - sleep: the wait between two probes.
     ///   - testHost: true launches nothing and probes nothing.
     init(endpoints: LocalEndpoints = LocalSocketPaths.fixed(in: SettingsDirectory.url),
          launcher: any ServerLaunching = ServerLauncher(),
          probe: @escaping @MainActor (String) -> Bool = ServerRuntime.connects,
+         presence: @escaping @MainActor (String) -> ServerPresence = ServerRuntime.presence(at:),
          sleep: @escaping @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) },
          testHost: Bool = TestHost.isActive) {
         self.endpoints = endpoints
         self.launcher = launcher
         self.probe = probe
+        self.presenceProbe = presence
         self.sleep = sleep
         self.testHost = testHost
     }
@@ -88,6 +98,28 @@ final class ServerRuntime {
     /// Whether a server answers on the control socket now. An empty path (one that
     /// could not be named) never does, and is not probed.
     func isUp() -> Bool { !endpoints.control.isEmpty && probe(endpoints.control) }
+
+    /// Whether this window acts on a lost server at all: not under a test host.
+    var reacts: Bool { !testHost }
+
+    /// What a connect to the control socket says now. A path that could not be named
+    /// has no server.
+    func presence() -> ServerPresence {
+        endpoints.control.isEmpty ? .stopped : presenceProbe(endpoints.control)
+    }
+
+    func offerStart(_ reason: ServerLoss.Reason) { startOffer = reason }
+    func noteRelaunch(at date: Date) { lastRelaunch = date }
+
+    static func presence(at path: String) -> ServerPresence {
+        switch LocalControlLink.connect(at: path) {
+        case .success(let fd):
+            close(fd)
+            return .up
+        case .failure(let error):
+            return error.code == .ENOENT ? .stopped : .died
+        }
+    }
 
     /// Finds the server or launches it and waits for its socket. False, with `failure`
     /// set, when none came up; true, with `failure` nil, when one answers.
@@ -166,6 +198,7 @@ final class ServerRuntime {
     /// What the window shows is its own (`WindowNotice`): an alert still up stays.
     func serverAnswered() {
         failure = nil
+        startOffer = nil
     }
 
     /// Makes the quit teardown, once, then finds or launches the server (nothing under
@@ -183,7 +216,7 @@ final class ServerRuntime {
             // would find no server yet, quit, and leave the one coming up with no window.
             // Ended only by the call that began it.
             let owns = beginControlling()
-            await findOrLaunch()
+            if !(await findOrLaunch()) { startOffer = .notStarted }
             if owns { endControlling() }
         }
         whenControlIsUp()
