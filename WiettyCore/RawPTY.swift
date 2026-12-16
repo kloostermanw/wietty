@@ -41,7 +41,7 @@ package enum GhosttyLog {
 package final class RawPTY: @unchecked Sendable {
     package let masterFd: Int32
     /// The child's pid. It becomes its own process group id, because `forkpty` does
-    /// a `setsid` in the child. `PTYFork.spawn` waits for that, with a bound, before
+    /// a `setsid` in the child. `PTYFork.spawn` waits for that, 100 ms at most, before
     /// it returns. `hangUp` still signals the group and the pid both, for a child
     /// that was slow past the bound, and its comment has the measurement.
     package let pid: pid_t
@@ -411,10 +411,11 @@ package final class RawPTY: @unchecked Sendable {
         // the `setsid` in the child, so between the parent returning from the fork
         // and the child reaching that call the child is still in Wietty's own
         // process group and `killpg(pid, …)` fails with ESRCH, signalling nobody.
-        // Measured rather than theoretical: a `terminate` issued straight after
-        // `spawn` missed 5 times out of 5, leaving a live login shell with no
-        // terminal, and that is exactly the shape of `GhosttyService.open`'s
-        // failure paths. In the same window the child has not exec'd yet and has no
+        // Measured rather than theoretical, before `PTYFork.spawn` waited for the
+        // `setsid`: a `terminate` issued straight after `spawn` missed 5 times out of
+        // 5, leaving a live login shell with no terminal, and that is exactly the
+        // shape of `GhosttyService.open`'s failure paths. The wait closes the window
+        // before `spawn` returns, and the pid stays for a child slower than its bound. In the same window the child has not exec'd yet and has no
         // descendants, so the pid is the whole tree; afterwards this is a second
         // SIGHUP to a process already being hung up, which changes nothing.
         kill(pid, SIGHUP)

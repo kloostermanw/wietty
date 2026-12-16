@@ -742,7 +742,7 @@ import WiettyShared
         try await ready(directory, next)
     }
 
-    /// The same for a terminal's shell, and a command running in it.
+    /// The same for a terminal's shell and the command running in its foreground.
     @Test func aKilledServerTakesItsTerminalsWithIt() async throws {
         let directory = try ServerDirectory()
         defer { directory.remove() }
