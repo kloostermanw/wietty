@@ -69,12 +69,19 @@ final class LocalControlLink: ControlLink, Sendable {
     /// owner: no connection, try again later. Also the window's probe of whether a
     /// server listens (`ServerRuntime.connects`), which closes it at once.
     static func connectedSocket(at path: String) -> Int32? {
+        try? connect(at: path).get()
+    }
+
+    /// The connected descriptor, or the error of what failed: `ENOENT` for a path with
+    /// no file (and for one too long for a socket address, which no server can have
+    /// bound), `ECONNREFUSED` for a socket file nobody listens on.
+    static func connect(at path: String) -> Result<Int32, POSIXError> {
         var address = sockaddr_un()
         let bytes = Array(path.utf8)
         // With room for the terminating zero.
-        guard bytes.count < MemoryLayout.size(ofValue: address.sun_path) else { return nil }
+        guard bytes.count < MemoryLayout.size(ofValue: address.sun_path) else { return .failure(POSIXError(.ENOENT)) }
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { return nil }
+        guard fd >= 0 else { return .failure(POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)) }
         // A child this process spawns must not inherit the socket. Not atomic
         // with `socket()`: Darwin has no `SOCK_CLOEXEC`.
         _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
@@ -90,10 +97,11 @@ final class LocalControlLink: ControlLink, Sendable {
             }
         }
         guard result == 0 else {
+            let code = POSIXErrorCode(rawValue: errno) ?? .EIO
             close(fd)
-            return nil
+            return .failure(POSIXError(code))
         }
-        return fd
+        return .success(fd)
     }
 
     /// The socket and what runs on it. Apart from the link, so that the reading
