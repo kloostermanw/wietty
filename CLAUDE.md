@@ -232,7 +232,19 @@ The app is split in two, and the split is enforced by the compiler rather than b
   most five seconds in all for the answer and for the old server to go, then
   `findOrLaunch`; a refusal, an old server that does not go or a new one that does not come
   up is the window's sentence, never retried. A restart ends every terminal and every
-  managed process), `TerminalStack` (the window's half of the terminals: the surface host,
+  managed process. A server lost under the window is `ServerControl.lost()`, run when the
+  local store drops from connected (never under a test host, and refused while another
+  control runs): it waits 250 ms (`settle`, since a stopping server closes its connections
+  just before it removes its socket file), reads `ServerRuntime.presence()` (a connect to
+  the control socket: accepted is `up`, a socket file nobody listens on `died`, no file
+  `stopped`) and decides by `ServerLoss.step`. A server that died is launched once and the
+  window says so; one that dies within 60 seconds of that launch, and one that was
+  stopped, is never launched, and the local section offers Start Server instead
+  (`ServerRuntime.startOffer`: `stopped`, `diedAgain`, or `notStarted` for a launch that
+  failed, cleared when a server answers). `startServer()` launches whatever the clock
+  says. After a launch, in both, the control waits up to 3 s (`confirm`) for the store to
+  connect, and a server gone again by then is offered, not reported as started, because
+  a store that never connected fires no state change), `TerminalStack` (the window's half of the terminals: the surface host,
   `TerminalPanes` on the core's stream socket, the helper's path, the two settings kept in
   `ghostty.cfg`, and `setupError`, which is libghostty's failure, else the missing helper,
   else the server's, read each time from the local store's `settings.server.setupError`
@@ -318,7 +330,8 @@ The app is split in two, and the split is enforced by the compiler rather than b
   because Quit and Stop Server says a refusal in it: at launch libghostty's or the helper's
   setup error and the window's settings failure, joined by blank lines; then, each joined to
   a sentence still shown, the server's setup error once the local store's `settings` bring
-  it and a server that did not come up, could not be restarted or refused to stop; "Select a
+  it and a server that did not come up, could not be restarted, refused to stop, died and
+  was started again, or died again and was not; "Select a
   terminal first, then pick a prompt template."), its one question (`WindowNotice.choice`, a
   `WindowChoice` with two buttons), the oldest notice of the local
   store it has not dismissed, and a failed action (`ActionAlert.shown`). OK on a notice sends
