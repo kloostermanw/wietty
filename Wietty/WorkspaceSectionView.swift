@@ -154,7 +154,7 @@ struct WorkspaceSectionView: View {
                 failureBanner
                 if let status = Self.localStatusText(store.state, offer: local.startOffer) {
                     statusLine(status)
-                    if local.startOffer != nil, store.state != .connected {
+                    if local.startOffer != nil {
                         Button(ServerLoss.startTitle, action: local.onStartServer)
                             .controlSize(.small)
                             .disabled(local.starting)

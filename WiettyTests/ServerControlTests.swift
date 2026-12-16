@@ -62,7 +62,7 @@ import WiettyShared
 
         var links: [FakeControlLink] { made.all }
 
-        init(answers: [Bool]) {
+        init(answers: [Bool], testHost: Bool = false) {
             world = ServerRuntimeTests.World(answers: answers)
             launcher = RecordingLauncher(records: records)
             let world = world, records = records, made = made, scripted = scripted
@@ -70,7 +70,7 @@ import WiettyShared
                                     probe: { world.probe($0) },
                                     presence: { _ in scripted.next.isEmpty ? .stopped : scripted.next.removeFirst() },
                                     sleep: { await world.sleep($0) },
-                                    testHost: false)
+                                    testHost: testHost)
             store = WorkspaceStore(makeLink: {
                                        let link = FakeControlLink()
                                        made.all.append(link)
@@ -140,7 +140,7 @@ import WiettyShared
     /// A server that died is launched once, after the settle, and the time is noted.
     @Test func aDeadServerIsLaunched() async {
         let rig = Rig(answers: [false, true])          // findOrLaunch: not up, then up after one sleep
-        rig.presences = [.died]
+        rig.presences = [.died, .up]                   // the second is read after the confirm wait
         #expect(await rig.control.lost() == .relaunched)
         #expect(rig.launcher.launches == 1)
         #expect(rig.world.sleeps.first == ServerRuntime.probeInterval * ServerControl.settle)
@@ -199,11 +199,13 @@ import WiettyShared
 
     @Test func startServerLaunchesWhateverTheClockSays() async {
         let rig = Rig(answers: [false, true])
-        rig.runtime.noteRelaunch(at: rig.today)
+        let earlier = rig.today.addingTimeInterval(-30)
+        rig.runtime.noteRelaunch(at: earlier)
         rig.runtime.offerStart(.diedAgain)
+        rig.presences = [.up]
         #expect(await rig.control.startServer())
         #expect(rig.launcher.launches == 1)
-        #expect(rig.runtime.lastRelaunch == rig.today)   // a start by hand is no relaunch for a death
+        #expect(rig.runtime.lastRelaunch == earlier)   // a start by hand is no relaunch for a death
     }
 
     @Test func startServerThatFailsKeepsAnOffer() async {
@@ -220,6 +222,66 @@ import WiettyShared
         #expect(!(await rig.control.startServer()))
         #expect(rig.launcher.launches == 0)
         rig.runtime.endControlling()
+    }
+
+    // MARK: A server gone again before the store connects
+
+    private static let confirmSleeps = Array(repeating: ServerRuntime.probeInterval, count: ServerControl.confirm)
+
+    @Test func aRelaunchWhoseStoreConnectsNeedsNoWait() async {
+        let rig = Rig(answers: [false, true])
+        await rig.connect()
+        rig.presences = [.died]
+        #expect(await rig.control.lost() == .relaunched)
+        #expect(rig.runtime.startOffer == nil)
+        // The settle and the launch's one wait, and none for the store.
+        #expect(rig.world.sleeps.count == 2)
+    }
+
+    @Test func aRelaunchedServerThatDiesAgainBeforeTheStoreConnectsIsOffered() async {
+        let rig = Rig(answers: [false, true])
+        rig.presences = [.died, .died]
+        #expect(await rig.control.lost() == .offered(.diedAgain))
+        #expect(rig.launcher.launches == 1)
+        #expect(rig.runtime.startOffer == .diedAgain)
+        #expect(rig.runtime.lastRelaunch == rig.today)
+        #expect(Array(rig.world.sleeps.suffix(ServerControl.confirm)) == Self.confirmSleeps)
+        #expect(!rig.runtime.isControlling)
+    }
+
+    @Test func aRelaunchedServerThatIsStoppedBeforeTheStoreConnectsIsOffered() async {
+        let rig = Rig(answers: [false, true])
+        rig.presences = [.died, .stopped]
+        #expect(await rig.control.lost() == .offered(.stopped))
+        #expect(rig.launcher.launches == 1)
+        #expect(rig.runtime.startOffer == .stopped)
+        #expect(rig.runtime.lastRelaunch == rig.today)
+    }
+
+    @Test func aRelaunchedServerThatAnswersButIsSlowIsRelaunched() async {
+        let rig = Rig(answers: [false, true])
+        rig.presences = [.died, .up]
+        #expect(await rig.control.lost() == .relaunched)
+        #expect(rig.runtime.startOffer == nil)
+        #expect(Array(rig.world.sleeps.suffix(ServerControl.confirm)) == Self.confirmSleeps)
+    }
+
+    @Test func startServerWhoseServerDiesBeforeTheStoreConnectsIsOffered() async {
+        let rig = Rig(answers: [false, true])
+        rig.presences = [.died]
+        #expect(!(await rig.control.startServer()))
+        #expect(rig.launcher.launches == 1)
+        #expect(rig.runtime.startOffer == .diedAgain)
+    }
+
+    /// A test host does not react to a loss at all.
+    @Test func aTestHostDoesNotReactToALoss() async {
+        let rig = Rig(answers: [], testHost: true)
+        rig.presences = [.died]
+        #expect(await rig.control.lost() == .nothing)
+        #expect(rig.world.sleeps.isEmpty)
+        #expect(rig.launcher.launches == 0)
+        #expect(rig.runtime.startOffer == nil)
     }
 
     // MARK: Stop
