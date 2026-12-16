@@ -2207,8 +2207,10 @@ was started again. Its terminals ended."; a second death within 60 seconds is no
 server stopped unexpectedly again and was not started."). A server that was stopped (no socket
 file, as after another window's Quit and Stop Server) is not launched either: the local section
 says "The server was stopped." and offers Start Server. A launch that brought none up leaves the
-offer ("The server is not running."). After a launch the window waits up to 3 seconds for its store to
-connect, and a server gone again by then is offered, not launched again. A server that
+offer ("The server is not running."). After a launch the window waits up to 3 seconds for its
+store to connect, and a server gone again by then is offered, not launched again. That wait is
+part of the control: after a launch for a death or by Start Server, Quit and Stop Server and the
+Start Server button stay disabled until the store connects, 3 seconds at most. A server that
 refuses ("This server cannot be stopped by request.") is said in the window's alert, and the app
 stays. Plain ⌘Q stays what it was: the window closes and the server keeps serving. Without a
 window, stop it by hand: `pkill -x wietty-server` sends SIGTERM (the server ends every managed process, test and check, closes every terminal,

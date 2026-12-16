@@ -87,9 +87,16 @@ import WiettyShared
         /// given (a server that never answers), instead of lasting until it is cancelled.
         var requestWaitRunsOut = false
 
+        /// Runs after each sleep of `control`, with how many there have been in all.
+        var afterSleep: (@MainActor (Int) async -> Void)?
+
         var control: ServerControl {
             let world = world
-            return ServerControl(store: store, runtime: runtime, sleep: { await world.sleep($0) },
+            return ServerControl(store: store, runtime: runtime,
+                                 sleep: { [unowned self] duration in
+                                     await world.sleep(duration)
+                                     await afterSleep?(world.sleeps.count)
+                                 },
                                  requestWait: { [unowned self] duration in
                                      if requestWaitRunsOut {
                                          clock += duration
@@ -238,6 +245,19 @@ import WiettyShared
         #expect(rig.world.sleeps.count == 2)
     }
 
+    /// The store connects on the third wait of the confirm: the polling stops there.
+    @Test func aRelaunchWhoseStoreConnectsDuringTheWaitStopsWaiting() async {
+        let rig = Rig(answers: [false, true])
+        rig.presences = [.died]
+        rig.afterSleep = { [unowned rig] count in
+            if count == 2 + 3 { await rig.connect() }
+        }
+        #expect(await rig.control.lost() == .relaunched)
+        #expect(rig.runtime.startOffer == nil)
+        // The settle, the launch's one wait, and three of the confirm.
+        #expect(rig.world.sleeps.count == 1 + 1 + 3)
+    }
+
     @Test func aRelaunchedServerThatDiesAgainBeforeTheStoreConnectsIsOffered() async {
         let rig = Rig(answers: [false, true])
         rig.presences = [.died, .died]
@@ -246,6 +266,8 @@ import WiettyShared
         #expect(rig.runtime.startOffer == .diedAgain)
         #expect(rig.runtime.lastRelaunch == rig.today)
         #expect(Array(rig.world.sleeps.suffix(ServerControl.confirm)) == Self.confirmSleeps)
+        // The settle, the launch's one wait (answers `[false, true]`), and the whole confirm.
+        #expect(rig.world.sleeps.count == 1 + 1 + ServerControl.confirm)
         #expect(!rig.runtime.isControlling)
     }
 
@@ -264,6 +286,8 @@ import WiettyShared
         #expect(await rig.control.lost() == .relaunched)
         #expect(rig.runtime.startOffer == nil)
         #expect(Array(rig.world.sleeps.suffix(ServerControl.confirm)) == Self.confirmSleeps)
+        // The settle, the launch's one wait (answers `[false, true]`), and the whole confirm.
+        #expect(rig.world.sleeps.count == 1 + 1 + ServerControl.confirm)
     }
 
     @Test func startServerWhoseServerDiesBeforeTheStoreConnectsIsOffered() async {
