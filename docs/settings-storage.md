@@ -16,6 +16,10 @@ Both use the same format as `ghostty.cfg`: `key = value`, one per line, with `#`
 starting a comment. `WiettyConfigFile` reads and writes that format and `SettingsKeys`
 names every key.
 
+The server reads and writes `config`, `remote-token` and `terminal-profile.json` and
+holds `server.lock` and the two sockets. The window reads and writes `frontend`,
+`ghostty.cfg` and the prompt templates.
+
 The settings directory is `~/.config/wietty`. Setting `WIETTY_CONFIG_DIR` in the
 environment (to a path that is not empty) moves it, for a development build beside an
 installed Wietty: every file of this document moves with it, `ghostty.cfg` and the
@@ -110,8 +114,10 @@ Lists are flattened into indexed keys, all in `config`:
   in-app rename, present only when set), `workspace.0.group-id` (the group it is filed
   under, present only when assigned), `workspace.0.collapsed`,
   `workspace.0.terminal-seq`, `workspace.0.claude-seq`, and `workspace.0.window-id`
-  (present only when set). Each workspace's rows follow as
-  `workspace.0.terminal.0.label`, `.kind`, `.slot`, `.command` (present only when the
+  (present only when set; a leftover of older builds that is kept as it is and no longer
+  used for anything). Each workspace's rows follow as
+  `workspace.0.terminal.0.id` (the row's identity, which a selection and a notification
+  name), `.label`, `.kind`, `.slot`, `.command` (present only when the
   row carries one), `.session-id` (present only when non-empty), `.fixed-naming`
   (present only when the row pins its name to its slot) and `.prefix` (present only
   when set). The last two are agent row naming, described in wietty-json.md.
@@ -137,6 +143,11 @@ The files are plaintext, so no secret is ever written to them.
   else is written, so two Wiettys on one directory never both write these files: the
   second is a window on the first one's server. See terminal.md, "One server per
   settings directory".
+- **The terminal profile** is `terminal-profile.json`, beside them: the colours and
+  answers the window last sent the server (`terminal.set_profile`), which the server's
+  terminals start with until a window connects and sends the current one. It is the
+  server's, written as JSON and not meant to be edited; one that cannot be read is
+  ignored.
 - **Runtime and UI state** stays in `UserDefaults`: sidebar section collapse
   (`SectionCollapseState`), update check state (`UpdateService`), and remote
   connection metadata (`wietty.remote.connections`).
@@ -161,13 +172,17 @@ the file is what Wietty opens.
 
 ## Reading, writing, and migration
 
-Each file is read once at launch and is the source of truth from then on. In-app
+Each file is read once when its reader starts and is the source of truth from then on:
+`config` when the server starts, `frontend` when the window opens. The server keeps
+running after ⌘Q, so reopening Wietty does not read `config` again. In-app
 Settings changes are written straight back. `SettingsWriter` rewrites every managed
 key of `config` on each change of the store's, asking its one `SettingsPairSource`,
 the store, for its lines. `FrontendSettingsFile` rewrites the window's keys of
-`frontend` on each change of `UIPreferences`. External edits you make by hand take
-effect on the next launch; Wietty does not watch either file the way it watches
-`ghostty.cfg` and a workspace `wietty.json`.
+`frontend` on each change of `UIPreferences`. Wietty does not watch either file the
+way it watches a workspace's `wietty.json`. To edit `config` by hand, choose Quit and
+Stop Server (⌥⌘Q), edit the file, and open Wietty again: while the server runs, its
+next save writes over a hand edit. An edit of `frontend` takes effect when Wietty is
+next opened.
 
 The rule that sorted the settings into the two files is whether the server's own
 behaviour depends on the setting with no frontend attached, which is checkable today by
@@ -244,7 +259,8 @@ permission problem), Wietty does not treat that as "no settings": it loads the
 defaults so the app still opens, leaves the file exactly as it is instead of
 overwriting it, and raises the problem as a notice the window shows until it is
 dismissed. Dismissing it does not make the file writable: nothing is saved until the
-next launch reads it cleanly. Fix or remove the file, then relaunch.
+next start of the server reads it cleanly. Fix or remove the file, then choose Quit and
+Stop Server and open Wietty again.
 
 ## Editing the file by hand
 

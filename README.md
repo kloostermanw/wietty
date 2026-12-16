@@ -20,6 +20,9 @@ A terminal or agent that rings the bell marks its row with a 🔔 and posts a ma
 saying which workspace and which row rang. Clicking the notification brings Wietty forward and
 shows that terminal, the same as clicking the row. Sessions on a connected Mac notify too, with that
 connection's name in the notification.
+Notifications come from the Wietty window. Your terminals keep running in the server after you
+quit Wietty, but what rings while no window is open posts nothing: the next window shows only
+the row's 🔔 or status marker.
 
 A program can also ask for a notification by name, with the `OSC 9` or `OSC 777` escape sequence,
 and then the banner carries the words it sent instead of "rang the bell". That is how coding agents
@@ -58,8 +61,10 @@ access on, the LAN server therefore keeps listening after Wietty is quit with �
 turn it off, turning remote access off in Settings does. To stop the server and quit, choose "Quit
 and Stop Server" (⌥⌘Q) in the app menu. Without a window, stop it by hand with
 `pkill -x wietty-server` or quit it in Activity Monitor; see `docs/terminal.md`, "What quitting does".
+A window that loses its server starts it again once when it died, and otherwise shows Start
+Server in the local section.
 A window that finds a server from another build of Wietty (an older one still running after an
-update) asks whether to restart it, which closes its terminals, or keep it.
+update) asks whether to restart it, which ends its terminals and its processes, or keep it.
 
 ## Build
 
@@ -78,12 +83,14 @@ xcodebuild -scheme Wietty -destination 'platform=macOS' test
 ## Processes
 
 Processes are named commands, declared in a workspace's `wietty.json`, that Wietty runs and
-supervises in the workspace directory. Unlike terminals and agents (which Wietty only drives,
-wherever they run), a process is owned by Wietty: it starts the command, tracks its state and
-exit code, streams its output into a per process log window, and can stop, restart, or kill it.
+supervises in the workspace directory. Unlike a terminal or an agent row, which is an interactive
+shell you type into, a process is a command Wietty runs for you: it starts the command, tracks
+its state and exit code, streams its output into a log that the pane beside the sidebar shows,
+and can stop, restart, or kill it.
 
-Process definitions are read only in the app. The file is the source of truth. Editing
-`wietty.json` surfaces the change indicator on the workspace card; clicking it applies the
+The file is the source of truth. Edit it on disk, or from "Edit workspace…" in the card's menu,
+which writes the file for you (see `docs/wietty-json.md`). Editing
+`wietty.json` on disk surfaces the change indicator on the workspace card; clicking it applies the
 change (new processes appear, removed ones are dropped, changed commands take effect on the next
 start).
 
@@ -201,9 +208,11 @@ or stop; the dot updates on the next refresh.
 
 ### Output
 
-Click a process row to open its log window: a resizable, read only, auto scrolling view of the
-process output. The log is an in memory buffer of the server capped at roughly the last 5000 lines
-and is cleared when the server stops.
+Open log, from the row's `▤` button or its context menu, shows the process output in the pane
+beside the sidebar, read only and auto scrolling. A plain click on the row does nothing, so it
+cannot take the pane from a terminal by accident. The log is an in memory buffer of the server
+capped at roughly the last 5000 lines. Clear log empties it, and it is cleared when the server
+stops.
 
 ### Environment and PATH
 
@@ -219,9 +228,12 @@ resolving tools like `sail`, `composer`, `npm`, and `vendor/bin/...`:
   export into a login sourced file (`~/.zprofile` or `~/.zshenv`), or put it in the workspace's
   `shell_init` (below), which keeps the setup with the project instead of in your dotfiles.
 
-The base environment is the app's own process environment (the minimal launchd environment when
-started from Finder or the Dock, or the inheriting terminal when started from one), which the
-login shell then augments. The definition's `env` map is merged on top before the shell runs.
+The base environment is the server's (`wietty-server`), which is the environment of the Wietty
+that launched it: the minimal launchd environment when Wietty was started from Finder or the
+Dock, or the inheriting terminal's when it was started from one. The server keeps it for as long
+as it runs, so a changed environment reaches processes only after Quit and Stop Server and a new
+launch. The login shell then augments it, and the definition's `env` map is merged on top before
+the shell runs.
 
 ### shell_init
 

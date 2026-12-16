@@ -151,7 +151,7 @@ draws a line and a button under its header, and the button is disabled while a s
 a launch is under way.
 
 ```
-│ ▾ This Mac                       │
+│ ▾ Local                          │   (only with a connection; with none, no header)
 │   The server was stopped.        │
 │   [ Start Server ]               │
 ```
@@ -174,11 +174,10 @@ the app stays. The item is disabled while a stop or a restart runs
 (`ServerRuntime.isControlling`). The app owns `WindowNotice` above the window for that
 reason: a scene's `commands` cannot reach a view's `@State`.
 
-The menu item opens or focuses the main window before setting the override, the way a
-tapped bell notification does, since the window can be closed while the app runs and a
-panel in a pane nobody can see is not an answer. There is no `Settings` scene: settings
-is one of the things this window's pane shows, so a second window would be the only
-part of the app that opened one.
+The menu item focuses the main window before setting the override, the way a tapped
+bell notification does, so a panel is never put in a pane nobody is looking at. There
+is no `Settings` scene: settings is one of the things this window's pane shows, so a
+second window would be the only part of the app that opened one.
 
 An override covers the local selection rather than replacing it, so nothing about
 the local terminal changes while a remote session, a log, or settings is on screen,
@@ -450,7 +449,7 @@ connection); a small progress indicator while the feed is `loading` with no line
 and otherwise the lines.
 
 ```
-┌ ▸ genotool ───────────────────────────────────────────────────────┐
+┌────────────────────────────────────────────────────────────────────┐
 │ > project@0.0.0 dev                                                │
 │ > vite                                                             │
 │                                                                    │
@@ -459,6 +458,8 @@ and otherwise the lines.
 │ [new lines keep appearing here, the view auto-scrolls to the end]  │
 └────────────────────────────────────────────────────────────────────┘
 ```
+
+The workspace's name is `NavBarView`'s, above the pane; the view has no title of its own.
 
 The body is a scrollable, monospaced, read-only view of the process log, one
 selectable `Text` per line inside a `LazyVStack`, with a `ScrollViewReader` jumping
@@ -546,9 +547,11 @@ Every section is rendered by `WorkspaceSectionView`, which reads its store's
 (`WorkspaceSectionView.Place.local`): its store is `localWorkspaces`, a
 `WorkspaceStore` the app makes on `LocalControlLink`, the control channel of this
 Mac's own server over its Unix socket (`WorkspaceStore.local`). `ContentView` starts
-it once `ServerRuntime` has found the server or launched it, or given up. What the channel does not carry
-(processes, tests, checks and the config flags) reaches the section beside the store,
-as a `LocalSection`. A card's collapse and the order of the
+it once `ServerRuntime` has found the server or launched it, or given up. Its
+processes, tests, checks and config come from the store's `jobs` and `config` parts,
+as in every section. What only the window knows (the header, the pane's selection and
+the Start Server offer) reaches the section beside the store, as a `LocalSection`. A
+card's collapse and the order of the
 cards are the channel's, in every section: the card draws `Workspace.collapsed`, and
 a drop is one `workspace.move`. The store and the controller are
 `@Observable`, so the section is drawn again for every state the store is sent,
@@ -587,6 +590,7 @@ local store that stays without its core is a fault worth seeing:
 | connecting | (nothing, and no cards) |
 | unreachable | Unreachable. Retrying… |
 | incompatible | Incompatible: Wietty's core speaks version 2 of the control channel, and this window version 1. Quit Wietty and open it again. |
+| unreachable or unauthorized, with a start offer | The server was stopped. / The server stopped unexpectedly. / The server is not running. (and Start Server under it) |
 
 The local store has no probe, so a link that closes makes it unreachable at once,
 and it asks for another link every second (`LocalWorkspaces.retryDelay`) until it
@@ -733,12 +737,12 @@ Legend:
   between. Each remote card gets a `liveRow` that looks its row up by id in the
   store's current `workspaces` (`WorkspaceSectionView.liveRow`), and
   `actingOn` the store, and its entry of the store's `jobs` part, which it draws
-  its processes, tests, checks and `!` marker from, as a local card does. Actions
-  that have no remote equivalent (edit, enable sync, apply config) do not exist in
-  a remote section's `SectionActions` (`SectionActions.requests`), so the card
-  offers no item for them. The processes, tests and checks do (`actions.jobs`, made
-  by `JobActions.make` on the section's store and its `SectionRequests`, for the
-  local section and every remote one), kept only where the store has a `jobs` part
+  its processes, tests, checks and `!` marker from, as a local card does. Its config actions (Edit
+  workspace…, Enable config sync, the ⟳ and the approval marker) are requests on the connection's
+  store (`ConfigActions`), kept only where that store has a `config` part, as for every section. The
+  processes, tests and checks are requests too (`actions.jobs`, made by `JobActions.make` on the
+  section's store and its `SectionRequests`, for the local section and every remote one), kept only
+  where the store has a `jobs` part
   (`withJobs(of:)`, asked by the section when it builds a card). Rename, an
   agent of the other Mac and a prompt template do exist, as requests like the rest.
   So does the management of the workspace (Rename workspace…, Reset name, Group,

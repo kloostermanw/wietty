@@ -15,10 +15,10 @@ hovering additionally lightens the row background and reveals action buttons on
 the trailing edge (after any `🔔`). The right-click context menu (also applied by
 the parent) is unchanged.
 
-The `label` this view draws is composed by the parent: it passes `ref.displayName`,
-which prepends an agent's configured `prefix` to the name and, under `fixed_naming`,
-holds the pinned `slot` rather than a reported title. Those are `wietty.json` agent
-fields (see `docs/wietty-json.md`); this view just renders the finished string.
+The `label` this view draws is the row's `label` as its section's state carries it.
+The serving Mac composes it: an agent's configured `prefix` before the name and, under
+`fixed_naming`, the pinned `slot` rather than a reported title (`wietty.json` agent
+fields, see `docs/wietty-json.md`). This view renders the finished string.
 
 ```
 > Terminal 1                 [◼] [⟳] [🗑]   terminal, running (hovered)
@@ -26,6 +26,7 @@ fields (see `docs/wietty-json.md`); this view just renders the finished string.
 ✦ Claude Code             (selected)       claude, the one in the pane
 ✦ Claude Code (Python")   🔔 [◼] [⟳] [🗑]  claude, needs attention (hovered)
 ✦ Claude Code                 [▶] [🗑]      claude, exited (dimmed, hovered)
+✦ old-agent  (local)                       claude, local only (not in wietty.json)
 ✦ Claude Code                     ◌        claude, program working
 ✦ Claude Code                 ◌ 40%        claude, working with progress
 ✦ Claude Code            ✋ needs you       claude, waiting for permission
@@ -38,6 +39,8 @@ Legend:
 - `>`: terminal glyph, for every kind but Claude's.
 - `✦`: Claude glyph (`kind == RowKind.claude`). The kind is the string the model
   carries (`TerminalRow.kind`), so a kind this app does not know is still a row.
+- `(local)`: a capsule reading "local" (`isLocalOnly`, the row's `local_only` on the
+  channel) for a row tracked here but absent from `wietty.json`.
 - `🔔`: trailing attention indicator (`needsAttention`), separated by a spacer.
   Not drawn while a status marker is: a program reporting its status has said more
   than a bell can, and the two would compete for the same narrow edge.
@@ -64,7 +67,7 @@ Legend:
 - Click: activates the terminal (the section's `activate` action), unchanged from before.
 - Hover: the background lightens (rounded `.secondary.opacity(0.12)` fill) and
   the trailing action buttons appear. Which buttons is gated on `isRunning`, the
-  same positive signal the glyph colour uses (`ProjectStore.isSessionRunning`), so
+  same positive signal the glyph colour uses, so
   a stopped row shows play rather than a dead stop button. This is deliberately not
   `!isExited`, which is false for every plain terminal.
 - Selected (`isSelected`): the row whose terminal the pane is showing, filled

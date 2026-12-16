@@ -428,8 +428,8 @@ this window's own, in `UIPreferences`): held on `ProjectStore` on the server's s
 settings-storage.md), and seeded with Claude on a fresh install so the workspace menu
 is not empty before anyone has been here. Seeding happens only when migrating an
 install that never stored a list, never on an empty file, so deleting the last agent
-sticks across a relaunch. With the list empty the add form shows in place, and each
-"Add Agent" submenu holds one disabled line pointing back here.
+sticks across a relaunch. With the list empty the add form shows in place, and a
+workspace's menu offers "Claude" by name instead of the two agent submenus.
 
 ## Prompts
 
@@ -449,8 +449,8 @@ added or edited outside the app shows without a relaunch.
 │    Investigate and propose a fix                  │
 │    Refactor helper                     (✎) (🗑)   │
 │    Reduce nesting                                 │
-│    (only after a write failed:)                   │
-│    ⚠ Could not save that: <reason>               │
+│    (only after a read or a write failed:)         │
+│    ⚠ Prompt templates: <reason>                   │
 │    Each template is a prompt the popup types into │
 │    the focused terminal, leaving the cursor there │
 │    so you can edit before sending it. Use $1, $2  │
@@ -667,7 +667,7 @@ scheduler's next tick, no restart needed.
   URL on screen until the tab is shown again.
 - "Remote connections": a `ListSettingsSection` (the title with an Add button on the
   right), one row per `remoteConnections.connections`
-  (`SettingsView.RemoteConnectionRow`), each showing the connection's name and
+  (`RemoteConnectionRow`, in `SettingsView.swift`), each showing the connection's name and
   `host:port` with edit (✎) and delete (🗑) buttons. Editing swaps the row for
   an inline name/host/port/token form with Cancel and Save; Save is disabled
   until name, host, and a valid port are present. The add form is hidden until the

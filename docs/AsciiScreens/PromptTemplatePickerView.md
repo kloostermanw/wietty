@@ -45,8 +45,9 @@ Each row is the display name with the description under it in secondary text, or
 argument hint when there is no description, or nothing when there is neither.
 
 With no templates at all the list is replaced by "No prompt templates yet." and a line
-pointing at Settings › Prompts. With templates present but none matching the query, it
-says "No matches."
+pointing at Settings › Prompts. When the directory could not be read it shows the error
+instead, with "Fix it in Settings › Prompts.", so a failed read does not pass for an
+empty folder. With templates present but none matching the query, it says "No matches."
 
 ## Step two: arguments
 

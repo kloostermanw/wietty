@@ -8,8 +8,9 @@ A sheet over the main window, for a workspace of any section, this Mac's or anot
 asked about (`approvalAsked`, a `WorkspaceAddress`), read from that section's `config`
 part and workspaces. It asks whether the shell lines in a workspace's `wietty.json` may
 run. `ConfigApprovalSheet` hosts the view and reads the section's store in its own body,
-so the lines follow what still waits while the sheet is open. See `../wietty-json.md` for what the file can ask
-for and `ConfigTrust` for what counts as a line worth asking about.
+so the lines follow what still waits while the sheet is open. See `../wietty-json.md`
+for what the file can ask for and the serving Mac's `ConfigTrust` (in `WiettyCore`) for
+what counts as a line worth asking about.
 
 ```
 ┌─ sheet (420 wide) ───────────────────────────────┐

@@ -12,7 +12,7 @@ Each template is one markdown file in `~/.config/wietty/prompt_templates/`, besi
 display name in the frontmatter keeps the same file, and editing rewrites it in place.
 The directory is read when the popup opens and when the Settings tab appears, so a file
 added or edited outside the app shows without a relaunch. Wietty does not watch the
-directory the way it watches `ghostty.cfg`.
+directory.
 
 `PromptTemplateFile` reads and writes the directory, `PromptTemplate` is the parsed
 value, and `PromptTemplateStore` owns the in-memory list the popup and the settings

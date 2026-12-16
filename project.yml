@@ -52,11 +52,10 @@ packages:
   #
   # Unconditional on the app target on purpose, even though it is the largest
   # dependency here by far (a 52 MB release asset, 127 MB unpacked in
-  # SourcePackages, a 39 MB static macOS slice). The substrate is chosen at
-  # runtime from a setting read at launch, so a shipped build has to contain
-  # libghostty whichever substrate a given user picked: gating it behind a build
+  # SourcePackages, a 39 MB static macOS slice). libghostty is the only terminal
+  # Wietty has, so every build needs it: gating it behind a build
   # configuration cannot make the shipped app smaller, it can only produce a
-  # second product that silently lacks a documented feature. It would also stop
+  # second product that silently lacks the terminal. It would also stop
   # the default build from compiling GhosttySurfaceHost.swift, which is the one
   # adapter onto an unstable pinned C API and therefore the last thing that
   # should be allowed to drift uncompiled.
@@ -94,8 +93,9 @@ targets:
   # the supervisors and the servers. A target of its own so the compiler refuses an
   # import of SwiftUI or AppKit on this side of the boundary. See issue #84.
   #
-  # The three targets share SWIFT_PACKAGE_NAME so that `package` declarations reach
-  # the app and the tests while nothing else sees them. Without that, every member a
+  # The four targets (this one, the app, wietty-server and the tests) share
+  # SWIFT_PACKAGE_NAME so that `package` declarations reach the app, the server
+  # and the tests while nothing else sees them. Without that, every member a
   # view touches would have to be `public`, which turns an internal refactor into a
   # published API, and every test reaching internal state would need a second
   # `@testable` import.

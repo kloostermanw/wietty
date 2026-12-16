@@ -60,7 +60,8 @@ Which side of the remote protocol lives where decides which repo a bug belongs i
   `TerminalProfile` the frontend reads from the ghostty configuration and hands in,
   `GhosttySurfaceHost` with the pane's bridge, and the bundled `wietty-pty` helper. All of those
   are in the `WiettyCore` target except `GhosttySurfaceHost` and the bridge, which stay in the app
-  because the surface is the one thing that touches an `NSView`. A rendering or streaming fault
+  because the surface is the one thing that touches an `NSView`, and `wietty-pty`, a tool
+  target of its own that a window's surface runs. A rendering or streaming fault
   reaches every client of the stream (the browser, the iPad, another Mac's remote pane, and this
   app's own pane), so reproduce it here before suspecting a client. This app's own pane is a client
   of the stream like the others: its libghostty surface exists only while the pane shows the
@@ -118,9 +119,10 @@ Which side of the remote protocol lives where decides which repo a bug belongs i
   dyld loads one image of it (in a Debug test run, the one in `Build/Products/Debug/PackageFrameworks`);
   `WiettySharedImageTests` fails if a change ever makes it load two.
 
-**One terminal.** A terminal is a pseudo terminal the app spawns and owns, rendered by libghostty in
-the main window's pane. Nothing needs to be installed for it: no iTerm2, no tmux, not even
-Ghostty.app. The core builds it at launch (`CoreRuntime`) and there is nothing to choose. See
+**One terminal.** A terminal is a pseudo terminal this Mac's server (`wietty-server`) spawns and
+owns, and the main window's pane renders with libghostty. Nothing needs to be installed for it:
+no iTerm2, no tmux, not even Ghostty.app. The core builds it when the server starts
+(`CoreRuntime`) and there is nothing to choose. See
 `docs/terminal.md`.
 
 `docs/remote-access.md` is the protocol reference for all three repos.
@@ -182,7 +184,9 @@ The app is split in two, and the split is enforced by the compiler rather than b
   program that ignores SIGHUP, and a job put in the background or started with `nohup`,
   survives, which is why `stop()` ends every job itself. `forkpty` opens the slave in the
   child, so the server, a session leader with no controlling terminal, never acquires a
-  child's pty as one. A shell that cannot be executed is `spawnFailed` before any fork.
+  child's pty as one. A managed process whose shell cannot be executed is
+  `spawnFailed` before any fork. A terminal whose shell cannot be executed forks and exits
+  with 127.
 - **`wietty-server/`** is that process: a few lines of `main` on `WiettyCore` (`CoreRuntime`,
   its `onServerStop`, `RunLoop.main.run()`), a `tool` target copied into the app's
   `Contents/MacOS` beside `wietty-pty` and signed as it is, finding its frameworks through
@@ -319,8 +323,11 @@ The app is split in two, and the split is enforced by the compiler rather than b
   `RemoteAccessToken`, `ServerNotices`, `RawPTY` and `PTYProcessLauncher`.
   `RemoteServer` and `MCPServerHost` are not on the list, because Settings reads their
   `defaultPort`. The frontend still links `WiettyCore` for values and helper code that start
-  nothing (`SettingsKeys`, `WiettyConfigFile`, `SettingsDirectory`, `TestHost`,
-  `LocalSocketPaths`, `LocalEndpoints`, `BuildIdentity`, `ServerExit`, `DescriptorLimit`).
+  no part of the core, for example `SettingsKeys`, `WiettyConfigFile`, `SettingsDirectory`,
+  `TestHost`, `LocalSocketPaths`, `LocalEndpoints`, `BuildIdentity`, `ServerExit`,
+  `DescriptorLimit`, `TerminalProfile`, `TerminalSize`, `SurfaceMetrics`, `MCPServerStatus`,
+  `AgentDefinition` and `PrivateSocket` (which binds the bridge's own socket). The list is
+  not complete, and the test's list of forbidden types is what decides.
   Which workspaces each section lists reaches the router through
   `WorkspacePageWatcher`, so the window's body reads no store's `workspaces`. What a job's row draws and when a start is sent
   are in `JobRowRules.swift` (the `JobRow` extension with `isRunning`, `canStart` and
@@ -369,9 +376,9 @@ The app is split in two, and the split is enforced by the compiler rather than b
   of the stopped screen's Restart is refused by the section's busy state (`SectionBusy`), and the
   button is drawn disabled while it is busy, for a row of either Mac.
 
-Members the app or the tests need are `package`, never `public`. The three targets share a
-`SWIFT_PACKAGE_NAME`, so `package` reaches all of them and nothing outside sees a line of it. A
-`public` added here is almost always a mistake: check the diff for one.
+Members the app or the tests need are `package`, never `public`. The app, `WiettyCore`,
+`wietty-server` and the tests share a `SWIFT_PACKAGE_NAME`, so `package` reaches all of them
+and nothing outside sees a line of it. A `public` added here is almost always a mistake: check the diff for one.
 
 ## Setup
 This project uses [XcodeGen](https://github.com/yonaskolb/XcodeGen). `project.yml` is the source of

@@ -6,8 +6,8 @@ agents to lay out, and declares the supervised processes and
 test-processes Wietty runs.
 
 This document covers the file format and how the file is created and maintained.
-For how processes actually behave once declared (kinds, status dots, the log
-window, environment and PATH), see the "Processes" section of the top level
+For how processes actually behave once declared (kinds, status dots, the log,
+environment and PATH), see the "Processes" section of the top level
 `README.md`.
 
 ## The file runs commands, so it is agreed to first
@@ -341,8 +341,8 @@ probe, and not by a restart that was asked for before the definition went. It ru
 until it stops and then leaves. If a definition of the same name comes back while it
 still runs, it is an ordinary process again and `auto_restart` applies as before.
 
-See the README "Processes" section for how each kind runs, the status dot, the log
-window, and the shell environment.
+See the README "Processes" section for how each kind runs, the status dot, the log,
+and the shell environment.
 
 ### `tests`
 
@@ -365,7 +365,7 @@ and neutral (gray) when the test has never run or has gone stale. A spinner
 overlays the button while that test is running. Clicking a button runs that
 test; clicking `ALL` runs every test in parallel. Right clicking a button
 opens a context menu with Run, Cancel (while the test is running), and Open
-log, which opens the same log window used for processes.
+log, which shows its log in the pane, as for a process.
 
 A passing (green) test goes stale (back to neutral) when the working tree
 changes, since its result no longer reflects the current code. Staleness is
@@ -431,8 +431,8 @@ reads `vendor/`, so a deleted or half installed `vendor/` stays hidden while the
 is untouched. When the check passes, the file's hash is remembered, and the command
 is not run again until the hash changes. A failing check is never remembered, so it
 keeps running until it passes, and editing the check's `command` invalidates a
-remembered pass. The remembered pass lives in memory only, so every check runs once
-after the app launches and then settles. Leave `watch` out to run the command on
+remembered pass. The remembered pass lives in the server's memory only, so every check runs once
+after the server starts and then settles. Leave `watch` out to run the command on
 every tick.
 
 Checks are run by the periodic scheduler, tiered like the other per-workspace

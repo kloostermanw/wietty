@@ -100,7 +100,7 @@ The path from the browser back to the terminal, in order:
   limited resync that answers an overflow. See "The terminal stream (protocol
   version 2)" below.
 - **`PaneStreamHub.swift`.** The one producer. A session id on the wire is a `gt:`
-  id the app minted. `TerminalRelay` writes every chunk of the child's own output
+  id the server minted. `TerminalRelay` writes every chunk of the child's own output
   into the hub, which coalesces on an 8 ms timer (a shell echoing a typed line
   emits one notification per character) and fans it out to every viewer of that
   session: the browser and the iPad consume the same bytes, so a rendering fault in
@@ -202,7 +202,7 @@ integer 2 (`StreamProtocol.version`).
 WS /attach?session=<id>&token=<t>&protocol=2&resize=repaint
 ```
 
-- `token` is checked at the upgrade, as on every route. A wrong or missing one is
+- `token` is checked at the upgrade, as on every route but the page's. A wrong or missing one is
   not upgraded (the answer on the wire is 400 Bad Request, never 401).
 - `protocol` missing: the client is an old one, recognised at the upgrade with no
   timer. The upgrade succeeds, and the server sends exactly two version 1 text
@@ -261,10 +261,10 @@ local terminal's pane is a client of it, through the pane's `LocalSocketLink`, a
 renders what it receives in its libghostty surface (`docs/terminal.md`, "The link
 and the bridge"). There is no token on this socket. The path must be absolute. The
 file has mode 0600 (bound in a private directory and renamed into place), and a
-peer that is not this user (`getpeereid`) is closed before a byte is read. Every
-live local terminal's pane holds one connection for as long as the terminal lives,
-so the cap is a limit on live terminals: at most 1024 connections are served at
-once. One more is not attached: once its first frame has arrived it is answered
+peer that is not this user (`getpeereid`) is closed before a byte is read. A pane holds one
+connection while it shows its terminal and lets it go when it is hidden (`docs/terminal.md`, "The
+read from open"), so the connections are the panes on screen. At most 1024 are served at once. One
+more is not attached: once its first frame has arrived it is answered
 with one `error`, code `busy`, and closed (one that sends nothing is closed at the
 hello timeout with no reply). The pane's link then ends as refused and is not made
 again (the pane offers a Reconnect button); its terminal is read all the same, so
@@ -1142,7 +1142,7 @@ part that is left out is not `null`: an optional that is nil is not in the JSON.
 | `notification_source` | string | `osc-9-777` or `osc-7501` |
 | `remote` | object | `enabled` (bool), `port` (integer) and optional `error` (string), the reason the remote server did not start |
 | `mcp` | object | `port` (integer, the configured one), `status` (`stopped`, `starting`, `running` or `failed`), optional `status_port` (integer, the port the status speaks of, left out for `stopped`) and optional `message` (string, the reason of `failed`) |
-| `server` | object, optional | who serves: `build` (string, the build identity of the running server) and optional `setup_error` (string, why no terminal can be opened, from the core's setup). Fixed for the life of the server, so it never changes the part. Absent from a server that does not send it (before this change) and from a core that was given no identity |
+| `server` | object, optional | who serves: `build` (string, the build identity of the running server) and optional `setup_error` (string, why no terminal can be opened, from the core's setup). Fixed for the life of the server, so it never changes the part. Absent from a server before 2.8.0 and from a core that was given no identity |
 
 The remote access token is not in the part, and neither is the URL that holds it.
 
@@ -1183,8 +1183,8 @@ and safe to show.
 | Code | From | Meaning |
 |---|---|---|
 | `not-found` | server | no workspace, group or row has that id, no job has that name, no log subscription has that id, or no agent has that id |
-| `invalid` | server | params that are missing or malformed, a kind this Mac cannot open, a folder that cannot be added (missing, not a folder, already a workspace), a blank name, a path `fs.list` cannot list, a job that is already running, a restart of a test or a check, a ninth log subscription, an unknown `notification_source`, an empty agent name or command, an agent position outside the list, a terminal profile value the server refuses, or a message that could not be read (also one that is too large) |
-| `failed` | server | the store refused. The message is the store's own, the words a local failure shows. |
+| `invalid` | server | params that are missing or malformed, or a request the server refuses as it stands: see each method's errors above. Also a message that could not be read (also one that is too large) |
+| `failed` | server | the server could not do what was asked (a save, a read, a terminal that is not running, a store that refused). The message is the server's own sentence. |
 | `unknown-method` | server | a method the server does not have, or one of the ten local only methods (the seven of "Settings and agents", `notice.dismiss`, `terminal.set_profile` and `server.stop`) asked over a WebSocket |
 | `timeout` | client | no response within the request timeout |
 | `connection-lost` | client | the link closed before the response, or there is none |
@@ -1435,8 +1435,10 @@ Every action is awaited (`SectionActions.requests`, on the nine requests of
   restart the terminal on Studio"), and the text is the reason as it was given:
   the serving Mac's own words for `not-found`, `invalid`, `failed` and
   `unknown-method`, and the store's for `timeout` ("The request got no answer
-  in time.") and `connection-lost`. There is no caption under the section any
-  more. Nothing is shown for a failure the user caused: an action under way when
+  in time.") and `connection-lost`. A failure of one of these nine requests is never written under
+  the section. The other requests of a section (managing its workspaces, its config and its jobs)
+  say a refusal under its header instead, and raise no alert. Nothing is shown for a failure the
+  user caused: an action under way when
   its connection was removed or edited, or when Reconnect was pressed.
 - **No answer.** A request with no answer in 15 seconds fails with `timeout`,
   and the store then drops its connection and connects again, so the section
@@ -1610,9 +1612,9 @@ are dropped, never sent later. The others, with their causes, are in
 
 **What the other Mac's program cannot do here.** It can neither set nor read this
 Mac's clipboard (`OSC 52`): the surface runs under `clipboard-read = deny` and
-`clipboard-write = deny`. Its titles, bells, desktop notifications and close
-requests are dropped by the surface (bells and notifications arrive through the control
-channel, below). The host handles no link action, so a link is not opened from the pane
+`clipboard-write = deny`. Its titles, bells and desktop notifications are dropped by
+the surface (bells and notifications arrive through the control channel, below), and so
+is a close request while its helper lives. One whose helper exited fails the pane. The host handles no link action, so a link is not opened from the pane
 (whether libghostty opens a URL by itself when the host leaves that action
 unhandled is not verified). What the user does, select and copy, paste and
 drop a file, works as in a local terminal. The program's queries are answered by
@@ -1655,9 +1657,10 @@ The security posture is deliberately minimal, for a trusted home or office
 wifi, on both the served and controlling side:
 
 - Opt in, off by default.
-- A shared token is required on every HTTP request and on every WebSocket
+- A shared token is required on every API request and on every WebSocket
   handshake (`/attach` and `/control`), whether the caller is a browser or
-  another Wietty instance. A missing or wrong token is rejected. The
+  another Wietty instance. A missing or wrong token is rejected. Only the page
+  and its two script and style files are served without it. The
   token is generated on first use and kept in the settings directory, in
   `remote-token` beside `config` (`RemoteAccessToken`), a file of mode 0600
   that only the user can read. It is read once per run and never logged. A
@@ -1672,7 +1675,8 @@ wifi, on both the served and controlling side:
   replaced, since it may hold the token every paired device has: the run uses
   a token in memory only (the old `UserDefaults` one where it may be read, else
   a new one) and raises the same notice. A file whose content is not a token
-  (anything but 32 hex digits) is replaced by a new one, and so is an old
+  (anything but 32 hex digits) is replaced, by the old `UserDefaults` token
+  where it may be read and is one, else by a new one, and so is an old
   `UserDefaults` value that is not one. A file readable by anyone but the user
   is narrowed to mode 0600 when it is read. A remote connection stores its own
   copy of the target instance's token.
@@ -1693,8 +1697,8 @@ MCP on loopback already gives the same user as much of that.
 Since 2.5.0 such a process can also change the server's settings (remote access on or
 off, its port, the MCP port) and the agent list, and ask `settings.remote_access` for
 the URL that holds the token. MCP gives none of that. It is no new power over the
-user's data: the same user can already read the token from the app's preferences and
-rewrite the settings file. A WebSocket connection can do none of it, whatever token it
+user's data: the same user can already read the token from `remote-token` in the settings
+directory and rewrite the settings file. A WebSocket connection can do none of it, whatever token it
 holds: those seven methods are answered `unknown-method` there.
 
 Since 2.6.0 such a process can also read the server's notices (the `notices` part) and
@@ -1706,14 +1710,19 @@ Since 2.7.0 such a process can also set the terminal profile (`terminal.set_prof
 changes what every terminal of this Mac answers a program that asks about its colours and
 attributes. Local only too: a WebSocket connection is answered `unknown-method`.
 
+Since 2.8.0 such a process can also stop the server (`server.stop`), which ends every
+terminal and every managed process, test and check of this Mac. `pkill -x wietty-server`
+gives the same user as much. Local only too: a WebSocket connection is answered
+`unknown-method`.
+
 The serving Mac's own panes use the local socket, which takes no token. It is
 reachable only by this user: its file has mode 0600 and the server closes any
 peer of another user before reading a byte. Every process this user runs can
 connect to it and read or type into any terminal whose session id it knows.
 That is new with the local socket. Before it, each terminal had a socket of
 its own that took exactly one client, its surface's helper, and closed a
-second. Two things narrowed at the same time: the children Wietty spawns no
-longer inherit the app's open descriptors (and the helper, which libghostty
-spawns, closes the ones it inherited as its first act), and the helper's
+second. Two things narrowed at the same time: the children the server spawns no
+longer inherit its open descriptors (and the helper, which libghostty
+spawns in the app, closes the ones it inherited as its first act), and the helper's
 arguments, which any process can read, no longer carry part of the session id,
 because a bridge's socket is named by the app's pid and a sequence number.

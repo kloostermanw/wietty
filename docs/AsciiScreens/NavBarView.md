@@ -52,7 +52,8 @@ which belongs to none.
 | Pane content | Bar |
 | --- | --- |
 | A local terminal | the workspace holding that row, `genotool` |
-| A process log | that log's own workspace, `genotool` |
+| A process log of this Mac | that log's own workspace, `genotool` |
+| A process log of another Mac | empty |
 | A session on another Mac | the connection first, `Office Mac / web-app` |
 | Settings | `Settings` |
 | A workspace's own page | that workspace and what the page is, `genotool settings` |

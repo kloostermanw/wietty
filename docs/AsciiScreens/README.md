@@ -26,17 +26,21 @@ WiettyApp  (@main App)
         │                                      "Prompt templates" plus ⌘P, which
         │                                      open the picker sheet on the window
         │                                      → PromptTemplatePickerView.md
-        └── GroupCommand                       CommandGroup(after: .appSettings)
-                                               the "Group" submenu, this Mac's
-                                               groups from the local store
+        ├── GroupCommand                       CommandGroup(after: .appSettings)
+        │                                      the "Group" submenu, this Mac's
+        │                                      groups from the local store
+        │                                      → ContentView.md
+        └── QuitAndStopCommand                 CommandGroup(before: .appTermination)
+                                               "Quit and Stop Server" plus ⌥⌘Q
                                                → ContentView.md
 ```
 
 One scene, and it is the app. Everything the user looks at (a local terminal, a
 session on another Mac, a process log, the settings panel) is drawn in that
 window's right half, so nothing opens a window except `openWindow(id: "main")`,
-which the bell notification tap and the Settings menu item use to reopen the main
-window if it was closed.
+which the bell notification tap, the Settings item and the Prompt templates item
+call to focus the window, also when a tapped notification launched the app. Closing
+the one window quits the app, so there is none to reopen.
 
 There is deliberately no `Settings` scene. Settings is one of the things the pane
 shows, so a second window would be the only part of the app that opened one.
@@ -154,7 +158,8 @@ when larger, in a margin of the terminal's background colour when smaller.
 
 ## Inventory
 
-Every view type, and where its layout is documented.
+The view types a reader looks for, and where their layout is documented. A helper view
+is listed with the view that draws it.
 
 | View | File | Layout documented in |
 | --- | --- | --- |
@@ -168,22 +173,25 @@ Every view type, and where its layout is documented.
 | `UncommittedCountView` | `UncommittedCountView.swift` | `WorkspaceCardView.md` |
 | `IssuePRLineView` | `IssuePRLineView.swift` | `WorkspaceCardView.md` |
 | `ChecksLineView` | `ChecksLineView.swift` | `WorkspaceCardView.md` |
-| `TestProcessesLineView`, `TestButton` | `TestProcessesLineView.swift` | `TestProcessesLineView.md` |
+| `TestProcessesLineView`, `TestJobButton` | `TestProcessesLineView.swift` | `TestProcessesLineView.md` |
 | `TerminalRowView` | `TerminalRowView.swift` | `TerminalRowView.md`. Its hover and selection fills are `SidebarRowBackground.swift`, which is not a view |
 | `RowActionButton` | `RowActionButton.swift` | no file of its own. The buttons it draws are described under "Action buttons" in both `TerminalRowView.md` and `ProcessRowView.md`, which are its two callers |
-| `ProcessRowView` | `ProcessRowView.swift` | `ProcessRowView.md` |
+| `ProcessRowView`, `LiveJobLeaf` | `ProcessRowView.swift` | `ProcessRowView.md` |
 | `SurfaceContainer`, `HeldBack` | `SurfaceContainer.swift` | `ContentView.md` |
 | `TerminalPaneView` | `TerminalPaneView.swift` | `TerminalPaneView.md`, every state for a row of either Mac, and `ContentView.md`, under "The local terminal in the pane", for what is particular to a row of this Mac. What it draws is `TerminalPaneContent` and `PaneSessionModel`, in the same file; its pane is `TerminalPane.swift`, which is not a view. Which row takes the pane when the selected one left is `SelectionAfterRemoval.swift`, which is not a view |
 | `TerminalStoppedView` | `TerminalStoppedView.swift` | `ContentView.md`, under the local terminal's stopped screen, and `TerminalPaneView.md`, under "A session that ended". The one pane draws it for both |
 | `RightTerminalView` | `RightTerminalView.swift` | `ContentView.md`, under "What the pane shows". Its selection rule is `PaneSelection.swift`, which is not a view |
 | `ProcessLogView` | `ProcessLogView.swift` | `ContentView.md`, under "What the pane shows" |
 | `NavBarView` | `NavBarView.swift` | `NavBarView.md`. What it says is `NavBarTitle.swift`, which is not a view |
-| `StatusBarView` | `StatusBarView.swift` | `StatusBarView.md`. What it says comes from `MCPServerStatus.swift`, `RunningProcessCounts.swift` and `AppMemory.swift`, none of which is a view |
+| `StatusBarView`, `StatusBarContainer` | `StatusBarView.swift` | `StatusBarView.md`. What it says comes from the local store: the MCP status through `ServerSettingsContent.mcpStatus` (`ServerSettingsEdits.swift`), the counts from `RunningProcessCounts` (`RunningCounts.swift`), and the memory from `AppMemory.swift`. None is a view |
 | `SidebarDivider` | `SidebarDivider.swift` | `ContentView.md`, under "Who gets the surplus, and where the divider is". Its arithmetic is `SidebarWidth.swift`, which is not a view |
 | `SettingsView`, `AgentRow`, `PromptTemplateRow`, `RemoteConnectionRow` | `SettingsView.swift` | `SettingsView.md`. Drawn in the pane, and reached through `PaneRouter.swift` and `SettingsCommand` (in `WiettyApp.swift`), neither of which is a view |
 | `PromptTemplatePickerView` | `PromptTemplatePickerView.swift` | `PromptTemplatePickerView.md`. A sheet over the main window, opened by ⌘P and `PromptTemplatesCommand` (in `WiettyApp.swift`), whose flag is `PromptTemplatePresentation.swift`; neither is a view |
 | `WorkspaceSettingsView` | `WorkspaceSettingsView.swift` | `WorkspaceSettingsView.md`. Drawn in the same pane, reached from a card's "Edit workspace…" |
-| `ConfigApprovalView` | `ConfigApprovalView.swift` | `ConfigApprovalView.md`. A sheet over the main window, for a workspace of any section, asked for by its card's marker or by itself after an add, when its `wietty.json` asks to run a line nobody has agreed to. What counts as one is `ConfigTrust.swift`, which is not a view |
+| `ConfigApprovalView`, `ConfigApprovalSheet`, `ConfigApprovalLines`, `ConfigApprovalPresenter` | `ConfigApprovalView.swift` | `ConfigApprovalView.md`. A sheet over the main window, for a workspace of any section, asked for by its card's marker or by itself after an add, when its `wietty.json` asks to run a line nobody has agreed to. What counts as one is decided by the serving Mac (`ConfigTrust`, in `WiettyCore`), and the sheet draws the lines its `config` part lists as pending |
+| `SidebarTopBar`, `TitleBarButton` | `TitleBarRow.swift` | `NavBarView.md` |
+| `FreshnessDetailView` | `FreshnessDetailView.swift` | `WorkspaceCardView.md` |
+| `ListSettingsSection` | `ListSettingsSection.swift` | `SettingsView.md` |
 | `UpdateAlertModifier` | `UpdateAlertModifier.swift` | `UpdateAlertModifier.md` |
 
 A view whose layout is already drawn inside a parent's file is documented there
