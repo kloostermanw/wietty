@@ -289,8 +289,11 @@ struct GroupCommand: Commands {
     /// while it has no `groups` part (before the first one arrives).
     @MainActor
     static func items(of store: WorkspaceStore) -> [WorkspaceGroupMenuItem] {
-        guard store.state == .connected else { return WorkspaceGroupMenu.items(groups: [], selected: nil) }
-        return WorkspaceGroupMenu.items(groups: store.groups?.groups ?? [], selected: store.groups?.selected)
+        guard store.state == .connected else {
+            return WorkspaceGroupMenu.items(groups: [], selected: nil)
+        }
+        return WorkspaceGroupMenu.items(groups: store.groups?.groups ?? [],
+                                        selected: store.groups?.selected)
     }
 
     /// Selects `group` on the store, or All for nil: one request, nothing drawn

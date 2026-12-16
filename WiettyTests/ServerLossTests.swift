@@ -11,8 +11,10 @@ import Testing
     }
 
     @Test func aStoppedServerIsOfferedNeverLaunched() {
-        #expect(ServerLoss.step(presence: .stopped, lastRelaunch: nil, now: now) == .offerStart(.stopped))
-        #expect(ServerLoss.step(presence: .stopped, lastRelaunch: now.addingTimeInterval(-3600), now: now)
+        #expect(ServerLoss.step(presence: .stopped, lastRelaunch: nil,
+            now: now) == .offerStart(.stopped))
+        #expect(ServerLoss.step(presence: .stopped, lastRelaunch: now.addingTimeInterval(-3600),
+            now: now)
                 == .offerStart(.stopped))
     }
 
@@ -21,14 +23,18 @@ import Testing
     }
 
     @Test func aSecondDeathWithinTheGapIsOffered() {
-        #expect(ServerLoss.step(presence: .died, lastRelaunch: now.addingTimeInterval(-59.9), now: now)
+        #expect(ServerLoss.step(presence: .died, lastRelaunch: now.addingTimeInterval(-59.9),
+            now: now)
                 == .offerStart(.diedAgain))
-        #expect(ServerLoss.step(presence: .died, lastRelaunch: now, now: now) == .offerStart(.diedAgain))
+        #expect(ServerLoss.step(presence: .died, lastRelaunch: now,
+            now: now) == .offerStart(.diedAgain))
     }
 
     @Test func aDeathAtOrAfterTheGapIsLaunchedAgain() {
-        #expect(ServerLoss.step(presence: .died, lastRelaunch: now.addingTimeInterval(-60), now: now) == .relaunch)
-        #expect(ServerLoss.step(presence: .died, lastRelaunch: now.addingTimeInterval(-600), now: now) == .relaunch)
+        #expect(ServerLoss.step(presence: .died, lastRelaunch: now.addingTimeInterval(-60),
+            now: now) == .relaunch)
+        #expect(ServerLoss.step(presence: .died, lastRelaunch: now.addingTimeInterval(-600),
+            now: now) == .relaunch)
     }
 
     /// A clock set back is no reason to launch in a loop: a last launch in the future

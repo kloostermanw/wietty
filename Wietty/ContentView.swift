@@ -601,10 +601,16 @@ struct ContentView: View {
         }
     }
 
-    /// Start Server, from the local section.
+    /// Start Server, from the local section. A server that died again before the store
+    /// connected to it is said, as `serverLost` says it (the store never connected, so
+    /// that drop is not heard twice).
     private func startServer() {
         let control = ServerControl(store: localWorkspaces, runtime: runtime)
-        Task { _ = await control.startServer() }
+        Task {
+            if case .offered(.diedAgain) = await control.startServer() {
+                windowNotice.serverFailed(ServerLoss.diedAgainSentence)
+            }
+        }
     }
 
     /// The local store's connection and, while it is connected, its server's setup error.
@@ -618,7 +624,8 @@ struct ContentView: View {
     /// count for none while it has no `notices` part, nor while it is not connected.
     private var shownAlert: ShownAlert? {
         ActionAlert.shown(window: windowNotice.sentence, choice: windowNotice.choice,
-                          notices: localWorkspaces.state == .connected ? (localWorkspaces.notices ?? []) : [],
+                          notices: localWorkspaces.state == .connected
+                              ? (localWorkspaces.notices ?? []) : [],
                           dismissed: dismissedNotices,
                           failure: actionFailure)
     }

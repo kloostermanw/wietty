@@ -92,7 +92,8 @@ struct SettingsView: View {
         self.promptTemplates = promptTemplates
         _tab = State(initialValue: tab)
         _remoteLink = State(initialValue: remoteLink)
-        _drafts = State(initialValue: ServerFieldDrafts(ServerSettingsContent.resolve(of: local).shown))
+        _drafts = State(initialValue: ServerFieldDrafts(
+            ServerSettingsContent.resolve(of: local).shown))
     }
 
     /// What the server's fields draw, read from the local store each time the body is.

@@ -155,7 +155,7 @@ struct WorkspaceSectionView: View {
                 failureBanner
                 if let status = Self.localStatusText(store.state, offer: local.startOffer) {
                     statusLine(status)
-                    if local.startOffer != nil {
+                    if Self.localOffersStart(store.state, offer: local.startOffer) {
                         Button(ServerLoss.startTitle, action: local.onStartServer)
                             .controlSize(.small)
                             .disabled(local.starting)
@@ -438,6 +438,16 @@ struct WorkspaceSectionView: View {
         }
     }
 
+    /// Whether the local section draws Start Server: only under the offer's own line, which
+    /// an unreachable or unauthorized store says (`localStatusText`), never under the
+    /// incompatible one or while connecting or connected.
+    static func localOffersStart(_ state: WorkspaceStoreState, offer: ServerLoss.Reason?) -> Bool {
+        switch state {
+        case .unauthorized, .unreachable: offer != nil
+        case .connecting, .connected, .incompatible: false
+        }
+    }
+
     /// The same line for the local store, with two differences.
     ///
     /// `connecting` has none: at launch the section is empty for the moment it takes
@@ -451,7 +461,8 @@ struct WorkspaceSectionView: View {
     /// An `offer` (the server was stopped, died again or did not start) replaces the
     /// line of an unreachable or unauthorized store with its own sentence
     /// (`ServerLoss.text`); a connected or connecting store never says it.
-    static func localStatusText(_ state: WorkspaceStoreState, offer: ServerLoss.Reason?) -> String? {
+    static func localStatusText(_ state: WorkspaceStoreState,
+                                offer: ServerLoss.Reason?) -> String? {
         switch state {
         case .connecting, .connected: return nil
         case let .incompatible(server, client):

@@ -2209,6 +2209,15 @@ and its service keeps running. While a stop
 or a restart runs the item is disabled and a second one does nothing (`ServerRuntime.isControlling`),
 and so it is while the window still waits for the server it found or launched at its start, so the
 app never quits leaving a server that comes up after it with no window.
+A server that
+refuses ("This server cannot be stopped by request.") is said in the window's alert, and the app
+stays. Plain ⌘Q stays what it was: the window closes and the server keeps serving. Without a
+window, stop it by hand: `pkill -x wietty-server` sends SIGTERM (the server ends every managed process, test and check, closes every terminal,
+removes both sockets and exits 0), or quit the `wietty-server` process in Activity Monitor. `pkill`
+stops the server of every settings directory on the Mac, so with a build running beside an installed
+Wietty (`WIETTY_CONFIG_DIR`) pick the one process in Activity Monitor or by its pid instead. A client
+can also send `server.stop` on the local control socket.
+
 A window whose server went while it was open (`ServerControl.lost`, when the local store drops
 from connected) waits 250 ms, because a stopping server closes its connections a moment before it
 removes its socket file, then connects to the control socket. A socket file that refuses a connect
@@ -2220,14 +2229,12 @@ says "The server was stopped." and offers Start Server. A launch that brought no
 offer ("The server is not running."). After a launch the window waits up to 3 seconds for its
 store to connect, and a server gone again by then is offered, not launched again. That wait is
 part of the control: after a launch for a death or by Start Server, Quit and Stop Server and the
-Start Server button stay disabled until the store connects, 3 seconds at most. A server that
-refuses ("This server cannot be stopped by request.") is said in the window's alert, and the app
-stays. Plain ⌘Q stays what it was: the window closes and the server keeps serving. Without a
-window, stop it by hand: `pkill -x wietty-server` sends SIGTERM (the server ends every managed process, test and check, closes every terminal,
-removes both sockets and exits 0), or quit the `wietty-server` process in Activity Monitor. `pkill`
-stops the server of every settings directory on the Mac, so with a build running beside an installed
-Wietty (`WIETTY_CONFIG_DIR`) pick the one process in Activity Monitor or by its pid instead. A client
-can also send `server.stop` on the local control socket.
+Start Server button stay disabled until the store connects, 3 seconds at most.
+Restart Server for a server of another build that leaves no new server up offers Start Server as
+well ("The server is not running."), since a store that never connects fires no drop. Start Server
+says the sentence of a second death too, "The server stopped unexpectedly again and was not
+started.", when the server it launched is gone again before the store connected to it, and does
+nothing in a test host. It is offered only under its own line, never under the incompatible one.
 
 While no window is open nothing becomes a notification: a bell, an OSC 9 or OSC 777 notification
 and a program status reach the user only through a window, which reads them as events
