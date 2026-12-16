@@ -415,8 +415,8 @@ package final class RawPTY: @unchecked Sendable {
         // `setsid`: a `terminate` issued straight after `spawn` missed 5 times out of
         // 5, leaving a live login shell with no terminal, and that is exactly the
         // shape of `GhosttyService.open`'s failure paths. The wait closes the window
-        // before `spawn` returns, and the pid stays for a child slower than its bound. In the same window the child has not exec'd yet and has no
-        // descendants, so the pid is the whole tree; afterwards this is a second
+        // before `spawn` returns, and the pid stays for a child slower than its bound.
+        // In the same window the child has not exec'd yet and has no descendants, so the pid is the whole tree; afterwards this is a second
         // SIGHUP to a process already being hung up, which changes nothing.
         kill(pid, SIGHUP)
     }
