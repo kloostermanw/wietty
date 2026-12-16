@@ -39,6 +39,21 @@ import WiettyShared
         let runtime: ServerRuntime
         let store: WorkspaceStore
         private let made = Links()
+        private let scripted = Presences()
+
+        /// What the runtime's presence probe answers, next answer first; `.stopped` when
+        /// none is left.
+        @MainActor final class Presences {
+            var next: [ServerPresence] = []
+        }
+
+        var presences: [ServerPresence] {
+            get { scripted.next }
+            set { scripted.next = newValue }
+        }
+
+        /// The wall clock `control` reads.
+        var today = Date(timeIntervalSince1970: 1_000_000)
 
         /// Every link the store was given, one per start.
         @MainActor final class Links {
@@ -50,9 +65,11 @@ import WiettyShared
         init(answers: [Bool]) {
             world = ServerRuntimeTests.World(answers: answers)
             launcher = RecordingLauncher(records: records)
-            let world = world, records = records, made = made
+            let world = world, records = records, made = made, scripted = scripted
             runtime = ServerRuntime(endpoints: testCoreEndpoints(prefix: "sc"), launcher: launcher,
-                                    probe: { world.probe($0) }, sleep: { await world.sleep($0) },
+                                    probe: { world.probe($0) },
+                                    presence: { _ in scripted.next.isEmpty ? .stopped : scripted.next.removeFirst() },
+                                    sleep: { await world.sleep($0) },
                                     testHost: false)
             store = WorkspaceStore(makeLink: {
                                        let link = FakeControlLink()
@@ -80,7 +97,8 @@ import WiettyShared
                                          try? await Task.sleep(for: .seconds(3600))
                                      }
                                  },
-                                 now: { [unowned self] in clock })
+                                 now: { [unowned self] in clock },
+                                 date: { [unowned self] in today })
         }
 
         var link: FakeControlLink { links[links.count - 1] }
@@ -115,6 +133,93 @@ import WiettyShared
             let outcome: Result<Data, ControlError> = error.map { .failure($0) } ?? .success(Data("{}".utf8))
             request.link.arrive(.response(id: request.id, outcome: outcome))
         }
+    }
+
+    // MARK: A server that is lost
+
+    /// A server that died is launched once, after the settle, and the time is noted.
+    @Test func aDeadServerIsLaunched() async {
+        let rig = Rig(answers: [false, true])          // findOrLaunch: not up, then up after one sleep
+        rig.presences = [.died]
+        #expect(await rig.control.lost() == .relaunched)
+        #expect(rig.launcher.launches == 1)
+        #expect(rig.world.sleeps.first == ServerRuntime.probeInterval * ServerControl.settle)
+        #expect(rig.runtime.lastRelaunch == rig.today)
+        #expect(rig.runtime.startOffer == nil)
+        #expect(!rig.runtime.isControlling)
+    }
+
+    @Test func aSecondDeathWithinAMinuteIsOfferedNotLaunched() async {
+        let rig = Rig(answers: [])
+        rig.runtime.noteRelaunch(at: rig.today.addingTimeInterval(-30))
+        rig.presences = [.died]
+        #expect(await rig.control.lost() == .offered(.diedAgain))
+        #expect(rig.launcher.launches == 0)
+        #expect(rig.runtime.startOffer == .diedAgain)
+    }
+
+    @Test func aStoppedServerIsOffered() async {
+        let rig = Rig(answers: [])
+        rig.presences = [.stopped]
+        #expect(await rig.control.lost() == .offered(.stopped))
+        #expect(rig.launcher.launches == 0)
+        #expect(rig.runtime.startOffer == .stopped)
+    }
+
+    @Test func aServerThatAnswersAfterAllNeedsNothing() async {
+        let rig = Rig(answers: [])
+        rig.presences = [.up]
+        #expect(await rig.control.lost() == .nothing)
+        #expect(rig.launcher.launches == 0)
+        #expect(rig.runtime.startOffer == nil)
+    }
+
+    /// A launch for a death that brought no server up: the runtime's failure is the
+    /// sentence, the section offers a start, and the time still counts.
+    @Test func aLaunchForADeathThatFailsIsOffered() async {
+        let rig = Rig(answers: [])
+        rig.presences = [.died]
+        rig.launcher.error = .spawnFailed(ENOENT)
+        #expect(await rig.control.lost() == .failed)
+        #expect(rig.runtime.failure == ServerRuntime.launchFailure)
+        #expect(rig.runtime.startOffer == .notStarted)
+        #expect(rig.runtime.lastRelaunch == rig.today)
+    }
+
+    /// The loss this window's own stop or restart causes is not acted on.
+    @Test func aLossDuringAControlDoesNothing() async {
+        let rig = Rig(answers: [])
+        rig.presences = [.died]
+        #expect(rig.runtime.beginControlling())
+        #expect(await rig.control.lost() == .busy)
+        #expect(rig.launcher.launches == 0)
+        #expect(rig.world.sleeps.isEmpty)
+        rig.runtime.endControlling()
+    }
+
+    @Test func startServerLaunchesWhateverTheClockSays() async {
+        let rig = Rig(answers: [false, true])
+        rig.runtime.noteRelaunch(at: rig.today)
+        rig.runtime.offerStart(.diedAgain)
+        #expect(await rig.control.startServer())
+        #expect(rig.launcher.launches == 1)
+        #expect(rig.runtime.lastRelaunch == rig.today)   // a start by hand is no relaunch for a death
+    }
+
+    @Test func startServerThatFailsKeepsAnOffer() async {
+        let rig = Rig(answers: [])
+        rig.launcher.error = .spawnFailed(ENOENT)
+        #expect(!(await rig.control.startServer()))
+        #expect(rig.runtime.startOffer == .notStarted)
+        #expect(rig.runtime.failure == ServerRuntime.launchFailure)
+    }
+
+    @Test func startServerDuringAControlDoesNothing() async {
+        let rig = Rig(answers: [])
+        #expect(rig.runtime.beginControlling())
+        #expect(!(await rig.control.startServer()))
+        #expect(rig.launcher.launches == 0)
+        rig.runtime.endControlling()
     }
 
     // MARK: Stop

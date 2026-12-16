@@ -467,17 +467,26 @@ import WiettyShared
 @Suite struct LocalSectionShownTests {
     /// No status line while connecting: the section is empty until its first state.
     @Test func aConnectingLocalStoreHasNoLine() {
-        #expect(WorkspaceSectionView.localStatusText(.connecting) == nil)
-        #expect(WorkspaceSectionView.localStatusText(.connected) == nil)
+        #expect(WorkspaceSectionView.localStatusText(.connecting, offer: nil) == nil)
+        #expect(WorkspaceSectionView.localStatusText(.connected, offer: nil) == nil)
+    }
+
+    @Test func anOfferIsTheLocalSectionsLine() {
+        #expect(WorkspaceSectionView.localStatusText(.unreachable, offer: .stopped) == "The server was stopped.")
+        #expect(WorkspaceSectionView.localStatusText(.unreachable, offer: .diedAgain) == "The server stopped unexpectedly.")
+        #expect(WorkspaceSectionView.localStatusText(.unreachable, offer: .notStarted) == "The server is not running.")
+        // A connected store draws its cards whatever was offered before.
+        #expect(WorkspaceSectionView.localStatusText(.connected, offer: .stopped) == nil)
+        #expect(WorkspaceSectionView.localStatusText(.unreachable, offer: nil) == "Unreachable. Retrying…")
     }
 
     /// Every other state is said, in a remote section's words where they fit.
     @Test func everyOtherStateOfTheLocalStoreHasALine() {
-        #expect(WorkspaceSectionView.localStatusText(.unreachable)
+        #expect(WorkspaceSectionView.localStatusText(.unreachable, offer: nil)
                 == WorkspaceSectionView.statusText(.unreachable, name: "Studio"))
-        #expect(WorkspaceSectionView.localStatusText(.unreachable) == "Unreachable. Retrying…")
-        #expect(WorkspaceSectionView.localStatusText(.unauthorized) != nil)
-        let incompatible = WorkspaceSectionView.localStatusText(.incompatible(server: 2, client: 1))
+        #expect(WorkspaceSectionView.localStatusText(.unreachable, offer: nil) == "Unreachable. Retrying…")
+        #expect(WorkspaceSectionView.localStatusText(.unauthorized, offer: nil) != nil)
+        let incompatible = WorkspaceSectionView.localStatusText(.incompatible(server: 2, client: 1), offer: nil)
         #expect(incompatible == "Incompatible: Wietty's core speaks version 2 of the control channel, "
                 + "and this window version 1. Quit Wietty and open it again.")
     }

@@ -2199,8 +2199,15 @@ and its service keeps running. While a stop
 or a restart runs the item is disabled and a second one does nothing (`ServerRuntime.isControlling`),
 and so it is while the window still waits for the server it found or launched at its start, so the
 app never quits leaving a server that comes up after it with no window.
-A window whose server was stopped by another window (two windows on one settings directory) stays
-unreachable until its app is launched again: nothing launches a server for it in the meantime. A server that
+A window whose server went while it was open (`ServerControl.lost`, when the local store drops
+from connected) waits 250 ms, because a stopping server closes its connections a moment before it
+removes its socket file, then connects to the control socket. A socket file that refuses a connect
+is a server that died: the window launches one, once, and says "The server stopped unexpectedly and
+was started again. Its terminals ended."; a second death within 60 seconds is not launched ("The
+server stopped unexpectedly again and was not started."). A server that was stopped (no socket
+file, as after another window's Quit and Stop Server) is not launched either: the local section
+says "The server was stopped." and offers Start Server. A launch that brought none up leaves the
+offer ("The server is not running."). A server that
 refuses ("This server cannot be stopped by request.") is said in the window's alert, and the app
 stays. Plain ⌘Q stays what it was: the window closes and the server keeps serving. Without a
 window, stop it by hand: `pkill -x wietty-server` sends SIGTERM (the server ends every managed process, test and check, closes every terminal,
