@@ -46,7 +46,8 @@ private let sources: [SectionSource] = [.local, .connection(otherMac)]
                        setupError: String? = nil) -> TerminalPaneContent {
         TerminalPaneContent.resolve(setupError: setupError, row: RowAddress(source: source, terminal: selected),
                                     state: SelectedRow.find(selected, in: workspaces)?.row,
-                                    lastSession: last, exited: exited, acting: acting, pane: pane)
+                                    lastSession: last, exited: exited, acting: acting, pane: pane,
+                                    sectionConnected: true)
     }
 
     private func drawn(_ source: SectionSource, row: TerminalRow?, last: String? = nil,
@@ -291,7 +292,8 @@ private let sources: [SectionSource] = [.local, .connection(otherMac)]
     private func inputs(_ source: SectionSource, row: TerminalRow?, last: String? = nil,
                         actingOn: UUID?) -> TerminalPaneInputs {
         TerminalPaneInputs.make(setupError: nil, row: RowAddress(source: source, terminal: selected),
-                                workspaces: state(of: row), lastSession: last, actingOn: actingOn)
+                                workspaces: state(of: row), lastSession: last, actingOn: actingOn,
+                                connected: true)
     }
 
     /// A row of this Mac whose state row has `ended` (its terminal is gone): the stopped
@@ -377,9 +379,9 @@ private let sources: [SectionSource] = [.local, .connection(otherMac)]
         #expect(TerminalPaneInputs.make(setupError: "no libghostty",
                                         row: RowAddress(source: source, terminal: selected),
                                         workspaces: state(of: row(session: "s1")), lastSession: nil,
-                                        actingOn: nil).opens == nil)
+                                        actingOn: nil, connected: true).opens == nil)
         let none = TerminalPaneInputs.make(setupError: nil, row: nil, workspaces: state(of: endedRow(session: "s1")),
-                                           lastSession: "s1", actingOn: selected)
+                                           lastSession: "s1", actingOn: selected, connected: true)
         #expect(none.opens == nil)
         #expect(!none.acting)
         #expect(none.content(pane: nil) == .empty)
@@ -389,8 +391,40 @@ private let sources: [SectionSource] = [.local, .connection(otherMac)]
     @Test func nothingSelectedIsThePlaceholderWhateverElseIsTrue() {
         for pane in [nil, .live, .ended] as [RemoteReconnectPolicy.State?] {
             #expect(TerminalPaneContent.resolve(setupError: nil, row: nil, state: row(session: "s1"),
-                                                lastSession: "s1", exited: true, acting: true, pane: pane) == .empty)
+                                                lastSession: "s1", exited: true, acting: true, pane: pane,
+                                                sectionConnected: true) == .empty)
         }
+    }
+
+    /// A row of this Mac while its store is not connected: the state it is drawn from is
+    /// the last one of a server that may be gone.
+    @Test func aRowOfThisMacWithNoServerSaysSo() {
+        let local = RowAddress(source: .local, terminal: selected)
+        #expect(TerminalPaneContent.resolve(setupError: nil, row: local, state: row(session: "s1"),
+                                            lastSession: nil, exited: false, acting: false,
+                                            pane: .reconnecting, sectionConnected: false) == .serverGone)
+        // Also a row that would draw its stopped screen: the state it is drawn from is stale.
+        #expect(TerminalPaneContent.resolve(setupError: nil, row: local, state: row(session: "s1"),
+                                            lastSession: nil, exited: true, acting: false,
+                                            pane: nil, sectionConnected: false) == .serverGone)
+    }
+
+    @Test func theSetupErrorAndNoSelectionStillWin() {
+        let local = RowAddress(source: .local, terminal: selected)
+        #expect(TerminalPaneContent.resolve(setupError: "broken", row: local, state: row(session: "s1"),
+                                            lastSession: nil, exited: false, acting: false,
+                                            pane: nil, sectionConnected: false) == .unavailable("broken"))
+        #expect(TerminalPaneContent.resolve(setupError: nil, row: nil, state: nil, lastSession: nil,
+                                            exited: false, acting: false, pane: nil,
+                                            sectionConnected: false) == .empty)
+    }
+
+    @Test func aRowOfAnotherMacIsDrawnAsBefore() {
+        let remote = RowAddress(source: .connection(otherMac), terminal: selected)
+        #expect(TerminalPaneContent.resolve(setupError: nil, row: remote, state: row(session: "s1"),
+                                            lastSession: nil, exited: false, acting: false,
+                                            pane: .reconnecting, sectionConnected: false)
+                == .surface(bar: .reconnecting))
     }
 
     /// The setup error wins over the selection and over every state of the row. A
@@ -405,8 +439,8 @@ private let sources: [SectionSource] = [.local, .connection(otherMac)]
                     == .unavailable("no libghostty"), "\(known)")
         }
         #expect(TerminalPaneContent.resolve(setupError: "no libghostty", row: nil, state: nil, lastSession: nil,
-                                            exited: false, acting: false, pane: nil)
-                == .unavailable("no libghostty"))
+                                            exited: false, acting: false, pane: nil,
+                                            sectionConnected: true) == .unavailable("no libghostty"))
     }
 
     // MARK: The surface and the bar
@@ -506,7 +540,8 @@ private let sources: [SectionSource] = [.local, .connection(otherMac)]
             let row = TerminalRow(id: address.terminal, session: "s1", label: "zsh", kind: RowKind.terminal,
                                   running: true, exited: false, needsAttention: false)
             return model.drawn(.resolve(setupError: nil, row: address, state: row, lastSession: nil,
-                                        exited: false, acting: acting, pane: model.pane?.state))
+                                        exited: false, acting: acting, pane: model.pane?.state,
+                                        sectionConnected: true))
         }
     }
 

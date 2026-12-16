@@ -107,7 +107,8 @@ A refusal is the local section's banner, the server's own words, drawn on top of
 tab as on the Edit workspace page, with a button (`✕`) that dismisses it. It is the same
 message the Local section's header shows.
 
-While the local store has no `settings` part (it has not connected yet, or the socket
+While the local store is not connected (it has not connected yet, or the server is gone, whatever
+the store still holds of its last state) or has no `settings` part (the socket
 could not be bound) the server's fields are drawn disabled, with the server's defaults
 in them, and one line, "The local server is not reachable.", is drawn at the top of
 each tab that has one (General, Notifications, Remote and MCP) and of the Agents tab,

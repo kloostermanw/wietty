@@ -44,9 +44,10 @@ packages:
   # `WorkspaceStore.setTerminalProfile`.
   # 2.8.0 adds `ServerInfo` (the `settings` part's `server`) and `server.stop`
   # (`WorkspaceStore.stopServer`).
+  # 2.8.1: a store with no probe (this Mac's) stays `unreachable` between retries.
   WiettyShared:
     url: https://github.com/kloostermanw/wietty-shared
-    exactVersion: "2.8.0"
+    exactVersion: "2.8.1"
   # The libghostty embedding API is explicitly unstable: pin exactly, never a range.
   #
   # Unconditional on the app target on purpose, even though it is the largest

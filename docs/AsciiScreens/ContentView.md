@@ -283,6 +283,7 @@ says:
 
 | The selected row | The pane draws |
 |---|---|
+| The local store is not connected (the server is gone or not reached), whatever the row's state says | "The server is not reachable." (`TerminalPaneContent.serverGone`). The pane and its link stay open underneath |
 | Its session runs, and its pane's link is being made, is live, or is made again | the terminal (nothing for the one turn before the surface exists, and no bar while the link is made again) |
 | Its session's child exited by itself or was stopped | the stopped screen with Restart, at once |
 | It has no session (never started) and nothing of this window is awaited on it | the stopped screen with Restart, at once. Restart starts it |

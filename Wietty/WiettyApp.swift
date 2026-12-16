@@ -280,10 +280,12 @@ struct GroupCommand: Commands {
     }
 
     /// "All", then the store's groups in the server's order. Only "All" while the
-    /// store has no `groups` part (before the first one arrives).
+    /// store is not connected (it keeps the last groups of a server that is gone) and
+    /// while it has no `groups` part (before the first one arrives).
     @MainActor
     static func items(of store: WorkspaceStore) -> [WorkspaceGroupMenuItem] {
-        WorkspaceGroupMenu.items(groups: store.groups?.groups ?? [], selected: store.groups?.selected)
+        guard store.state == .connected else { return WorkspaceGroupMenu.items(groups: [], selected: nil) }
+        return WorkspaceGroupMenu.items(groups: store.groups?.groups ?? [], selected: store.groups?.selected)
     }
 
     /// Selects `group` on the store, or All for nil: one request, nothing drawn

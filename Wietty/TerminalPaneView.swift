@@ -60,8 +60,13 @@ enum TerminalPaneContent: Equatable {
     case refused(String)
     /// Nothing is selected. The pane shows its placeholder.
     case empty
+    /// A row of this Mac while the local store is not connected: the server is gone or
+    /// not reached, and what the surface last drew is of a terminal that may not exist.
+    /// The pane's link goes on reconnecting underneath.
+    case serverGone
 
     static let unavailableTitle = "The internal terminal is unavailable"
+    static let serverGoneTitle = "The server is not reachable."
     static let refusedTitle = "Cannot show this terminal"
     static let reconnectTitle = "Reconnect"
 
@@ -89,14 +94,20 @@ enum TerminalPaneContent: Equatable {
     /// - Parameter pane: the state of the pane of the row's session, nil while there is
     ///   none (before the registry has handed the view its pane), which is drawn as
     ///   `connecting`.
+    /// - Parameter sectionConnected: whether the row's section's store is connected. A row
+    ///   of this Mac is `serverGone` while it is not: its state is the last of a server
+    ///   that may be gone.
     static func resolve(setupError: String?, row: RowAddress?, state: TerminalRow?,
                         lastSession: String?, exited: Bool, acting: Bool,
-                        pane: RemoteReconnectPolicy.State?) -> TerminalPaneContent {
+                        pane: RemoteReconnectPolicy.State?,
+                        sectionConnected: Bool) -> TerminalPaneContent {
         // The setup error wins over everything: a stack that could not be built has no
         // surfaces, so a selection would only ever reach the stopped screen and the user
         // would be offered a restart of a substrate that is broken.
         if let setupError { return .unavailable(setupError) }
         guard let row else { return .empty }
+        // A row of this Mac with no server: said before anything the stale state says.
+        if case .local = row.source, !sectionConnected { return .serverGone }
         let policy = TerminalPanePolicy.of(row.source)
         let session = session(state: state, lastSession: lastSession)
         // The row's kind, from its state. A row no state has has none to say, for a
@@ -165,6 +176,8 @@ struct TerminalPaneInputs: Equatable {
     /// Whether the session shown ended, as the state of this Mac's section says
     /// (`ended`). Never for a row of another Mac.
     let exited: Bool
+    /// Whether the row's section's store is connected.
+    let sectionConnected: Bool
     /// The session whose pane is opened, or nil: none for a setup error, no row, no
     /// session, or a session that exited, which the stopped screen replaces.
     let opens: PaneSessionRef?
@@ -172,8 +185,9 @@ struct TerminalPaneInputs: Equatable {
     /// - Parameter workspaces: the row's section's state.
     /// - Parameter actingOn: the row an awaited action of the row's section is for
     ///   (`SectionBusy.actingOn`), or nil.
+    /// - Parameter connected: whether the row's section's store is connected.
     static func make(setupError: String?, row: RowAddress?, workspaces: [Workspace],
-                     lastSession: String?, actingOn: UUID?) -> TerminalPaneInputs {
+                     lastSession: String?, actingOn: UUID?, connected: Bool) -> TerminalPaneInputs {
         let state = row.flatMap { SelectedRow.find($0.terminal, in: workspaces)?.row }
         let session = TerminalPaneContent.session(state: state, lastSession: lastSession)
         var hasExited = false
@@ -184,7 +198,8 @@ struct TerminalPaneInputs: Equatable {
             opens = PaneSessionRef(source: row.source, session: session)
         }
         return TerminalPaneInputs(setupError: setupError, row: row, state: state, lastSession: lastSession,
-                                  session: session, acting: acting, exited: hasExited, opens: opens)
+                                  session: session, acting: acting, exited: hasExited,
+                                  sectionConnected: connected, opens: opens)
     }
 
     /// Whether a session ended, as the state of the row's section says: for a row of
@@ -206,7 +221,8 @@ struct TerminalPaneInputs: Equatable {
     /// there is none).
     func content(pane: RemoteReconnectPolicy.State?) -> TerminalPaneContent {
         TerminalPaneContent.resolve(setupError: setupError, row: row, state: state, lastSession: lastSession,
-                                    exited: exited, acting: acting, pane: pane)
+                                    exited: exited, acting: acting, pane: pane,
+                                    sectionConnected: sectionConnected)
     }
 }
 
@@ -401,7 +417,7 @@ private struct TerminalPaneRow: View {
         let seen = Seen(workspaces: view.store?.workspaces ?? [], connected: view.store?.state == .connected)
         let inputs = TerminalPaneInputs.make(setupError: view.setupError, row: view.row,
                                              workspaces: seen.workspaces, lastSession: memory.track.session,
-                                             actingOn: view.busy?.actingOn)
+                                             actingOn: view.busy?.actingOn, connected: seen.connected)
         let content = { (pane: RemoteReconnectPolicy.State?) in
             inputs.content(pane: pane)
         }
@@ -481,6 +497,10 @@ private struct PaneContentView: View {
                 Label(TerminalPaneContent.unavailableTitle, systemImage: "bolt.slash")
             } description: {
                 Text(error)
+            }
+        case .serverGone:
+            ContentUnavailableView {
+                Label(TerminalPaneContent.serverGoneTitle, systemImage: "bolt.slash")
             }
         case .surface(let bar):
             Group {

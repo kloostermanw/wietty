@@ -15,11 +15,19 @@ struct StatusBarContainer: View {
     let requests: SectionRequests
     let memory: AppMemoryMonitor
 
+    /// What runs on this Mac, from the local store's state, and nothing while the store
+    /// is not connected: what it still holds is the last state of a server that is gone.
+    @MainActor static func counts(of local: WorkspaceStore) -> RunningProcessCounts {
+        guard local.state == .connected else {
+            return RunningProcessCounts.make(workspaces: [], jobs: [])
+        }
+        return RunningProcessCounts.make(workspaces: local.workspaces, jobs: local.jobs ?? [])
+    }
+
     var body: some View {
-        let server = ServerSettingsContent.resolve(local.settings)
+        let server = ServerSettingsContent.resolve(local.settings, connected: local.state == .connected)
         StatusBarView(mcpStatus: server.mcpStatus,
-                      runningProcesses: RunningProcessCounts.make(workspaces: local.workspaces,
-                                                                 jobs: local.jobs ?? []),
+                      runningProcesses: Self.counts(of: local),
                       memoryBytes: memory.footprintBytes,
                       restartEnabled: server.acceptsChanges,
                       onRestartMCPServer: { [local, requests] in

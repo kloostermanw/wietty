@@ -44,12 +44,56 @@ import WiettyShared
     // MARK: What the fields draw
 
     @Test func noSettingsPartIsUnreachable() {
-        #expect(ServerSettingsContent.resolve(nil) == .unreachable)
+        #expect(ServerSettingsContent.resolve(nil, connected: true) == .unreachable)
     }
 
     @Test func aSettingsPartIsDrawn() {
-        #expect(ServerSettingsContent.resolve(ServerSettings.sample) == .settings(ServerSettings.sample))
-        #expect(ServerSettingsContent.resolve(ServerSettings.sample).shown == ServerSettings.sample)
+        #expect(ServerSettingsContent.resolve(ServerSettings.sample, connected: true) == .settings(ServerSettings.sample))
+        #expect(ServerSettingsContent.resolve(ServerSettings.sample, connected: true).shown == ServerSettings.sample)
+    }
+
+    @Test func aStoreThatIsNotConnectedIsUnreachableWhateverItHolds() {
+        let settings = ServerSettings.sample
+        #expect(ServerSettingsContent.resolve(settings, connected: false) == .unreachable)
+        #expect(ServerSettingsContent.resolve(settings, connected: true) == .settings(settings))
+        #expect(ServerSettingsContent.resolve(nil, connected: true) == .unreachable)
+        #expect(!ServerSettingsContent.resolve(settings, connected: false).acceptsChanges)
+        #expect(ServerSettingsContent.resolve(settings, connected: false).mcpStatus == .stopped)
+    }
+
+    /// One workspace with one running terminal, and one group, served on a local store.
+    private func servedWithATerminal() async -> ServedStore {
+        let served = await ServedStore.local()
+        let terminal = TerminalRow(id: UUID(), session: "s", label: "zsh", kind: RowKind.terminal,
+                                   running: true, exited: false, needsAttention: false)
+        await served.send([Workspace(id: UUID(), name: "api", terminals: [terminal])])
+        await served.send(groups: GroupList(groups: [GroupItem(id: UUID(), name: "Work")],
+                                            selected: nil))
+        return served
+    }
+
+    @Test func theStatusBarCountsNothingWhileNotConnected() async {
+        let served = await servedWithATerminal()
+        let store = served.store
+        let nothing = RunningProcessCounts.make(workspaces: [], jobs: [])
+        // Connected: the counts see the terminal.
+        #expect(StatusBarContainer.counts(of: store) != nothing)
+        served.drop()
+        await controlUntil("the store dropping") { store.state != .connected }
+        // State not connected, and the store still holds its workspaces.
+        #expect(!store.workspaces.isEmpty)
+        #expect(StatusBarContainer.counts(of: store) == nothing)
+        store.stop()
+    }
+
+    @Test func theGroupMenuListsOnlyAllWhileNotConnected() async {
+        let served = await servedWithATerminal()
+        let store = served.store
+        #expect(GroupCommand.items(of: store).count == 2)
+        served.drop()
+        await controlUntil("the store dropping") { store.state != .connected }
+        #expect(GroupCommand.items(of: store).count == 1)
+        store.stop()
     }
 
     /// While unreachable the disabled fields draw the server's defaults and the MCP
@@ -64,7 +108,7 @@ import WiettyShared
         #expect(shown.remote == RemoteAccessState(enabled: false, port: RemoteServer.defaultPort))
         #expect(shown.mcp.port == MCPServerHost.defaultPort)
         #expect(ServerSettingsContent.unreachable.mcpStatus == .stopped)
-        #expect(ServerSettingsContent.resolve(ServerSettings.sample).mcpStatus == .running(port: 7433))
+        #expect(ServerSettingsContent.resolve(ServerSettings.sample, connected: true).mcpStatus == .running(port: 7433))
     }
 
     @Test func everyKnownMCPStatusMaps() {
@@ -553,7 +597,7 @@ import WiettyShared
         #expect(unreachable.notice(on: .agents) == "The local server is not reachable.")
         #expect(unreachable.notice(on: .mcp) == "The local server is not reachable.")
 
-        let reachable = ServerSettingsContent.resolve(.sample)
+        let reachable = ServerSettingsContent.resolve(.sample, connected: true)
         #expect(reachable.acceptsChanges)
         #expect(SettingsTab.allCases.allSatisfy { reachable.notice(on: $0) == nil })
     }

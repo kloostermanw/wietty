@@ -115,7 +115,8 @@ final class LocalWindow {
     func drawn(pane state: RemoteReconnectPolicy.State? = nil) -> TerminalPaneContent {
         TerminalPaneInputs.make(
             setupError: terminals.setupError, row: pane.localRow.map(RowAddress.local),
-            workspaces: local.workspaces, lastSession: selection.current, actingOn: busy.actingOn)
+            workspaces: local.workspaces, lastSession: selection.current, actingOn: busy.actingOn,
+            connected: local.state == .connected)
             .content(pane: state)
     }
 
@@ -602,7 +603,8 @@ private final class SentRows {
         #expect(app.drawn(model) == .stopped(isAgent: false, canRestart: true))
         #expect(app.drawn(pane: .live) == .stopped(isAgent: false, canRestart: true))
         #expect(TerminalPaneInputs.make(setupError: nil, row: .local(shown.id), workspaces: app.local.workspaces,
-                                        lastSession: app.selection.current, actingOn: nil).opens == nil)
+                                        lastSession: app.selection.current, actingOn: nil,
+                                        connected: true).opens == nil)
     }
 
     /// This window's own restart of the row on screen, seen from the pane: while it
