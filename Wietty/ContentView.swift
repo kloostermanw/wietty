@@ -750,7 +750,8 @@ struct ContentView: View {
                 }
             }
         }
-        .sidebarTopBar(buttons: localSectionButtons)
+        .sidebarTopBar(buttons: localSectionButtons,
+                       background: preferences.sidebarColors.background)
         .frame(minWidth: 240)
         // The user's own sidebar colours, set once here and read by every card and
         // row under it (`EnvironmentValues.sidebarColors`). The background fills the

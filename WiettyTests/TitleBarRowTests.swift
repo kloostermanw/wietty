@@ -55,4 +55,80 @@ import SwiftUI
         click(window, at: NSPoint(x: size.width - 10 - 11, y: size.height - NavBarView.height / 2))
         #expect(flag.fired)
     }
+
+    /// Finds the AppKit scroll view SwiftUI made for the list.
+    private func scrollView(in view: NSView?) -> NSScrollView? {
+        guard let view else { return nil }
+        if let found = view as? NSScrollView { return found }
+        for child in view.subviews {
+            if let found = scrollView(in: child) { return found }
+        }
+        return nil
+    }
+
+    /// The colour of the frontmost opaque layer at a point of the window's content,
+    /// in points from its top left corner, or nil where no layer has an opaque fill.
+    ///
+    /// Read from the layer tree in the order it is painted, because a window of the
+    /// test host cannot be captured: `cacheDisplay` and `CALayer.render(in:)` both
+    /// come back empty for SwiftUI's layers.
+    private func frontmostFill(in window: NSWindow, at point: CGPoint) -> [CGFloat]? {
+        guard let root = window.contentView?.layer else { return nil }
+        var found: [CGFloat]?
+        func walk(_ layer: CALayer) {
+            guard !layer.isHidden, layer.opacity > 0 else { return }
+            if layer.contains(root.convert(point, to: layer)),
+               let fill = layer.backgroundColor?.converted(to: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                                           intent: .defaultIntent, options: nil),
+               fill.alpha > 0.99, let parts = fill.components {
+                found = parts
+            }
+            for child in layer.sublayers ?? [] { walk(child) }
+        }
+        walk(root)
+        return found
+    }
+
+    private func isRed(_ fill: [CGFloat]?) -> Bool {
+        guard let fill, fill.count >= 3 else { return false }
+        return fill[0] > 0.7 && fill[1] < 0.4 && fill[2] < 0.4
+    }
+
+    /// A list of nothing but red, under the top bar, scrolled down by 100 points.
+    private func scrolledRedList(background: Color? = nil) -> NSWindow? {
+        let size = NSSize(width: 320, height: 200)
+        let list = ScrollView {
+            LazyVStack(spacing: 0) { ForEach(0..<40) { _ in Color.red.frame(height: 30) } }
+        }
+        let window = window(list.sidebarTopBar(buttons: [], background: background), size: size)
+        window.orderFront(nil)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        guard let scroll = scrollView(in: window.contentView) else { return nil }
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 100))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        return window
+    }
+
+    /// Issue #143: the list scrolls under the top bar, and with nothing drawn in the
+    /// bar its rows showed through, under the traffic lights and the buttons.
+    @Test func theScrolledListDoesNotShowThroughTheTopBar() throws {
+        let window = try #require(scrolledRedList())
+        defer { window.close() }
+        // The list is drawn at all, so an empty strip is not an empty capture.
+        // The list is there and scrolled, so a strip without red is not an empty list.
+        #expect(isRed(frontmostFill(in: window, at: CGPoint(x: 150, y: 100))))
+        let strip = frontmostFill(in: window, at: CGPoint(x: 150, y: NavBarView.height / 2))
+        #expect(strip != nil)
+        #expect(!isRed(strip))
+    }
+
+    /// With a sidebar colour of the user's own the bar is filled with that colour,
+    /// so it stays one surface with the list below it.
+    @Test func theTopBarIsFilledWithTheSidebarsOwnColour() throws {
+        let window = try #require(scrolledRedList(background: Color(red: 0, green: 0, blue: 1)))
+        defer { window.close() }
+        let strip = try #require(frontmostFill(in: window, at: CGPoint(x: 150, y: NavBarView.height / 2)))
+        #expect(strip[0] < 0.1 && strip[1] < 0.1 && strip[2] > 0.9)
+    }
 }
