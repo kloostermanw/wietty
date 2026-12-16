@@ -78,7 +78,7 @@ Which side of the remote protocol lives where decides which repo a bug belongs i
   package's 1.x releases had a client of routes this app no longer serves (`GET /api/workspaces`,
   the `POST` routes, `WS /control` with no `protocol`): `RemoteWorkspaceStore`,
   `RemoteWorkspacesController` and `RemoteSnapshotDecoder`. They left the package in 2.0.0, so an
-  app built on them cannot list this Mac's workspaces. The version pinned here is 2.8.0.
+  app built on them cannot list this Mac's workspaces. The version pinned here is 2.8.1.
   The package's `RemoteTerminalConnection` is the iPad's, and this app no longer uses it. The
   store is the control channel's client (`WorkspaceStore` over a `ControlLink`, with
   `WebSocketControlLink` for another Mac). Every section is on it. The local section's store is
@@ -248,7 +248,7 @@ The app is split in two, and the split is enforced by the compiler rather than b
   `TerminalPanes` on the core's stream socket, the helper's path, the two settings kept in
   `ghostty.cfg`, and `setupError`, which is libghostty's failure, else the missing helper,
   else the server's, read each time from the local store's `settings.server.setupError`
-  (`coreSetupError`); a broken libghostty or a missing helper no longer stops the core's
+  while that store is connected (`coreSetupError`); a broken libghostty or a missing helper no longer stops the core's
   terminals, which the iPad and the browser still show),
   `TerminalProfileSender` (what tells the server the terminal profile: the host's
   `terminalProfile`, read from the ghostty configuration, sent as `terminal.set_profile` each
@@ -291,7 +291,19 @@ The app is split in two, and the split is enforced by the compiler rather than b
   of this Mac from the local store's workspaces (`NavBarTitle`), empty while it has no state. A
   tapped notification of this Mac waits for the local store's first state, or for the store to
   say it cannot connect (`BellTap.firstState`, by observation, no poll), then for the section
-  to be idle, and does nothing for a row that state lacks. The frontend reads no setting, no
+  to be idle, and does nothing for a row that state lacks. The local store keeps its last
+  state across a drop and, having no probe, stays `unreachable` through every retry, so
+  while it is not connected the window draws nothing of the server it still holds: a
+  selected row of this Mac is `TerminalPaneContent.serverGone` ("The server is not
+  reachable.", resolved before anything the stale state says, with the pane and its link
+  open underneath; `TerminalPaneInputs.sectionConnected`), the status bar counts nothing
+  (`StatusBarContainer.counts(of:)`) and reads MCP as stopped, Settings resolves to
+  `unreachable` (`ServerSettingsContent.resolve(of:)`; its drafts take the server's values
+  when the content becomes settings again, not when `settings` changes, since a reconnect
+  can bring equal settings), the Group menu lists only All, the local header has no group
+  picker and no `+`, and no notice of the store is shown. The server's setup error is
+  said once per error (`ServerSetupErrorStep`): a reconnect with the same one says
+  nothing, and a connected server with none clears it. The frontend reads no setting, no
   agent, no workspace and no terminal of `ProjectStore`. No file of the frontend names a core object's type
   in code, `ServerRuntime.swift` included. `FrontendBoundaryTests` reads every source of
   `Wietty/` and fails, naming file, line and type, for any file that names one outside a
