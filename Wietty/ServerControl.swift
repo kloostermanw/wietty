@@ -103,7 +103,9 @@ struct ServerControl {
         guard runtime.beginControlling() else { return .busy }
         defer { runtime.endControlling() }
         await sleep(ServerRuntime.probeInterval * Self.settle)
-        switch ServerLoss.step(presence: runtime.presence(), lastRelaunch: runtime.lastRelaunch, now: date()) {
+        let step = ServerLoss.step(presence: runtime.presence(), lastRelaunch: runtime.lastRelaunch,
+                                   now: date())
+        switch step {
         case .nothing:
             return .nothing
         case .offerStart(let reason):
