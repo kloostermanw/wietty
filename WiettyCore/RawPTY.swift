@@ -41,10 +41,9 @@ package enum GhosttyLog {
 package final class RawPTY: @unchecked Sendable {
     package let masterFd: Int32
     /// The child's pid. It becomes its own process group id, because `forkpty` does
-    /// a `setsid` in the child, but not until the child runs: between the fork
-    /// returning here and that call the child is still in Wietty's own group, so
-    /// `killpg(pid, ...)` signals nobody. `hangUp` covers that window by signalling
-    /// the group and the pid both, and its comment has the measurement.
+    /// a `setsid` in the child. `PTYFork.spawn` waits for that, with a bound, before
+    /// it returns. `hangUp` still signals the group and the pid both, for a child
+    /// that was slow past the bound, and its comment has the measurement.
     package let pid: pid_t
 
     /// Where every write to the master runs.

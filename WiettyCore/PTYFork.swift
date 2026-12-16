@@ -6,10 +6,23 @@ import Foundation
 /// to the group reaches the whole tree, and when the process holding the master goes,
 /// however it goes, the kernel hangs the session up.
 ///
+/// The hangup depends on the server being the master's only holder, which holds
+/// because every child the core starts closes every descriptor from 3 up.
+///
+/// The session and the group are in place when `spawn` returns: `forkpty` makes them
+/// in the child, a moment after the fork, and `spawn` waits for that.
+///
 /// One place for a terminal's shell (`RawPTY`) and a managed process's
 /// (`PTYProcessLauncher`), because what happens between the fork and the exec has to
 /// be the same for both and is easy to get wrong.
 package enum PTYFork {
+    /// How long `spawn` waits at most for the child's `setsid`, and how long it sleeps
+    /// between two looks. The group must exist when a launch returns, because a caller
+    /// may signal it at once and reads ESRCH as gone. A child that has not led its
+    /// session after the bound is left to its own pace.
+    private static let sessionWaitBound: useconds_t = 100_000
+    private static let sessionWaitStep: useconds_t = 100
+
     /// - Parameters:
     ///   - shell: the executable, also `argv[0]`.
     ///   - arguments: the whole argument vector, `shell` first.
@@ -93,6 +106,13 @@ package enum PTYFork {
             // Only reachable if execve failed. 127 is what a shell reports for a
             // command it could not run.
             _exit(127)
+        }
+        var waited: useconds_t = 0
+        while waited < sessionWaitBound {
+            let session = getsid(pid)
+            if session == pid || session == -1 { break }
+            usleep(sessionWaitStep)
+            waited += sessionWaitStep
         }
         return (master, pid)
     }
