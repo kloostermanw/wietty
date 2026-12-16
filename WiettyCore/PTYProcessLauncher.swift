@@ -50,6 +50,10 @@ package struct PTYProcessLauncher: ProcessLaunching {
             throw ProcessLaunchError.spawnRefusedInTestHost
         }
 
+        // A missing or unexecutable shell is refused here: after the fork the child
+        // would only exit 127, which a supervisor's `auto_restart` could launch again.
+        guard access(shell, X_OK) == 0 else { throw ProcessLaunchError.spawnFailed(errno) }
+
         // 1. The command line: `<shell> -l -c "cd <dir> && (command<newline>)"`. The
         // closing parenthesis goes on a line of its own, so a command whose last
         // line ends in a `#` comment (or in a here document) does not swallow it.

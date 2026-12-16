@@ -361,12 +361,24 @@ import WiettyCore
         let handle = try launcher.launch(command: "sleep 30", directory: dir, environment: [:],
                                          onOutput: { _ in }, onExit: { exit = $0 })
         let pid = try #require(handle.processGroup)
-        // `forkpty`'s `setsid` runs in the child, a moment after the fork returns.
-        try await waitUntil { getsid(pid) == pid }
         #expect(getsid(pid) == pid)
         #expect(getsid(pid) != getsid(0))
         handle.send(signal: SIGKILL)
         try await waitUntil { exit != nil }
+    }
+
+    /// The child's group is in place when `launch` returns, so a signal sent at once
+    /// reaches it (a `killpg` before the child's `setsid` reads ESRCH and signals nobody).
+    @Test func aSignalRightAfterLaunchReachesTheChild() async throws {
+        let launcher = PTYProcessLauncher(spawnsFromTestHost: true)
+        for _ in 0..<20 {
+            var exit: Int32?
+            let handle = try launcher.launch(command: "sleep 30", directory: dir, environment: [:],
+                                             onOutput: { _ in }, onExit: { exit = $0 })
+            handle.send(signal: SIGKILL)
+            try await waitUntil { exit != nil }
+            #expect(exit == 128 + SIGKILL)
+        }
     }
 
     /// A descriptor the launching process holds, not marked close on exec, does not

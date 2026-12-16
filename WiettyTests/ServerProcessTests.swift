@@ -753,20 +753,32 @@ import WiettyShared
         defer { store.stop() }
         let workspace = try await store.createWorkspace(at: directory.work.path)
         let opened = try await store.openTerminal(in: workspace, kind: RowKind.terminal)
-        let file = directory.work.appendingPathComponent("shell-pid")
-        try await store.send(terminal: opened.terminal, text: "echo $$ > '\(file.path)'; sleep 300\r")
-        var pid: pid_t = 0
-        await controlUntil("the shell's pid") {
-            guard let text = try? String(contentsOf: file, encoding: .utf8),
-                  let read = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)) else { return false }
-            pid = read
+        let shellFile = directory.work.appendingPathComponent("shell-pid")
+        let sleepFile = directory.work.appendingPathComponent("sleep-pid")
+        try await store.send(terminal: opened.terminal, text:
+            "echo $$ > '\(shellFile.path)'; sh -c \"echo \\$\\$ > '\(sleepFile.path)'; exec sleep 300\"\r")
+        func pidRead(from file: URL) -> pid_t? {
+            guard let text = try? String(contentsOf: file, encoding: .utf8) else { return nil }
+            return pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        var shell: pid_t = 0
+        var sleeper: pid_t = 0
+        await controlUntil("the shell's and the sleeper's pid") {
+            guard let a = pidRead(from: shellFile), let b = pidRead(from: sleepFile) else { return false }
+            shell = a
+            sleeper = b
             return true
         }
-        defer { if kill(pid, 0) == 0 { kill(pid, SIGKILL) } }
+        // A pid of 0 would make the `kill` below signal this process's own group.
+        try #require(shell > 0 && sleeper > 0)
+        defer {
+            for pid in [shell, sleeper] where kill(pid, 0) == 0 { kill(pid, SIGKILL) }
+        }
 
         kill(server.process.processIdentifier, SIGKILL)
         #expect(await server.exits(within: .seconds(5)))
-        #expect(await gone(pid, within: .seconds(3)), "the shell \(pid) outlived a killed server")
+        #expect(await gone(shell, within: .seconds(3)), "the shell \(shell) outlived a killed server")
+        #expect(await gone(sleeper, within: .seconds(3)), "the command \(sleeper) outlived a killed server")
     }
 
     /// A server the app launched leads a session with no controlling terminal, and a
