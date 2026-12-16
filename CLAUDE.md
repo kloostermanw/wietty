@@ -174,10 +174,15 @@ The app is split in two, and the split is enforced by the compiler rather than b
   carries to this Mac's own window, which draws them in its one alert. It runs as
   `wietty-server`, a process of its own (phase 5 of issue #84), which the app finds or
   launches and never hosts. Every child the core starts gets default signal dispositions and
-  an empty mask: `RawPTY` resets them between fork and exec, `PTYProcessLauncher` through
-  `POSIX_SPAWN_SETSIGDEF` and `POSIX_SPAWN_SETSIGMASK`. `PTYProcessLauncher` opens the pty's
-  slave with `O_NOCTTY`, so the server, a session leader with no controlling terminal, never
-  acquires a managed process's pty as one.
+  an empty mask: `PTYFork` resets them between fork and exec, for a terminal (`RawPTY`) and
+  for a managed process (`PTYProcessLauncher`). Both are started by `PTYFork` (`forkpty`),
+  which returns only once the child leads its session (at most 100 ms), so the group exists
+  when a launch returns. The child has the pty as its controlling terminal, so when a server
+  that is killed goes, the kernel hangs up each shell and what runs in its foreground. A
+  program that ignores SIGHUP, and a job put in the background or started with `nohup`,
+  survives, which is why `stop()` ends every job itself. `forkpty` opens the slave in the
+  child, so the server, a session leader with no controlling terminal, never acquires a
+  child's pty as one. A shell that cannot be executed is `spawnFailed` before any fork.
 - **`wietty-server/`** is that process: a few lines of `main` on `WiettyCore` (`CoreRuntime`,
   its `onServerStop`, `RunLoop.main.run()`), a `tool` target copied into the app's
   `Contents/MacOS` beside `wietty-pty` and signed as it is, finding its frameworks through
