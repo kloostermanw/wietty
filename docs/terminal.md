@@ -1515,8 +1515,8 @@ session leader, but acquiring the ctty needs `ioctl(TIOCSCTTY)` and there is no 
 an ioctl. The failure is silent and does not look like a spawn bug: the shell reports `tty = ??` and
 `tpgid = 0`, cannot open `/dev/tty`, and has `monitor` off, so `^C` reaches nothing. The foreground
 command keeps running while the session echoes keystrokes and executes none of them, which reads as a
-hang. `forkpty` does the `setsid` and the `TIOCSCTTY` itself. A managed process is started the same way,
-through the one `PTYFork` that `RawPTY` uses too: `forkpty`, a session of its own and the pty as its
+hang. `forkpty` does the `setsid` and the `TIOCSCTTY` itself. A managed process is started the same
+way, through the one `PTYFork` that `RawPTY` uses too: `forkpty`, a session of its own and the pty as its
 controlling terminal. That is what ends it with a server that is killed (see "Limitations"): the
 master closes with the server and the kernel hangs the session up, which a child with no controlling
 terminal (zsh included) is not. The server is a session leader with no controlling terminal, and
@@ -1524,20 +1524,23 @@ such a process acquires a terminal it opens without `O_NOCTTY`, which would make
 process's pty the server's controlling terminal and every managed process a background group of it
 (a program that sets raw mode on its input could then be stopped with SIGTTOU or SIGTTIN).
 `forkpty` opens the slave in the child, so the parent acquires no terminal of its own. The session
-and the group are in place when a launch returns: `PTYFork.spawn` waits, for 100 ms at most, until
-the child leads its session, because a caller may signal the group at once and reads ESRCH as gone.
+and the group are in place when a launch returns: `PTYFork.spawn` waits, by the clock and for 100 ms
+at most, until the child leads its session, because a caller may signal the group at once and reads
+ESRCH as gone.
 
-**`killpg` fails with ESRCH until the child's `setsid` lands.** `forkpty` performs it inside the child,
-so between the parent returning from the fork and the child reaching that call the child is still in
-Wietty's own process group and `killpg(pid, ...)` signals nobody. A `terminate()` issued straight
-after `spawn` missed 5 times out of 5 with no delay and 0 times out of 5 with a 300 ms delay, leaving a
-live login shell with no terminal, and that is exactly the shape of `GhosttyService.open`'s two failure
-paths. `RawPTY.hangUp` therefore signals the group and the pid, the second being harmless afterwards
-(the child has no descendants yet in that window, and later it is a second `SIGHUP` to a process
-already being hung up). The hang up as a whole is skipped once the child has been collected, because
-signalling a reaped pid aims at whatever the kernel handed that number to next, and on this substrate
-that is the common case rather than an edge: `GhosttyService.reap` terminates a terminal precisely
-because its child just exited.
+**`killpg` fails with ESRCH until the child's `setsid` lands.** `forkpty` performs it inside the
+child, so between the parent returning from the fork and the child reaching that call the child is
+still in Wietty's own process group and `killpg(pid, ...)` signals nobody. Before `PTYFork.spawn`
+waited, a `terminate()` issued straight after `spawn` missed 5 times out of 5 with no delay and 0
+times out of 5 with a 300 ms delay, leaving a live login shell with no terminal, which is the shape
+of `GhosttyService.open`'s two failure paths. `PTYFork.spawn` now waits, by the clock and for 100 ms
+at most, until the child leads its session, so the window is closed before `spawn` returns.
+`RawPTY.hangUp` still signals the group and the pid, for a child slower than that bound, the second
+being harmless otherwise (the child has no descendants yet in that window, and later it is a second
+`SIGHUP` to a process already being hung up). The hang up as a whole is skipped once the child has
+been collected, because signalling a reaped pid aims at whatever the kernel handed that number to
+next, and on this substrate that is the common case rather than an edge: `GhosttyService.reap`
+terminates a terminal precisely because its child just exited.
 
 **A child inherits the parent's signal mask and dispositions across both fork and exec.** So the child
 resets every disposition to `SIG_DFL` and clears the mask before the exec, using only
@@ -1545,10 +1548,11 @@ async-signal-safe calls. This is measured, not defensive: the `xcodebuild test` 
 `SIGINT` and `SIGQUIT`, and a shell inheriting that mask can be neither interrupted nor hung up, which
 made `terminate()` a no-op under the test host. In production it would leak whatever signal state the
 process that launched Wietty happened to leave behind into the user's shell. A managed process,
-test or check (`PTYProcessLauncher`) gets the same, since it is started through the same `PTYFork`, and git and the other probes run
-through Foundation's `Process`, whose child starts with default dispositions and an
-empty mask by itself (`InheritedSignalTests` checks all three). Without that, a stop's `SIGINT` and
-`SIGTERM` would reach nothing that inherited them ignored, and the stop would wait out its grace.
+test or check (`PTYProcessLauncher`) gets the same, since it is started through the same `PTYFork`, and
+git and the other probes run through Foundation's `Process`, whose child starts with default
+dispositions and an empty mask by itself (`InheritedSignalTests` checks all three). Without that, a
+stop's `SIGINT` and `SIGTERM` would reach nothing that inherited them ignored, and the stop would
+wait out its grace.
 
 **A child inherits every descriptor that is not `FD_CLOEXEC`, and almost none in Wietty are.** So the
 child closes every descriptor from 3 up to `getdtablesize()`, read before the fork, and keeps only the
@@ -1865,9 +1869,13 @@ a socket that then stays silent forever.
 - **Terminals do not survive their server.** The PTYs are the server process's children. Quitting
   the window leaves them running. A server that stops (`server.stop`, SIGTERM or SIGINT) closes every
   terminal (`CoreRuntime.stop`, `GhosttyStack.shutDown`) and ends every managed process, and one
-  killed takes the terminals and the managed processes with it. The window's quit closes its panes on `NSApplication.willTerminateNotification`, synchronously, since an
-  object still alive at exit gets no `deinit` and every bridge's socket file would otherwise sit in the
-  temp directory until a server's sweep found its owner gone (`TerminalQuitTeardown`).
+  killed takes some of them with it: the kernel hangs up each terminal's shell and what runs in its
+  foreground, and a managed process's shell and what runs in its foreground. A program that ignores
+  SIGHUP survives, and so does a job put in the background (`sleep 300 &`) or started with `nohup`,
+  because the shell the hangup kills forwards nothing. The window's quit closes its panes on
+  `NSApplication.willTerminateNotification`, synchronously, since an object still alive at exit gets
+  no `deinit` and every bridge's socket file would otherwise sit in the temp directory until a
+  server's sweep found its owner gone (`TerminalQuitTeardown`).
 - **A viewer's snapshot does not carry the screen beneath an alternate screen.** A viewer that
   attaches while a full screen program runs gets that program's screen with no history, and a fresh
   snapshot when the program leaves it. Causes above, under "Serving the stream" and "The server's own
@@ -2264,13 +2272,15 @@ Every signal it handles (SIGTERM, SIGINT, SIGHUP, SIGPIPE) is caught by a handle
 never ignored: an ignored disposition is inherited across `exec` by every child, while a caught one
 is reset to the default there. A dispatch source still sees a caught SIGTERM or SIGINT, a caught
 SIGPIPE still turns a write into `EPIPE`, and SIGHUP and SIGPIPE do nothing more. A SIGKILL ends
-the terminals with the process (their ptys close, so each shell is sent SIGHUP) and leaves both
-socket files behind. A managed process is hung up the same way, since its pty is its controlling
-terminal as a shell's is (`PTYFork`); a program that ignores SIGHUP survives it, which is why
-`stop()` still ends them itself. Nothing has to clean them up: the lock went with the process, and the next server binds a new socket onto each path, which replaces
-the old one. A server that starts and stops writes nothing to standard output or standard error.
-It logs to the unified log as the core does, subsystem `eu.kloosterman.wietty`, category `server`:
-the settings directory it serves at the start, the cause of a stop by request or signal, and the
+the terminals with the process (their ptys close, so each shell and its foreground job are sent
+SIGHUP) and leaves both socket files behind. A managed process is hung up the same way, since its
+pty is its controlling terminal as a shell's is (`PTYFork`). What stays is a program that ignores
+SIGHUP and a job put in the background or started with `nohup`, since the shell, killed by the
+hangup, forwards nothing; that is why `stop()` still ends every managed process itself. Nothing has
+to clean the sockets up: the lock went with the process, and the next server binds a new socket onto
+each path, which replaces the old one. A server that starts and stops writes nothing to standard
+output or standard error. It logs to the unified log as the core does, subsystem
+`eu.kloosterman.wietty`, category `server`: the settings directory it serves at the start, the cause of a stop by request or signal, and the
 reason it could not start, each in the clear (none names a secret). That is where the reason of a
 server the app launched is found, since the app gives it `/dev/null` for its standard streams.
 

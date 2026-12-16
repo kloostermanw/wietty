@@ -10,18 +10,23 @@ import Foundation
 /// because every child the core starts closes every descriptor from 3 up.
 ///
 /// The session and the group are in place when `spawn` returns: `forkpty` makes them
-/// in the child, a moment after the fork, and `spawn` waits for that.
+/// in the child, a moment after the fork, and `spawn` waits for that, 100 ms at most.
+///
+/// What the hangup takes with a killed server is the session's leader and its
+/// foreground group. A program that ignores SIGHUP survives it, and so does a job the
+/// shell put in the background or started with `nohup`.
 ///
 /// One place for a terminal's shell (`RawPTY`) and a managed process's
 /// (`PTYProcessLauncher`), because what happens between the fork and the exec has to
 /// be the same for both and is easy to get wrong.
 package enum PTYFork {
-    /// How long `spawn` waits at most for the child's `setsid`, and how long it sleeps
-    /// between two looks. The group must exist when a launch returns, because a caller
-    /// may signal it at once and reads ESRCH as gone. A child that has not led its
-    /// session after the bound is left to its own pace.
-    private static let sessionWaitBound: useconds_t = 100_000
-    private static let sessionWaitStep: useconds_t = 100
+    /// How long `spawn` waits at most for the child's `setsid`, by the clock, and how
+    /// long it sleeps between two looks. The group must exist when a launch returns,
+    /// because a caller may signal it at once and reads ESRCH as gone. A child that has
+    /// not led its session by then is left to its own pace. The bound is a deadline
+    /// rather than a count of sleeps, since `usleep` oversleeps.
+    private static let sessionWaitBound: UInt64 = 100_000_000 // nanoseconds
+    private static let sessionWaitStep: useconds_t = 100 // microseconds
 
     /// - Parameters:
     ///   - shell: the executable, also `argv[0]`.
@@ -107,12 +112,11 @@ package enum PTYFork {
             // command it could not run.
             _exit(127)
         }
-        var waited: useconds_t = 0
-        while waited < sessionWaitBound {
+        let deadline = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + sessionWaitBound
+        while clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < deadline {
             let session = getsid(pid)
             if session == pid || session == -1 { break }
             usleep(sessionWaitStep)
-            waited += sessionWaitStep
         }
         return (master, pid)
     }
