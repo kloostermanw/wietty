@@ -152,8 +152,15 @@ struct WorkspaceSectionView: View {
             }
             if !local.header.collapsed {
                 failureBanner
-                if let status = Self.localStatusText(store.state) {
+                if let status = Self.localStatusText(store.state, offer: local.startOffer) {
                     statusLine(status)
+                    if local.startOffer != nil, store.state != .connected {
+                        Button(ServerLoss.startTitle, action: local.onStartServer)
+                            .controlSize(.small)
+                            .disabled(local.starting)
+                            .padding(.horizontal, 12)
+                            .padding(.bottom, 10)
+                    }
                 } else if store.state == .connected {
                     cards(Self.shown(store.workspaces, groups: store.groups)) {
                         card($0, source: .local, selectedRow: local.selection.localRow,
@@ -425,13 +432,19 @@ struct WorkspaceSectionView: View {
     ///
     /// `incompatible` cannot name a Mac to update, since both ends are this app. It
     /// can only happen to a window whose core is another build, and says so.
-    static func localStatusText(_ state: WorkspaceStoreState) -> String? {
+    ///
+    /// An `offer` (the server was stopped, died again or did not start) replaces the
+    /// line of an unreachable or unauthorized store with its own sentence
+    /// (`ServerLoss.text`); a connected or connecting store never says it.
+    static func localStatusText(_ state: WorkspaceStoreState, offer: ServerLoss.Reason?) -> String? {
         switch state {
         case .connecting, .connected: return nil
         case let .incompatible(server, client):
             return "Incompatible: Wietty's core speaks version \(server) of the control channel, "
                 + "and this window version \(client). Quit Wietty and open it again."
-        case .unauthorized, .unreachable: return statusText(state, name: "This Mac")
+        case .unauthorized, .unreachable:
+            if let offer { return ServerLoss.text(offer) }
+            return statusText(state, name: "This Mac")
         }
     }
 }
@@ -448,6 +461,12 @@ struct LocalSection {
     let header: LocalSectionHeader
     /// What the pane shows, for the row and the process row a card marks.
     let selection: PaneSelection
+    /// Why the section offers Start Server (`ServerRuntime.startOffer`), nil for no offer.
+    let startOffer: ServerLoss.Reason?
+    /// Whether a stop, a restart or a launch is under way: the button is disabled.
+    let starting: Bool
+    /// Start Server was pressed.
+    let onStartServer: () -> Void
 }
 
 /// What a section header's group picker does, built by `ContentView` for each

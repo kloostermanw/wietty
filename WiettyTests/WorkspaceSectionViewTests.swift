@@ -196,7 +196,7 @@ import WiettyShared
         let defaults = UserDefaults(suiteName: "test.\(UUID().uuidString)")!
         let local = LocalSection(
             header: .resolve(hasRemoteConnections: false, storedCollapsed: false),
-            selection: .none)
+            selection: .none, startOffer: nil, starting: false, onStartServer: {})
         var section = WorkspaceSectionView(
             store: served.store, local: local, sections: SectionCollapseState(defaults: defaults),
             actions: .everything(), busy: SectionBusy(), requests: SectionRequests(),
@@ -422,7 +422,7 @@ import WiettyShared
         if local {
             let place = LocalSection(
                 header: .resolve(hasRemoteConnections: false, storedCollapsed: false),
-                selection: .none)
+                selection: .none, startOffer: nil, starting: false, onStartServer: {})
             section = WorkspaceSectionView(store: served.store, local: place, sections: sections,
                                            actions: .everything(), busy: SectionBusy(),
                                            requests: SectionRequests(), groupActions: .none)

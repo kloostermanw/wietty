@@ -1,13 +1,17 @@
 import Foundation
 import WiettyShared
 
-/// The two things this window asks of the server's process: stop, and stop and start
-/// again. Both go through the local store's `server.stop`, so the server closes its own
+/// What this window asks of the server's process: stop, and stop and start again (both
+/// through the local store's `server.stop`), and what it does about a server it lost
+/// (`lost`, `startServer`). The first two go through the local store's `server.stop`, so the server closes its own
 /// terminals (and ends every managed process, test and check); nothing here signals a
 /// process.
 ///
+/// `lost` and `startServer` launch a server (`ServerRuntime.findOrLaunch`), the first for
+/// one that died, the second for the section's Start Server.
+///
 /// Used by the app menu's Quit and Stop Server (`stopAndQuit`) and by the alert's
-/// Restart Server for a server of another build (`restart`). One of the two runs at a
+/// Restart Server for a server of another build (`restart`). One of the four runs at a
 /// time (`ServerRuntime.isControlling`): another started meanwhile does nothing.
 @MainActor
 struct ServerControl {
@@ -57,6 +61,63 @@ struct ServerControl {
     var requestWait: @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) }
     /// The clock that says how much of the budget the request took.
     var now: @MainActor () -> ContinuousClock.Instant = { .now }
+    /// The wall clock, for the gap between two launches for a death.
+    var date: @MainActor () -> Date = { Date() }
+
+    /// How many waits of `ServerRuntime.probeInterval` pass between the store's drop and
+    /// the reading of the server's presence: 250 ms. A server that stops closes its
+    /// connections a moment before it removes its socket file, so a connect made at once
+    /// would find the file and take a stop for a death.
+    static let settle = 5
+
+    /// What the window did about a server it lost.
+    enum Loss: Equatable {
+        /// A server answers, or this window does not act (a test host).
+        case nothing
+        /// A stop, a restart or a launch of this window was under way: its own doing.
+        case busy
+        /// The server had died and a new one answers.
+        case relaunched
+        /// The server had died and no new one came up (`ServerRuntime.failure`).
+        case failed
+        /// The section offers Start Server.
+        case offered(ServerLoss.Reason)
+    }
+
+    /// The local store dropped from connected: finds out why, and launches a server
+    /// that died (`ServerLoss.step`). The store is left alone: its own retry reconnects.
+    func lost() async -> Loss {
+        guard runtime.reacts else { return .nothing }
+        guard runtime.beginControlling() else { return .busy }
+        defer { runtime.endControlling() }
+        await sleep(ServerRuntime.probeInterval * Self.settle)
+        switch ServerLoss.step(presence: runtime.presence(), lastRelaunch: runtime.lastRelaunch, now: date()) {
+        case .nothing:
+            return .nothing
+        case .offerStart(let reason):
+            runtime.offerStart(reason)
+            return .offered(reason)
+        case .relaunch:
+            runtime.noteRelaunch(at: date())
+            guard await runtime.findOrLaunch() else {
+                runtime.offerStart(.notStarted)
+                return .failed
+            }
+            return .relaunched
+        }
+    }
+
+    /// Start Server: launches a server whatever the time since the last one. False when
+    /// a control was under way or none came up (`ServerRuntime.failure`).
+    func startServer() async -> Bool {
+        guard runtime.beginControlling() else { return false }
+        defer { runtime.endControlling() }
+        guard await runtime.findOrLaunch() else {
+            runtime.offerStart(.notStarted)
+            return false
+        }
+        return true
+    }
 
     /// Asks the server to stop and waits until its socket no longer answers, in all at
     /// most `limit` waits of `ServerRuntime.probeInterval`. Returns at once when there is

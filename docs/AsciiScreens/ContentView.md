@@ -140,6 +140,25 @@ which it does not replace:
   (the app menu; the place of the new item is SwiftUI's, not pinned by a test)
 ```
 
+A server that is lost while the window is open is the local section's line. When the store drops
+from connected, the window waits 250 ms (`ServerControl.settle`), because a server that stops
+closes its connections a moment before it removes its socket file, then reads whether a server
+answers (`ServerControl.lost`). A server that died is launched once, and the window says "The
+server stopped unexpectedly and was started again. Its terminals ended."; a second death within
+60 seconds is not launched, and the window says "The server stopped unexpectedly again and was not
+started.". A server that was stopped, or that died again, is offered instead: the local section
+draws a line and a button under its header, and the button is disabled while a stop, a restart or
+a launch is under way.
+
+```
+│ ▾ This Mac                       │
+│   The server was stopped.        │
+│   [ Start Server ]               │
+```
+
+The line is "The server was stopped.", "The server stopped unexpectedly." or "The server is not
+running." (a launch that brought no server up). A connected store draws its cards and no offer.
+
 ⌘Q closes the window only and leaves the server running. Quit and Stop Server sends
 `server.stop` on the local store, waits at most two seconds in all for the answer and for
 the server's control socket to go, then quits the ordinary way (`NSApp.terminate`), so the panes are closed as

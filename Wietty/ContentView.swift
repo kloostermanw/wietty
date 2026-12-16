@@ -212,9 +212,11 @@ struct ContentView: View {
             followRemoteEvents()
         }
         // A server answers after all (one that came up after the wait gave up): the
-        // stored failure goes. An alert still up is left as it is.
-        .onChange(of: localWorkspaces.state == .connected) { _, connected in
-            if connected { runtime.serverAnswered() }
+        // stored failure goes. An alert still up is left as it is. The store dropping
+        // from connected is a lost server: one that died is launched again, and a stop
+        // or a second death is offered in the section.
+        .onChange(of: localWorkspaces.state == .connected) { was, connected in
+            if connected { runtime.serverAnswered() } else if was { serverLost() }
         }
         // No server came up (`runtime.failure`), known once `runtime.start` has waited,
         // after the launch's sentence. A sentence still shown is kept
@@ -579,6 +581,26 @@ struct ContentView: View {
         }
     }
 
+    /// The local store dropped: a server that died is launched again and the window
+    /// says so; one that died again says so and is offered in the section. A launch
+    /// that failed is `runtime.failure`, said by its own `.onChange`.
+    private func serverLost() {
+        let control = ServerControl(store: localWorkspaces, runtime: runtime)
+        Task {
+            switch await control.lost() {
+            case .relaunched: windowNotice.serverFailed(ServerLoss.relaunchedSentence)
+            case .offered(.diedAgain): windowNotice.serverFailed(ServerLoss.diedAgainSentence)
+            case .nothing, .busy, .failed, .offered: break
+            }
+        }
+    }
+
+    /// Start Server, from the local section.
+    private func startServer() {
+        let control = ServerControl(store: localWorkspaces, runtime: runtime)
+        Task { _ = await control.startServer() }
+    }
+
     /// What the alert shows now, or nil for no alert. The local store's notices
     /// count for none while it has no `notices` part.
     private var shownAlert: ShownAlert? {
@@ -762,7 +784,9 @@ struct ContentView: View {
     private var localSection: some View {
         WorkspaceSectionView(
             store: localWorkspaces,
-            local: LocalSection(header: localHeader, selection: paneSelection),
+            local: LocalSection(header: localHeader, selection: paneSelection,
+                               startOffer: runtime.startOffer, starting: runtime.isControlling,
+                               onStartServer: startServer),
             sections: sections,
             actions: localActions(),
             busy: localBusy,
