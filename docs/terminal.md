@@ -1516,8 +1516,8 @@ an ioctl. The failure is silent and does not look like a spawn bug: the shell re
 `tpgid = 0`, cannot open `/dev/tty`, and has `monitor` off, so `^C` reaches nothing. The foreground
 command keeps running while the session echoes keystrokes and executes none of them, which reads as a
 hang. `forkpty` does the `setsid` and the `TIOCSCTTY` itself. A managed process is started the same
-way, through the one `PTYFork` that `RawPTY` uses too: `forkpty`, a session of its own and the pty as its
-controlling terminal. That is what ends it with a server that is killed (see "Limitations"): the
+way, through the one `PTYFork` that `RawPTY` uses too: `forkpty`, a session of its own and the pty
+as its controlling terminal. That is what ends it with a server that is killed (see "Limitations"): the
 master closes with the server and the kernel hangs the session up, which a child with no controlling
 terminal (zsh included) is not. The server is a session leader with no controlling terminal, and
 such a process acquires a terminal it opens without `O_NOCTTY`, which would make the first managed
@@ -1548,8 +1548,8 @@ async-signal-safe calls. This is measured, not defensive: the `xcodebuild test` 
 `SIGINT` and `SIGQUIT`, and a shell inheriting that mask can be neither interrupted nor hung up, which
 made `terminate()` a no-op under the test host. In production it would leak whatever signal state the
 process that launched Wietty happened to leave behind into the user's shell. A managed process,
-test or check (`PTYProcessLauncher`) gets the same, since it is started through the same `PTYFork`, and
-git and the other probes run through Foundation's `Process`, whose child starts with default
+test or check (`PTYProcessLauncher`) gets the same, since it is started through the same `PTYFork`,
+and git and the other probes run through Foundation's `Process`, whose child starts with default
 dispositions and an empty mask by itself (`InheritedSignalTests` checks all three). Without that, a
 stop's `SIGINT` and `SIGTERM` would reach nothing that inherited them ignored, and the stop would
 wait out its grace.
@@ -2280,8 +2280,8 @@ hangup, forwards nothing; that is why `stop()` still ends every managed process 
 to clean the sockets up: the lock went with the process, and the next server binds a new socket onto
 each path, which replaces the old one. A server that starts and stops writes nothing to standard
 output or standard error. It logs to the unified log as the core does, subsystem
-`eu.kloosterman.wietty`, category `server`: the settings directory it serves at the start, the cause of a stop by request or signal, and the
-reason it could not start, each in the clear (none names a secret). That is where the reason of a
+`eu.kloosterman.wietty`, category `server`: the settings directory it serves at the start, the
+cause of a stop by request or signal, and the reason it could not start, each in the clear (none names a secret). That is where the reason of a
 server the app launched is found, since the app gives it `/dev/null` for its standard streams.
 
 **Its run loop** is the main run loop (`RunLoop.main.run()`). The core runs on the main actor, which
