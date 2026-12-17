@@ -7,8 +7,10 @@ window, kept in sync with the SwiftUI view.
 
 Under both halves of the window, the sidebar and the right column alike. It reports
 on the app rather than on whatever the pane shows, so it does not belong to the right
-column the way `NavBarView` does. `ContentView` attaches it as a bottom safe area
-inset of the whole row, with a `Divider` along its top edge. It attaches it through
+column the way `NavBarView` does. `ContentView` stacks it under the whole row
+(`StatusBarStack`), with a `Divider` along its top edge. It is not a safe area inset,
+because an inset reaches the sidebar's scroll view, which then lays the list out
+under its own scroll bar (see `ContentView.md`). It is drawn through
 `StatusBarContainer`, which reads the local section's store and the memory monitor in
 its own body, so a memory sample or a process starting redraws the bar and not the
 whole window.
