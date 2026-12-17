@@ -1,5 +1,7 @@
-import Testing
 import Foundation
+import Testing
+import WiettyCore
+import WiettyShared
 @testable import Wietty
 
 @MainActor @Suite struct ConfigSyncStoreTests {
@@ -8,7 +10,7 @@ import Foundation
     }
 
     private func tempFolder() -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let url = TestScratch.root.appendingPathComponent(UUID().uuidString)
         try! FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }
@@ -18,11 +20,11 @@ import Foundation
         fake.handles = [TerminalHandle(sessionId: "s1", windowId: "w1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
         let folder = tempFolder()
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
         await store.openClaude(for: store.projects[0])
 
         #expect(store.isSyncEnabled(store.projects[0]) == false)
-        store.enableConfigSync(for: store.projects[0])
+        try store.enableConfigSync(for: store.projects[0].id)
         #expect(store.isSyncEnabled(store.projects[0]) == true)
 
         let config = try ConfigFile.read(in: folder)
@@ -37,8 +39,8 @@ import Foundation
         ]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
         let folder = tempFolder()
-        store.addProject(url: folder)
-        store.enableConfigSync(for: store.projects[0])
+        try store.addProject(url: folder)
+        try store.enableConfigSync(for: store.projects[0].id)
 
         await store.openTerminal(for: store.projects[0])
         var config = try ConfigFile.read(in: folder)
@@ -49,12 +51,31 @@ import Foundation
         #expect(config?.terminals == ["server"])
     }
 
+    @Test func aStructuralChangeWhoseFileIsGoneTurnsSyncOffLikeTheWatcher() async throws {
+        let fake = FakeTerminalService()
+        fake.handles = [TerminalHandle(sessionId: "s1", windowId: "w1")]
+        let store = ProjectStore(defaults: makeDefaults(), service: fake)
+        let folder = tempFolder()
+        try store.addProject(url: folder)
+        let id = store.projects[0].id
+        try store.enableConfigSync(for: id)
+        await store.openTerminal(for: store.projects[0])
+        try FileManager.default.removeItem(at: ConfigFile.url(in: folder))
+        #expect(store.configSyncEnabled.contains(id))
+
+        store.rename(store.projects[0].terminals[0], in: store.projects[0], to: "server")
+
+        #expect(!store.configSyncEnabled.contains(id))
+        #expect(!ConfigFile.exists(in: folder))
+        #expect(store.notices.messages.last == nil)
+    }
+
     @Test func noFileMeansNoWrite() async throws {
         let fake = FakeTerminalService()
         fake.handles = [TerminalHandle(sessionId: "s1", windowId: "w1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
         let folder = tempFolder()
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
 
         await store.openTerminal(for: store.projects[0])
         #expect(ConfigFile.exists(in: folder) == false)
@@ -71,7 +92,7 @@ import Foundation
             ),
             in: folder
         )
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
         #expect(store.projects[0].terminals.map(\.slot) == ["claude1", "Terminal 1"])
         #expect(store.projects[0].terminals[0].kind == .claude)
         #expect(store.projects[0].terminals[0].sessionId == "")
@@ -85,8 +106,8 @@ import Foundation
         ]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
         let folder = tempFolder()
-        store.addProject(url: folder)
-        store.enableConfigSync(for: store.projects[0])
+        try store.addProject(url: folder)
+        try store.enableConfigSync(for: store.projects[0].id)
         await store.openClaude(for: store.projects[0]) // slot "Claude 1", session s1
         await store.openClaude(for: store.projects[0]) // slot "Claude 2", session s2
 
@@ -112,7 +133,7 @@ import Foundation
             WorkspaceConfig(name: nil, agents: [], terminals: ["Terminal 1"]),
             in: folder
         )
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
 
         await store.activate(store.projects[0].terminals[0], in: store.projects[0])
         #expect(store.projects[0].terminals[0].sessionId == "opened-1")
@@ -129,11 +150,11 @@ import Foundation
             WorkspaceConfig(name: nil, agents: [], terminals: ["Terminal 1"]),
             in: folder
         )
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
 
         await store.activate(store.projects[0].terminals[0], in: store.projects[0])
         #expect(fake.focusCalls.isEmpty)
-        #expect(store.lastError == nil)
+        #expect(store.notices.messages.last == nil)
         #expect(store.projects[0].terminals[0].sessionId == "opened-1")
     }
 
@@ -155,7 +176,7 @@ import Foundation
             WorkspaceConfig(name: nil, agents: [], terminals: ["Terminal 1"]),
             in: folder
         )
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
 
         await store.activate(store.projects[0].terminals[0], in: store.projects[0])
         #expect(store.projects[0].terminals[0].sessionId == "opened-1")
@@ -178,7 +199,7 @@ import Foundation
             WorkspaceConfig(name: nil, agents: [.init(slot: "Claude 1", type: "claude")], terminals: []),
             in: folder
         )
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
 
         await store.activate(store.projects[0].terminals[0], in: store.projects[0])
         #expect(fake.openCalls.map(\.command) == [nil])
@@ -197,7 +218,7 @@ import Foundation
             WorkspaceConfig(name: nil, agents: [], terminals: ["Terminal 1"]),
             in: folder
         )
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
 
         #expect(store.projects[0].terminals[0].sessionId.isEmpty)
         #expect(store.currentPaneId(of: store.projects[0].terminals[0]) == nil)
@@ -214,11 +235,11 @@ import Foundation
             WorkspaceConfig(name: nil, agents: [], terminals: ["Terminal 1"]),
             in: folder
         )
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
 
         await store.closeTerminal(store.projects[0].terminals[0], in: store.projects[0])
         #expect(fake.closeCalls.isEmpty)
-        #expect(store.lastError == nil)
+        #expect(store.notices.messages.last == nil)
         #expect(store.projects[0].terminals.isEmpty)
     }
 
@@ -227,8 +248,8 @@ import Foundation
         fake.handles = [TerminalHandle(sessionId: "s1", windowId: "w1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
         let folder = tempFolder()
-        store.addProject(url: folder)
-        store.enableConfigSync(for: store.projects[0])
+        try store.addProject(url: folder)
+        try store.enableConfigSync(for: store.projects[0].id)
         let id = store.projects[0].id
 
         // External edit adds a terminal, then simulate the watcher firing.
@@ -239,7 +260,7 @@ import Foundation
         store.configFileDidChange(id)
         #expect(store.configChangedOnDisk.contains(id))
 
-        store.applyConfigChanges(for: store.projects[0])
+        try store.applyConfigChanges(for: store.projects[0].id)
         #expect(store.configChangedOnDisk.contains(id) == false)
         #expect(store.projects[0].terminals.map(\.slot) == ["Terminal 1"])
     }
@@ -251,7 +272,7 @@ import Foundation
             WorkspaceConfig(name: "old", agents: [], terminals: []),
             in: folder
         )
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
         let id = store.projects[0].id
         #expect(store.projects[0].name == "old")
 
@@ -263,7 +284,7 @@ import Foundation
         store.configFileDidChange(id)
         #expect(store.configChangedOnDisk.contains(id))
 
-        store.applyConfigChanges(for: store.projects[0])
+        try store.applyConfigChanges(for: store.projects[0].id)
         #expect(store.configChangedOnDisk.contains(id) == false)
         #expect(store.projects[0].name == "new")
     }
@@ -273,8 +294,8 @@ import Foundation
         fake.handles = [TerminalHandle(sessionId: "s1", windowId: "w1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
         let folder = tempFolder()
-        store.addProject(url: folder)
-        store.enableConfigSync(for: store.projects[0])
+        try store.addProject(url: folder)
+        try store.enableConfigSync(for: store.projects[0].id)
         let id = store.projects[0].id
 
         await store.openTerminal(for: store.projects[0]) // app write updates lastConfigData
@@ -285,8 +306,8 @@ import Foundation
     @Test func fileDeleteDisablesSync() async throws {
         let store = ProjectStore(defaults: makeDefaults(), service: FakeTerminalService())
         let folder = tempFolder()
-        store.addProject(url: folder)
-        store.enableConfigSync(for: store.projects[0])
+        try store.addProject(url: folder)
+        try store.enableConfigSync(for: store.projects[0].id)
         let id = store.projects[0].id
 
         try FileManager.default.removeItem(at: ConfigFile.url(in: folder))
@@ -302,7 +323,7 @@ import Foundation
             WorkspaceConfig(name: "laravel-test", agents: [], terminals: []),
             in: folder
         )
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
         #expect(store.projects[0].name == "laravel-test")
     }
 
@@ -313,7 +334,7 @@ import Foundation
             WorkspaceConfig(name: nil, agents: [], terminals: []),
             in: folder
         )
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
         #expect(store.projects[0].name == folder.lastPathComponent)
     }
 
@@ -326,7 +347,7 @@ import Foundation
             WorkspaceConfig(name: "keep-me", agents: [], terminals: ["Terminal 1"]),
             in: folder
         )
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
 
         await store.openTerminal(for: store.projects[0])
 
@@ -343,7 +364,7 @@ import Foundation
             WorkspaceConfig(name: "round-trip", agents: [], terminals: []),
             in: folder
         )
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
 
         await store.openTerminal(for: store.projects[0])
         let config = try ConfigFile.read(in: folder)
@@ -354,8 +375,8 @@ import Foundation
     @Test func recreatedFileAfterDeleteRaisesSignalAgain() async throws {
         let store = ProjectStore(defaults: makeDefaults(), service: FakeTerminalService())
         let folder = tempFolder()
-        store.addProject(url: folder)
-        store.enableConfigSync(for: store.projects[0])
+        try store.addProject(url: folder)
+        try store.enableConfigSync(for: store.projects[0].id)
         let id = store.projects[0].id
 
         try FileManager.default.removeItem(at: ConfigFile.url(in: folder))
@@ -375,8 +396,8 @@ import Foundation
         fake.handles = [TerminalHandle(sessionId: "s1", windowId: "w1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
         let folder = tempFolder()
-        store.addProject(url: folder)
-        store.enableConfigSync(for: store.projects[0])
+        try store.addProject(url: folder)
+        try store.enableConfigSync(for: store.projects[0].id)
         let id = store.projects[0].id
 
         try ConfigFile.write(
@@ -387,25 +408,27 @@ import Foundation
         #expect(store.configChangedOnDisk.contains(id))
 
         try Data("{ not json".utf8).write(to: ConfigFile.url(in: folder))
-        store.applyConfigChanges(for: store.projects[0])
+        try store.applyConfigChanges(for: store.projects[0].id)
         #expect(store.configChangedOnDisk.contains(id))
-        #expect(store.lastError != nil)
+        #expect(store.configReadErrors[id] != nil)
+        #expect(store.notices.messages.last == nil)
     }
 
-    /// The alert shows `lastError` alone, with nothing around it to say which
+    /// The alert shows a notice's sentence alone, with nothing around it to say which
     /// workspace it came from, and a watcher can fire it for a workspace the user
     /// is not looking at. So the folder has to be named in the message itself.
     @Test func aBadConfigFileNamesItsWorkspaceAndTheMissingKey() throws {
         let store = ProjectStore(defaults: makeDefaults(), service: FakeTerminalService())
         let folder = tempFolder()
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
 
         try Data("""
         { "name": "x", "agents": [], "iterm": ["Terminal 1"] }
         """.utf8).write(to: ConfigFile.url(in: folder))
         #expect(store.reconcileWithFile(store.projects[0].id) == false)
 
-        let message = try #require(store.lastError)
+        let message = try #require(store.configReadErrors[store.projects[0].id])
+        #expect(store.notices.messages.last == nil)
         #expect(message.contains(folder.lastPathComponent))
         #expect(message.contains("terminals"))
     }
@@ -423,9 +446,9 @@ import Foundation
             WorkspaceConfig(name: nil, agents: [], terminals: ["Terminal 1"], processes: processes),
             in: folder
         )
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
         // The definitions carry commands, so the file waits to be agreed to.
-        store.approvePendingConfig()
+        try store.approveAllPending()
         #expect(store.projects[0].configProcesses == processes)
 
         // Trigger an emit (a structural mutation with sync already on, since
@@ -448,9 +471,9 @@ import Foundation
             WorkspaceConfig(name: nil, agents: [], terminals: ["Terminal 1"], tests: tests),
             in: folder
         )
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
         // The definitions carry commands, so the file waits to be agreed to.
-        store.approvePendingConfig()
+        try store.approveAllPending()
         #expect(store.projects[0].configTests == tests)
 
         // Trigger an emit (a structural mutation with sync already on, since
@@ -468,7 +491,7 @@ import Foundation
         fake.handles = [TerminalHandle(sessionId: "s1", windowId: "w1")]
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
         let folder = tempFolder()
-        store.addProject(url: folder)
+        try store.addProject(url: folder)
         await store.openClaude(for: store.projects[0])
 
         let ref = store.projects[0].terminals[0]
@@ -476,44 +499,5 @@ import Foundation
 
         #expect(store.projects[0].terminals[0].label == "fix bug")
         #expect(store.projects[0].terminals[0].slot == "Claude 1")
-    }
-
-    @Test func workspaceCardAcceptsSyncParameters() async {
-        let fake = FakeTerminalService()
-        fake.handles = [TerminalHandle(sessionId: "s1", windowId: "w1")]
-        let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: tempFolder())
-        let project = store.projects[0]
-        _ = WorkspaceCardView(
-            project: project,
-            collapsed: false,
-            gitInfo: nil,
-            runState: { store.runState(for: $0) },
-            needsAttention: { store.attention.contains($0.id) },
-            syncEnabled: store.isSyncEnabled(project),
-            configChanged: store.configChangedOnDisk.contains(project.id),
-            isLocalOnly: { store.localOnlyTerminals.contains($0.id) },
-            onActivate: { _ in },
-            onRestartTerminal: { _ in },
-            onRenameTerminal: { _ in },
-            onRemoveTerminal: { _ in },
-            onCloseTerminal: { _ in },
-            onOpenTerminal: {},
-            onOpenClaude: {},
-            onRemoveProject: {},
-            onToggleCollapsed: {},
-            onEnableSync: {},
-            onApplyConfig: {},
-            processes: [],
-            onProcessStart: { _ in },
-            onProcessStop: { _ in },
-            onProcessRestart: { _ in },
-            onProcessKill: { _ in },
-            onOpenProcessLog: { _ in },
-            tests: [],
-            onTestRun: { _ in },
-            onTestRunAll: {},
-            onOpenTestLog: { _ in }
-        )
     }
 }

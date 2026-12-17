@@ -1,4 +1,5 @@
 import SwiftUI
+import WiettyCore
 
 /// The colours the sidebar can be given from Settings.
 ///
@@ -8,8 +9,9 @@ import SwiftUI
 /// `~/.config/wietty/config` returns to, so setting a colour to nil removes its line
 /// rather than writing an empty one.
 ///
-/// A value type held on `ProjectStore` like `CheckIntervals`: persisted as scalar
-/// keys, so the reader and writer round-trip through the same `SettingsKeys` names.
+/// A value type held on `UIPreferences`, persisted as scalar keys like the core's
+/// `CheckIntervals`, so the reader and writer round-trip through the same `SettingsKeys`
+/// names.
 struct SidebarColors: Equatable {
     var background: Color?
     var foreground: Color?

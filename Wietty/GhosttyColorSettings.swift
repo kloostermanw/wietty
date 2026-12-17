@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import SwiftUI
+import WiettyCore
 
 /// The Settings window's control over the terminal's colours, written to
 /// `GhosttyOverrideFile` (`~/.config/wietty/ghostty.cfg`) and applied by asking the
@@ -17,7 +18,7 @@ import SwiftUI
 final class GhosttyColorSettings {
     /// Strong, and nil only for the launch with no libghostty at all, for the same
     /// reasons as `DesktopNotificationSetting.host`.
-    private let host: (any TerminalSurfaceHosting)?
+    private let host: (any GhosttyConfiguring)?
     private let file: GhosttyOverrideFile
 
     /// Why the last write failed, for the one thing the user can act on: `~/.config`
@@ -32,7 +33,7 @@ final class GhosttyColorSettings {
     /// one, so a well reading through it would register no dependency and not redraw.
     private(set) var colors: [String: Color] = [:]
 
-    init(host: (any TerminalSurfaceHosting)?, file: GhosttyOverrideFile = GhosttyOverrideFile()) {
+    init(host: (any GhosttyConfiguring)?, file: GhosttyOverrideFile = GhosttyOverrideFile()) {
         self.host = host
         self.file = file
         refresh()

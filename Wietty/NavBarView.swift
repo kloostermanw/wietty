@@ -1,4 +1,5 @@
 import SwiftUI
+import WiettyCore
 import WiettyShared
 
 /// The bar across the top of the window's right half, above the pane.
@@ -15,11 +16,13 @@ import WiettyShared
 /// disappeared would move the whole pane height with it, which is a jump for the
 /// terminal underneath every time a selection is cleared.
 struct NavBarView: View {
-    let store: ProjectStore
-    /// Observed, not read once: a remote workspace's name arrives in a snapshot and
-    /// can change while its session is on screen.
-    @ObservedObject var remoteWorkspaces: RemoteWorkspacesController
+    /// `@Observable`, as its stores are, so the bar is drawn again when a remote
+    /// workspace's name arrives or changes while one of its rows is on screen.
+    let remoteWorkspaces: WorkspaceStoresController
     let selection: PaneSelection
+    /// This Mac's section store, which names the workspace of a local row, log or
+    /// page. Nil, or a store with no state, names none of them.
+    var localWorkspaces: WorkspaceStore?
     let onOpenSettings: () -> Void
 
     /// The bar's own height, so an empty bar takes the same room as a full one.
@@ -37,7 +40,22 @@ struct NavBarView: View {
     }
 
     private var title: String? {
-        NavBarTitle.line(for: selection, projects: store.projects, remote: remoteOrigin)
+        NavBarTitle.line(for: selection, local: localWorkspaces?.workspaces ?? [], remote: remoteOrigin,
+                         workspace: workspaceOrigin)
+    }
+
+    /// The name of a page's workspace, from the store of the page's section. Nil while
+    /// that store has no state or lacks the workspace.
+    private func workspaceOrigin(_ page: WorkspaceAddress) -> PaneOrigin? {
+        switch page.section {
+        case .local:
+            return localWorkspaces?.workspaces.first { $0.id == page.workspace }
+                .map { PaneOrigin(workspace: $0.name) }
+        case let .connection(id):
+            guard let remoteStore = remoteWorkspaces.stores[id], let connection = remoteStore.connection,
+                  let found = remoteStore.workspaces.first(where: { $0.id == page.workspace }) else { return nil }
+            return PaneOrigin(workspace: found.name, connection: connection.name)
+        }
     }
 
     var body: some View {
@@ -67,14 +85,15 @@ struct NavBarView: View {
         .background(WindowDragArea())
     }
 
-    /// The connection's name and the workspace holding that session, from the live
-    /// snapshot. Nil while a connection is still connecting, and for a session that
-    /// has left the snapshot, which is what leaves the bar empty rather than stale.
-    private func remoteOrigin(_ session: RemoteSessionRef) -> PaneOrigin? {
-        guard let remoteStore = remoteWorkspaces.stores[session.connectionId] else { return nil }
-        guard let workspace = remoteStore.workspaces.first(where: { workspace in
-            workspace.sessions.contains { $0.sessionId == session.sessionId }
-        }) else { return nil }
-        return PaneOrigin(workspace: workspace.name, connection: remoteStore.connection.name)
+    /// The connection's name and the workspace holding that row, from the live
+    /// state. Nil while a connection has no state yet, and for a row that has left
+    /// it, which is what leaves the bar empty rather than stale. A restart changes
+    /// nothing here: the row keeps its id and its workspace.
+    private func remoteOrigin(_ row: RowAddress) -> PaneOrigin? {
+        guard let connectionId = row.connection,
+              let remoteStore = remoteWorkspaces.stores[connectionId],
+              let connection = remoteStore.connection,
+              let found = SelectedRow.find(row.terminal, in: remoteStore.workspaces) else { return nil }
+        return PaneOrigin(workspace: found.workspace.name, connection: connection.name)
     }
 }

@@ -1,20 +1,38 @@
-import SwiftUI
 import AppKit
+import SwiftUI
+import WiettyCore
+import WiettyShared
 
-/// Reads the store and the memory monitor itself and hands `StatusBarView` plain
+/// Reads the local store and the memory monitor itself and hands `StatusBarView` plain
 /// values. Observation tracks what a body reads, so reading them here rather than in
 /// `ContentView.body` means a memory sample or a process starting redraws this bar,
 /// not the whole window.
 struct StatusBarContainer: View {
-    let store: ProjectStore
+    /// This Mac's section's store, whose channel state the counts are made from and
+    /// whose `settings` part carries the MCP status (stopped while it has none).
+    let local: WorkspaceStore
+    /// The local section's requests: a refused Restart is the section's banner.
+    let requests: SectionRequests
     let memory: AppMemoryMonitor
-    let onRestartMCPServer: () -> Void
+
+    /// What runs on this Mac, from the local store's state, and nothing while the store
+    /// is not connected: what it still holds is the last state of a server that is gone.
+    @MainActor static func counts(of local: WorkspaceStore) -> RunningProcessCounts {
+        guard local.state == .connected else {
+            return RunningProcessCounts.make(workspaces: [], jobs: [])
+        }
+        return RunningProcessCounts.make(workspaces: local.workspaces, jobs: local.jobs ?? [])
+    }
 
     var body: some View {
-        StatusBarView(mcpStatus: store.mcpStatus,
-                      runningProcesses: store.runningProcessCounts,
+        let server = ServerSettingsContent.resolve(of: local)
+        StatusBarView(mcpStatus: server.mcpStatus,
+                      runningProcesses: Self.counts(of: local),
                       memoryBytes: memory.footprintBytes,
-                      onRestartMCPServer: onRestartMCPServer)
+                      restartEnabled: server.acceptsChanges,
+                      onRestartMCPServer: { [local, requests] in
+                          ServerSettingsEdits.restartMCP(on: local, requests: requests)
+                      })
     }
 }
 
@@ -36,6 +54,8 @@ struct StatusBarView: View {
     /// Nil until the first sample, or if the kernel would not report it; the item is
     /// left out rather than showing a made up number.
     let memoryBytes: UInt64?
+    /// False while the local store has no `settings` part, as the MCP tab's Restart.
+    var restartEnabled = true
     let onRestartMCPServer: () -> Void
 
     /// The bar's own height, which `SidebarWidth.windowMinimumHeight` adds in.
@@ -70,6 +90,7 @@ struct StatusBarView: View {
                     .imageScale(.small)
             }
             .buttonStyle(.borderless)
+            .disabled(!restartEnabled)
             .help("Restart the MCP server")
             .accessibilityLabel("Restart MCP server")
         }
@@ -77,6 +98,7 @@ struct StatusBarView: View {
         .help(mcpStatus.detail)
         .contextMenu {
             Button("Restart MCP Server", action: onRestartMCPServer)
+                .disabled(!restartEnabled)
             if let url = mcpStatus.endpointURL {
                 Button("Copy Endpoint URL") {
                     NSPasteboard.general.clearContents()

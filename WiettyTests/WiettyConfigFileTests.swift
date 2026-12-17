@@ -1,5 +1,6 @@
-import Testing
 import Foundation
+import Testing
+import WiettyCore
 @testable import Wietty
 
 /// The `~/.config/wietty/config` file I/O, in isolation from any setting that lives
@@ -144,7 +145,7 @@ extension WiettyConfigFile {
     /// A file under a directory that does not exist yet, so a test covers the
     /// creating-it path the real first write takes.
     static func temporary() -> WiettyConfigFile {
-        WiettyConfigFile(url: FileManager.default.temporaryDirectory
+        WiettyConfigFile(url: TestScratch.root
             .appendingPathComponent("\(UUID().uuidString)/config"))
     }
 }

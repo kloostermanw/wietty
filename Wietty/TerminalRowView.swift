@@ -1,8 +1,17 @@
 import SwiftUI
 
+/// The kinds of row this app draws in a way of its own, as `TerminalRow.kind` names
+/// them. The model's kind is a string and not a closed set, so a kind that is neither
+/// is still a row: it is drawn as a terminal and cannot be renamed.
+enum RowKind {
+    static let terminal = "terminal"
+    static let claude = "claude"
+}
+
 struct TerminalRowView: View {
     let label: String
-    let kind: TerminalKind
+    /// The row's kind as the model carries it. See `RowKind`.
+    let kind: String
     var isExited: Bool = false
     /// Whether this row's terminal is running right now, which tints its glyph green.
     /// Distinct from `!isExited`: an unspawned or idle row is neither running nor
@@ -26,16 +35,12 @@ struct TerminalRowView: View {
     /// leaves the row in place. Required, not defaulted: the trash button is always
     /// rendered, so a caller that forgot to wire it would ship an inert delete.
     let onClose: () -> Void
-    /// Whether stopping a session in place is available, which offers the stop button
-    /// on a live row. False where only teardown exists, such as a remote card whose
-    /// LAN protocol has no stop that keeps the row.
-    var canStop: Bool = true
 
     @State private var isHovered = false
     @Environment(\.sidebarColors) private var sidebarColors
 
     private var iconName: String {
-        kind == .claude ? "sparkle" : "terminal"
+        kind == RowKind.claude ? "sparkle" : "terminal"
     }
 
     var body: some View {
@@ -83,9 +88,7 @@ struct TerminalRowView: View {
     @ViewBuilder private var actionButtons: some View {
         HStack(spacing: 8) {
             if isRunning {
-                if canStop {
-                    RowActionButton(systemName: "stop.fill", help: "Stop", action: onStop)
-                }
+                RowActionButton(systemName: "stop.fill", help: "Stop", action: onStop)
                 RowActionButton(systemName: "arrow.clockwise", help: "Restart", action: onRestart)
             } else {
                 RowActionButton(systemName: "play.fill", help: "Activate", action: onPlay)

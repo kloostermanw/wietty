@@ -5,8 +5,7 @@ so the intended structure stays readable without running the app.
 
 The view is a segmented tab control above a grouped `Form`, and the tab decides
 what the form holds. Six tabs (`SettingsTab`), in this order: "General" (the
-badge toggle, the groups editor, the three interval steppers, and the two colour
-sections),
+scrollback stepper, the three interval steppers, and the two colour sections),
 "Notifications" (the permission
 state, a test notification, and the sound), "Agents" (the agents a workspace's
 menu can start), "Prompts" (the prompt templates the ⌘P popup lists),
@@ -40,7 +39,7 @@ a look at another tab, because its state is held on `SettingsView` rather than
 inside the tab's own subtree.
 
 Every field is bordered, and that is set in one place: `SettingsView.form(_:)`, the
-one grouped `Form` all five tabs draw, carries `.textFieldStyle(.roundedBorder)`.
+one grouped `Form` all six tabs draw, carries `.textFieldStyle(.roundedBorder)`.
 The style travels down the environment, so it reaches every `TextField` and
 `SecureField` in every tab and a field added later gets it without anyone
 remembering to. Without it a grouped form draws a field as its label with the value
@@ -77,6 +76,62 @@ the panel unframed at the floor and `theTabControlDoesNotWidenThePaneFloor` meas
 it through the pane, and both pin the floor at 480. The section header and the app
 menu spell the feature out in full.
 
+## Where the values come from
+
+The server's settings and agents are not read from `ProjectStore`, and the page is
+handed none. Every server field draws the
+local section's store (`WorkspaceStore`, the one the sidebar's Local section is drawn
+from), whose `settings` part only the local socket sends, and each change is a
+`settings.update` with that field's one key, sent on the same store through the local
+section's `SectionRequests` (`ServerSettingsEdits`). The server fields are Terminal
+history, the three periodic checks, "Program notifications come from", "Enable LAN
+remote terminal", the remote Port and the MCP port.
+
+| Field | Draws | Sends | When |
+|---|---|---|---|
+| Scrollback | `settings.scrollback_lines` | `scrollback_lines` | each click of an arrow |
+| Fast, Normal, Slow | `settings.check_intervals` | `check_intervals` with that one tier | each click of an arrow |
+| Program notifications come from | `settings.notification_source` | `notification_source` | a choice in the menu |
+| Enable LAN remote terminal | `settings.remote.enabled` | `remote_enabled` | each toggle |
+| Port (Remote) | `settings.remote.port` | `remote_port` | when the field commits its value |
+| MCP server (port) | `settings.mcp.port` | `mcp_port` | when the field commits its value |
+
+A field holds a draft (`SettingDraft`). State that arrives replaces a draft that was not
+edited and leaves an edited one, the rule of the Edit workspace page's editors
+(`ConfigDraft.next`). When the answer comes, the field shows the state's value: a
+refusal puts it back, and a success shows what the server kept, which for a number
+out of range is the clamped one rather than what was typed. A commit of the value
+already shown sends nothing.
+
+A refusal is the local section's banner, the server's own words, drawn on top of every
+tab as on the Edit workspace page, with a button (`✕`) that dismisses it. It is the same
+message the Local section's header shows.
+
+While the local store is not connected (it has not connected yet, or the server is gone, whatever
+the store still holds of its last state) or has no `settings` part (the socket
+could not be bound) the server's fields are drawn disabled, with the server's defaults
+in them, and one line, "The local server is not reachable.", is drawn at the top of
+each tab that has one (General, Notifications, Remote and MCP) and of the Agents tab,
+whose list is then empty and whose add form is disabled; the MCP tab's Restart
+and the status bar's are disabled too. Which tab draws the line and whether the fields
+take input are `ServerSettingsContent.notice(on:)` and `acceptsChanges`.
+Drafts follow what the page resolves to (`ServerSettingsContent`): a page open when the store
+dropped keeps its last drafts, disabled, and a page made while not connected holds the defaults.
+On the change to connected the unedited drafts take the server's values, also when they equal
+the settings the store kept. The frontend's own
+fields (the colours, the bell sound, the prompt templates, the remote connections, the
+notification permission) work as before.
+
+```
+│ ────────────────────────────────────────────────  │
+│  (only after a refused request:)                  │
+│    ⚠ The settings could not be saved.        ✕    │
+│  (only while the local server is not reachable:)  │
+│    ⌁ The local server is not reachable.           │
+│  Terminal history                                 │
+│    …                                               │
+```
+
 ## General (the tab the panel opens on)
 
 ```
@@ -85,20 +140,18 @@ menu spell the feature out in full.
 │ │General│Notifi…│Agents │Prompts│Remote │ MCP │   │
 │ └───────┴───────┴───────┴───────┴───────┴─────┘   │
 │ ────────────────────────────────────────────────  │
-│  ☑ Show workspace name as terminal badge           │
-│    Marks each terminal Wietty opens with its       │
-│    workspace's name. Applies to terminals opened   │
-│    after this is turned on. Currently inert:       │
-│    libghostty exposes no way to set a surface's    │
-│    title.                                          │
-│                                                    │
-│  Groups                                     Add   │
-│    Work                                (✎) (🗑)   │
-│    Private                             (✎) (🗑)   │
-│    A group is one entry in the app menu's Group    │
-│    submenu. Pick it there to show only the         │
-│    workspaces filed under it. Assign a workspace   │
-│    to a group from "Edit workspace…" in its menu.  │
+│  Terminal history                                 │
+│    Scrollback             10,000 lines   [－][＋]   │
+│    Lines of history Wietty keeps for each          │
+│    terminal. It is what every pane that shows the  │
+│    terminal is sent when it shows it, on this Mac  │
+│    or another, and what the browser is sent; the   │
+│    iPad shows the screen only. While a pane shows  │
+│    the terminal, what arrives piles up in that     │
+│    pane beyond this limit. A full terminal costs   │
+│    about 1 KiB per line, so 10,000 lines is about  │
+│    10 MiB each. Applies to terminals opened after  │
+│    a change.                                       │
 │                                                    │
 │  Periodic checks                                  │
 │    Fast                          15 s   [－][＋]   │
@@ -140,24 +193,60 @@ menu spell the feature out in full.
 └──────────────────────────────────────────────────┘
 ```
 
-The Groups section (`SettingsView.groupsSection`) is a `ListSettingsSection`: the
-title with an Add button on the right, then one row per `store.groups` (`GroupRow`):
-the group's name with an edit `(✎)` and delete `(🗑)` button. The rows are draggable
-to reorder the list (`ReorderableForEach` calling `store.moveGroup`), which is the
-order the app menu's Group submenu shows them in. Editing swaps the row
-for an inline Name field with Cancel and Save; Save is disabled until the name is
-non-blank (`WorkspaceGroup.isValid`). The add form (a Name field and "Add Group") is
-hidden until the list is empty or Add is pressed, and folds away again on a
-successful add; "Add Group" is disabled by the same non-blank rule. When shown, the
-add form of every `ListSettingsSection` (here and in the list sections below) sits in
-a bordered box, so it reads as a distinct thing to fill in rather than another row. A
-group is the same preference the agents are: held on `ProjectStore`,
-persisted to `~/.config/wietty/config` as `group.0.id`/`.name` (see
-settings-storage.md), and never seeded, so an install with no groups shows every
-workspace under "All". Deleting a group unfiles the workspaces that were in it and
-clears the active selection if it was that group. Which group is active drives the app
-menu's Group submenu and the sidebar filter (see ContentView.md); assigning a
-workspace to one is done on its own page (see WorkspaceSettingsView.md).
+The "Terminal history" section (`SettingsView.scrollbackSection`) is one stepper,
+`ScrollbackStepper`, bound to the field's draft of the `settings` part's
+`scrollback_lines` (each click sends it), and a caption. The stepper's
+row is laid out as the interval steppers' rows are: the label, then the value in the
+secondary colour, then the arrows. Its bounds, its step, where a click lands, the
+value label and the caption are `ScrollbackControl`'s, outside `SettingsView` so
+`ScrollbackControlTests` can read them, and `SettingsView.scrollbackStepper` is the
+one place the binding is handed over.
+
+A click moves the value to the next multiple of 1,000 in its direction, between
+`TerminalScrollback.range`'s 1,000 and 100,000 (`ScrollbackControl.stepped(_:up:)`).
+From a multiple that is one step. From a value the config file holds off a step it is
+less: 1,500 goes up to 2,000 and down to 1,000. Such a value is shown as it is, and
+opening Settings does not change it. At a bound the arrow that would leave the range
+is disabled.
+
+The value is grouped as the user's region groups numbers ("10,000 lines", or
+"10.000 lines" with a Dutch region), and the count in the caption goes through the
+same formatter, so the row and the caption under it always spell it the same way.
+The drawing shows a region that groups with a comma.
+
+The section is the first in the tab and its only setting about terminals. It applies
+to terminals opened afterwards: a terminal that is already open keeps the history
+limit it started with. (A toggle "Show workspace name as terminal badge" used to sit
+above it. It did nothing once terminals were libghostty surfaces, which have no title
+to set, and was removed; see settings-storage.md for what happens to its line in an
+older config file.) The caption
+says what the number bounds, who can use it and what it does not bound. It bounds
+the history the server keeps per terminal, which is what every pane that shows the
+terminal is sent each time it shows it, on this Mac or on another, and what the
+browser page is sent when it attaches. Every such pane and the browser page can
+scroll back through it (the page asks xterm.js for 100,000 lines of scrollback for
+that reason); the iPad is sent it too and shows the screen only, since its terminal
+view does not scroll. It costs memory, which is the trade. It does not bound what a
+pane scrolls through once it shows the terminal, on this Mac or on another: from the
+show on, that is the surface's own history, sized by Ghostty's `scrollback-limit`,
+which Wietty does not write and has no control for, and output that arrives while
+the pane shows the terminal piles up there. With the setting at 1,000, `seq 1 200000` in a shown pane
+could be scrolled back about 46,000 lines (seen by hand on 2026-11-27). The caption
+says nothing about MCP, because a `get_process_output` read is capped at 200 lines.
+The setting is persisted as `scrollback-lines` (see settings-storage.md) and
+described in terminal.md, "The server's own terminal".
+
+There is no Groups section. The groups are the server's, shared by every client of
+this Mac (D3 of the workspaces and groups design), so they are managed over the
+control channel like another Mac's: from the Local header's group picker, whose
+Manage groups… opens a sheet that makes, renames, deletes and orders them (see
+ManageGroupsSheet.md), and the app menu's Group submenu selects one (see
+ContentView.md). A workspace is put in a group from its card's Group submenu (see
+WorkspaceCardView.md).
+
+When shown, the add form of every `ListSettingsSection` (in the list sections below)
+sits in a bordered box, so it reads as a distinct thing to fill in rather than another
+row.
 
 The two colour sections are `SettingsView.colorsSection` and
 `terminalColorsSection`. Each row is a `ColorSettingRow`: a label, a reset button
@@ -165,8 +254,9 @@ The two colour sections are `SettingsView.colorsSection` and
 (`ColorPicker`, `labelsHidden`, opacity off). The reset sits between the label and
 the well so a grouped form does not push it past the well.
 
-The first section is Wietty's own sidebar colours, held on `ProjectStore`
-(`SidebarColors`) and persisted to `~/.config/wietty/config` as `color-*` keys (see
+The first section is Wietty's own sidebar colours, held on `UIPreferences`
+(`SidebarColors`) and persisted to `frontend`, the window's own settings file beside
+`config` (`~/.config/wietty/frontend` unless moved), as `color-*` keys (see
 settings-storage.md). A well is empty (drawing the current default) until a colour is
 set; the reset clears it back to nil, which removes the line. The colours reach the
 sidebar through `EnvironmentValues.sidebarColors`, set once on the sidebar in
@@ -309,22 +399,37 @@ holds settings of its own.
 ```
 
 A `ListSettingsSection` (the title with an Add button on the right), then one row per
-`store.agents` (`AgentRow`), each showing the agent's name and, under it in secondary
-text, the line starting it types (`AgentDefinition.launchCommand`) rather than the
-command and the arguments as two separate facts. Editing (✎) swaps the row for an
-inline Name / Command / Default Arguments form with Cancel and Save; Save is disabled
-until both a name and a command are present (`AgentDefinition.isValid`). The add form
-is hidden until the list is empty or Add is pressed, and folds away again on a
-successful add; "Add Agent" is disabled by the same rule. The rows are draggable to
-reorder the menu (`ReorderableForEach` calling `store.moveAgent`).
+agent of the local section's store's `agents` part (`AgentRow`, on the package's
+`Agent`), each showing the agent's name and, under it in secondary text, the line
+starting it types (`AgentDefinition.launchCommand`) rather than the command and the
+arguments as two separate facts. Editing (✎) swaps the row for an inline Name /
+Command / Default Arguments form with Cancel and Save; Save is disabled until both a
+name and a command are present (`AgentDefinition.isValid`). The add form is hidden
+until the list is empty or Add is pressed; "Add Agent" is disabled by the same rule.
 
-The list is a preference like the ports and the bell sound: held on `ProjectStore`,
-persisted to `~/.config/wietty/config` as `agent.0.name`/`.command`/`.args` (see
+Every change is a request on the local store (`ServerSettingsEdits`), and the list is
+the state's, so nothing changes in the tab ahead of the answer. "Add Agent" sends
+`agent.create`; the form clears and folds away only when the server took it, and on a
+refusal keeps what was typed. The pencil opens the editor on the agent as the state has
+it then. Save sends `agent.update` with all three fields; the row leaves edit mode only
+when the server took it, and on a refusal keeps what was typed. "Add Agent" and Save are
+disabled while their request is on its way, so a second press sends nothing.
+🗑 sends `agent.delete`. The rows are draggable to reorder the menu
+(`ReorderableForEach`): the drag reorders the list in place while it goes on, and the
+drop sends one `agent.move` whose `to` is where the drop puts the agent against the
+state as it is then (`ConfigDraft.drop`). The dragged order is drawn until the answer,
+by which time the state has the move, and then the list is the state's again. A drag
+that ends where it started sends nothing. A refusal is the section's
+banner on top of the tab. While the local server is not reachable the list is empty,
+the add form is disabled and the tab draws the line that says so.
+
+The list is a setting of the server like the ports (and unlike the bell sound, which is
+this window's own, in `UIPreferences`): held on `ProjectStore` on the server's side, read over the control channel as the `agents` part, persisted to `~/.config/wietty/config` as `agent.0.name`/`.command`/`.args` (see
 settings-storage.md), and seeded with Claude on a fresh install so the workspace menu
 is not empty before anyone has been here. Seeding happens only when migrating an
 install that never stored a list, never on an empty file, so deleting the last agent
-sticks across a relaunch. With the list empty the add form shows in place, and each
-"Add Agent" submenu holds one disabled line pointing back here.
+sticks across a relaunch. With the list empty the add form shows in place, and a
+workspace's menu offers "Claude" by name instead of the two agent submenus.
 
 ## Prompts
 
@@ -344,8 +449,8 @@ added or edited outside the app shows without a relaunch.
 │    Investigate and propose a fix                  │
 │    Refactor helper                     (✎) (🗑)   │
 │    Reduce nesting                                 │
-│    (only after a write failed:)                   │
-│    ⚠ Could not save that: <reason>               │
+│    (only after a read or a write failed:)         │
+│    ⚠ Prompt templates: <reason>                   │
 │    Each template is a prompt the popup types into │
 │    the focused terminal, leaving the cursor there │
 │    so you can edit before sending it. Use $1, $2  │
@@ -366,7 +471,7 @@ name is non-blank (`PromptTemplate.isValid`). The add form, the same set of fiel
 hidden until the list is empty or Add is pressed, and folds away on a successful add;
 "Add Template" is disabled by the same rule.
 
-Unlike the groups and agents, a template is not a flat-config list on `ProjectStore`:
+Unlike the agents, a template is not a flat-config list on `ProjectStore`:
 it is one markdown file, so it has its own store (`PromptTemplateStore`) over a
 directory of files (`PromptTemplateFile`), and it never touches
 `~/.config/wietty/config`. Adding writes a new file named from a slug of the name,
@@ -439,11 +544,6 @@ Legend:
 - Only the selected tab's subtree is built, so a render test that does not name a
   tab covers one sixth of the panel. `SettingsPaneTests.everyTabRenders` renders
   all six, and `SettingsView`'s `init` takes a `tab:` for that.
-- `☑`: `Toggle("Show workspace name as terminal badge", isOn: $store.showWorkspaceBadge)`.
-  When on, `ProjectStore` passes the workspace name as `badge:` to
-  `TerminalService.open`. It has no effect today: libghostty exposes no way to
-  set a surface's title, which the caption says outright. It stays because the
-  plumbing is intact and the day libghostty gains a title setter it is one line.
 - `Permission`: what `BellNotifier.permission()` last answered, read in the tab's
   `task` on the way in rather than once per launch, because permission can be
   granted or revoked in System Settings while Wietty runs. Four states, each with
@@ -483,8 +583,9 @@ Legend:
   header was preserved too and prepended again, and nine toggles left nine copies of
   it. A file from that build is repaired by the next write.
 - `Program notifications come from`: a `Picker` over `NotificationSource.allCases`
-  bound to `$store.notificationSource`, persisted under `notification-source` (see
-  settings-storage.md). "OSC 9 and OSC 777" is the default and what the app did
+  drawing the `settings` part's `notification_source` (a value this build does not
+  know reads as the default), and a choice sends `notification_source`. The server
+  persists it under `notification-source` (see settings-storage.md). "OSC 9 and OSC 777" is the default and what the app did
   before the choice existed; "OSC 7501 (program status)" posts a banner when a
   program starts waiting on you, finishes or fails, and drops the `OSC 9` and
   `OSC 777` of a terminal that reports its status. The row shows program status
@@ -496,10 +597,11 @@ Legend:
   answers the opposite question from the one it was pressed to answer. The test notification's
   target matches no row, so tapping it reopens the window and activates nothing.
 - `Sound`: a `Picker` over `NotificationSettings.soundChoices` bound to
-  `$store.bellSound`: `BellSound.offered` ("None", "Default" for the system alert
+  `$preferences.bellSound`: `BellSound.offered` ("None", "Default" for the system alert
   sound, then every sound in `/System/Library/Sounds` by name), plus the stored sound
   when it is no longer installed, so the control names what is missing rather than
-  showing a blank selection. Persisted to `~/.config/wietty/config` under
+  showing a blank selection. Persisted to `frontend`, the window's own settings
+  file beside `config` (`~/.config/wietty/frontend` unless moved), under
   `bell-sound` (see settings-storage.md) and applied to the next notification. `[ Test ]` plays the selection now (`BellSound.play()`), is
   disabled for "None", which has nothing to play, and draws a red caption when the
   file could not be loaded. It previews the file through `NSSound`; `[ Send test
@@ -511,7 +613,8 @@ Legend:
   four of the branches drawn here, and a render test that could not set them would
   cover one (`SettingsPaneTests.theNotificationsTabRendersInEveryState`).
 - `Fast` / `Normal` / `Slow`: one `Stepper` row each (`SettingsView.intervalStepper`),
-  bound to `$store.checkIntervals.fast`, `.normal`, `.slow`.
+  drawing the `settings` part's `check_intervals.fast`, `.normal` and `.slow`. A click
+  sends `check_intervals` with that one tier.
 - `15 s` / `60 s` / `300 s`: the current value in seconds, shown next to each
   stepper (`CheckIntervals.default`, since these are the defaults before any
   change).
@@ -519,36 +622,52 @@ Legend:
   `step: 5`, clamped to the tier's range (`CheckIntervals.fastRange`,
   `.normalRange`, `.slowRange`).
 
-Changing a value updates `ProjectStore.checkIntervals` directly (the property
-clamps and persists on set), so the new interval takes effect on the
+The server clamps and persists the value, so the new interval takes effect on the
 scheduler's next tick, no restart needed.
 
 - `MCP server` / `Port`: two `TextField`s (`SettingsView.portField`, a
-  `NarrowFieldRow` around a number formatted field) bound to
-  `$store.mcpPort` and `$store.remotePort`. They sat together under one "Ports"
+  `NarrowFieldRow` around a number formatted field) drawing the `settings` part's
+  `mcp.port` and `remote.port`, and sending `mcp_port` and `remote_port` when the
+  field commits its value, which a number formatted field does on Return or when it
+  loses focus rather than on every keystroke. They sat together under one "Ports"
   section before the tabs, which is why each now carries its own caption instead
-  of sharing one. Each value is clamped to `ProjectStore.portRange` (1024 to
-  65535) and persisted on set. `ContentView` restarts the affected server when a
-  port changes.
-- `● MCP server listening on …` / `Restart`: always shown. The line is
-  `store.mcpStatus.detail` with the same symbol and colour as the status bar (see
-  `StatusBarView.md`), so a failure reads `⚠ MCP server did not start on port
-  7433: <reason>` in red. `MCPServerHost` reports every status through its
-  `onStatusChange` callback. `Restart` calls `onRestartMCPServer`, handed down from
-  `ContentView` through `RightTerminalView`, which restarts the server on the port
-  it already has.
-- `☐ Enable LAN remote terminal`: `Toggle(isOn: $store.remoteEnabled)`. Off by
-  default. `ContentView` starts or stops `RemoteServer` in response.
-- `⚠ Server did not start`: shown only when `store.remoteStartupError` is set
-  (for example the port is already in use); it replaces the URL/QR until a
-  successful restart clears it.
-- The URL line and QR block appear only while the toggle is on and an active
-  network interface exists. The URL is
-  `http://<lan-ip>:<remotePort>/?token=<token>` (`LocalNetwork.primaryIPv4`,
-  `ProjectStore.remoteToken`); the QR encodes the same URL (`QRCode.image`).
+  of sharing one. The server clamps each value to `ProjectStore.portRange` (1024 to
+  65535) and persists it, and the field then shows the clamped value. `CoreServers`,
+  in the core, follows both by observation and restarts the affected server when a
+  port changes, whoever changed it.
+- `● MCP server listening on …` / `Restart`: always shown. The line is the detail
+  of the `settings` part's `mcp` (`MCPServerStatus(_:)`, a status this build does not
+  know reads as stopped, and stopped while the local server is not reachable) with
+  the same symbol and colour as the status bar (see `StatusBarView.md`), so a failure
+  reads `⚠ MCP server did not start on port 7433: <reason>` in red. `Restart` sends
+  `settings.restart_mcp` on the local store (`ServerSettingsEdits.restartMCP`), which
+  restarts the server on the port it already has; the outcome arrives as the part's
+  `mcp`.
+- `☐ Enable LAN remote terminal`: a `Toggle` drawing the `settings` part's
+  `remote.enabled`, each toggle sending `remote_enabled`. Off by default.
+  `CoreServers` starts or stops `RemoteServer` as the setting changes, whoever
+  changed it (this toggle or another client's `settings.update`).
+- `⚠ Server did not start`: shown only while the `settings` part has a
+  `remote.error` (for example the port is already in use), until a successful
+  restart clears it.
+- The URL line and QR block appear only while the part's `remote.enabled` is on. The
+  URL is the answer to `settings.remote_access` (`RemoteAccessLink`), asked when the
+  tab is shown with remote access on and again when the part's `remote.enabled` or
+  `remote.port` changes. An ask for the same `remote.enabled` and `remote.port` as the
+  URL drawn (the tab shown again) keeps that URL until the new answer replaces it. An ask
+  for another port clears the URL first, so a URL for a port that is no longer served is
+  never drawn while the new answer is on its way; an answer that arrives after a newer
+  ask started is dropped, and turning remote access off clears it. Nothing is drawn
+  until the first answer, and an answer with no URL (the Mac has no
+  active network interface) draws "No active network interface found.". A failed ask
+  leaves the URL cleared and is the local section's banner on top of the page, in the
+  store's or the server's words, which never hold the URL. The URL holds the token, so it lives in the
+  view's state only: never in `UIPreferences` or a log line. The QR encodes the same
+  URL (`QRCode.image`). A change of network while the tab stays open leaves the old
+  URL on screen until the tab is shown again.
 - "Remote connections": a `ListSettingsSection` (the title with an Add button on the
   right), one row per `remoteConnections.connections`
-  (`SettingsView.RemoteConnectionRow`), each showing the connection's name and
+  (`RemoteConnectionRow`, in `SettingsView.swift`), each showing the connection's name and
   `host:port` with edit (✎) and delete (🗑) buttons. Editing swaps the row for
   an inline name/host/port/token form with Cancel and Save; Save is disabled
   until name, host, and a valid port are present. The add form is hidden until the
@@ -556,7 +675,7 @@ scheduler's next tick, no restart needed.
   (`SettingsView.addConnection`); "Add connection" is disabled until name, host,
   port, and token are all filled in. Every add/edit/delete calls the matching
   `RemoteConnectionsStore` method and then `remoteWorkspaces.sync()`, which starts or
-  stops the corresponding `RemoteWorkspaceStore` in `ContentView`'s sidebar.
+  stops the corresponding `WorkspaceStore` in `ContentView`'s sidebar.
 
 See docs/remote-access.md for the full feature description and the
 security caveat.

@@ -1,5 +1,6 @@
-import Testing
 import Foundation
+import Testing
+import WiettyCore
 @testable import Wietty
 
 /// Starting a row for an agent from the list, which is the same shell every other
@@ -19,24 +20,24 @@ import Foundation
     }
 
     private func makeTempFolder() -> URL {
-        let url = FileManager.default.temporaryDirectory
+        let url = TestScratch.root
             .appendingPathComponent(UUID().uuidString)
             .appendingPathComponent("proj")
         try! FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }
 
-    private func store(_ fake: FakeTerminalService) -> ProjectStore {
+    private func store(_ fake: FakeTerminalService) throws -> ProjectStore {
         let store = ProjectStore(defaults: makeDefaults(), service: fake)
-        store.addProject(url: makeTempFolder())
+        try store.addProject(url: makeTempFolder())
         return store
     }
 
-    @Test func openingAnAgentTypesItsCommandWithTheDefaultArguments() async {
+    @Test func openingAnAgentTypesItsCommandWithTheDefaultArguments() async throws {
         let fake = FakeTerminalService()
-        let store = store(fake)
+        let store = try store(fake)
 
-        await store.openAgent(codex, for: store.projects[0])
+        try await store.openAgentThrowing(codex, for: store.projects[0])
 
         #expect(store.projects[0].terminals.map(\.label) == ["Codex 1"])
         #expect(store.projects[0].terminals[0].kind == .claude)
@@ -45,11 +46,11 @@ import Foundation
         #expect(fake.sendCalls.map(\.text) == ["codex --model o3\n"])
     }
 
-    @Test func typedArgumentsReplaceTheDefaults() async {
+    @Test func typedArgumentsReplaceTheDefaults() async throws {
         let fake = FakeTerminalService()
-        let store = store(fake)
+        let store = try store(fake)
 
-        await store.openAgent(codex, arguments: "--resume", for: store.projects[0])
+        try await store.openAgentThrowing(codex, arguments: "--resume", for: store.projects[0])
 
         #expect(fake.sendCalls.map(\.text) == ["codex --resume\n"])
     }
@@ -57,22 +58,26 @@ import Foundation
     /// The row remembers its line, so nothing later has to ask the agent list about
     /// it. An agent renamed or deleted after its row was opened must not change what
     /// that row restarts as.
-    @Test func theRowRemembersTheLineItWasOpenedWith() async {
+    @Test func theRowRemembersTheLineItWasOpenedWith() async throws {
         let fake = FakeTerminalService()
-        let store = store(fake)
+        let store = try store(fake)
+        // In the list, so the delete below is one: an id the list does not hold is refused.
+        let id = try store.createAgent(name: codex.name, command: codex.command,
+                                       defaultArguments: codex.defaultArguments)
+        let listed = try #require(store.agents.first { $0.id == id })
 
-        await store.openAgent(codex, for: store.projects[0])
-        store.removeAgent(id: codex.id)
+        try await store.openAgentThrowing(listed, for: store.projects[0])
+        try store.deleteAgent(id: id)
 
         #expect(store.projects[0].terminals[0].command == "codex --model o3")
     }
 
     /// Clicking a row whose terminal died reopens it, and the reopen has to type the
     /// row's own line. This is the path that typed `claude` into a Codex row.
-    @Test func reopeningADeadRowTypesItsOwnLine() async {
+    @Test func reopeningADeadRowTypesItsOwnLine() async throws {
         let fake = FakeTerminalService()
-        let store = store(fake)
-        await store.openAgent(codex, for: store.projects[0])
+        let store = try store(fake)
+        try await store.openAgentThrowing(codex, for: store.projects[0])
         fake.sendCalls.removeAll()
         fake.focusResult = FocusResult(found: false, jobName: nil)
 
@@ -83,10 +88,10 @@ import Foundation
 
     /// The same for a live terminal whose agent exited back to a prompt: the row is
     /// clicked, the foreground job is a shell, and the agent is started again.
-    @Test func restartingAStoppedAgentTypesItsOwnLine() async {
+    @Test func restartingAStoppedAgentTypesItsOwnLine() async throws {
         let fake = FakeTerminalService()
-        let store = store(fake)
-        await store.openAgent(codex, for: store.projects[0])
+        let store = try store(fake)
+        try await store.openAgentThrowing(codex, for: store.projects[0])
         fake.sendCalls.removeAll()
         fake.focusResult = FocusResult(found: true, jobName: "zsh")
 
@@ -97,10 +102,10 @@ import Foundation
 
     /// And the third path that re-runs a row: the restart button on the row itself,
     /// which closes the session and opens a fresh one.
-    @Test func restartingARowTypesItsOwnLine() async {
+    @Test func restartingARowTypesItsOwnLine() async throws {
         let fake = FakeTerminalService()
-        let store = store(fake)
-        await store.openAgent(codex, for: store.projects[0])
+        let store = try store(fake)
+        try await store.openAgentThrowing(codex, for: store.projects[0])
         fake.sendCalls.removeAll()
 
         await store.restartTerminal(sessionId: store.projects[0].terminals[0].sessionId)
@@ -111,9 +116,9 @@ import Foundation
     /// Every row stored before this list existed, and every row imported from a
     /// `wietty.json`, carries no line of its own. Those are Claude rows, and they
     /// keep behaving as such.
-    @Test func aRowWithNoLineOfItsOwnStillRunsClaude() async {
+    @Test func aRowWithNoLineOfItsOwnStillRunsClaude() async throws {
         let fake = FakeTerminalService()
-        let store = store(fake)
+        let store = try store(fake)
         await store.openClaude(for: store.projects[0])
         #expect(store.projects[0].terminals[0].command == nil)
         fake.sendCalls.removeAll()
@@ -126,12 +131,12 @@ import Foundation
 
     /// Agent rows share the Claude counter, so two agents in one workspace are
     /// numbered 1 and 2 rather than both 1.
-    @Test func agentRowsShareTheAgentNumbering() async {
+    @Test func agentRowsShareTheAgentNumbering() async throws {
         let fake = FakeTerminalService()
-        let store = store(fake)
+        let store = try store(fake)
 
         await store.openClaude(for: store.projects[0])
-        await store.openAgent(codex, for: store.projects[0])
+        try await store.openAgentThrowing(codex, for: store.projects[0])
 
         #expect(store.projects[0].terminals.map(\.label) == ["Claude 1", "Codex 2"])
     }

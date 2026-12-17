@@ -1,12 +1,81 @@
 import AppKit
 import Foundation
 import GhosttyKit
+import WiettyCore
 import os
+
+/// Why a surface, or the host itself, could not be made.
+enum SurfaceHostError: LocalizedError, Equatable {
+    case initFailed(String)
+    case surfaceFailed
+
+    /// Words a person can read, because this reaches one: a pane that could not make
+    /// its surface says so, and a host that would not start is the launch's setup
+    /// error. Without it Foundation words the error as a type name and a number.
+    var errorDescription: String? {
+        switch self {
+        case let .initFailed(message): message
+        case .surfaceFailed: "The terminal's surface could not be created."
+        }
+    }
+}
+
+/// What the Settings window and the terminal stack need of the ghostty
+/// configuration: whether `desktop-notifications` is on, reloading after a write,
+/// and what the terminals' models answer with as the configuration resolves it.
+///
+/// Only `GhosttySurfaceHost` can answer, because only libghostty resolves the files
+/// that make up the configuration; the rest of the app and the tests see this, so
+/// Settings and the stack work with no libghostty (`InertGhosttyConfiguration`, a
+/// test's fake).
+@MainActor
+protocol GhosttyConfiguring: AnyObject {
+    /// What libghostty resolved for `desktop-notifications`, both as it stands and
+    /// as it would stand without Wietty's own overlay (`GhosttyOverrideFile`).
+    ///
+    /// Two values rather than one because the Settings toggle has to be able to say
+    /// which answer won. When they differ, the user's own Ghostty config asked for
+    /// something Wietty is deliberately overriding, and a toggle that showed only
+    /// the winner would look like it had ignored their config. `OSC 9` and `OSC 777`
+    /// are gated on this: false means the model reports no notification at all.
+    var desktopNotifications: (effective: Bool, userConfig: Bool) { get }
+
+    /// Rebuilds the configuration from disk and hands it to every live surface and
+    /// to the models (`onProfileChanged`, sent to the server as `terminal.set_profile`),
+    /// so a setting changed in the Settings window takes effect on terminals that are
+    /// already open.
+    func reloadConfig()
+
+    /// What the terminals' models must answer with, as the configuration resolves it
+    /// now, grapheme clustering included.
+    var terminalProfile: TerminalProfile { get }
+    /// Told the profile after every `reloadConfig()` and when a surface reports a
+    /// cell size it did not have before.
+    var onProfileChanged: (@MainActor (TerminalProfile) -> Void)? { get set }
+}
+
+/// The configuration of a launch whose libghostty could not initialise: libghostty's
+/// own defaults, and a reload that does nothing.
+///
+/// Exists because the stack and Settings are handed a configuration either way. The
+/// reason libghostty would not start travels separately, as the stack's setup error.
+@MainActor
+final class InertGhosttyConfiguration: GhosttyConfiguring {
+    /// libghostty's own default, which is what a launch with no libghostty would
+    /// have resolved to. Reporting the default rather than false keeps the Settings
+    /// toggle from claiming notifications are turned off when the truth is that
+    /// there is no terminal at all to turn them off for.
+    var desktopNotifications: (effective: Bool, userConfig: Bool) { (true, true) }
+    func reloadConfig() {}
+    var terminalProfile: TerminalProfile { .ghosttyDefault }
+    var onProfileChanged: (@MainActor (TerminalProfile) -> Void)?
+}
 
 /// The one `ghostty_app_t` and every live surface.
 ///
 /// The only file in Wietty that imports GhosttyKit. Everything else reaches
-/// libghostty through `TerminalSurfaceHosting`, so an unstable API's breaking
+/// libghostty through this type's protocols (`PaneSurfaceHosting` for the panes,
+/// `GhosttyConfiguring` for Settings and the stack), so an unstable API's breaking
 /// release lands here and nowhere else. The package is pinned exactly for the
 /// same reason; see `project.yml`.
 ///
@@ -24,16 +93,17 @@ import os
 ///   live shell and no output: on demand 0.06 s, a 60 Hz `DispatchSourceTimer`
 ///   0.48 s, a display link 1.12 s. All three render correctly; the clocks just
 ///   burn that per pane, and a workspace can hold eight.
-/// - **`ghostty_app_tick` runs only in response to `wakeup_cb`, on the main
-///   thread.** There is no polling interval to choose. Every other call in this
-///   API is main thread only.
+/// - **`ghostty_app_tick` runs on the main thread, in response to `wakeup_cb`,
+///   and once more right after a surface is freed (`destroySurface`).** There is
+///   no polling interval to choose. Every other call in this API is main thread
+///   only.
 /// - **A view holding a live surface survives re-parenting.** Removed from its
 ///   superview and added back, and moved into a brand new `NSWindow`, with the
-///   shell still running and the scrollback intact. The whole pane design rests on
-///   that: the surface is never recreated, because recreating it is what would
-///   lose the scrollback.
+///   shell still running and the scrollback intact. The panes no longer need it: a
+///   surface exists only while its pane shows the terminal, and a pane shown again
+///   makes a new one, whose history comes from the screen model's snapshot.
 @MainActor
-final class GhosttySurfaceHost: TerminalSurfaceHosting {
+final class GhosttySurfaceHost: GhosttyConfiguring {
     /// A surface and the view libghostty renders it into. The two are created
     /// together and freed together: `ghostty_surface_new` takes the view, so a
     /// surface without one cannot exist.
@@ -51,19 +121,67 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting {
     private nonisolated(unsafe) var app: ghostty_app_t?
     private nonisolated(unsafe) var config: ghostty_config_t?
     private nonisolated(unsafe) var surfaces: [String: Surface] = [:]
+    /// The configuration of a viewer surface (`buildViewerConfig`), checked to deny a
+    /// program the clipboard. Nil when it could not be built so, and then no viewer
+    /// surface is made, since one would take a program's clipboard requests. Replaced
+    /// on a reload only by another that passed the same check.
+    private nonisolated(unsafe) var viewerConfig: ghostty_config_t?
 
-    /// The label the app gave each surface. libghostty has no title setter of any
-    /// kind, so this is the host's own record rather than something pushed into
-    /// the terminal; `GHOSTTY_ACTION_SET_TITLE` overwrites it when the shell sets
+    /// The surfaces a pane made (`createSurface(id:command:grid:clipboard:)`), for a
+    /// terminal of this Mac or of another, and the pane's grid of each that was given
     /// one.
+    private var paneSurfaces: Set<String> = []
+    private var paneGrids: [String: OwnPaneGrid] = [:]
+    /// The surfaces made with the clipboard closed: they run under the viewer's
+    /// configuration (`viewerConfig`), and a program's clipboard request in them is
+    /// never put to the user.
+    private var closedClipboard: Set<String> = []
+    /// Told every grid a surface reports (`observeGrid`).
+    private var gridObservers: [String: @MainActor (TerminalSize) -> Void] = [:]
+
+    /// The pasteboard the clipboard callbacks and a copy use: the general one, unless
+    /// a test hands the host a private one.
+    let pasteboard: NSPasteboard
+
+    /// The title each surface's program last set (`GHOSTTY_ACTION_SET_TITLE`), as
+    /// the host's own record: libghostty has no title setter of any kind, so
+    /// nothing is pushed into the terminal.
     private var titles: [String: String] = [:]
 
-    var onTitle: (@MainActor (String, String) -> Void)?
-    var onBell: (@MainActor (String) -> Void)?
-    var onDesktopNotification: (@MainActor (String, String, String) -> Void)?
+    /// The surface's grid changed: its view was given another size, by the pane or
+    /// by `impose(grid:on:)`. A report, not a claim. Every new surface reports its
+    /// grid once, on a main queue turn after it was created. Nothing in the app sets
+    /// a handler; the measurements do.
     var onResized: (@MainActor (String, TerminalSize) -> Void)?
-    var onCloseRequested: (@MainActor (String) -> Void)?
-    var onInput: (@MainActor (String) -> Void)?
+    /// The surface's `metrics(id:)` changed: its window moved to a display with
+    /// another scale, its font changed, or a reloaded configuration changed its
+    /// padding. Nothing in the app sets a handler (the pane's grid hears of it
+    /// directly, `reportMetrics`); the measurements do.
+    var onMetricsChanged: (@MainActor (String) -> Void)?
+    /// libghostty asked to close a surface, with its `process_alive`: false when the
+    /// surface's child (the helper) exited, which is never the user's binding; true
+    /// for the `close_surface` key binding. Every surface is a pane's, so what it
+    /// means is `TerminalPanes.closeRequested(surface:processAlive:)`'s to decide.
+    /// The host frees nothing on this path.
+    var onSurfaceCloseRequested: (@MainActor (_ surfaceId: String, _ processAlive: Bool) -> Void)?
+    /// Told the id of every surface the user typed a key in, from `keyDown`. A
+    /// surface's automatic answers (size, focus, colour and status replies) never
+    /// come through `keyDown`.
+    var onUserTyped: (@MainActor (_ surfaceId: String) -> Void)?
+
+    /// The window padding the configuration sets, read from its files because
+    /// libghostty does not expose it (`GhosttyPadding`). Resolved again on every
+    /// `reloadConfig()`, so `metrics(id:)` always carries the current value.
+    fileprivate private(set) var padding = GhosttyPadding.ghosttyDefault
+
+    /// The configuration's `background` and `background-opacity`, which the pane
+    /// draws around a grid smaller than itself. Resolved again on every
+    /// `reloadConfig()`.
+    fileprivate private(set) var background = NSColor.black
+    fileprivate private(set) var backgroundOpacity = 1.0
+    /// Counts configuration loads, so a surface knows its padding bounds were
+    /// gathered under another configuration.
+    fileprivate private(set) var configGeneration = 0
 
     /// The action and wakeup callbacks are C function pointers and cannot
     /// capture, so the one host is reached through this. Weak on purpose: a
@@ -82,7 +200,13 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting {
     /// another branch, because the stack would not be holding it. This can.
     static private(set) var initCount = 0
 
-    init() throws {
+    /// - Parameter pasteboard: the general pasteboard unless a test says otherwise.
+    /// - Parameter drainsOnDestroy: whether `destroySurface` drains libghostty's
+    ///   mailbox. Always on in the app, which never passes it; only the R8
+    ///   measurement turns it off, to show what happens without it.
+    init(pasteboard: NSPasteboard = .general, drainsOnDestroy: Bool = true) throws {
+        self.pasteboard = pasteboard
+        self.drainsOnDestroy = drainsOnDestroy
         // Counted first, so a construction that then fails still shows. What is
         // being watched is whether anything reached for libghostty at all, not
         // whether it got a working host out of it.
@@ -96,6 +220,10 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting {
 
         let config = Self.buildConfig()
         self.config = config
+        viewerConfig = Self.buildViewerConfig()
+        padding = GhosttyPadding.resolveHostConfiguration()
+        background = Self.background(in: config) ?? .black
+        backgroundOpacity = Self.backgroundOpacity(in: config)
 
         var runtime = ghostty_runtime_config_s()
         runtime.userdata = nil
@@ -114,26 +242,36 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting {
         runtime.read_clipboard_cb = { userdata, _, request in
             GhosttySurfaceHost.readClipboard(userdata: userdata, request: request)
         }
-        runtime.confirm_read_clipboard_cb = { userdata, string, request, _ in
+        runtime.confirm_read_clipboard_cb = { userdata, string, request, kind in
             GhosttySurfaceHost.confirmReadClipboard(userdata: userdata,
                                                     string: string,
-                                                    request: request)
+                                                    request: request,
+                                                    kind: ClipboardRequest(kind: Int(kind.rawValue)))
         }
+        // A program's `OSC 52` write, or a copy binding of the user's own Ghostty
+        // configuration; the callback is not told which, so nothing here can refuse a
+        // program's write. A viewer surface's configuration is the only line: it has
+        // libghostty refuse the write before this is called (`viewerOverlay`).
         runtime.write_clipboard_cb = { _, _, contents, count, _ in
             guard count > 0, let data = contents?.pointee.data else { return }
             let string = String(cString: data)
             DispatchQueue.main.async {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(string, forType: .string)
+                MainActor.assumeIsolated {
+                    guard let pasteboard = GhosttySurfaceHost.current?.pasteboard else { return }
+                    pasteboard.clearContents()
+                    pasteboard.setString(string, forType: .string)
+                }
             }
         }
-        runtime.close_surface_cb = { userdata, _ in
-            GhosttySurfaceHost.closeSurface(userdata: userdata)
+        runtime.close_surface_cb = { userdata, processAlive in
+            GhosttySurfaceHost.closeSurface(userdata: userdata, processAlive: processAlive)
         }
 
         guard let app = ghostty_app_new(&runtime, config) else {
             ghostty_config_free(config)
             self.config = nil
+            if let viewerConfig { ghostty_config_free(viewerConfig) }
+            viewerConfig = nil
             throw SurfaceHostError.initFailed("libghostty could not create its app.")
         }
         self.app = app
@@ -145,10 +283,22 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting {
     /// pin is exact, so a mismatch between this and `project.yml` means a stale
     /// resolved package rather than a version range.
     static func libraryVersion() -> String {
+        let number = libraryVersionNumber()
+        return (number.isEmpty ? "unknown" : number) + " (build mode \(ghostty_info().build_mode.rawValue))"
+    }
+
+    /// The version alone, as `ghostty_info()` reports it, empty when it reports none.
+    nonisolated static func libraryVersionNumber() -> String {
         let info = ghostty_info()
-        guard let pointer = info.version, info.version_len > 0 else { return "unknown" }
+        guard let pointer = info.version, info.version_len > 0 else { return "" }
         return String(decoding: UnsafeRawBufferPointer(start: pointer, count: Int(info.version_len)),
-                      as: UTF8.self) + " (build mode \(info.build_mode.rawValue))"
+                      as: UTF8.self)
+    }
+
+    /// What `CSI > q` answers for a libghostty of this version, as the surface answers
+    /// it: `ghostty ` and the version. No version leaves `TerminalProfile.ghosttyDefault`'s.
+    nonisolated static func xtversion(forLibraryVersion version: String) -> String {
+        version.isEmpty ? TerminalProfile.ghosttyDefault.xtversion : "ghostty " + version
     }
 
     // MARK: - Configuration
@@ -170,12 +320,93 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting {
     /// - Parameter overlay: nil builds the user's configuration alone, which is what
     ///   `desktopNotifications` compares against to tell whether Wietty is
     ///   overriding a value the user set themselves.
-    private static func buildConfig(overlay: URL? = GhosttyOverrideFile.defaultURL) -> ghostty_config_t? {
+    /// - Parameter viewer: `viewerOverlay`'s file, loaded last, for a viewer surface's
+    ///   configuration.
+    private static func buildConfig(overlay: URL? = GhosttyOverrideFile.defaultURL,
+                                    viewer: URL? = nil) -> ghostty_config_t? {
         let config = ghostty_config_new()
         ghostty_config_load_default_files(config)
         if let overlay { ghostty_config_load_file(config, overlay.path) }
+        if let viewer { ghostty_config_load_file(config, viewer.path) }
         ghostty_config_finalize(config)
         return config
+    }
+
+    /// What a viewer surface's configuration adds over the app's: libghostty refuses a
+    /// program's `OSC 52` read and write on it (logging "application attempted to read
+    /// clipboard, but 'clipboard-read' is set to deny"), so a program on another Mac can
+    /// neither read nor set this Mac's clipboard. Neither key governs the user's own
+    /// paste or copy. Last, so it wins over the user's Ghostty config and Wietty's file.
+    ///
+    /// Done by configuration because the clipboard callbacks cannot tell a program's
+    /// request from the user's: `read_clipboard_cb` is handed only an opaque request
+    /// (libghostty's own tagged union) for a paste and an `OSC 52` read alike, and
+    /// `write_clipboard_cb` no kind at all. **For a write, and for a read that
+    /// libghostty completes without asking (`clipboard-read = allow`), this
+    /// configuration is the only line.** Only a request libghostty puts to the host for
+    /// confirmation reaches `confirm_read_clipboard_cb`, the one callback told the kind,
+    /// where `passesOn` refuses a viewer's `OSC 52` request as well.
+    nonisolated static let viewerOverlay = "clipboard-read = deny\nclipboard-write = deny\n"
+
+    /// A viewer surface's configuration, built and checked: the app's, with
+    /// `viewerOverlay` loaded from a file of this process's own (libghostty has no
+    /// setter) in its temporary directory, which is removed once loaded. Nil, and
+    /// nothing kept, unless libghostty resolves both `clipboard-read` and
+    /// `clipboard-write` of the configuration built to `deny`: a file that was not
+    /// written, or not read (libghostty takes a missing path for no values), fails
+    /// closed.
+    private static func buildViewerConfig() -> ghostty_config_t? {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "wietty-viewer-surface-\(getpid())-\(UUID().uuidString).cfg")
+        do {
+            try viewerOverlay.write(to: url, atomically: true, encoding: .utf8)
+        } catch {
+            log.fault("the viewer surface configuration could not be written: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
+        let config = buildConfig(viewer: url)
+        try? FileManager.default.removeItem(at: url)
+        let access = clipboardAccess(in: config)
+        guard let config, isClosed(read: access.read, write: access.write) else {
+            log.fault("the viewer surface configuration resolves clipboard-read \(access.read ?? "nil", privacy: .public), clipboard-write \(access.write ?? "nil", privacy: .public); no viewer surface is made with it")
+            if let config { ghostty_config_free(config) }
+            return nil
+        }
+        return config
+    }
+
+    /// Whether a configuration that resolves these values keeps a program away from
+    /// the clipboard: both `deny`, and nothing else.
+    nonisolated static func isClosed(read: String?, write: String?) -> Bool {
+        read == "deny" && write == "deny"
+    }
+
+    /// What the viewer configuration in use resolves, nil with none. For the suite.
+    var viewerClipboardAccess: (read: String?, write: String?)? {
+        viewerConfig.map { Self.clipboardAccess(in: $0) }
+    }
+
+    /// What a configuration made of one file alone resolves for `clipboard-read` and
+    /// `clipboard-write`, for the suite. Nil for a key the getter refuses.
+    static func clipboardAccess(loading file: URL) -> (read: String?, write: String?) {
+        let config = ghostty_config_new()
+        defer { ghostty_config_free(config) }
+        ghostty_config_load_file(config, file.path)
+        ghostty_config_finalize(config)
+        return clipboardAccess(in: config)
+    }
+
+    /// libghostty's resolved `clipboard-read` and `clipboard-write`, as the names of
+    /// their cases (`ask`, `allow`, `deny`). Nil for a key the getter refuses.
+    private static func clipboardAccess(in config: ghostty_config_t?) -> (read: String?, write: String?) {
+        guard let config else { return (nil, nil) }
+        func value(_ key: String) -> String? {
+            var value: UnsafePointer<CChar>?
+            let found = key.withCString { ghostty_config_get(config, &value, $0, UInt(strlen($0))) }
+            guard found, let value else { return nil }
+            return String(cString: value)
+        }
+        return (value("clipboard-read"), value("clipboard-write"))
     }
 
     var desktopNotifications: (effective: Bool, userConfig: Bool) {
@@ -202,26 +433,279 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting {
         return value
     }
 
+    /// What a configuration made of one file alone resolves for grapheme
+    /// clustering. The user's own Ghostty config is not loaded, so this answers for
+    /// the file and nothing else, which is what lets the suite pin both values of
+    /// the key without depending on whose machine it runs on.
+    static func graphemeClustering(loading file: URL) -> Bool {
+        let config = ghostty_config_new()
+        defer { ghostty_config_free(config) }
+        ghostty_config_load_file(config, file.path)
+        ghostty_config_finalize(config)
+        return graphemeClustering(in: config)
+    }
+
+    /// libghostty's answer for `grapheme-width-method`, as the one thing the rest
+    /// of the app needs from it. The getter hands back an enum as the name of its
+    /// case, a C string libghostty owns, and this key is one it exposes: measured,
+    /// as `desktopNotifications(in:)` says each key has to be.
+    ///
+    /// Anything but `legacy` is true, including a getter that refuses, because
+    /// `unicode` is libghostty's default and what a surface then starts with.
+    private static func graphemeClustering(in config: ghostty_config_t?) -> Bool {
+        guard let config else { return true }
+        var value: UnsafePointer<CChar>?
+        let key = "grapheme-width-method"
+        _ = key.withCString { ghostty_config_get(config, &value, $0, UInt(strlen($0))) }
+        guard let value else { return true }
+        return String(cString: value) != "legacy"
+    }
+
+    // MARK: - The model's profile
+
+    /// What the terminals' models must answer with, as the app's configuration
+    /// resolves it now, with the cell size of the last own surface to report one.
+    /// Read again after every `reloadConfig()`; the core is told through
+    /// `onProfileChanged`, which `TerminalProfileSender` turns into `terminal.set_profile`.
+    var terminalProfile: TerminalProfile {
+        Self.terminalProfile(in: config, text: fileValues, cellPixels: cellPixels)
+    }
+
+    /// Told `terminalProfile` after every `reloadConfig()` and when a surface of this
+    /// Mac's own terminals reports a cell size it did not have before.
+    var onProfileChanged: (@MainActor (TerminalProfile) -> Void)?
+
+    /// The cell size, in device pixels, of the last own surface that reported its
+    /// metrics: what the model answers `CSI 14 t` and `CSI 16 t` with. Nil until one has.
+    private var cellPixels: TerminalProfile.CellPixels?
+
+    /// `cursor-color` and `enquiry-response`, which libghostty will not give back,
+    /// read from the configuration's files (`GhosttyConfigText`). Resolved again on
+    /// every `reloadConfig()`.
+    private var fileValues = GhosttyConfigText.resolveHostConfiguration()
+
+    /// A surface's cell in device pixels at its scale, which is what `SurfaceMetrics` holds.
+    nonisolated static func cellPixels(of metrics: SurfaceMetrics) -> TerminalProfile.CellPixels {
+        .init(width: UInt32(max(0, metrics.cellWidth)), height: UInt32(max(0, metrics.cellHeight)))
+    }
+
+    /// What a configuration made of one file alone resolves to, with no cell size, for
+    /// the suite: the user's own Ghostty config is not loaded.
+    static func terminalProfile(loading file: URL) -> TerminalProfile {
+        let config = ghostty_config_new()
+        defer { ghostty_config_free(config) }
+        ghostty_config_load_file(config, file.path)
+        ghostty_config_finalize(config)
+        return terminalProfile(in: config, text: GhosttyConfigText.resolve(files: [file]), cellPixels: nil)
+    }
+
+    /// What the app's configuration resolves to now, built from the same files a
+    /// `reloadConfig()` reads (the user's Ghostty config, then Wietty's overlay), with
+    /// no cell size. Makes no host and no `ghostty_app_t`, so a host already made stays
+    /// the one libghostty's callbacks reach: for the reload check, which compares what a
+    /// reload told with this.
+    package static func appConfigurationProfile() -> TerminalProfile {
+        let config = buildConfig()
+        defer { ghostty_config_free(config) }
+        return terminalProfile(in: config, text: GhosttyConfigText.resolveHostConfiguration(), cellPixels: nil)
+    }
+
+    /// Each key is read with `ghostty_config_get`, which exposes a subset of the
+    /// configuration, so each was measured before it was relied on (see
+    /// `GhosttyProfileConfigTests`). A key the getter refuses keeps
+    /// `TerminalProfile.ghosttyDefault`'s value, except the two it never answers for
+    /// (`cursor-color`, `enquiry-response`), which come from `text`.
+    private static func terminalProfile(in config: ghostty_config_t?,
+                                        text: GhosttyConfigText,
+                                        cellPixels: TerminalProfile.CellPixels?) -> TerminalProfile {
+        var profile = TerminalProfile.ghosttyDefault
+        profile.xtversion = xtversion(forLibraryVersion: libraryVersionNumber())
+        profile.cellPixels = cellPixels
+        profile.graphemeClustering = graphemeClustering(in: config)
+        profile.desktopNotifications = desktopNotifications(in: config)
+        profile.cursor = text.cursorColor
+        profile.enquiry = Array(text.enquiryResponse.utf8)
+        guard let config else { return profile }
+        func color(_ key: String) -> TerminalProfile.RGB? {
+            var color = ghostty_config_color_s()
+            let found = key.withCString { ghostty_config_get(config, &color, $0, UInt(strlen($0))) }
+            return found ? .init(r: color.r, g: color.g, b: color.b) : nil
+        }
+        func string(_ key: String) -> String? {
+            var value: UnsafePointer<CChar>?
+            let found = key.withCString { ghostty_config_get(config, &value, $0, UInt(strlen($0))) }
+            return found ? value.map { String(cString: $0) } : nil
+        }
+        if let foreground = color("foreground") { profile.foreground = foreground }
+        if let background = color("background") { profile.background = background }
+        var palette = ghostty_config_palette_s()
+        let paletteFound = "palette".withCString { ghostty_config_get(config, &palette, $0, 7) }
+        if paletteFound {
+            profile.palette = withUnsafeBytes(of: &palette.colors) { raw in
+                raw.bindMemory(to: ghostty_config_color_s.self).map { .init(r: $0.r, g: $0.g, b: $0.b) }
+            }
+        }
+        // 52 (clipboard) is advertised while a program may write to the clipboard.
+        if string("clipboard-write") == "deny" { profile.primaryAttributes.removeAll { $0 == 52 } }
+        return profile
+    }
+
     func reloadConfig() {
         guard let app else { return }
         let rebuilt = Self.buildConfig()
+        let viewerRebuilt = Self.buildViewerConfig()
         // The app first, then every surface. libghostty copies what it needs out of
         // the config, so the old one can be freed once both have been handed the new
         // one, and freeing it before the surfaces are updated would leave them
         // reading it.
+        //
+        // A viewer surface gets the viewer's configuration, after the app's update
+        // (which hands every surface the app's: measured, a viewer left out of this
+        // loop takes a program's `OSC 52` write after a reload) and in the same main
+        // turn, so no
+        // clipboard request of its program is handled under the app's in between. With
+        // no viewer configuration rebuilt (one that does not resolve both keys to deny
+        // is not built) it is given the previous one again, which passed that check
+        // when it was built: a viewer keeps the clipboard closed, and misses only the
+        // reload's other changes (fonts, colours) until a later reload succeeds.
         ghostty_app_update_config(app, rebuilt)
-        for surface in surfaces.values {
-            ghostty_surface_update_config(surface.handle, rebuilt)
+        for (id, surface) in surfaces {
+            if closedClipboard.contains(id) {
+                if let current = viewerRebuilt ?? viewerConfig {
+                    ghostty_surface_update_config(surface.handle, current)
+                }
+            } else {
+                ghostty_surface_update_config(surface.handle, rebuilt)
+            }
         }
         if let previous = config { ghostty_config_free(previous) }
         config = rebuilt
+        if let viewerRebuilt {
+            if let previous = viewerConfig { ghostty_config_free(previous) }
+            viewerConfig = viewerRebuilt
+        }
+        padding = GhosttyPadding.resolveHostConfiguration()
+        fileValues = GhosttyConfigText.resolveHostConfiguration()
+        background = Self.background(in: rebuilt) ?? .black
+        backgroundOpacity = Self.backgroundOpacity(in: rebuilt)
+        configGeneration += 1
+        // Each surface takes its metrics again under the new configuration: its
+        // padding bounds start over and the configured padding is checked afresh.
+        // Measured, libghostty keeps an existing surface's padding through a reload,
+        // so a changed one is disproved by the surface's reports and the metrics keep
+        // what it really uses. A surface with no window keeps its last scale. A font
+        // change arrives later on its own, as a cell size action.
+        for surface in surfaces.values {
+            surface.view.configuredBackground = background
+            surface.view.backgroundOpacity = backgroundOpacity
+            surface.view.synchronizeMetrics()
+        }
+        onProfileChanged?(terminalProfile)
+    }
+
+    /// What a configuration made of one file alone resolves for `background`, for
+    /// the suite: the user's own Ghostty config is not loaded.
+    static func background(loading file: URL) -> NSColor? {
+        let config = ghostty_config_new()
+        defer { ghostty_config_free(config) }
+        ghostty_config_load_file(config, file.path)
+        ghostty_config_finalize(config)
+        return background(in: config)
+    }
+
+    /// What a configuration made of one file alone resolves for
+    /// `background-opacity`, for the suite.
+    static func backgroundOpacity(loading file: URL) -> Double {
+        let config = ghostty_config_new()
+        defer { ghostty_config_free(config) }
+        ghostty_config_load_file(config, file.path)
+        ghostty_config_finalize(config)
+        return backgroundOpacity(in: config)
+    }
+
+    /// libghostty's resolved `background-opacity`, which `ghostty_config_get`
+    /// exposes as a `double` (measured on the pinned 1.3.2: 1.0 by default, 0.75 for
+    /// a file setting 0.75; read as a `float` it gives 0). 1 when the getter refuses.
+    private static func backgroundOpacity(in config: ghostty_config_t?) -> Double {
+        guard let config else { return 1 }
+        var value = 1.0
+        let key = "background-opacity"
+        let found = key.withCString { ghostty_config_get(config, &value, $0, UInt(strlen($0))) }
+        return found ? value : 1
+    }
+
+    /// The colour a colour change action carries, when it is the background's: a
+    /// program set it with `OSC 11`, or reset it (libghostty then reports the
+    /// configured colour). Nil for the foreground or the cursor. Takes the kind's
+    /// raw value so the suite can call it without GhosttyKit.
+    nonisolated static func background(changeKind kind: Int32, r: UInt8, g: UInt8, b: UInt8) -> NSColor? {
+        guard kind == GHOSTTY_ACTION_COLOR_KIND_BACKGROUND.rawValue else { return nil }
+        return NSColor(srgbRed: CGFloat(r) / 255, green: CGFloat(g) / 255, blue: CGFloat(b) / 255, alpha: 1)
+    }
+
+    /// libghostty's resolved `background`, which `ghostty_config_get` exposes as
+    /// three bytes (measured on the pinned 1.3.2). Read as sRGB, Ghostty's default
+    /// `window-colorspace`. Nil when the getter refuses.
+    private static func background(in config: ghostty_config_t?) -> NSColor? {
+        guard let config else { return nil }
+        var color = ghostty_config_color_s()
+        let key = "background"
+        let found = key.withCString { ghostty_config_get(config, &color, $0, UInt(strlen($0))) }
+        guard found else { return nil }
+        return NSColor(srgbRed: CGFloat(color.r) / 255, green: CGFloat(color.g) / 255,
+                       blue: CGFloat(color.b) / 255, alpha: 1)
     }
 
     // MARK: - Surfaces
 
-    func createSurface(id: String, command: String, directory: URL, title: String?) throws {
+    /// A surface running `command` in `directory`, with no bridge and no pane: what
+    /// the surface shows is whatever `command` prints. Not part of
+    /// `PaneSurfaceHosting`; the coexistence check and the imposed grid measurement
+    /// drive a surface this way. `destroySurface(id:)` frees it as any other.
+    func createSurface(id: String, command: String, directory: URL) throws {
+        try makeSurface(id: id, command: command, directory: directory,
+                        pane: false, clipboard: true, grid: nil)
+    }
+
+    /// A pane's surface (`TerminalPanes`), for a terminal of this Mac or of another: it
+    /// runs `command`, the helper pointed at a bridge its owner made, in the home
+    /// directory. Every surface of the app is made here (`PaneSurfaceHosting`).
+    ///
+    /// Every callback is passed on as for any surface, typed keys (`onUserTyped`) and
+    /// close requests (`onSurfaceCloseRequested`) included, and the pane's owner
+    /// decides what they mean. With `clipboard` false a program's `OSC 52` read and write are
+    /// refused by libghostty itself (`viewerOverlay`), and a program's read is never
+    /// put to the user (`passesOn`); the user's own copy and paste work either way.
+    ///
+    /// - Parameter grid: the pane's grid, told the pane's size as the surface comes on
+    ///   and off display and every user action. The host keeps it until
+    ///   `destroySurface(id:)` and never stops it; its owner does.
+    func createSurface(id: String, command: String, grid: OwnPaneGrid?, clipboard: Bool) throws {
+        try makeSurface(id: id, command: command,
+                        directory: FileManager.default.homeDirectoryForCurrentUser,
+                        pane: true, clipboard: clipboard, grid: grid)
+    }
+
+    private func makeSurface(id: String, command: String, directory: URL,
+                             pane: Bool, clipboard: Bool, grid: OwnPaneGrid?) throws {
         guard let app else { throw SurfaceHostError.surfaceFailed }
         guard surfaces[id] == nil else { throw SurfaceHostError.surfaceFailed }
+        if !clipboard && viewerConfig == nil { throw SurfaceHostError.surfaceFailed }
+        // A pane's surface is recorded, with its grid and its clipboard, before
+        // anything of the surface exists, so every report of it (a pane change, a user
+        // action, an event) finds it as it is, however early it comes. Forgotten again
+        // if the surface fails.
+        if pane { paneSurfaces.insert(id) }
+        if pane, let grid { paneGrids[id] = grid }
+        if !clipboard { closedClipboard.insert(id) }
+        var created = false
+        defer {
+            if !created {
+                paneSurfaces.remove(id)
+                paneGrids[id] = nil
+                closedClipboard.remove(id)
+            }
+        }
 
         // A size, not zero: a surface created against a zero sized view stays
         // blank even after it is laid out, unless the metrics are sent again. The
@@ -229,6 +713,8 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting {
         let view = GhosttySurfaceView(frame: NSRect(x: 0, y: 0, width: 800, height: 480),
                                       host: self,
                                       id: id)
+        // The user's keys, clicks, pastes and drops, to the pane's grid.
+        view.onUserAction = { [weak self] in self?.userActed(in: id) }
 
         var config = ghostty_surface_config_new()
         config.platform_tag = GHOSTTY_PLATFORM_MACOS
@@ -253,12 +739,27 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting {
         guard let handle = ghostty_surface_new(app, &config) else {
             throw SurfaceHostError.surfaceFailed
         }
+        if !clipboard, let viewerConfig {
+            // In the creating main turn: libghostty handles a program's clipboard
+            // request on a later one (in `ghostty_app_tick`), under this configuration.
+            ghostty_surface_update_config(handle, viewerConfig)
+        }
+        created = true
         surfaces[id] = Surface(view: view, handle: handle)
-        if let title { setTitle(title, for: id) }
+        view.configuredBackground = background
+        view.backgroundOpacity = backgroundOpacity
         view.adopt(surface: handle)
     }
 
+    /// Frees the surface. Its pane has stopped the bridge first (`TerminalPane`), so
+    /// the helper sees its socket end and exits; a close request libghostty raises for
+    /// that exit arrives on a later main turn and finds no surface. A surface that
+    /// does not exist is nothing to do.
     func destroySurface(id: String) {
+        paneSurfaces.remove(id)
+        paneGrids[id] = nil
+        closedClipboard.remove(id)
+        gridObservers[id] = nil
         guard let surface = surfaces.removeValue(forKey: id) else { return }
         titles[id] = nil
         // The view's pointer is cleared before the free, because a view can still
@@ -267,7 +768,26 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting {
         surface.view.detachSurface()
         surface.view.removeFromSuperview()
         ghostty_surface_free(surface.handle)
+        // Drains libghostty's app mailbox while no surface has the freed address.
+        // Messages the surface's IO thread queued before the free (a title, a bell, a
+        // background, a program's clipboard request) are addressed by the surface
+        // pointer, and the allocator often hands the next surface that very address: a
+        // surface created before the next tick (in this main turn) received them as its
+        // own (R8 of the step 5 measurement, final runs, 50 cycles a run: without this
+        // tick 2 to 14 crossed titles, and a viewer's clipboard write reaching an own
+        // surface in 2 to 10; with it 0 in 18 runs, 900 cycles). Ticked now, libghostty
+        // finds no surface at that address and drops them.
+        //
+        // Safe to do here: every runtime callback a tick raises hops to the main queue
+        // before it touches the host, except a clipboard read, which completes on the
+        // spot for a surface that still exists and changes none of the host's state.
+        // Nothing in this host calls `destroySurface` from inside a tick.
+        if drainsOnDestroy, let app { ghostty_app_tick(app) }
     }
+
+    /// Whether `destroySurface` drains the app's mailbox. Fixed at `init`: off only
+    /// for the R8 measurement, which shows what happens without it.
+    let drainsOnDestroy: Bool
 
     func view(id: String) -> NSView? { surfaces[id]?.view }
 
@@ -278,25 +798,53 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting {
         return TerminalSize(cols: Int(size.columns), rows: Int(size.rows))
     }
 
+    func metrics(id: String) -> SurfaceMetrics? { surfaces[id]?.view.metrics }
+
+    func impose(grid: TerminalSize?, on id: String) {
+        surfaces[id]?.view.imposedGrid = grid
+    }
+
+    /// Everything `ghostty_surface_size` reports for one surface, in pixels, or nil
+    /// for a surface this host does not have.
+    ///
+    /// For one caller, the imposed grid measurement (`scripts/imposed-grid-check.sh`),
+    /// which has to see the cell size and the pixel size the grid was derived from,
+    /// not only the grid. Not part of `PaneSurfaceHosting`: the pane uses
+    /// `impose(grid:on:)`, and its grid is told the metrics by the host.
+    func pixelMetrics(id: String) -> (columns: Int, rows: Int, widthPx: Int, heightPx: Int,
+                                      cellWidthPx: Int, cellHeightPx: Int)? {
+        guard let surface = surfaces[id] else { return nil }
+        let size = ghostty_surface_size(surface.handle)
+        return (Int(size.columns), Int(size.rows), Int(size.width_px), Int(size.height_px),
+                Int(size.cell_width_px), Int(size.cell_height_px))
+    }
+
     /// Whether a read of `maxLines` rows has to reach past the grid into
     /// scrollback.
     ///
     /// Strictly greater, and the boundary is the whole point: `maxLines` exactly
     /// equal to the grid's height is the visible screen, which the cheap viewport
-    /// read answers in full. It is also the case that runs most often by far,
-    /// because `GhosttyService.recordSnapshot` asks for precisely the grid's own row
-    /// count on every refresh. Reading this as `>=` sent that call down the whole
-    /// screen path, so every recorded snapshot paid roughly 34 ms of main actor time
-    /// instead of 0.14 ms.
+    /// read answers in full. Reading this as `>=` sends a read of exactly the
+    /// grid down the whole screen path, roughly 34 ms of main actor time against
+    /// 0.14 ms.
     ///
-    /// Extracted from `snapshot` so the boundary can be asserted without a live
+    /// Extracted from `readText` so the boundary can be asserted without a live
     /// surface, a Metal device, or a deep scrollback to measure against.
     nonisolated static func readsScrollback(maxLines: Int, gridRows: Int) -> Bool {
         maxLines > gridRows
     }
 
-    /// The last `maxLines` rows of the surface's screen, reaching into scrollback
-    /// when more than the visible grid is asked for.
+    /// The last `maxLines` rows of the surface's own screen as plain text, or nil
+    /// for a surface with no grid. Empty for a surface that is not on screen,
+    /// which libghostty reads as blank.
+    ///
+    /// Nothing the app does reads a terminal this way any more. The core keeps a
+    /// screen model per terminal and answers from that, for exactly the reason in
+    /// the line above: a surface only answers while it is displayed, in plain
+    /// text, with no cursor. This stays for one caller, the coexistence check
+    /// (`scripts/coexistence-check.sh`), which has to ask the surface itself what
+    /// it drew in order to compare it with the model. That is also why it is not
+    /// part of `PaneSurfaceHosting`.
     ///
     /// Two reads, because they cost very differently and only one of them can see
     /// history. `ghostty_surface_read_text` takes a selection, and a selection's
@@ -312,9 +860,8 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting {
     /// the viewport read is 0.14 ms and the whole screen read is 29 ms, plus 5 ms to
     /// decode and split it. So the viewport read is used whenever it can answer the
     /// question, which is every call asking for no more rows than the grid has, the
-    /// boundary included; see `readsScrollback`. A caller asking for more than the
-    /// grid on every resize will pay the 34 ms.
-    func snapshot(id: String, maxLines: Int) -> ScreenSnapshot? {
+    /// boundary included; see `readsScrollback`.
+    func readText(id: String, maxLines: Int) -> [String]? {
         guard maxLines > 0, let surface = surfaces[id] else { return nil }
         let size = ghostty_surface_size(surface.handle)
         guard size.columns > 0, size.rows > 0 else { return nil }
@@ -343,19 +890,17 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting {
         guard ghostty_surface_read_text(surface.handle, selection, &text) else { return nil }
         defer { ghostty_surface_free_text(surface.handle, &text) }
         guard let pointer = text.text, text.text_len > 0 else {
-            return ScreenSnapshot(rows: [], cols: Int(size.columns))
+            return []
         }
         let joined = String(decoding: UnsafeRawBufferPointer(start: pointer,
                                                              count: Int(text.text_len)),
                             as: UTF8.self)
         let rows = joined.components(separatedBy: "\n")
-        return ScreenSnapshot(rows: rows.count > maxLines ? Array(rows.suffix(maxLines)) : rows,
-                              cols: Int(size.columns))
+        return rows.count > maxLines ? Array(rows.suffix(maxLines)) : rows
     }
 
-    /// Records a surface's label, and mirrors it onto the view so assistive
-    /// technology can read it. libghostty has no title setter, so this is as far
-    /// as a title can travel: the terminal itself never learns it.
+    /// Records the title a surface's program set, and mirrors it onto the view so
+    /// assistive technology can read it.
     private func setTitle(_ title: String, for id: String) {
         titles[id] = title
         surfaces[id]?.view.setAccessibilityLabel(title)
@@ -364,7 +909,8 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting {
     // MARK: - Tick and drawing
 
     /// Drains libghostty's own event loop. Main thread only, and only when
-    /// libghostty asked for it through `wakeup_cb`.
+    /// libghostty asked for it through `wakeup_cb` (`destroySurface` ticks on its
+    /// own, without the redraw).
     private func tickAndRedrawAll() {
         guard let app else { return }
         ghostty_app_tick(app)
@@ -376,12 +922,11 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting {
     /// What a libghostty action means to this host. The payload is copied out of
     /// the C structure before the hop to the main queue, because the pointers in
     /// it are only valid for the duration of the callback.
-    private enum SurfaceEvent: Sendable {
+    enum SurfaceEvent: Sendable {
         case render
-        case bell
-        case notification(title: String, body: String)
         case title(String)
         case cellSize
+        case background(r: UInt8, g: UInt8, b: UInt8)
     }
 
     /// libghostty's runtime action callback. Called on whichever thread raised
@@ -402,29 +947,22 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting {
         switch action.tag {
         case GHOSTTY_ACTION_RENDER:
             event = .render
-        case GHOSTTY_ACTION_RING_BELL:
-            event = .bell
-        case GHOSTTY_ACTION_DESKTOP_NOTIFICATION:
-            // A body is what there is to show, so a notification without one does not
-            // become a banner. It becomes a bell instead of nothing: something did
-            // happen on this terminal, and returning here dropped the event before
-            // the store saw it, so the row lost its attention mark too. A program that
-            // signalled got no banner, no mark in the sidebar, and no trace.
-            //
-            // Empty counts as absent. libghostty passes a non-null empty C string for
-            // an `OSC 9;` carrying no payload, so checking only for null let a
-            // textless banner through. A missing title is kept: `OSC 9;text` sets only
-            // the body, and libghostty passes an empty title in that case.
-            let payload = action.action.desktop_notification
-            let body = payload.body.map { String(cString: $0) } ?? ""
-            event = body.isEmpty
-                ? .bell
-                : .notification(title: payload.title.map { String(cString: $0) } ?? "",
-                                body: body)
+        case GHOSTTY_ACTION_RING_BELL, GHOSTTY_ACTION_DESKTOP_NOTIFICATION:
+            // Handled, and reported by no one: the terminal's model on the server
+            // reports bells and notifications (`TerminalModelEvent`), and a surface
+            // that reported them too would ring twice. Returning true tells libghostty
+            // the host dealt with it, so it does nothing of its own (no system beep,
+            // no banner).
+            return true
         case GHOSTTY_ACTION_CELL_SIZE:
             // The font metrics changed, so the grid has to be derived again even
             // though the view did not move.
             event = .cellSize
+        case GHOSTTY_ACTION_COLOR_CHANGE:
+            // Only the background matters here: it is the margin's colour.
+            let change = action.action.color_change
+            guard change.kind == GHOSTTY_ACTION_COLOR_KIND_BACKGROUND else { return false }
+            event = .background(r: change.r, g: change.g, b: change.b)
         case GHOSTTY_ACTION_SET_TITLE:
             guard let pointer = action.action.set_title.title else { return false }
             event = .title(String(cString: pointer))
@@ -434,10 +972,10 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting {
             //
             // libghostty means "the process this surface was running has ended,
             // show the user". On this substrate that process is `wietty-pty`,
-            // which ends when its socket closes: it is downstream of the terminal
-            // ending rather than the cause of it, and it also fires when the app
-            // itself tears a terminal down. The row's own state comes from the
-            // relay's EOF instead, through `GhosttyService.reap` and the monitor,
+            // which ends when its bridge's socket closes: it is downstream of the
+            // terminal ending rather than the cause of it, and it also fires when
+            // the app itself tears a terminal down. The row's own state comes from
+            // the pty's EOF instead, through `GhosttyService.reap` and the monitor,
             // which is the one path that knows whether the *shell* exited. Drawing
             // a second "the command exited" notice over the surface would cover
             // the last screen that command printed, which is the thing worth
@@ -456,28 +994,131 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting {
         return true
     }
 
-    private func apply(_ event: SurfaceEvent, to id: String) {
-        guard let surface = surfaces[id] else { return }
-        switch event {
-        case .render:
-            surface.view.requestRedraw()
-        case .bell:
-            onBell?(id)
-        case .notification(let title, let body):
-            onDesktopNotification?(id, title, body)
-        case .title(let title):
-            setTitle(title, for: id)
-            onTitle?(id, title)
-        case .cellSize:
-            surface.view.synchronizeMetrics()
+    /// A callback of a surface, for `passesOn`.
+    enum SurfaceCallback: Equatable, Sendable {
+        case render, cellSize, background, grid, metrics, userAction
+        case title, closeRequest, input
+        /// libghostty asking whether to complete a clipboard read it judged unsafe or
+        /// not yet allowed, of this kind (nil: one this build does not know).
+        case confirmClipboard(ClipboardRequest?)
+    }
+
+    /// libghostty's `ghostty_clipboard_request_e`.
+    enum ClipboardRequest: Equatable, Sendable {
+        /// The user's paste (`paste_from_clipboard`).
+        case paste
+        /// A program's `OSC 52` read or write.
+        case osc52Read, osc52Write
+
+        /// - Parameter kind: the C enum's raw value.
+        nonisolated init?(kind: Int) {
+            switch kind {
+            case Int(GHOSTTY_CLIPBOARD_REQUEST_PASTE.rawValue): self = .paste
+            case Int(GHOSTTY_CLIPBOARD_REQUEST_OSC_52_READ.rawValue): self = .osc52Read
+            case Int(GHOSTTY_CLIPBOARD_REQUEST_OSC_52_WRITE.rawValue): self = .osc52Write
+            default: return nil
+            }
         }
     }
 
-    /// Called by a view whose grid changed, so the pty behind it can follow.
+    /// Whether the host passes `callback` on, for a surface whose clipboard is open or
+    /// closed. One decision: a program's clipboard request on a surface whose clipboard
+    /// is closed is never put to the user, only the user's own paste. Everything else
+    /// is passed on for every surface: what draws and sizes it, the user's own actions,
+    /// typed keys and close requests, whose meaning is for the pane's owner
+    /// (`TerminalPanes`) to decide. Titles and bells are the model's (piece
+    /// A), so nothing a surface reports reaches the store.
+    nonisolated static func passesOn(_ callback: SurfaceCallback, clipboard: Bool) -> Bool {
+        guard !clipboard, case .confirmClipboard(let request) = callback else { return true }
+        return request == .paste
+    }
+
+    /// The callback an action of libghostty is, for `passesOn`.
+    nonisolated static func callback(for event: SurfaceEvent) -> SurfaceCallback {
+        switch event {
+        case .render: .render
+        case .title: .title
+        case .cellSize: .cellSize
+        case .background: .background
+        }
+    }
+
+    private func passesOn(_ callback: SurfaceCallback, for id: String) -> Bool {
+        Self.passesOn(callback, clipboard: !closedClipboard.contains(id))
+    }
+
+    private func apply(_ event: SurfaceEvent, to id: String) {
+        guard let surface = surfaces[id], passesOn(Self.callback(for: event), for: id) else { return }
+        switch event {
+        case .render:
+            surface.view.requestRedraw()
+        case .title(let title):
+            setTitle(title, for: id)
+        case .cellSize:
+            surface.view.synchronizeMetrics()
+        case .background(let r, let g, let b):
+            surface.view.programBackground = Self.background(
+                changeKind: GHOSTTY_ACTION_COLOR_KIND_BACKGROUND.rawValue, r: r, g: g, b: b)
+        }
+    }
+
+    /// Called by a view whose grid changed. Passed on as `onResized`, which resizes
+    /// nothing.
     fileprivate func report(grid: TerminalSize, for id: String) {
-        guard surfaces[id] != nil else { return }
+        guard surfaces[id] != nil, passesOn(.grid, for: id) else { return }
+        gridObservers[id]?(grid)
         onResized?(id, grid)
     }
+
+    /// Tells `handler` every grid the pane's surface `id` reports from now on, as
+    /// `onResized` is told: after `ghostty_surface_set_size`, whenever the grid changed.
+    /// For the pane, which holds a snapshot until its surface has the grid the view was
+    /// given. Forgotten at `destroySurface`.
+    func observeGrid(id: String, _ handler: @escaping @MainActor (TerminalSize) -> Void) {
+        guard paneSurfaces.contains(id) else { return }
+        gridObservers[id] = handler
+    }
+
+    /// Called by a view whose metrics changed. The grid that fits the pane may have
+    /// moved with them (a font size, a padding, another scale).
+    fileprivate func reportMetrics(for id: String) {
+        guard surfaces[id] != nil, passesOn(.metrics, for: id) else { return }
+        if !closedClipboard.contains(id), let metrics = surfaces[id]?.view.metrics {
+            let cells = Self.cellPixels(of: metrics)
+            if cells != cellPixels {
+                cellPixels = cells
+                onProfileChanged?(terminalProfile)
+            }
+        }
+        onMetricsChanged?(id)
+        paneChanged(for: id)
+    }
+
+    /// Called by a view on every key the user typed.
+    fileprivate func userTyped(in id: String) {
+        guard passesOn(.input, for: id) else { return }
+        onUserTyped?(id)
+    }
+
+    // MARK: - The pane's grid
+
+    /// The pane around a surface changed size, or the surface came on or left
+    /// display: its pane's grid is told the grid that fits the pane now, nil when the
+    /// surface is not on display. A surface with no pane (a measurement's) has none.
+    fileprivate func paneChanged(for id: String) {
+        guard let view = surfaces[id]?.view, let grid = grid(for: id) else { return }
+        grid.paneChanged(ownGrid: view.ownGrid)
+    }
+
+    /// The user typed, clicked, pasted or dropped something in the surface: a pane
+    /// that does not own the grid claims it.
+    fileprivate func userActed(in id: String) {
+        guard passesOn(.userAction, for: id) else { return }
+        grid(for: id)?.userActed()
+    }
+
+    /// The grid surface `id`'s pane gave it, nil for a surface with none.
+    private func grid(for id: String) -> OwnPaneGrid? { paneGrids[id] }
 
     // MARK: - Close requests
 
@@ -491,7 +1132,11 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting {
     /// Verified against the pinned package's own AppKit wrapper, which casts
     /// exactly this argument to its per surface bridge while casting the wakeup's
     /// to its app object.
-    private nonisolated static func closeSurface(userdata: UnsafeMutableRawPointer?) {
+    ///
+    /// `processAlive` is libghostty's second argument: whether the surface's child (on
+    /// this substrate the helper) was still running when the close was asked for. True
+    /// for the `close_surface` binding on a live terminal, false once the child exited.
+    private nonisolated static func closeSurface(userdata: UnsafeMutableRawPointer?, processAlive: Bool) {
         guard let userdata else { return }
         // The id, not the view: after the hop the surface may be gone, and a
         // stale object pointer would be a use after free where a missing
@@ -500,20 +1145,19 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting {
         // an immutable nonisolated field.
         let id = Unmanaged<GhosttySurfaceView>.fromOpaque(userdata).takeUnretainedValue().id
         DispatchQueue.main.async {
-            MainActor.assumeIsolated { GhosttySurfaceHost.current?.requestClose(id) }
+            MainActor.assumeIsolated { GhosttySurfaceHost.current?.requestClose(id, processAlive: processAlive) }
         }
     }
 
     /// Reports a close request, and frees nothing.
     ///
-    /// Not freeing is the point. This fires when the surface's command exits,
-    /// which on this substrate is the helper losing its socket, and the last
-    /// screen a command left behind is what the user wants to read. The handler's
-    /// job is to retire the terminal, and `close`/`closeAll` remain the only
-    /// things that destroy a surface.
-    private func requestClose(_ id: String) {
-        guard surfaces[id] != nil else { return }
-        onCloseRequested?(id)
+    /// Not freeing is the point. This fires when the surface's command exits, which
+    /// on this substrate is the helper losing its bridge, and for the `close_surface`
+    /// binding. Its pane decides what either means, and only the pane, closing,
+    /// destroys its surface.
+    private func requestClose(_ id: String, processAlive: Bool) {
+        guard surfaces[id] != nil, passesOn(.closeRequest, for: id) else { return }
+        onSurfaceCloseRequested?(id, processAlive)
     }
 
     // MARK: - Clipboard
@@ -530,6 +1174,13 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting {
     /// libghostty to apply its own unsafe paste check and come back through
     /// `confirm_read_clipboard_cb` if the text could run as commands the moment it
     /// lands. Passing true here would skip that check for every paste.
+    ///
+    /// Not told whether the request is a paste or an `OSC 52` read (`request` is
+    /// libghostty's own opaque union), so nothing here can refuse a program's read. A
+    /// viewer surface's are always pastes only because its configuration has
+    /// libghostty refuse a read before it gets here (`viewerOverlay`). Under
+    /// `clipboard-read = ask` a read that got here would still be stopped at the
+    /// confirmation; under `allow` it would not be, as libghostty completes it unasked.
     private nonisolated static func readClipboard(userdata: UnsafeMutableRawPointer?,
                                                   request: UnsafeMutableRawPointer?) -> Bool {
         guard Thread.isMainThread, let userdata, let request else { return false }
@@ -539,7 +1190,8 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting {
             let surfaceView = Unmanaged<GhosttySurfaceView>.fromOpaque(view.pointer)
                 .takeUnretainedValue()
             guard let surface = surfaceView.surfaceHandle,
-                  let text = NSPasteboard.general.string(forType: .string) else { return false }
+                  let pasteboard = GhosttySurfaceHost.current?.pasteboard,
+                  let text = pasteboard.string(forType: .string) else { return false }
             text.withCString {
                 ghostty_surface_complete_clipboard_request(surface, $0, pending.pointer, false)
             }
@@ -559,9 +1211,17 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting {
     /// let a wakeup tick libghostty again from inside its own tick. The request
     /// pointer is libghostty's, stays valid until it is completed, and completing
     /// late is exactly what it is for.
+    ///
+    /// The one clipboard callback told the request's kind, and reached only by a read
+    /// libghostty asks about (an unsafe paste, or an `OSC 52` read under
+    /// `clipboard-read = ask`). A viewer surface's program request is not put to the
+    /// user (`passesOn`): it is left uncompleted, which is how libghostty reads a
+    /// refusal, and no alert is shown. A second line for reads under `ask` only; never
+    /// for a write, or a read under `allow`.
     private nonisolated static func confirmReadClipboard(userdata: UnsafeMutableRawPointer?,
                                                          string: UnsafePointer<CChar>?,
-                                                         request: UnsafeMutableRawPointer?) {
+                                                         request: UnsafeMutableRawPointer?,
+                                                         kind: ClipboardRequest?) {
         guard let userdata, let string, let request else { return }
         let id = Unmanaged<GhosttySurfaceView>.fromOpaque(userdata).takeUnretainedValue().id
         // Copied here: the C string's lifetime is this call, not the hop.
@@ -569,13 +1229,14 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting {
         let pending = RawPointerBox(pointer: request)
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
-                GhosttySurfaceHost.current?.confirmPaste(text, request: pending, for: id)
+                GhosttySurfaceHost.current?.confirmPaste(text, request: pending, kind: kind, for: id)
             }
         }
     }
 
-    private func confirmPaste(_ text: String, request: RawPointerBox, for id: String) {
-        guard surfaces[id] != nil else { return }
+    private func confirmPaste(_ text: String, request: RawPointerBox, kind: ClipboardRequest?,
+                              for id: String) {
+        guard surfaces[id] != nil, passesOn(.confirmClipboard(kind), for: id) else { return }
         let alert = NSAlert()
         alert.alertStyle = .warning
         alert.messageText = "Paste into the terminal?"
@@ -611,6 +1272,7 @@ final class GhosttySurfaceHost: TerminalSurfaceHosting {
         // process exit rather than a live one.
         if let app { ghostty_app_free(app) }
         if let config { ghostty_config_free(config) }
+        if let viewerConfig { ghostty_config_free(viewerConfig) }
     }
 }
 
@@ -636,12 +1298,11 @@ private struct RawPointerBox: @unchecked Sendable {
 /// input, because libghostty installs nothing on the view and nothing reaches the
 /// shell until the host forwards it.
 ///
-/// It is added to and removed from the window's view hierarchy by the pane. It is
-/// never recreated: the spike proved a live surface survives being re-parented,
-/// including into a different `NSWindow`, and rebuilding on attach is what would
-/// wipe a pane's scrollback.
+/// It is added to and removed from the window's view hierarchy by the pane, and lives
+/// as long as its pane shows the terminal: hidden, the surface goes, and shown again
+/// a new one is made, whose history is the screen model's snapshot.
 @MainActor
-final class GhosttySurfaceView: NSView {
+final class GhosttySurfaceView: NSView, GridSizedSurface {
     /// The session this surface belongs to. Immutable and read from libghostty's
     /// action callback, which arrives on libghostty's own thread.
     nonisolated let id: String
@@ -652,6 +1313,77 @@ final class GhosttySurfaceView: NSView {
     private var surface: ghostty_surface_t?
     private var redrawScheduled = false
     private var lastGrid: TerminalSize?
+    /// The metrics last reported through `onMetricsChanged`.
+    private var lastMetrics: SurfaceMetrics?
+    /// The backing scale `synchronizeMetrics` last handed libghostty, so the scale
+    /// the surface renders at. Nil before the first one.
+    private var renderScale: Double?
+    /// The surface's metrics as of the last `synchronizeMetrics`. Stored there, not
+    /// derived on read, so reading them has no side effect.
+    private(set) var metrics: SurfaceMetrics?
+    /// What this surface's reports prove about its true padding, per axis, and what
+    /// those bounds were gathered for: the cell size, the scale and the host's
+    /// configuration generation. A change of any starts them over.
+    private var paddingWindows = (x: PaddingWindow(), y: PaddingWindow())
+    private var paddingWindowsKey: [Double]?
+    /// Each logged once per surface, as they are found on every layout pass.
+    private var reportedPaddingMismatch = false
+    private var reportedClamp = false
+    /// What the closed loop may still correct of the imposed size: twice per grid
+    /// imposed and per metrics key (`ImposedSizeCorrections`).
+    private var corrections = ImposedSizeCorrections()
+
+    /// The grid imposed on this surface, kept whether or not it is on display. As
+    /// asked: the size it gets is that of `shownGrid`, which is this clamped.
+    var imposedGrid: TerminalSize? {
+        didSet {
+            guard imposedGrid != oldValue else { return }
+            corrections.gridImposed()
+            refreshImposedSize()
+        }
+    }
+    /// The grid the view is sized for: `imposedGrid` held to at least 1 by 1, at
+    /// most the protocol's 10,000 per side, and at most what the renderer's texture
+    /// can hold at the current metrics (`maxTexturePixels`). Past that bound the view
+    /// shows fewer columns or rows than the grid in force, which looks like clipping.
+    private(set) var shownGrid: TerminalSize?
+    /// The size in points that shows `shownGrid` at the current metrics, which the
+    /// pane's container applies. A view no container holds is left at its frame: a
+    /// surface exists only while its pane shows it (`TerminalPanes`), so no hidden
+    /// surface has to follow the grid in force. Nil with no grid imposed, or with
+    /// metrics not known yet.
+    private(set) var imposedSize: CGSize?
+
+    /// Metal's largest 2D texture side, in pixels. Measured on this machine's M4:
+    /// a 16384 wide texture is made, a 16385 wide one is refused by validation.
+    /// libghostty renders the surface's whole pixel size into one such texture.
+    static let maxTexturePixels = 16_384
+
+    /// The configuration's background colour and opacity, set by the host.
+    var configuredBackground: NSColor = .black {
+        didSet { if configuredBackground != oldValue { container?.surfaceSizingDidChange() } }
+    }
+    var backgroundOpacity: Double = 1 {
+        didSet { if backgroundOpacity != oldValue { container?.surfaceSizingDidChange() } }
+    }
+    /// The background a program set (`OSC 11`, or the configured colour again
+    /// after a reset), as libghostty reported it with a colour change action.
+    var programBackground: NSColor? {
+        didSet { if programBackground != oldValue { container?.surfaceSizingDidChange() } }
+    }
+    /// The colour the terminal draws its background in, for the margin the pane's
+    /// container draws around a smaller grid.
+    var marginColor: NSColor {
+        Self.marginColor(configured: configuredBackground, program: programBackground,
+                         opacity: backgroundOpacity)
+    }
+
+    /// The program's background when it set one, else the configured one, at the
+    /// configured `background-opacity` (which libghostty applies to both).
+    static func marginColor(configured: NSColor, program: NSColor?, opacity: Double) -> NSColor {
+        (program ?? configured).withAlphaComponent(CGFloat(min(1, max(0, opacity))))
+    }
+    private var container: SurfaceContainerView? { superview as? SurfaceContainerView }
 
     /// The composition an input method is building, if any.
     private var marked = GhosttyMarkedText()
@@ -666,7 +1398,8 @@ final class GhosttySurfaceView: NSView {
     /// Borrowed, and nil once the host has freed it.
     var surfaceHandle: ghostty_surface_t? { surface }
 
-    init(frame: NSRect, host: GhosttySurfaceHost, id: String) {
+    /// - Parameter host: nil only in a test, for a view with no surface behind it.
+    init(frame: NSRect, host: GhosttySurfaceHost?, id: String) {
         self.host = host
         self.id = id
         super.init(frame: frame)
@@ -693,14 +1426,11 @@ final class GhosttySurfaceView: NSView {
         // lands after `createSurface` has returned to its caller.
         //
         // The caller is not finished creating the terminal while it is still inside
-        // `createSurface`: `GhosttyService.open` registers the session in its
-        // dictionary only afterwards, and its `onResized` handler resolves the
-        // session through that dictionary. A report from inside `adopt` would find
-        // nothing and be dropped, and because reporting latches on `lastGrid` no
-        // later event would correct it, so the pty would stay at its spawn size for
-        // the life of the terminal and a full screen program would lay itself out
-        // for a grid that does not exist. The seam is made safe here rather than by
-        // asking every caller to remember to pull `size(id:)`.
+        // `createSurface`, and a handler that resolves the session through its own
+        // registry would find nothing yet. Neither report resizes anything any more
+        // (decision P4), but the first metrics report is what lets the pane's grid
+        // compute the grid that fits the pane, and a report from inside `adopt`
+        // latched on `lastGrid` and `lastMetrics` would never come again.
         DispatchQueue.main.async { [weak self] in
             MainActor.assumeIsolated { self?.reportInitialGrid() }
         }
@@ -710,11 +1440,126 @@ final class GhosttySurfaceView: NSView {
     /// through here: it has to arrive even though nothing has moved since the
     /// surface was created.
     private func reportInitialGrid() {
+        // The metrics too, held back from `adopt` for the same reason, and once.
+        if lastMetrics == nil { noteMetrics(report: true) }
         // Skipped if a layout beat this turn to it, so the caller sees one event
         // rather than two identical ones.
         guard lastGrid == nil, let grid = currentGrid() else { return }
         lastGrid = grid
         host?.report(grid: grid, for: id)
+    }
+
+    /// Takes the surface's metrics afresh: the cell size libghostty derived, the
+    /// padding (configured, unless this surface's own reports rule it out; see
+    /// `PaddingWindow`), and the scale it was just given. Nil when libghostty reports
+    /// no cell, which does not happen after `adopt`'s first synchronisation, so in
+    /// practice metrics are known from `createSurface` on.
+    private func takeMetrics(scale: Double) {
+        guard let surface, let host else { metrics = nil; return }
+        let size = ghostty_surface_size(surface)
+        let cellWidth = Int(size.cell_width_px), cellHeight = Int(size.cell_height_px)
+        guard cellWidth > 0, cellHeight > 0 else { metrics = nil; return }
+        let key = [Double(cellWidth), Double(cellHeight), scale, Double(host.configGeneration)]
+        corrections.metricsTaken(key: key)
+        if key != paddingWindowsKey {
+            paddingWindowsKey = key
+            paddingWindows = (PaddingWindow(), PaddingWindow())
+            reportedPaddingMismatch = false
+        }
+        paddingWindows.x.observe(pixels: Int(size.width_px), cells: Int(size.columns), cell: cellWidth)
+        paddingWindows.y.observe(pixels: Int(size.height_px), cells: Int(size.rows), cell: cellHeight)
+        let configured = host.padding.pixels(scale: scale)
+        let paddingX = paddingWindows.x.padding(configured: configured.x)
+        let paddingY = paddingWindows.y.padding(configured: configured.y)
+        if paddingX != configured.x || paddingY != configured.y, !reportedPaddingMismatch {
+            reportedPaddingMismatch = true
+            GhosttySurfaceHost.log.fault(
+                "configured padding \(configured.x)x\(configured.y)px does not fit surface \(self.id, privacy: .public); using \(paddingX)x\(paddingY)px")
+        }
+        metrics = SurfaceMetrics(cellWidth: cellWidth, cellHeight: cellHeight,
+                                 paddingX: paddingX, paddingY: paddingY, scale: scale)
+    }
+
+    /// The grid that fits the pane this surface is shown in, at its metrics: what the
+    /// pane claims. Nil while the surface is not on display (not in a pane in a
+    /// window, or in one with no size yet) or its metrics are not known.
+    var ownGrid: TerminalSize? { ownGrid(at: metrics) }
+
+    /// The same at these metrics. The CONTAINER's bounds, never this view's own: an
+    /// imposed size gives this view another frame, and that must not feed back into
+    /// the grid the pane claims.
+    func ownGrid(at metrics: SurfaceMetrics?) -> TerminalSize? {
+        guard window != nil, let pane = superview as? SurfaceContainerView,
+              pane.bounds.width > 0, pane.bounds.height > 0, let metrics else { return nil }
+        return metrics.grid(fitting: Double(pane.bounds.width), Double(pane.bounds.height))
+    }
+
+    /// Called on every key, click, paste and drop; the host points it at the pane's
+    /// grid (`OwnPaneGrid.userActed`).
+    var onUserAction: (@MainActor () -> Void)?
+
+    /// The pane around this surface changed size.
+    func paneSizeDidChange() {
+        host?.paneChanged(for: id)
+    }
+
+    /// `grid` held to the protocol's range and, at these metrics, to what the
+    /// renderer's texture can hold.
+    static func shownGrid(for grid: TerminalSize, metrics: SurfaceMetrics?) -> TerminalSize {
+        let range = TerminalBridge.claimRange
+        let held = TerminalSize(cols: min(max(grid.cols, range.lowerBound), range.upperBound),
+                                rows: min(max(grid.rows, range.lowerBound), range.upperBound))
+        return metrics?.clamped(held, maxPixels: maxTexturePixels) ?? held
+    }
+
+    /// Recomputes the imposed size from the metrics as they stand and, when it
+    /// moved, asks the container to apply it.
+    private func refreshImposedSize() {
+        shownGrid = imposedGrid.map { Self.shownGrid(for: $0, metrics: metrics) }
+        if let imposedGrid, let shownGrid, shownGrid != imposedGrid, !reportedClamp {
+            reportedClamp = true
+            GhosttySurfaceHost.log.error(
+                "grid \(imposedGrid.cols)x\(imposedGrid.rows) imposed on \(self.id, privacy: .public) is shown as \(shownGrid.cols)x\(shownGrid.rows)")
+        }
+        let size = shownGrid.flatMap { grid in
+            metrics.map { metrics -> CGSize in
+                let points = metrics.viewSize(for: grid)
+                return CGSize(width: points.width, height: points.height)
+            }
+        }
+        guard size != imposedSize else { return }
+        imposedSize = size
+        container?.surfaceSizingDidChange()
+    }
+
+    /// Hands the view metrics as `synchronizeMetrics` would take them, for a test of
+    /// a view with no surface behind it (`host` nil), which takes none of its own.
+    func useMetricsForTesting(_ metrics: SurfaceMetrics) {
+        self.metrics = metrics
+        noteMetrics(report: false)
+    }
+
+    /// The closed loop: with a grid imposed and the view at its size, the surface
+    /// must show exactly that grid. When it does not, the padding in use was wrong;
+    /// this observation has already narrowed the padding bounds, so sizing again
+    /// from the new metrics corrects it. At most `ImposedSizeCorrections.limit` times
+    /// per grid and per metrics key.
+    private func checkImposedGrid() {
+        guard let shownGrid, let imposedSize, bounds.size == imposedSize,
+              let grid = currentGrid(), grid != shownGrid else { return }
+        GhosttySurfaceHost.log.fault(
+            "surface \(self.id, privacy: .public) shows \(grid.cols)x\(grid.rows) at the size of \(shownGrid.cols)x\(shownGrid.rows)")
+        guard corrections.take() else { return }
+        refreshImposedSize()
+    }
+
+    /// The metrics may have moved: the imposed size follows them, and a change is
+    /// reported unless this runs inside `createSurface`.
+    private func noteMetrics(report: Bool) {
+        refreshImposedSize()
+        guard report, let metrics, metrics != lastMetrics else { return }
+        lastMetrics = metrics
+        host?.reportMetrics(for: id)
     }
 
     func detachSurface() {
@@ -762,21 +1607,29 @@ final class GhosttySurfaceView: NSView {
     ///   `createSurface` is still on its caller's stack. See `adopt`.
     func synchronizeMetrics(reportGrid: Bool = true) {
         guard let surface, bounds.width > 0, bounds.height > 0 else { return }
-        let scale = Double(window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
+        // A surface with no window keeps the scale it last rendered at: a hidden
+        // terminal synchronised by a configuration reload must not move to the main
+        // screen's scale (another grid, on a machine with mixed displays).
+        let scale = window.map { Double($0.backingScaleFactor) }
+            ?? renderScale ?? Double(NSScreen.main?.backingScaleFactor ?? 2.0)
+        renderScale = scale
         ghostty_surface_set_content_scale(surface, scale, scale)
         ghostty_surface_set_size(surface,
                                  UInt32((bounds.width * scale).rounded(.down)),
                                  UInt32((bounds.height * scale).rounded(.down)))
         // The layer libghostty attached, never a cached one of our own.
         layer?.contentsScale = scale
+        takeMetrics(scale: scale)
 
-        // Every grid change is reported, not only the ones a font size change
-        // causes. A window resize is the common case and the pty has to follow it,
-        // or a full screen program keeps drawing for the old size.
+        // Every grid change is reported. A report, not a claim: nothing resizes the
+        // pty from it (decision P4). The pane claims from the grid that fits it,
+        // through `OwnPaneGrid`.
         if reportGrid, let grid = currentGrid(), grid != lastGrid {
             lastGrid = grid
             host?.report(grid: grid, for: id)
         }
+        noteMetrics(report: reportGrid)
+        checkImposedGrid()
         requestRedraw()
     }
 
@@ -810,6 +1663,8 @@ final class GhosttySurfaceView: NSView {
             synchronizeMetrics()
             requestRedraw()
         }
+        // On or off display: the pane's grid claims nothing while off it.
+        host?.paneChanged(for: id)
     }
 
     // MARK: Focus and input
@@ -845,9 +1700,11 @@ final class GhosttySurfaceView: NSView {
         guard surface != nil else { return }
         // The user is typing into the terminal they can see, which answers any bell
         // it rang while the app was in the background. Reported before the key is
-        // encoded, and unconditionally: the store drops the flag once and no-ops
-        // after, so gating on which key it was would buy nothing.
-        host?.onInput?(id)
+        // encoded, and unconditionally: `TypedKeyAttention` sends one request per bell
+        // and drops the rest, so gating on which key it was would buy nothing.
+        host?.userTyped(in: id)
+        // And takes the grid back if another viewer had it.
+        onUserAction?()
         let action: ghostty_input_action_e =
             event.isARepeat ? GHOSTTY_ACTION_REPEAT : GHOSTTY_ACTION_PRESS
         let composingBefore = marked.isComposing
@@ -1060,6 +1917,7 @@ final class GhosttySurfaceView: NSView {
     /// drag. Sent straight to the surface, which is the only path it has.
     fileprivate func sendText(_ text: String) {
         guard let surface, !text.isEmpty else { return }
+        onUserAction?()
         text.withCString { ghostty_surface_text(surface, $0, UInt(text.utf8.count)) }
     }
 
@@ -1174,6 +2032,7 @@ final class GhosttySurfaceView: NSView {
         // Clicking a terminal is how a user says "type here", and the pane cannot
         // know which of several surfaces that is.
         window?.makeFirstResponder(self)
+        onUserAction?()
         sendMouseButton(event, GHOSTTY_MOUSE_PRESS, GHOSTTY_MOUSE_LEFT)
     }
 
@@ -1182,6 +2041,7 @@ final class GhosttySurfaceView: NSView {
     }
 
     override func rightMouseDown(with event: NSEvent) {
+        onUserAction?()
         sendMouseButton(event, GHOSTTY_MOUSE_PRESS, GHOSTTY_MOUSE_RIGHT)
     }
 
@@ -1190,6 +2050,7 @@ final class GhosttySurfaceView: NSView {
     }
 
     override func otherMouseDown(with event: NSEvent) {
+        onUserAction?()
         sendMouseButton(event, GHOSTTY_MOUSE_PRESS, GHOSTTY_MOUSE_MIDDLE)
     }
 
@@ -1243,8 +2104,9 @@ final class GhosttySurfaceView: NSView {
         let string = String(decoding: UnsafeRawBufferPointer(start: pointer,
                                                             count: Int(text.text_len)),
                             as: UTF8.self)
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(string, forType: .string)
+        let pasteboard = host?.pasteboard ?? .general
+        pasteboard.clearContents()
+        pasteboard.setString(string, forType: .string)
     }
 
     /// Paste, through libghostty's own binding rather than by writing the text.
@@ -1252,7 +2114,10 @@ final class GhosttySurfaceView: NSView {
     /// The binding is what wraps the text in bracketed paste when the program
     /// asked for it, and what runs the unsafe paste check. It reaches the host's
     /// `read_clipboard_cb`, which is why that callback has to be real.
-    @objc func paste(_ sender: Any?) { perform(binding: "paste_from_clipboard") }
+    @objc func paste(_ sender: Any?) {
+        onUserAction?()
+        perform(binding: "paste_from_clipboard")
+    }
 
     @objc override func selectAll(_ sender: Any?) { perform(binding: "select_all") }
 

@@ -6,10 +6,17 @@ import AppKit
 /// The window has no title bar of its own (`.hiddenTitleBar`) and its content runs
 /// up under where one would be, so this row and `NavBarView` share that strip: the
 /// sidebar's buttons here, beside the traffic lights, and the pane's title and gear
-/// across the right column. Put on the workspace list with `sidebarTopBar(buttons:)`,
-/// so the buttons stay put while the list scrolls under them.
+/// across the right column. Drawn over the workspace list by `SidebarList`, so the
+/// buttons stay put while the list scrolls under them.
+///
+/// The row is filled, because the list scrolls under it: with nothing drawn here its
+/// rows showed through, under the traffic lights and the buttons (issue #143). The
+/// fill is the sidebar's own colour when the user set one, and the window's
+/// background otherwise, which is what shows behind a sidebar with no colour.
 struct SidebarTopBar: View {
     let buttons: [SidebarSectionHeaderView.ButtonSpec]
+    /// The sidebar's own background colour, nil when the user set none.
+    var background: Color?
 
     var body: some View {
         HStack(spacing: 4) {
@@ -22,21 +29,65 @@ struct SidebarTopBar: View {
         .frame(height: NavBarView.height)
         .frame(maxWidth: .infinity)
         .background(WindowDragArea())
+        .background(background ?? Color(nsColor: .windowBackgroundColor))
     }
 }
 
-extension View {
-    /// Puts `SidebarTopBar` over the top of this scroll view, as an inset rather than
-    /// as a row stacked above it.
-    ///
-    /// Load bearing, not style. A SwiftUI `ScrollView` reaches up to the window's top
-    /// edge whatever is stacked above it, and in a window whose content runs under the
-    /// title bar AppKit lays a backdrop over that strip for the scroll edge effect. A
-    /// bar stacked above the scroll view sat beneath both, and every click on its
-    /// buttons went to the scroll view instead. An inset is drawn in front of the
-    /// scroll view, and the list starts below it. `TitleBarRowTests` clicks it.
-    func sidebarTopBar(buttons: [SidebarSectionHeaderView.ButtonSpec]) -> some View {
-        safeAreaInset(edge: .top, spacing: 0) { SidebarTopBar(buttons: buttons) }
+/// The sidebar's scrolling list with `SidebarTopBar` over its top.
+///
+/// The scroll view has no safe area inset, and must not get one. AppKit decides
+/// whether the list scrolls from its height less the insets, and SwiftUI decides
+/// what width to lay it out at from its height alone. With scroll bars that take
+/// room (a mouse attached, or "Show scroll bars: Always"), a list taller than the
+/// room between the insets by less than the insets got a scroll bar and was still
+/// laid out at the full width, so the cards' right edge was under the scroll bar,
+/// and it stayed there while the list grew (issue #146). So the bar is an overlay,
+/// the list starts with an empty row of the bar's height, and the status bar is
+/// stacked under the window's row (`StatusBarStack`) instead of being its bottom
+/// inset. `contentMargins` gave the same fault as the inset. `TitleBarRowTests`
+/// measures the list at heights around the one where it starts to scroll.
+///
+/// The bar is not a row stacked above the scroll view either. A SwiftUI
+/// `ScrollView` reaches up to the window's top edge whatever is stacked above it,
+/// and in a window whose content runs under the title bar AppKit lays a backdrop
+/// over that strip for the scroll edge effect. A bar stacked above the scroll view
+/// sat beneath both, and every click on its buttons went to the scroll view
+/// instead. An overlay is drawn in front of the scroll view. `TitleBarRowTests`
+/// clicks it.
+struct SidebarList<Content: View>: View {
+    let buttons: [SidebarSectionHeaderView.ButtonSpec]
+    /// The sidebar's own background colour, which fills the bar (`SidebarTopBar`).
+    var background: Color?
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(spacing: 0) {
+                // The room the bar covers while the list is at its top.
+                Color.clear.frame(height: NavBarView.height)
+                content
+            }
+        }
+        .overlay(alignment: .top) {
+            SidebarTopBar(buttons: buttons, background: background)
+        }
+    }
+}
+
+/// The window's row with the status bar under it.
+///
+/// Stacked, not the row's bottom safe area inset: an inset reaches the sidebar's
+/// scroll view, which then lays its list out under its own scroll bar (see
+/// `SidebarList`).
+struct StatusBarStack<Content: View, Bar: View>: View {
+    @ViewBuilder var content: Content
+    @ViewBuilder var statusBar: Bar
+
+    var body: some View {
+        VStack(spacing: 0) {
+            content
+            statusBar
+        }
     }
 }
 

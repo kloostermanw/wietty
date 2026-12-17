@@ -50,13 +50,22 @@ import SwiftUI
     /// lights steps at the divider.
     ///
     /// Measured rather than eyeballed, because the answer is SwiftUI's: the same
-    /// hosting measurement `LocalTerminalViewTests` uses for the pane's height.
+    /// hosting measurement `SurfaceContainerTests` uses for the pane's height.
     @MainActor
     @Test func theSidebarTopBarIsAsTallAsTheNavBar() {
-        let buttons = ContentView.localSectionButtons(refresh: {}, add: {})
+        let buttons = ContentView.localSectionButtons(refresh: {})
         let bar = SidebarTopBar(buttons: buttons)
         let height = NSHostingController(rootView: bar)
             .sizeThatFits(in: NSSize(width: 320, height: 760)).height
         #expect(height == NavBarView.height)
+    }
+
+    /// The sidebar's top bar offers refreshing git status and nothing else: adding a
+    /// folder is the `+` of each section's header (`WorkspaceSectionView.addButtons`). There are no windows
+    /// to arrange: every terminal is inside this app's own window.
+    @MainActor
+    @Test func theTopBarOffersRefreshOnly() {
+        let buttons = ContentView.localSectionButtons(refresh: {})
+        #expect(buttons.map(\.system) == ["arrow.clockwise"])
     }
 }

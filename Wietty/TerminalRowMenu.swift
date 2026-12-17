@@ -13,7 +13,6 @@ enum TerminalRowMenuItem: Equatable, Identifiable {
     /// Copies the row's `sessionId` to the pasteboard so another agent can be pointed
     /// at this session through the MCP tools.
     case copyId
-    case remove
     case close
 
     var id: String { String(describing: self) }
@@ -22,7 +21,6 @@ enum TerminalRowMenuItem: Equatable, Identifiable {
         switch self {
         case .rename: return "Rename"
         case .copyId: return "Copy ID for agent"
-        case .remove: return "Remove"
         case .close: return "Close terminal"
         }
     }
@@ -30,12 +28,19 @@ enum TerminalRowMenuItem: Equatable, Identifiable {
 
 /// The menu itself: which items a row offers and in what order.
 enum TerminalRowMenu {
-    /// - Parameter kind: a terminal row can be renamed; an agent row cannot, so "Rename"
-    ///   is present only for `.terminal`. Every other item is offered for both.
-    static func items(kind: TerminalKind) -> [TerminalRowMenuItem] {
+    /// - Parameters:
+    ///   - kind: the row's kind as the model carries it (`RowKind`). A terminal row
+    ///     can be renamed; an agent row cannot, so "Rename" is present only for a
+    ///     terminal.
+    ///   - actions: the section's. "Rename" is offered where the window's rename
+    ///     dialog is set (`askRename`). "Copy ID for agent" and "Close terminal" are
+    ///     offered on every row. There is no "Remove": a row leaves with Close.
+    @MainActor
+    static func items(kind: String, actions: SectionActions) -> [TerminalRowMenuItem] {
         var items: [TerminalRowMenuItem] = []
-        if kind == .terminal { items.append(.rename) }
-        items.append(contentsOf: [.copyId, .remove, .close])
+        if kind == RowKind.terminal && actions.askRename != nil { items.append(.rename) }
+        items.append(.copyId)
+        items.append(.close)
         return items
     }
 }

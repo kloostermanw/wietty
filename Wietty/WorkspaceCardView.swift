@@ -1,104 +1,298 @@
 import SwiftUI
+import WiettyCore
+import WiettyShared
 
-struct WorkspaceCardView: View {
-    let project: Project
+/// A workspace's card in the sidebar.
+///
+/// **Compared, so an unchanged card is not drawn again.** A section's body runs
+/// again whenever anything it reads changes, and a section on a `WorkspaceStore`
+/// reads a list that is replaced on every title change. A card holds closures, which
+/// cannot be compared, so on its own it would be drawn again each time, and drawing
+/// a card again closes its open context menu (issue #60). The card is `Equatable` on
+/// `compared`, and a section builds it with `.equatable()`: a card whose compared
+/// content is the same keeps what it drew.
+///
+/// That puts a rule on every stored property. A change in one reaches the screen in
+/// one of three ways, and each property says which:
+/// - it is in `compared`;
+/// - the body reads it from an `@Observable` object, so the body is run again by the
+///   change itself, whatever `==` says;
+/// - it is a closure that only acts when the user does, and draws nothing.
+///
+/// A plain value the body draws from and `compared` leaves out goes stale on screen.
+struct WorkspaceCardView: View, Equatable {
+    /// The workspace, its rows and its git state, as the control channel's models.
+    /// The card draws from these whatever section it is in.
+    ///
+    /// Compared: the id, the name, the git state, and for each row its id, session
+    /// and kind. A row's label, run state and bell are compared only when there is no
+    /// `liveRow` to read them from.
+    let workspace: Workspace
+    /// Compared.
     let collapsed: Bool
-    let gitInfo: GitInfo?
-    let runState: (TerminalRef) -> ClaudeRunState
-    /// Whether a row's terminal is running right now, which tints its glyph green.
-    /// A positive signal rather than `runState`'s optimism, so an unspawned row is
-    /// not painted as active. Defaulted so a caller that never marks a row can leave
-    /// it out.
-    var isRunning: (TerminalRef) -> Bool = { _ in false }
-    let needsAttention: (TerminalRef) -> Bool
-    /// What a row's terminal says its program is doing (`OSC 7501`), already turned
-    /// into what the row draws. Defaulted to nothing, because the LAN protocol does
-    /// not carry program status, so a remote card has none to show.
-    var programStatus: (TerminalRef) -> ProgramStatusIndicator? = { _ in nil }
-    /// This workspace's last freshness-check results. The red `!` marker appears
-    /// when any is asking for action. Defaulted to empty so a caller that never runs
-    /// checks (a remote card) simply shows no marker.
-    var freshness: [FreshnessResult] = []
-    let syncEnabled: Bool
-    let configChanged: Bool
-    let isLocalOnly: (TerminalRef) -> Bool
-    /// Whether a row is the terminal the pane is showing, so the sidebar says which
-    /// one is on screen. Defaulted so a caller that never marks a row can leave it
-    /// out.
-    var isSelected: (TerminalRef) -> Bool = { _ in false }
-    /// The same question for a process row, by name. Defaulted for the same reason:
-    /// a remote card's processes are not this app's to show.
-    var isProcessSelected: (String) -> Bool = { _ in false }
-    /// The name a row shows, resolved through `ProjectStore.displayName(for:)` so a
-    /// live agent-reported title is applied on top of the stored name. Called inside
-    /// the leaf row rather than the card body, so a busy agent's retitling re-renders
-    /// only that row and leaves the card's context menu open. Defaulted to the row's
-    /// stored name for a caller with no live overrides, such as a remote card. Issue #60.
-    var displayName: (TerminalRef) -> String = { $0.displayName }
-    /// The agents the two "Add Agent" submenus offer, in menu order. Empty on a
-    /// remote card, which offers neither: those are this Mac's agents.
-    var agents: [AgentDefinition] = []
-    /// A tap on a row, which shows that terminal in the pane.
-    let onActivate: (TerminalRef) -> Void
-    let onRestartTerminal: (TerminalRef) -> Void
-    /// Stops a row's running session without removing the row (the stop button).
-    /// Defaulted so a caller that does not offer it, such as a remote card, can
-    /// leave it out.
-    var onStopTerminal: (TerminalRef) -> Void = { _ in }
-    /// Whether rows offer the stop button. False on a remote card, whose LAN protocol
-    /// has no stop that keeps the row.
-    var canStopTerminal: Bool = true
-    let onRenameTerminal: (TerminalRef) -> Void
-    let onRemoveTerminal: (TerminalRef) -> Void
-    let onCloseTerminal: (TerminalRef) -> Void
-    let onOpenTerminal: () -> Void
-    let onOpenClaude: () -> Void
-    /// Starts one of the agents above with its default arguments.
-    var onAddAgent: (AgentDefinition) -> Void = { _ in }
-    /// The same, after asking what to run it with.
-    var onAddAgentWithArgs: (AgentDefinition) -> Void = { _ in }
-    /// Adds another workspace, which is what the `+` in the Local header does. Here
-    /// too because a right click on a card is where a user already is when they want
-    /// one more.
-    var onAddWorkspace: () -> Void = {}
-    let onRemoveProject: () -> Void
-    /// Opens this workspace's own page in the pane. Nil on a remote card, whose
-    /// workspace is not this app's to edit, and the menu item is then absent.
-    var onEditWorkspace: (() -> Void)?
-    /// Renames the workspace. Nil on a remote card, whose name belongs to the Mac
-    /// serving it, and the menu item is then absent.
-    var onRenameWorkspace: (() -> Void)?
+    /// What the card's section can do. A menu item is offered when its action exists
+    /// (`WorkspaceMenu`, `TerminalRowMenu`), so this is also what makes a card of
+    /// another Mac offer less than a local one.
+    ///
+    /// Which of the optional actions exist is compared (`SectionActions.offered`).
+    /// The actions themselves only act.
+    let actions: SectionActions
+    /// What the card draws of its workspace's entry of the section's `config` part:
+    /// the markers after the name and whether the menu offers Enable config sync. Nil
+    /// where the store has no `config` part (a Mac of 2.3.0) and for a workspace the
+    /// part does not list, which is unknown and not "sync off": the card then draws no
+    /// marker and offers no Enable config sync.
+    ///
+    /// Compared, and nothing else of the entry is (`CardConfig`).
+    let config: CardConfig?
+    /// Whether the card is this Mac's own, which is where Copy ID for agent is
+    /// offered: a `ManagedProcessID` means something only to the serving Mac's MCP.
+    ///
+    /// Compared.
+    let isLocal: Bool
+    /// The workspace's processes, tests and checks: its entry of the section's `jobs`
+    /// part, for this Mac and for another alike. Nil where the section's store has no
+    /// `jobs` part (a Mac of 2.2.0), and for a workspace the part does not list. The
+    /// card then draws no process rows, no tests and no `!` marker.
+    ///
+    /// With a `liveJob`, compared only for its shape (`JobWorkspace.shape`): which
+    /// processes and tests there are, in order, and all that is drawn of the checks,
+    /// which the card's own body draws (the `!` marker, the Checks submenu). A process
+    /// or a test that changes state then draws only its own leaf. Without one, compared
+    /// as drawn (`JobWorkspace.drawn`). Where a log ends is compared in neither.
+    let jobs: JobWorkspace?
+    /// A process's or a test's row as it is now, by kind, read in that row's leaf
+    /// (`LiveJobLeaf`) and nowhere above it, as `liveRow` is for a terminal row: a
+    /// change of state draws that leaf again and leaves the card, and its open menus,
+    /// alone. Nil for a card whose jobs are complete as handed over.
+    ///
+    /// Whether there is one is compared. What it answers is tracked in the leaf.
+    let liveJob: ((JobKind, JobRow) -> JobRow)?
+    /// A row as it is now: its live title, whether it runs or has exited, its bell.
+    /// Called in the row's leaf view and nowhere above it, so a change in what it
+    /// answers draws that row again and nothing else. It has to read an `@Observable`
+    /// for that, which is what tells the leaf of the change.
+    ///
+    /// Nil for a section whose rows are complete as they are handed over. Their
+    /// ticking fields are then part of `compared`, and a change in one draws the card
+    /// again.
+    ///
+    /// Whether there is one is compared. What it answers is tracked in the leaf.
+    let liveRow: ((TerminalRow) -> TerminalRow)?
+    /// The row the pane is showing, when it is one of this card's section, so the
+    /// sidebar says which row is on screen. A row is marked when this is its id,
+    /// whatever session it has: a selection names a row (`RowAddress`), and marks it
+    /// through a restart and while it has no session.
+    ///
+    /// Compared, as the rows it marks.
+    let selectedRow: UUID?
+    /// The name of the process whose log the pane is showing, when it is a process of
+    /// this workspace in this card's section.
+    ///
+    /// Compared.
+    let selectedProcess: String?
+    /// The object the section's actions act on (its store). A card is drawn with
+    /// closures that act on it, so a card of a store that was replaced must not pass
+    /// for the same card.
+    ///
+    /// Compared.
+    let actingOn: ObjectIdentifier?
+    /// The agents of the card's section, from its store's `agents`, in menu order. The
+    /// two agent submenus list them, and Claude by name is offered when there are none.
+    ///
+    /// Compared.
+    let agents: [Agent]
+    /// What the menu offers of the workspace's management, from the section's store:
+    /// whether it manages at all, Reset name, and the Group submenu's groups and mark.
+    ///
+    /// Compared.
+    let management: WorkspaceCardActions
+    /// A tap on the header. The section asks its store for the opposite of the
+    /// collapse the state carries (`SectionActions.toggleWorkspaceCollapsed`), and
+    /// the card is drawn again with the state that answers: it keeps no collapse of
+    /// its own.
+    ///
+    /// Only acts.
     let onToggleCollapsed: () -> Void
-    let onEnableSync: () -> Void
-    let onApplyConfig: () -> Void
-    let processes: [ManagedProcess]
-    let onProcessStart: (ManagedProcess) -> Void
-    let onProcessStop: (ManagedProcess) -> Void
-    let onProcessRestart: (ManagedProcess) -> Void
-    let onProcessKill: (ManagedProcess) -> Void
-    let onOpenProcessLog: (ManagedProcess) -> Void
-    let tests: [ManagedProcess]
-    let onTestRun: (ManagedProcess) -> Void
-    let onTestRunAll: () -> Void
-    let onOpenTestLog: (ManagedProcess) -> Void
-    /// The workspace's configured checks, in menu order. Empty on a remote card (a
-    /// remote workspace's checks are not this app's to run) and on any workspace with
-    /// no `checks`, which draws the disabled empty-state row.
-    var checks: [ManagedProcess] = []
-    /// Runs one check now, on demand, independent of the scheduled freshness tick.
-    var onRunCheck: (ManagedProcess) -> Void = { _ in }
-    /// Puts one check's output in the pane, the same log view a test or process uses.
-    var onOpenCheckLog: (ManagedProcess) -> Void = { _ in }
+
+    /// What `==` compares: everything the body draws from a plain value.
+    struct Compared: Equatable, Sendable {
+        /// What of a row does not tick.
+        struct Row: Equatable, Sendable {
+            let id: UUID
+            let session: String
+            let kind: String
+        }
+
+        let id: UUID
+        let name: String
+        let git: GitState?
+        let collapsed: Bool
+        let rows: [Row]
+        /// The rows as they were handed over, when nothing else says what they show.
+        let completeRows: [TerminalRow]?
+        /// The rows that are marked, which is also whether the card is the active one.
+        let selectedRows: [UUID]
+        let selectedProcess: String?
+        let jobs: JobWorkspace?
+        let config: CardConfig?
+        let isLocal: Bool
+        let actingOn: ObjectIdentifier?
+        let agents: [Agent]
+        let management: WorkspaceCardActions
+        let hasLiveRow: Bool
+        let hasLiveJob: Bool
+        let offered: [Bool]
+    }
+
+    /// The card's compared content, made once when the card is. `==` reads only
+    /// this, so it asks nothing of the main actor and builds nothing.
+    let compared: Compared
+
+    init(workspace: Workspace, collapsed: Bool, actions: SectionActions,
+         config: CardConfig? = nil,
+         isLocal: Bool = false,
+         jobs: JobWorkspace? = nil,
+         liveJob: ((JobKind, JobRow) -> JobRow)? = nil,
+         liveRow: ((TerminalRow) -> TerminalRow)? = nil,
+         selectedRow: UUID? = nil,
+         selectedProcess: String? = nil,
+         actingOn: ObjectIdentifier? = nil,
+         agents: [Agent] = [],
+         management: WorkspaceCardActions = .unmanaged,
+         onToggleCollapsed: @escaping () -> Void) {
+        self.workspace = workspace
+        self.collapsed = collapsed
+        self.actions = actions
+        self.config = config
+        self.isLocal = isLocal
+        self.jobs = jobs
+        self.liveJob = liveJob
+        self.liveRow = liveRow
+        self.selectedRow = selectedRow
+        self.selectedProcess = selectedProcess
+        self.actingOn = actingOn
+        self.agents = agents
+        self.management = management
+        self.onToggleCollapsed = onToggleCollapsed
+        self.compared = Compared(
+            id: workspace.id, name: workspace.name, git: workspace.git, collapsed: collapsed,
+            rows: workspace.terminals.map { .init(id: $0.id, session: $0.session, kind: $0.kind) },
+            completeRows: liveRow == nil ? workspace.terminals : nil,
+            selectedRows: workspace.terminals
+                .filter { Self.marks($0, selectedRow: selectedRow) }
+                .map(\.id),
+            selectedProcess: selectedProcess,
+            jobs: liveJob == nil ? jobs?.drawn : jobs?.shape,
+            config: config,
+            isLocal: isLocal,
+            actingOn: actingOn,
+            agents: agents,
+            management: management,
+            hasLiveRow: liveRow != nil,
+            hasLiveJob: liveJob != nil,
+            offered: actions.offered)
+    }
+
+    nonisolated static func == (lhs: WorkspaceCardView, rhs: WorkspaceCardView) -> Bool {
+        lhs.compared == rhs.compared
+    }
+
+    /// Whether a row is the terminal the pane is showing: the selected row, by its
+    /// id.
+    static func marks(_ row: TerminalRow, selectedRow: UUID?) -> Bool {
+        row.id == selectedRow
+    }
+
+    private func isSelected(_ row: TerminalRow) -> Bool {
+        Self.marks(row, selectedRow: selectedRow)
+    }
+
+    /// The row as it is now, for an action: the card is handed a local row without
+    /// what ticks, and an action is given the row the user sees.
+    private func live(_ row: TerminalRow) -> TerminalRow {
+        liveRow?(row) ?? row
+    }
+
+    /// What a row's tap and its four buttons do.
+    struct RowHandlers {
+        let activate: () -> Void
+        let stop: () -> Void
+        let restart: () -> Void
+        let close: () -> Void
+    }
+
+    /// The handlers of one row. Each asks for the row as it is at that moment, so an
+    /// action receives its live title and run state whatever the card was drawn with.
+    /// The workspace an action receives is the one the card was drawn with: it names
+    /// the workspace and its rows, and is not where to read what a row is doing.
+    func handlers(for row: TerminalRow) -> RowHandlers {
+        RowHandlers(
+            activate: { perform { _ = try await actions.activate(live(row), workspace) } },
+            stop: { perform { try await actions.stop(live(row), workspace) } },
+            restart: { perform { _ = try await actions.restart(live(row), workspace) } },
+            close: { perform { try await actions.close(live(row), workspace) } })
+    }
 
     @Environment(\.sidebarColors) private var sidebarColors
 
     /// Whether the freshness detail popover is open, anchored on the `!` marker.
     @State private var showingFreshness = false
 
+    /// Whether the card can be collapsed: only where its store manages, since the
+    /// collapse is the serving Mac's (D1). A card of a Mac of 2.1.0 is drawn expanded,
+    /// with no chevron and a header that does not take a tap, rather than a chevron
+    /// that does nothing.
+    var isCollapsible: Bool { management.canManage }
+
+    /// Whether the body is drawn collapsed: what the state says, where the card can be.
+    var drawsCollapsed: Bool { collapsed && isCollapsible }
+
     /// The card is active when it owns the terminal the pane is showing, which is what
-    /// the active-workspace colours highlight. Derived from the same `isSelected` the
+    /// the active-workspace colours highlight. Derived from the same selection the
     /// rows use, so the card and its rows cannot disagree about which is on screen.
-    private var isActive: Bool { project.terminals.contains(where: isSelected) }
+    private var isActive: Bool { workspace.terminals.contains(where: isSelected) }
+
+    /// The workspace's git state. Nil until the serving side knows it.
+    private var git: GitState? { workspace.git }
+
+    /// The workspace's tests, in the order their buttons are drawn. Empty without a
+    /// `jobs` part and on a workspace with none.
+    private var tests: [JobRow] { jobs?.tests ?? [] }
+    /// The workspace's managed processes, in the order their rows are drawn.
+    private var processes: [JobRow] { jobs?.processes ?? [] }
+    /// The workspace's configured checks, in menu order. Empty on any workspace with
+    /// no `checks`, which draws the disabled empty-state row.
+    private var checks: [JobRow] { jobs?.checks ?? [] }
+    /// The checks asking for action, which the red `!` marker is drawn for. Drawn as
+    /// the rows carry them, never derived from a check's state.
+    private var checksNeedingAction: [JobRow] { jobs?.checksNeedingAction ?? [] }
+    /// The object the card's actions act on, which a job's leaf compares: a leaf that
+    /// compares equal keeps the closures it has, so a leaf of a replaced store must
+    /// not pass for the same leaf.
+    private var owner: ObjectIdentifier? { compared.actingOn }
+
+    /// Whether the card offers Copy ID for agent: on this Mac's section only.
+    private var copiesId: Bool { isLocal }
+
+    /// Names one of the workspace's jobs for a request.
+    private func ref(_ kind: JobKind, _ row: JobRow) -> JobRef {
+        JobRef(workspace: workspace.id, kind: kind, name: row.name)
+    }
+
+    /// Starts one of the requests the control channel has a method for.
+    ///
+    /// The card does not wait and drops what is thrown, because the action has seen
+    /// to both by then: it keeps its section busy until the answer, and it has put a
+    /// failure in the window's alert before it throws. See `SectionActions.requests`, which
+    /// every section's requests are made by, on its `WorkspaceStore`.
+    ///
+    /// The task is not the card's: it is not cancelled when the card goes, so an
+    /// action started here ends, and clears its section's busy state, whatever has
+    /// happened to the view since.
+    private func perform(_ action: @escaping @MainActor () async throws -> Void) {
+        Task { try? await action() }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -107,32 +301,36 @@ struct WorkspaceCardView: View {
             // it (2pt, not the 6pt between the other lines) to read as part of it.
             VStack(alignment: .leading, spacing: 2) {
                 header
-                if !collapsed {
+                if !drawsCollapsed {
                     aheadBehind
                 }
             }
-            if !collapsed {
-                if let gitInfo {
+            if !drawsCollapsed {
+                if let git {
                     IssuePRLineView(
-                        branch: gitInfo.branch,
-                        issueNumber: gitInfo.issueNumber,
-                        issueURL: gitInfo.issueURL,
-                        prNumber: gitInfo.prNumber,
-                        prURL: gitInfo.prURL
+                        branch: git.branch,
+                        issueNumber: git.issueNumber,
+                        issueURL: git.issueURL,
+                        prNumber: git.prNumber,
+                        prURL: git.prURL
                     )
                     .padding(.leading, 18)
                 }
-                if let checks = gitInfo?.checks {
-                    ChecksLineView(summary: checks)
+                if let checks = git?.checks {
+                    ChecksLineView(checks: checks)
                         .padding(.leading, 18)
                 }
                 if !tests.isEmpty {
                     TestProcessesLineView(
                         tests: tests,
-                        onRun: onTestRun,
-                        onRunAll: onTestRunAll,
-                        onOpenLog: onOpenTestLog,
-                        onCopyId: { copyManagedProcessId($0, isTest: true) }
+                        live: liveJob.map { read in { read(.test, $0) } },
+                        owner: owner,
+                        onRun: { actions.jobs?.start(ref(.test, $0)) },
+                        onRunAll: { actions.jobs?.runAllTests(workspace.id) },
+                        onCancel: { actions.jobs?.kill(ref(.test, $0)) },
+                        onOpenLog: { actions.jobs?.openLog(ref(.test, $0)) },
+                        onClearLog: { actions.jobs?.clearLog(ref(.test, $0)) },
+                        onCopyId: copiesId ? { copyManagedProcessId($0, isTest: true) } : nil
                     )
                     .padding(.leading, 18)
                 }
@@ -148,7 +346,7 @@ struct WorkspaceCardView: View {
         .foregroundStyle(activeForeground)
         .background(activeBackground)
         .contentShape(Rectangle())
-        .animation(.default, value: collapsed)
+        .animation(.default, value: drawsCollapsed)
     }
 
     /// The active-workspace background, drawn only when this card owns the selected
@@ -178,9 +376,9 @@ struct WorkspaceCardView: View {
     /// of its own when the repo has no remote comparison. Draws nothing when there
     /// is neither a row nor a count.
     @ViewBuilder private var aheadBehind: some View {
-        if let gitInfo {
-            let rows = Self.aheadBehindRows(gitInfo)
-            let count = UncommittedCountView(count: gitInfo.uncommitted)
+        if let git {
+            let rows = Self.aheadBehindRows(git)
+            let count = UncommittedCountView(count: git.uncommitted)
             if !rows.isEmpty || count.isVisible {
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(rows.indices, id: \.self) { index in
@@ -207,7 +405,7 @@ struct WorkspaceCardView: View {
     /// name starts, so the uncommitted count lines up under it.
     private static let nameIndent: CGFloat = 18
 
-    private static func aheadBehindRows(_ info: GitInfo) -> [(label: String, behind: Int, ahead: Int)] {
+    private static func aheadBehindRows(_ info: GitState) -> [(label: String, behind: Int, ahead: Int)] {
         var rows: [(label: String, behind: Int, ahead: Int)] = []
         if info.hasBase {
             rows.append((info.baseRef ?? "base", info.baseBehind, info.baseAhead))
@@ -220,23 +418,21 @@ struct WorkspaceCardView: View {
 
     private var header: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+            // No chevron on a card that cannot collapse: the slot stays, so the
+            // name keeps its place.
+            Image(systemName: drawsCollapsed ? "chevron.right" : "chevron.down")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                .opacity(isCollapsible ? 1 : 0)
                 .frame(width: 12, alignment: .center)
-            Text(project.name)
+            Text(workspace.name)
                 .font(.title3)
                 .lineLimit(1)
                 .truncationMode(.middle)
-            if configChanged {
-                Button(action: onApplyConfig) {
-                    Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
-                        .foregroundStyle(.orange)
-                        .help("wietty.json changed on disk. Click to apply.")
-                }
-                .buttonStyle(.plain)
+            ForEach(Self.markers(config), id: \.self) { marker in
+                markerView(marker)
             }
-            if freshness.needsAttention {
+            if !checksNeedingAction.isEmpty {
                 Button { showingFreshness = true } label: {
                     Image(systemName: "exclamationmark.circle.fill")
                         .foregroundStyle(.red)
@@ -244,78 +440,147 @@ struct WorkspaceCardView: View {
                 }
                 .buttonStyle(.plain)
                 .popover(isPresented: $showingFreshness, arrowEdge: .bottom) {
-                    FreshnessDetailView(results: freshness)
+                    FreshnessDetailView(checks: checksNeedingAction)
                 }
             }
             Spacer(minLength: 8)
         }
         .contentShape(Rectangle())
-        .onTapGesture { onToggleCollapsed() }
+        .onTapGesture { if isCollapsible { onToggleCollapsed() } }
         .contextMenu {
             // Built from `WorkspaceMenu` rather than written out here, so which
             // items a card offers is asserted in CI rather than only by right
             // clicking one. This view supplies the actions, which is the half that
             // needs a card.
-            ForEach(WorkspaceMenu.items(isLocal: onEditWorkspace != nil,
-                                        syncEnabled: syncEnabled)) { item in
+            ForEach(WorkspaceMenu.items(actions: actions, agents: agents, config: config,
+                                        card: management)) { item in
                 menuItem(item)
             }
         }
     }
 
-    @ViewBuilder private func menuItem(_ item: WorkspaceMenuItem) -> some View {
-        switch item {
-        case .addTerminal:
-            Button(item.title, action: onOpenTerminal)
-        case .addAgent:
-            agentSubmenu(item, action: onAddAgent)
-        case .addAgentWithArgs:
-            agentSubmenu(item, action: onAddAgentWithArgs)
-        case .checks:
-            checksSubmenu(item)
-        case .addClaude:
-            Button(item.title, action: onOpenClaude)
-        case .addWorkspace:
-            Button(item.title, action: onAddWorkspace)
-        case .separator:
-            Divider()
-        case .editWorkspace:
-            // Present only when the action is, which is the same question
-            // `WorkspaceMenu` was asked to build the list. The `if let` is for the
-            // closure, not for the item.
-            if let onEditWorkspace {
-                Button(item.title, action: onEditWorkspace)
+    /// One of the header's markers from the workspace's `config`. The first two are
+    /// buttons, which the section's config actions answer; the third is a note.
+    @ViewBuilder private func markerView(_ marker: CardMarker) -> some View {
+        switch marker {
+        case .changed:
+            Button { actions.config?.apply(workspace.id) } label: {
+                Image(systemName: "arrow.triangle.2.circlepath.circle.fill")
+                    .foregroundStyle(.orange)
+                    .help("wietty.json changed on disk. Click to apply.")
             }
-        case .renameWorkspace:
-            if let onRenameWorkspace {
-                Button(item.title, action: onRenameWorkspace)
+            .buttonStyle(.plain)
+        case .approval:
+            Button { actions.config?.askApproval(workspace.id) } label: {
+                Image(systemName: "exclamationmark.shield.fill")
+                    .foregroundStyle(.orange)
+                    .help("wietty.json has lines that wait for approval. Click to read them.")
             }
-        case .enableConfigSync:
-            Button(item.title, action: onEnableSync)
-        case .removeWorkspace:
-            Button(item.title, action: onRemoveProject)
+            .buttonStyle(.plain)
+        case let .error(message):
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.yellow)
+                .help(message)
         }
     }
 
-    /// One of the two agent submenus. Empty is a state worth drawing: a submenu with
-    /// nothing in it reads as a menu that failed to build, so it says where agents
-    /// come from instead.
+    /// One item of the header's menu. `WorkspaceMenu` lists an item only when the
+    /// section has its action, so each `if let` here is for the closure, not for the
+    /// item.
+    @ViewBuilder private func menuItem(_ item: WorkspaceMenuItem) -> some View {
+        switch item {
+        case .addTerminal:
+            Button(item.title) { perform { _ = try await actions.openTerminal(workspace) } }
+        case .addAgent:
+            agentSubmenu(item) { agent in
+                perform { _ = try await actions.openAgent(agent, nil, workspace) }
+            }
+        case .addAgentWithArgs:
+            if let askAgentArguments = actions.askAgentArguments {
+                agentSubmenu(item) { askAgentArguments($0, workspace) }
+            }
+        case .checks:
+            checksSubmenu(item)
+        case .addClaude:
+            Button(item.title) { perform { _ = try await actions.openClaude(workspace) } }
+        case .addWorkspace:
+            if let addWorkspace = actions.addWorkspace {
+                Button(item.title, action: addWorkspace)
+            }
+        case .separator:
+            Divider()
+        case .editWorkspace:
+            if let edit = actions.config?.edit {
+                Button(item.title) { edit(workspace.id) }
+            }
+        case .renameWorkspace:
+            if let renameWorkspace = actions.renameWorkspace {
+                Button(item.title) { renameWorkspace(workspace) }
+            }
+        case .resetWorkspaceName:
+            if let resetWorkspaceName = actions.resetWorkspaceName {
+                Button(item.title) { resetWorkspaceName(workspace) }
+            }
+        case .workspaceGroup:
+            if let setWorkspaceGroup = actions.setWorkspaceGroup {
+                groupSubmenu(item, setGroup: setWorkspaceGroup)
+            }
+        case .enableConfigSync:
+            if let config = actions.config {
+                Button(item.title) { config.enableSync(workspace.id) }
+            }
+        case .removeWorkspace:
+            if let removeWorkspace = actions.removeWorkspace {
+                Button(item.title) { removeWorkspace(workspace) }
+            }
+        }
+    }
+
+    /// One of the two agent submenus, offered only for a non empty list
+    /// (`WorkspaceMenu.items`).
     @ViewBuilder private func agentSubmenu(_ item: WorkspaceMenuItem,
-                                           action: @escaping (AgentDefinition) -> Void)
+                                           action: @escaping (Agent) -> Void)
         -> some View {
         Menu(item.title) {
-            if agents.isEmpty {
-                Button(WorkspaceMenu.noAgents) {}.disabled(true)
-            } else {
-                ForEach(agents) { agent in
-                    Button(agent.displayName) { action(agent) }
+            ForEach(agents) { agent in
+                Button(agent.name.trimmingCharacters(in: .whitespacesAndNewlines)) { action(agent) }
+            }
+        }
+    }
+
+    /// The Group submenu: the section's groups in the server's order, then None, each
+    /// marked when it is the workspace's, and New group…, which asks a name.
+    @ViewBuilder private func groupSubmenu(_ item: WorkspaceMenuItem,
+                                           setGroup: @escaping (Workspace, UUID?) -> Void) -> some View {
+        Menu(item.title) {
+            ForEach(management.groups) { group in
+                Button { setGroup(workspace, group.id) } label: {
+                    markedLabel(group.name, marked: management.currentGroup == group.id)
                 }
             }
+            Button { setGroup(workspace, nil) } label: {
+                markedLabel("None", marked: management.currentGroup == nil)
+            }
+            if let askNewGroup = actions.askNewGroup {
+                Divider()
+                Button("New group…") { askNewGroup(workspace) }
+            }
+        }
+    }
+
+    /// A menu entry, with a checkmark when it is the one in force.
+    @ViewBuilder private func markedLabel(_ title: String, marked: Bool) -> some View {
+        if marked {
+            Label(title, systemImage: "checkmark")
+        } else {
+            Text(title)
         }
     }
 
     /// The `Checks` submenu: one entry per configured check, each a submenu offering
-    /// "Run" and "Open log". Empty is drawn the same way an empty agent submenu is: a
+    /// "Run" (a run now, past the cache), "Stop" (enabled only while the check runs,
+    /// so a check waiting on input can be ended), "Open log" and "Clear log", each a
+    /// request on the section's store (`JobActions`). Empty is drawn the same way an empty agent submenu is: a
     /// disabled row that says where checks come from, so it does not read as a menu
     /// that failed to build.
     @ViewBuilder private func checksSubmenu(_ item: WorkspaceMenuItem) -> some View {
@@ -325,77 +590,76 @@ struct WorkspaceCardView: View {
             } else {
                 ForEach(checks) { check in
                     Menu(check.name) {
-                        Button("Run") { onRunCheck(check) }
+                        Button("Run") { check.whenStartable { actions.jobs?.start(ref(.check, check)) } }
+                        Button("Stop") { actions.jobs?.stop(ref(.check, check)) }
+                            .disabled(!check.isRunning)
                         Divider()
-                        Button("Open log") { onOpenCheckLog(check) }
-                        Button("Clear log") { check.clearLog() }
+                        Button("Open log") { actions.jobs?.openLog(ref(.check, check)) }
+                        Button("Clear log") { actions.jobs?.clearLog(ref(.check, check)) }
                     }
                 }
             }
         }
     }
 
-    @ViewBuilder private func terminalRowMenuItem(_ item: TerminalRowMenuItem, ref: TerminalRef) -> some View {
+    @ViewBuilder private func terminalRowMenuItem(_ item: TerminalRowMenuItem, row: TerminalRow) -> some View {
         switch item {
-        case .rename: Button(item.title) { onRenameTerminal(ref) }
-        // Copies the row's `sessionId`, which is what the MCP tools resolve, so a
+        case .rename:
+            if let askRename = actions.askRename {
+                Button(item.title) { askRename(live(row), workspace) }
+            }
+        // Copies the row's session id, which is what the MCP tools resolve, so a
         // prompt can point another agent straight at this session.
-        case .copyId: Button(item.title) { Clipboard.copy(ref.sessionId) }
-        case .remove: Button(item.title) { onRemoveTerminal(ref) }
-        case .close: Button(item.title) { onCloseTerminal(ref) }
+        case .copyId: Button(item.title) { Clipboard.copy(row.session) }
+        case .close: Button(item.title, action: handlers(for: row).close)
         }
     }
 
     /// The pasteboard handle for a process or test row: its `ManagedProcessID`, which
     /// the MCP `get_managed_process_*` tools resolve. A process and a test may share a
     /// name, so the handle carries which one this is.
-    private func copyManagedProcessId(_ process: ManagedProcess, isTest: Bool) {
-        Clipboard.copy(ManagedProcessID.string(projectId: project.id, name: process.name, isTest: isTest))
+    private func copyManagedProcessId(_ row: JobRow, isTest: Bool) {
+        Clipboard.copy(ManagedProcessID.string(projectId: workspace.id, name: row.name, isTest: isTest))
     }
 
     private var children: some View {
         VStack(alignment: .leading, spacing: 2) {
             if !processes.isEmpty {
                 ForEach(processes) { process in
-                    ProcessRowView(
-                        process: process,
-                        isSelected: isProcessSelected(process.name),
-                        onStart: { onProcessStart(process) },
-                        onStop: { onProcessStop(process) },
-                        onRestart: { onProcessRestart(process) },
-                        onKill: { onProcessKill(process) },
-                        onOpenLog: { onOpenProcessLog(process) },
-                        onClearLog: { process.clearLog() },
-                        onCopyId: { copyManagedProcessId(process, isTest: false) }
-                    )
+                    let job = ref(.process, process)
+                    // The row's state is read in the leaf, not here, so its change
+                    // leaves the card's body (and its open menus) alone.
+                    LiveJobLeaf(content: ProcessRowView(
+                        row: process,
+                        owner: owner,
+                        isSelected: process.name == selectedProcess,
+                        onStart: { actions.jobs?.start(job) },
+                        onStop: { actions.jobs?.stop(job) },
+                        onRestart: { actions.jobs?.restart(job) },
+                        onKill: { actions.jobs?.kill(job) },
+                        onOpenLog: { actions.jobs?.openLog(job) },
+                        onClearLog: { actions.jobs?.clearLog(job) },
+                        onCopyId: copiesId ? { copyManagedProcessId(process, isTest: false) } : nil
+                    ), live: liveJob.map { read in { read(.process, $0) } })
                 }
             }
-            ForEach(project.terminals) { ref in
-                // The reading closures are handed down, not called here: calling them
-                // in this card body is what let a job/title/attention change re-render
-                // the card and tear down an open menu. `TerminalRow` hosts the row's
-                // tap and context menu without reading them; `TerminalRowContent`, one
-                // level down, does the reading. Issue #60.
-                TerminalRow(
-                    ref: ref,
-                    displayName: displayName,
-                    runState: runState,
-                    isRunning: isRunning,
-                    needsAttention: needsAttention,
-                    programStatus: programStatus,
-                    isSelected: isSelected,
-                    isLocalOnly: isLocalOnly,
-                    canStop: canStopTerminal,
-                    onActivate: { onActivate(ref) },
-                    onStop: { onStopTerminal(ref) },
-                    onRestart: { onRestartTerminal(ref) },
-                    onClose: { onCloseTerminal(ref) }
+            ForEach(workspace.terminals) { row in
+                // What a row shows is read in its leaf, not here: reading it in this
+                // card body is what let a job/title/attention change re-render the
+                // card and tear down an open menu. `TerminalRowLayout` hosts the row's
+                // tap and context menu without reading any of it; `TerminalRowContent`,
+                // one level down, does the reading. Issue #60.
+                TerminalRowLayout(
+                    row: row,
+                    liveRow: liveRow,
+                    isSelected: isSelected(row),
+                    handlers: handlers(for: row)
                 ) {
                     // Built from `TerminalRowMenu` rather than written out here, so
                     // which items a row offers is asserted in CI (`TerminalRowMenuTests`)
                     // rather than only by right clicking one, the same as the header menu.
-                    ForEach(TerminalRowMenu.items(kind: ref.kind)) { item in
-                        terminalRowMenuItem(item, ref: ref)
+                    ForEach(TerminalRowMenu.items(kind: row.kind, actions: actions)) { item in
+                        terminalRowMenuItem(item, row: row)
                     }
                 }
             }
@@ -411,82 +675,65 @@ struct WorkspaceCardView: View {
 /// `.contextMenu` attachment untouched. This is the row-level half of the fix that
 /// keeps the workspace-card menus from dismissing themselves. Issue #60.
 ///
+/// Named for what it is and not `TerminalRow`, which is the package's model of a row.
+///
 /// This view and `TerminalRowContent` carry the same per-row inputs, forwarded field
-/// for field: the closures must be read in the leaf, not here, so adding or removing a
-/// row input means editing the `children` call site, this struct, and `TerminalRowContent`
+/// for field: what a row shows must be read in the leaf, not here, so adding or removing
+/// a row input means editing the `children` call site, this struct, and `TerminalRowContent`
 /// in lockstep. The compiler checks arity but not that each field is wired to its match.
-private struct TerminalRow<Menu: View>: View {
-    let ref: TerminalRef
-    let displayName: (TerminalRef) -> String
-    let runState: (TerminalRef) -> ClaudeRunState
-    let isRunning: (TerminalRef) -> Bool
-    let needsAttention: (TerminalRef) -> Bool
-    let programStatus: (TerminalRef) -> ProgramStatusIndicator?
-    let isSelected: (TerminalRef) -> Bool
-    let isLocalOnly: (TerminalRef) -> Bool
-    let canStop: Bool
-    let onActivate: () -> Void
-    let onStop: () -> Void
-    let onRestart: () -> Void
-    let onClose: () -> Void
+private struct TerminalRowLayout<Menu: View>: View {
+    let row: TerminalRow
+    let liveRow: ((TerminalRow) -> TerminalRow)?
+    let isSelected: Bool
+    let handlers: WorkspaceCardView.RowHandlers
     @ViewBuilder let menu: () -> Menu
 
     var body: some View {
         TerminalRowContent(
-            ref: ref,
-            displayName: displayName,
-            runState: runState,
-            isRunning: isRunning,
-            needsAttention: needsAttention,
-            programStatus: programStatus,
+            row: row,
+            liveRow: liveRow,
             isSelected: isSelected,
-            isLocalOnly: isLocalOnly,
-            canStop: canStop,
-            onActivate: onActivate,
-            onStop: onStop,
-            onRestart: onRestart,
-            onClose: onClose
+            handlers: handlers
         )
-        .onTapGesture { onActivate() }
+        .onTapGesture { handlers.activate() }
         .contextMenu { menu() }
     }
 }
 
-/// The leaf that renders one terminal row and reads the ticking store state for it.
+/// The leaf that renders one terminal row and reads the ticking state for it.
 ///
-/// Calling the reading closures here rather than in the card body is what confines a
-/// job/title/attention re-render to this view. It hosts no menu, so its re-rendering
-/// dismisses nothing. Issue #60.
-private struct TerminalRowContent: View {
-    let ref: TerminalRef
-    let displayName: (TerminalRef) -> String
-    let runState: (TerminalRef) -> ClaudeRunState
-    let isRunning: (TerminalRef) -> Bool
-    let needsAttention: (TerminalRef) -> Bool
-    let programStatus: (TerminalRef) -> ProgramStatusIndicator?
-    let isSelected: (TerminalRef) -> Bool
-    let isLocalOnly: (TerminalRef) -> Bool
-    let canStop: Bool
-    let onActivate: () -> Void
-    let onStop: () -> Void
-    let onRestart: () -> Void
-    let onClose: () -> Void
+/// Reading here rather than in the card body is what confines a job/title/attention
+/// re-render to this view. It hosts no menu, so its re-rendering dismisses nothing.
+/// Issue #60.
+///
+/// With a `liveRow` the row it was given says which row it is, and `liveRow` says
+/// what the row shows. Without one the row it was given is complete, and is drawn as
+/// it is. Not private, so a test can ask what a leaf draws.
+struct TerminalRowContent: View {
+    let row: TerminalRow
+    let liveRow: ((TerminalRow) -> TerminalRow)?
+    let isSelected: Bool
+    let handlers: WorkspaceCardView.RowHandlers
 
-    var body: some View {
-        TerminalRowView(
-            label: displayName(ref),
-            kind: ref.kind,
-            isExited: ref.kind == .claude && runState(ref) == .exited,
-            isRunning: isRunning(ref),
-            needsAttention: needsAttention(ref),
-            programStatus: programStatus(ref),
-            isLocalOnly: isLocalOnly(ref),
-            isSelected: isSelected(ref),
-            onPlay: onActivate,
-            onStop: onStop,
-            onRestart: onRestart,
-            onClose: onClose,
-            canStop: canStop
+    var body: some View { view }
+
+    /// The row as drawn. Everything that ticks is read here: the live row, its
+    /// status and its local only marker included.
+    var view: TerminalRowView {
+        let row = liveRow?(self.row) ?? self.row
+        return TerminalRowView(
+            label: row.label,
+            kind: row.kind,
+            isExited: row.kind == RowKind.claude && row.exited,
+            isRunning: row.running,
+            needsAttention: row.needsAttention,
+            programStatus: row.status.flatMap(ProgramStatusIndicator.init),
+            isLocalOnly: row.localOnly,
+            isSelected: isSelected,
+            onPlay: handlers.activate,
+            onStop: handlers.stop,
+            onRestart: handlers.restart,
+            onClose: handlers.close
         )
     }
 }

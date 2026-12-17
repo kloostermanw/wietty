@@ -1,14 +1,43 @@
-import SwiftUI
 import AppKit
+import SwiftUI
+import WiettyCore
 import WiettyShared
 
 @main
 struct WiettyApp: App {
     @State private var terminals: TerminalStack
-    @State private var store: ProjectStore
+    /// The settings that are this Mac's view of the data rather than part of it.
+    /// Owned here, and kept in their own file (`FrontendSettingsFile`), apart from the
+    /// core's `config`.
+    @State private var preferences: UIPreferences
+    /// Which row of this Mac the pane shows. Owned here rather than by `ContentView`
+    /// for the reason `router` is. See `TerminalSelection`.
+    @State private var selection: TerminalSelection
+    /// Finds this Mac's server (`wietty-server`, its store, its terminals, the MCP and
+    /// LAN servers) or launches it, and holds the teardown that closes the panes when
+    /// the app quits, leaving the server running. Owned here rather than by
+    /// `ContentView`, because what runs is the app's business and outlives any window.
+    /// See `ServerRuntime`.
+    @State private var runtime: ServerRuntime
     @State private var updates = UpdateService()
-    @StateObject private var remoteConnections: RemoteConnectionsStore
-    @StateObject private var remoteWorkspaces: RemoteWorkspacesController
+    @State private var remoteConnections: RemoteConnectionsStore
+    @State private var remoteWorkspaces: WorkspaceStoresController
+    /// This Mac's own workspaces, as a client of its own core: a `WorkspaceStore` on
+    /// the control channel's Unix socket (`LocalControlLink`), which the local
+    /// section is drawn from. Made here and started by the window once
+    /// `ServerRuntime` has found the server, or given up.
+    @State private var localWorkspaces: WorkspaceStore
+    /// The local section's management requests and the message of the last that
+    /// failed. Owned here rather than by `ContentView` because the Group submenu in
+    /// `commands` selects on the local store too, and cannot reach a view's `@State`:
+    /// a selection it sends that fails is said in the local section, as one made in
+    /// the section's header is.
+    @State private var localRequests = SectionRequests()
+    /// Sends the ghostty configuration's terminal profile to this Mac's own server over
+    /// the local store, on connect and on every change. Made here, where the stack's
+    /// configuration and the local store are both at hand; the window's `task` has it
+    /// follow the store.
+    @State private var profileSender: TerminalProfileSender
     /// Built here rather than in `ContentView` because of what tapping a
     /// notification does when the app is not running: the system delivers that tap as
     /// soon as a notification delegate exists, which is during launch, and a delegate
@@ -16,7 +45,7 @@ struct WiettyApp: App {
     /// holds the tap until `ContentView` is ready for it.
     @State private var bells = BellNotifier(sink: SystemNotificationSink())
     /// What the window's pane is showing over its terminal. See `PaneRouter`.
-    @State private var router = PaneRouter()
+    @State private var router: PaneRouter
     /// The prompt templates the settings page edits and the popup lists. Built here
     /// rather than in `ContentView` for the same reason `router` is: ⌘P and the app
     /// menu item are declared in the scene's `commands`, which cannot reach a view's
@@ -26,6 +55,10 @@ struct WiettyApp: App {
     /// `promptTemplates` is: ⌘P and the app-menu item that flip it are declared in
     /// `commands` below, which cannot reach a view's `@State`.
     @State private var promptTemplatePresentation = PromptTemplatePresentation()
+    /// The window's own sentence and question for its one alert. Owned here rather than
+    /// by `ContentView` because Quit and Stop Server, declared in `commands`, says a
+    /// refused stop in it. See `WindowNotice`.
+    @State private var windowNotice = WindowNotice()
 
     /// The main window's scene id, shared by the three places that reopen or focus it.
     /// A literal repeated per site fails silently at runtime when one of them is
@@ -33,29 +66,69 @@ struct WiettyApp: App {
     static let mainWindowID = "main"
 
     init() {
-        let stack = TerminalStack()
-        _terminals = State(wrappedValue: stack)
-        // The job poll needs the live service, which only exists once the stack is
-        // built, so the store is handed a closure rather than the service itself.
-        _store = State(wrappedValue: ProjectStore(service: stack.service,
-                                                  jobEvents: stack.ghostty.pollJobs))
+        // Every pane holds descriptors (its bridge, its helper's socket, its link), and
+        // a process launched from the Finder may hold only 256. The server raises its
+        // own limit.
+        DescriptorLimit.raise()
+        // The server's two sockets, named from the settings directory as the server
+        // names them. Nothing is launched or probed here: the window's `task` does that
+        // (`ServerRuntime.start`).
+        let server = ServerRuntime()
+        _runtime = State(wrappedValue: server)
+        // The local section's store before the stack, which reads the server's setup
+        // error from its `settings`. An empty path is one that could not be named,
+        // which the store finds unreachable.
+        let local = WorkspaceStore.local(path: {
+            let path = server.endpoints.control
+            return path.isEmpty ? nil : path
+        })
+        _localWorkspaces = State(wrappedValue: local)
+        // Before the stack, which builds the remote panes on it.
         let connections = RemoteConnectionsStore()
-        _remoteConnections = StateObject(wrappedValue: connections)
-        _remoteWorkspaces = StateObject(wrappedValue: RemoteWorkspacesController(connections: connections))
+        let stack = TerminalStack(streamPath: server.endpoints.stream,
+                                  coreSetupError: {
+                                      // Nothing of a server that is gone: its stale error
+                                      // would hide the pane's `serverGone`.
+                                      local.state == .connected
+                                          ? local.settings?.server?.setupError : nil
+                                  },
+                                  remoteConnections: connections)
+        _terminals = State(wrappedValue: stack)
+        let paneSelection = TerminalSelection()
+        let paneRouter = PaneRouter()
+        _selection = State(wrappedValue: paneSelection)
+        _router = State(wrappedValue: paneRouter)
+        // Before any scene exists. See `TerminalSelectionWiring`. The selection names
+        // one of the local store's rows.
+        TerminalSelectionWiring.connect(selection: paneSelection, router: paneRouter, local: local)
+        // Converted in the closure, so the sender compares profiles, not their wire form.
+        let configuration = stack.configuration
+        let sender = TerminalProfileSender(current: { configuration.terminalProfile },
+                                           send: { try await local.setTerminalProfile($0.settings) })
+        configuration.onProfileChanged = { [weak sender] _ in sender?.changed() }
+        _profileSender = State(wrappedValue: sender)
+        // The window's own settings, in a file of their own (`frontend`), which the
+        // core neither reads nor writes.
+        _preferences = State(wrappedValue: UIPreferences(file: FrontendSettingsFile()))
+        _remoteConnections = State(wrappedValue: connections)
+        _remoteWorkspaces = State(wrappedValue: WorkspaceStoresController(connections: connections))
     }
 
     var body: some Scene {
         Window("Wietty", id: Self.mainWindowID) {
-            ContentView(store: store, terminals: terminals,
+            ContentView(runtime: runtime, selection: selection,
+                        preferences: preferences, terminals: terminals,
                         remoteConnections: remoteConnections, remoteWorkspaces: remoteWorkspaces,
-                        bells: bells, router: router, promptTemplates: promptTemplates,
-                        promptTemplatePresentation: promptTemplatePresentation)
+                        localWorkspaces: localWorkspaces, localRequests: localRequests, bells: bells, router: router, promptTemplates: promptTemplates,
+                        promptTemplatePresentation: promptTemplatePresentation,
+                        windowNotice: windowNotice)
                 .preferredColorScheme(.dark)
                 .updateAlerts(updates)
                 .task {
                     await updates.checkForUpdates(userInitiated: false)
                     await updates.runPeriodicChecks()
                 }
+                .task { await TerminalProfileSender.follow(localWorkspaces, with: profileSender) }
         }
         .windowStyle(.hiddenTitleBar)
         // Wide enough for both halves: 300 points would be narrower than their own
@@ -74,7 +147,8 @@ struct WiettyApp: App {
             // like Group, so SwiftUI stacks the three same-anchor groups in this
             // order: the item lands between them, where the issue's menu shows it.
             PromptTemplatesCommand(presentation: promptTemplatePresentation)
-            GroupCommand(store: store)
+            GroupCommand(store: localWorkspaces, requests: localRequests)
+            QuitAndStopCommand(store: localWorkspaces, runtime: runtime, notice: windowNotice)
         }
         // No `Settings` scene. There is one window, and settings is one of the things
         // its pane can show, so a second window would be the only part of the app that
@@ -103,10 +177,11 @@ struct SettingsCommand: Commands {
             // the system does. The gear is the toggle, and it is the one on screen
             // while the panel is up.
             Button("Settings…") {
-                // The main window can be closed while the app runs, and settings put
-                // in a pane nobody can see is not an answer. `openWindow` reopens a
-                // closed `Window` scene and focuses an open one, the same way a
-                // tapped bell notification gets back to it.
+                // `openWindow` focuses the window whether or not this process was
+                // already running, the same way a tapped bell notification gets back
+                // to it. Not for reopening a window closed while the app runs: there
+                // is one `Window` scene and no app delegate, so closing it quits the
+                // app (established by experiment during issue #84).
                 openWindow(id: WiettyApp.mainWindowID)
                 NSApp.activate()
                 router.show(.settings)
@@ -140,28 +215,63 @@ struct PromptTemplatesCommand: Commands {
     }
 }
 
-/// The app menu's Group submenu, which picks the active group and so filters the
-/// sidebar to the workspaces filed under it. "All" clears the filter.
+/// The app menu's "Quit and Stop Server" (⌥⌘Q): stops this Mac's server, then quits.
+/// Plain ⌘Q ("Quit Wietty") stays the system's and closes the window only, leaving the
+/// server running.
+///
+/// Placed `before: .appTermination`, the group of the system's Quit item, which it
+/// does not replace, so it sits just above "Quit Wietty". `ServerControl.stopAndQuit`
+/// does the work: `server.stop` on the local store, a wait of at most two seconds for
+/// the server's socket to go, then the ordinary quit (`NSApp.terminate`), so the panes'
+/// teardown still runs. With no server to stop it is a plain quit; a refusal is said in
+/// the window's alert and the app stays. Disabled while a stop or a restart runs.
+struct QuitAndStopCommand: Commands {
+    let store: WorkspaceStore
+    let runtime: ServerRuntime
+    /// Where a refusal is said.
+    let notice: WindowNotice
+
+    var body: some Commands {
+        CommandGroup(before: .appTermination) {
+            Button("Quit and Stop Server") {
+                let control = ServerControl(store: store, runtime: runtime)
+                let notice = notice
+                Task {
+                    await control.stopAndQuit(say: { notice.serverFailed($0) },
+                                              terminate: { NSApp.terminate(nil) })
+                }
+            }
+            .keyboardShortcut("q", modifiers: [.command, .option])
+            // While a stop or a restart is under way (`ServerRuntime.isControlling`).
+            .disabled(runtime.isControlling)
+        }
+    }
+}
+
+/// The app menu's Group submenu: this Mac's groups, from the local section's store,
+/// with the selected one checked. Choosing one sends `group.select` on that store, so
+/// it is the same selection the local section's header picker shows and every client
+/// of this Mac shares (D3). "All" selects none.
 ///
 /// A `Commands` type of its own, like `SettingsCommand`, so it can hold the app-owned
-/// store: a submenu declared in `.commands` cannot reach a view's `@State`, so the
-/// state it shares with the sidebar is owned above the window. Its body re-reads the
-/// observable store, so a group added in Settings appears here without a relaunch.
+/// store: a submenu declared in `.commands` cannot reach a view's `@State`. Its body
+/// re-reads the observable store, so a group made in any section's sheet, or by
+/// another client, appears here without a relaunch.
 struct GroupCommand: Commands {
-    let store: ProjectStore
+    let store: WorkspaceStore
+    /// The local section's, where a failed selection is said.
+    let requests: SectionRequests
 
     var body: some Commands {
         // After the Settings item, where the issue's menu shows it. The submenu is
-        // present even with no groups yet: it then offers only "All", which points at
-        // where groups are made.
+        // present even with no groups yet: it then offers only "All".
         CommandGroup(after: .appSettings) {
             Menu("Group") {
-                ForEach(WorkspaceGroupMenu.items(groups: store.groups,
-                                                 selected: store.selectedGroupId)) { item in
+                ForEach(Self.items(of: store)) { item in
                     Button {
-                        store.selectedGroupId = item.id
+                        Self.select(item.id, on: store, requests: requests)
                     } label: {
-                        // The checkmark marks the active group. Driven by the tested
+                        // The checkmark marks the selected group. Driven by the tested
                         // `isSelected` rather than a second comparison here.
                         if item.isSelected {
                             Label(item.title, systemImage: "checkmark")
@@ -172,5 +282,25 @@ struct GroupCommand: Commands {
                 }
             }
         }
+    }
+
+    /// "All", then the store's groups in the server's order. Only "All" while the
+    /// store is not connected (it keeps the last groups of a server that is gone) and
+    /// while it has no `groups` part (before the first one arrives).
+    @MainActor
+    static func items(of store: WorkspaceStore) -> [WorkspaceGroupMenuItem] {
+        guard store.state == .connected else {
+            return WorkspaceGroupMenu.items(groups: [], selected: nil)
+        }
+        return WorkspaceGroupMenu.items(groups: store.groups?.groups ?? [],
+                                        selected: store.groups?.selected)
+    }
+
+    /// Selects `group` on the store, or All for nil: one request, nothing drawn
+    /// ahead of the state that answers it.
+    @MainActor
+    @discardableResult
+    static func select(_ group: UUID?, on store: WorkspaceStore, requests: SectionRequests) -> Task<Void, Never> {
+        WorkspaceManagement(store: store, requests: requests).selectGroup(group)
     }
 }

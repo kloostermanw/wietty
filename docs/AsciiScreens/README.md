@@ -26,15 +26,21 @@ WiettyApp  (@main App)
         │                                      "Prompt templates" plus ⌘P, which
         │                                      open the picker sheet on the window
         │                                      → PromptTemplatePickerView.md
-        └── GroupCommand                       CommandGroup(after: .appSettings)
-                                               the "Group" submenu → ContentView.md
+        ├── GroupCommand                       CommandGroup(after: .appSettings)
+        │                                      the "Group" submenu, this Mac's
+        │                                      groups from the local store
+        │                                      → ContentView.md
+        └── QuitAndStopCommand                 CommandGroup(before: .appTermination)
+                                               "Quit and Stop Server" plus ⌥⌘Q
+                                               → ContentView.md
 ```
 
 One scene, and it is the app. Everything the user looks at (a local terminal, a
 session on another Mac, a process log, the settings panel) is drawn in that
 window's right half, so nothing opens a window except `openWindow(id: "main")`,
-which the bell notification tap and the Settings menu item use to reopen the main
-window if it was closed.
+which the bell notification tap, the Settings item and the Prompt templates item
+call to focus the window, also when a tapped notification launched the app. Closing
+the one window quits the app, so there is none to reopen.
 
 There is deliberately no `Settings` scene. Settings is one of the things the pane
 shows, so a second window would be the only part of the app that opened one.
@@ -50,7 +56,7 @@ sidebar's buttons (`SidebarTopBar`) and `NavBarView`. Everything is inside Wiett
 
 ```
 ┌───────────────────────────────────────────────────────────┐
-│ ● ● ●          ⟳  +     │ genotool                      ⚙ │  SidebarTopBar, NavBarView
+│ ● ● ●          ⟳        │ genotool                      ⚙ │  SidebarTopBar, NavBarView
 │                         │─────────────────────────────────│
 │ ▾ Local                 │                                 │
 │ ▾ genotool              │                                 │
@@ -66,7 +72,7 @@ sidebar's buttons (`SidebarTopBar`) and `NavBarView`. Everything is inside Wiett
 ```
 
 The sidebar's width is explicit (`SidebarWidth`, persisted by
-`ProjectStore.sidebarWidth`) so that widening the window widens the terminal and
+`UIPreferences.sidebarWidth`) so that widening the window widens the terminal and
 not the workspace list, and `SidebarDivider` is what drags it. `ContentView.md`
 covers why an `HSplitView` could do neither.
 
@@ -87,8 +93,9 @@ connection), and one card per workspace.
 ```
 ContentView.sidebar
 │
-├── ContentView.localSection
-│   ├── SidebarSectionHeaderView            title, chevron, trailing buttons
+├── WorkspaceSectionView  (ContentView.localSection, this Mac's own)
+│   ├── SidebarSectionHeaderView            title and chevron while there is a connection, the group picker, and the `+` that adds a workspace
+│   │   └── SectionGroupPicker              All and the groups, Manage groups… → ManageGroupsSheet.md
 │   └── WorkspaceCardView  (one per local workspace)   → WorkspaceCardView.md
 │       ├── AheadBehindView                 ↑1 ↓0 per tracked branch
 │       ├── UncommittedCountView            red count of uncommitted paths
@@ -101,72 +108,90 @@ ContentView.sidebar
 │       └── ProcessRowView   (one per row)  → ProcessRowView.md
 │           └── RowActionButton             the same button type, shared
 │
-└── RemoteSectionView  (one per connection)
-    ├── SidebarSectionHeaderView            reconnect and remove buttons
+└── WorkspaceSectionView  (one per connection)
+    ├── SidebarSectionHeaderView            the group picker, reconnect, remove and `+` buttons, a spinner while an action is awaited
     └── WorkspaceCardView                   the same card, remote data
 ```
 
-`RemoteSectionView` holds its `RemoteWorkspaceStore` as its own
-`@ObservedObject`. That is required rather than stylistic, and `ContentView.md`
-explains why: the store is nested inside a controller, so a view observing only
-the controller never redraws when a snapshot arrives on the socket.
+Every section is a `WorkspaceSectionView` and draws from a `WorkspaceStore`: a
+connection's, or for the Local section the store of this Mac's own core, which the
+app makes on the control channel's Unix socket (`WorkspaceStore.local`). What that
+channel carries since 2.4.0 (a workspace's config flags in its `config` part, and a row's
+local only marker) reaches every section's cards the same way. Processes, tests
+and checks are the channel's `jobs` part, for every section alike. The store is
+`@Observable`, so the section is drawn again for every state the store is sent.
+`ContentView.md` and `WorkspaceCardView.md` explain how its cards stay as they
+are through that.
 
 `UpdateAlertModifier` is a `ViewModifier` rather than a view, attached to the
 main window. See `UpdateAlertModifier.md`.
 
-## Three renderers draw terminals
+## Two renderers draw terminals
 
 | Renderer | View | Draws |
 | --- | --- | --- |
-| libghostty | `LocalTerminalView` → `SurfaceContainer` | a local terminal, in the main window's pane |
-| SwiftTerm | `RemoteTerminalView`, inside `RightTerminalView` | a session on another Mac, in the same pane |
+| libghostty | `TerminalPaneView` → `SurfaceContainer`, inside `RightTerminalView` | the session of a selected row, of this Mac or of another, in the main window's pane |
 | xterm.js | `remote_index.html`, not a SwiftUI view | the browser client this app serves |
 
-`RightTerminalView` is the one place a libghostty surface, a SwiftTerm view, a
-plain text log, the settings form and a workspace's own page can appear, because
+`RightTerminalView` is the one place a libghostty surface (this Mac's terminal or
+another Mac's), a job's log (drawn from its feed), the settings form and a workspace's own page can appear, because
 the pane holds one thing. It draws none of them itself: a local selection goes to
-`LocalTerminalView`, a remote one to `RemoteTerminalView`, a log to
+`TerminalPaneView`, as a remote one does (which shows a pane for the row's session), a log to
 `ProcessLogView`, settings to `SettingsView`, a workspace page to
-`WorkspaceSettingsView`, and `PaneSelection` (not a view) says which. The remote branch
-carries an explicit `.id`, without which switching between two remote sessions
-would reuse one view and keep the first session's connection.
+`WorkspaceSettingsView`, and `PaneSelection` (not a view) says which. `TerminalPaneView`
+keys what it draws by its row's address, and the pane under it by the
+session, without which a row that got another session, or another row in the same
+position, would reuse one view and keep the first session's pane.
 
 `SurfaceContainer` is deliberately thin. libghostty creates a surface together
 with an `NSView` and cannot exist without one, so the view belongs to
-`GhosttySurfaceHost` for the terminal's whole life and this container only moves
-it in and out of the window. It creates nothing and frees nothing, which is what
-lets a terminal keep running while another is on screen.
+`GhosttySurfaceHost` for as long as a pane shows the terminal: its `TerminalPane` makes
+the surface when the terminal is shown and destroys it when it is hidden, for a
+terminal of this Mac and for one of another alike. This container only moves the
+view in and out of the window, and creates and frees nothing. A terminal keeps
+running while no pane shows it because the core owns its pty and its screen model,
+not because a surface is kept. Its `SurfaceContainerView` pins the view to the top
+left and either lets it fill the pane (while the pane holds the terminal's grid) or
+gives it the size of the grid another viewer claimed, cut off at the pane's edges
+when larger, in a margin of the terminal's background colour when smaller.
 `../terminal.md` covers the rest.
 
 ## Inventory
 
-Every view type, and where its layout is documented.
+The view types a reader looks for, and where their layout is documented. A helper view
+is listed with the view that draws it.
 
 | View | File | Layout documented in |
 | --- | --- | --- |
 | `ContentView` | `ContentView.swift` | `ContentView.md` |
 | `SidebarSectionHeaderView` | `SidebarSectionHeaderView.swift` | `ContentView.md` |
-| `RemoteSectionView` | `RemoteSectionView.swift` | `ContentView.md` |
+| `WorkspaceSectionView`, `SectionGroupPicker` | `WorkspaceSectionView.swift` | `ContentView.md`. The picker's entries and the filter are `WorkspaceGroupMenu.swift`, which is not a view |
+| `DirectoryBrowserView` | `DirectoryBrowserView.swift` | `DirectoryBrowserView.md`. A sheet over the main window, opened by the `+` of a section header; its state is the package's `DirectoryBrowserModel` |
+| `ManageGroupsSheet` | `ManageGroupsSheet.swift` | `ManageGroupsSheet.md`. A sheet over the main window, opened by Manage groups… in a section header; its state is `ManageGroupsModel`, in the same file |
 | `WorkspaceCardView` | `WorkspaceCardView.swift` | `WorkspaceCardView.md` |
 | `AheadBehindView` | `AheadBehindView.swift` | `WorkspaceCardView.md` |
 | `UncommittedCountView` | `UncommittedCountView.swift` | `WorkspaceCardView.md` |
 | `IssuePRLineView` | `IssuePRLineView.swift` | `WorkspaceCardView.md` |
 | `ChecksLineView` | `ChecksLineView.swift` | `WorkspaceCardView.md` |
-| `TestProcessesLineView`, `TestButton` | `TestProcessesLineView.swift` | `TestProcessesLineView.md` |
+| `TestProcessesLineView`, `TestJobButton` | `TestProcessesLineView.swift` | `TestProcessesLineView.md` |
 | `TerminalRowView` | `TerminalRowView.swift` | `TerminalRowView.md`. Its hover and selection fills are `SidebarRowBackground.swift`, which is not a view |
 | `RowActionButton` | `RowActionButton.swift` | no file of its own. The buttons it draws are described under "Action buttons" in both `TerminalRowView.md` and `ProcessRowView.md`, which are its two callers |
-| `ProcessRowView` | `ProcessRowView.swift` | `ProcessRowView.md` |
-| `LocalTerminalView`, `SurfaceContainer` | `LocalTerminalView.swift` | `ContentView.md` |
+| `ProcessRowView`, `LiveJobLeaf` | `ProcessRowView.swift` | `ProcessRowView.md` |
+| `SurfaceContainer`, `HeldBack` | `SurfaceContainer.swift` | `ContentView.md` |
+| `TerminalPaneView` | `TerminalPaneView.swift` | `TerminalPaneView.md`, every state for a row of either Mac, and `ContentView.md`, under "The local terminal in the pane", for what is particular to a row of this Mac. What it draws is `TerminalPaneContent` and `PaneSessionModel`, in the same file; its pane is `TerminalPane.swift`, which is not a view. Which row takes the pane when the selected one left is `SelectionAfterRemoval.swift`, which is not a view |
+| `TerminalStoppedView` | `TerminalStoppedView.swift` | `ContentView.md`, under the local terminal's stopped screen, and `TerminalPaneView.md`, under "A session that ended". The one pane draws it for both |
 | `RightTerminalView` | `RightTerminalView.swift` | `ContentView.md`, under "What the pane shows". Its selection rule is `PaneSelection.swift`, which is not a view |
 | `ProcessLogView` | `ProcessLogView.swift` | `ContentView.md`, under "What the pane shows" |
 | `NavBarView` | `NavBarView.swift` | `NavBarView.md`. What it says is `NavBarTitle.swift`, which is not a view |
-| `StatusBarView` | `StatusBarView.swift` | `StatusBarView.md`. What it says comes from `MCPServerStatus.swift`, `RunningProcessCounts.swift` and `AppMemory.swift`, none of which is a view |
+| `StatusBarView`, `StatusBarContainer` | `StatusBarView.swift` | `StatusBarView.md`. What it says comes from the local store: the MCP status through `ServerSettingsContent.mcpStatus` (`ServerSettingsEdits.swift`), the counts from `RunningProcessCounts` (`RunningCounts.swift`), and the memory from `AppMemory.swift`. None is a view |
 | `SidebarDivider` | `SidebarDivider.swift` | `ContentView.md`, under "Who gets the surplus, and where the divider is". Its arithmetic is `SidebarWidth.swift`, which is not a view |
-| `RemoteTerminalView` | `RemoteTerminalView.swift` | `ContentView.md`, under "What the pane shows" |
-| `SettingsView`, `AgentRow`, `GroupRow`, `PromptTemplateRow`, `RemoteConnectionRow` | `SettingsView.swift` | `SettingsView.md`. Drawn in the pane, and reached through `PaneRouter.swift` and `SettingsCommand` (in `WiettyApp.swift`), neither of which is a view |
+| `SettingsView`, `AgentRow`, `PromptTemplateRow`, `RemoteConnectionRow` | `SettingsView.swift` | `SettingsView.md`. Drawn in the pane, and reached through `PaneRouter.swift` and `SettingsCommand` (in `WiettyApp.swift`), neither of which is a view |
 | `PromptTemplatePickerView` | `PromptTemplatePickerView.swift` | `PromptTemplatePickerView.md`. A sheet over the main window, opened by ⌘P and `PromptTemplatesCommand` (in `WiettyApp.swift`), whose flag is `PromptTemplatePresentation.swift`; neither is a view |
 | `WorkspaceSettingsView` | `WorkspaceSettingsView.swift` | `WorkspaceSettingsView.md`. Drawn in the same pane, reached from a card's "Edit workspace…" |
-| `ConfigApprovalView` | `ConfigApprovalView.swift` | `ConfigApprovalView.md`. A sheet over the main window, shown when a workspace's `wietty.json` asks to run a line nobody has agreed to. What counts as one is `ConfigTrust.swift`, which is not a view |
+| `ConfigApprovalView`, `ConfigApprovalSheet`, `ConfigApprovalLines`, `ConfigApprovalPresenter` | `ConfigApprovalView.swift` | `ConfigApprovalView.md`. A sheet over the main window, for a workspace of any section, asked for by its card's marker or by itself after an add, when its `wietty.json` asks to run a line nobody has agreed to. What counts as one is decided by the serving Mac (`ConfigTrust`, in `WiettyCore`), and the sheet draws the lines its `config` part lists as pending |
+| `SidebarTopBar`, `SidebarList`, `StatusBarStack`, `TitleBarButton` | `TitleBarRow.swift` | `NavBarView.md`, `ContentView.md` |
+| `FreshnessDetailView` | `FreshnessDetailView.swift` | `WorkspaceCardView.md` |
+| `ListSettingsSection` | `ListSettingsSection.swift` | `SettingsView.md` |
 | `UpdateAlertModifier` | `UpdateAlertModifier.swift` | `UpdateAlertModifier.md` |
 
 A view whose layout is already drawn inside a parent's file is documented there

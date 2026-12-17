@@ -1,40 +1,39 @@
 import SwiftUI
+import WiettyShared
 
-/// A line of test-process buttons with an `All` button pinned to the top right.
+/// A line of test buttons with an `All` button pinned to the top right, drawn from
+/// the tests of the section's `jobs` part, for this Mac and for another alike.
 /// The per-test buttons flow (and wrap) on the left; each button's border color
 /// reflects the last outcome (green passed, red failed, neutral for
 /// never-run/stale) and shows a spinner while running. Clicking a button runs
 /// that test; `All` runs every test (and never shows a spinner itself). Rendered
 /// only when the workspace defines at least one test (the caller guards on
-/// `!tests.isEmpty`).
+/// `!tests.isEmpty`). Every action is the section's request (`JobActions`).
 struct TestProcessesLineView: View {
-    let tests: [ManagedProcess]
-    let onRun: (ManagedProcess) -> Void
+    let tests: [JobRow]
+    /// A test's row as it is now, read in its button's leaf (`LiveJobLeaf`), so a
+    /// test that changes state draws only its button. Nil draws the rows as handed.
+    var live: ((JobRow) -> JobRow)? = nil
+    /// The object the actions act on, compared by each button.
+    var owner: ObjectIdentifier? = nil
+    let onRun: (JobRow) -> Void
     let onRunAll: () -> Void
-    let onOpenLog: (ManagedProcess) -> Void
+    /// Ends a running test (SIGKILL on the serving Mac).
+    let onCancel: (JobRow) -> Void
+    let onOpenLog: (JobRow) -> Void
+    let onClearLog: (JobRow) -> Void
     /// Copies a test's `ManagedProcessID` so a prompt can point an agent at its output
-    /// through the MCP tools. Defaulted so a caller that never wires it can leave it out.
-    var onCopyId: (ManagedProcess) -> Void = { _ in }
+    /// through the MCP tools. Nil offers no item: only this Mac's section has it.
+    var onCopyId: ((JobRow) -> Void)?
 
     var body: some View {
         HStack(alignment: .top, spacing: 6) {
             TestFlowLayout(spacing: 6) {
                 ForEach(tests) { test in
-                    TestButton(
-                        label: test.name,
-                        appearance: testButtonAppearance(for: test.state),
-                        action: { onRun(test) }
-                    )
-                    .contextMenu {
-                        Button("Run") { onRun(test) }
-                        if processIsRunning(for: test.state) {
-                            Button("Cancel") { test.kill() }
-                        }
-                        Divider()
-                        Button("Open log") { onOpenLog(test) }
-                        Button("Clear log") { test.clearLog() }
-                        Button("Copy ID for agent") { onCopyId(test) }
-                    }
+                    LiveJobLeaf(content: TestJobButton(row: test, owner: owner, onRun: onRun,
+                                                       onCancel: onCancel, onOpenLog: onOpenLog,
+                                                       onClearLog: onClearLog, onCopyId: onCopyId),
+                                live: live)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -44,6 +43,55 @@ struct TestProcessesLineView: View {
                 appearance: TestButtonAppearance(style: .neutral, running: false),
                 action: onRunAll
             )
+        }
+    }
+}
+
+/// One test's button with its menu, drawn from the test's row. Compared on what it
+/// draws, so its leaf builds it for every `jobs` part and it is drawn again only
+/// when the test changed.
+struct TestJobButton: LiveJobView {
+    var row: JobRow
+    let owner: ObjectIdentifier?
+    let onRun: (JobRow) -> Void
+    let onCancel: (JobRow) -> Void
+    let onOpenLog: (JobRow) -> Void
+    let onClearLog: (JobRow) -> Void
+    let onCopyId: ((JobRow) -> Void)?
+
+    nonisolated static func == (lhs: TestJobButton, rhs: TestJobButton) -> Bool {
+        lhs.row.drawn == rhs.row.drawn && lhs.owner == rhs.owner
+    }
+
+    /// A click on a running test, or Run in its menu, sends nothing
+    /// (`JobRow.whenStartable`).
+    private func run() {
+        row.whenStartable { onRun(row) }
+    }
+
+    var body: some View {
+        TestButton(
+            label: row.name,
+            appearance: testButtonAppearance(for: row.state),
+            action: run
+        )
+        .contextMenu {
+            ForEach(Array(JobRowMenus.test(row, copiesId: onCopyId != nil).enumerated()),
+                    id: \.offset) { _, item in
+                menuItem(item)
+            }
+        }
+    }
+
+    @ViewBuilder private func menuItem(_ item: TestMenuItem) -> some View {
+        switch item {
+        case .run: Button("Run", action: run)
+        case .cancel: Button("Cancel") { onCancel(row) }
+        case .separator: Divider()
+        case .openLog: Button("Open log") { onOpenLog(row) }
+        case .clearLog: Button("Clear log") { onClearLog(row) }
+        case .copyId:
+            if let onCopyId { Button("Copy ID for agent") { onCopyId(row) } }
         }
     }
 }

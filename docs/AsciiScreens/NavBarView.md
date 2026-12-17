@@ -14,7 +14,7 @@ It is also the window's title bar, or the right half of it. The window is
 `.hiddenTitleBar` and `ContentView` lets its content run up under that strip
 (`ignoresSafeArea(.container, edges: .top)`), so the traffic lights sit in the same
 28 point row as this bar and `SidebarTopBar`, the sidebar's half, which holds the
-refresh and add buttons. `TitleBarRow.swift` holds both halves' shared parts: the
+refresh button. `TitleBarRow.swift` holds both halves' shared parts: the
 button (`TitleBarButton`) and `WindowDragArea`, the background of both bars. With the
 content covering the title bar nothing of AppKit's is under the pointer there, so
 the drag area is what moves the window, and a double click on it does what System
@@ -24,7 +24,7 @@ a hit target, so a drag that starts on it moves the window too.
 
 ```
 ┌───────────────────────────────────────────────────────────┐
-│ ● ● ●          ⟳  +     │ Office Mac / web-app          ⚙ │  SidebarTopBar, NavBarView, 28 points
+│ ● ● ●          ⟳        │ Office Mac / web-app          ⚙ │  SidebarTopBar, NavBarView, 28 points
 │                         │─────────────────────────────────│  Divider
 │ ▾ Local                 │                                 │
 │ ▾ genotool              │                                 │
@@ -52,7 +52,8 @@ which belongs to none.
 | Pane content | Bar |
 | --- | --- |
 | A local terminal | the workspace holding that row, `genotool` |
-| A process log | that log's own workspace, `genotool` |
+| A process log of this Mac | that log's own workspace, `genotool` |
+| A process log of another Mac | empty |
 | A session on another Mac | the connection first, `Office Mac / web-app` |
 | Settings | `Settings` |
 | A workspace's own page | that workspace and what the page is, `genotool settings` |
@@ -91,15 +92,24 @@ the window.
 Two pure steps in `NavBarTitle`, plus the composition the view calls, all tested
 without SwiftUI in `NavBarTitleTests`. The two steps can be wrong in different ways:
 
-- `NavBarTitle.origin(for:projects:remote:)` finds the workspace, returning a
+- `NavBarTitle.origin(for:local:remote:workspace:)` finds the workspace, returning a
   `PaneOrigin` (a workspace name, and a connection name for anything on another
-  Mac). A local terminal is found by the row carrying its session id, a log by its
-  `projectId`, and a remote session through the `remote` closure, which is a
-  closure because that answer lives in a live snapshot this function has no
+  Mac). `local` is the local section's store's state (`localWorkspaces`), and the name
+  is the one that state gives the workspace. A terminal row of this Mac is found in it
+  by the row's id, so the bar keeps its line through a restart and while the row has no
+  session, a log of this Mac by its job's workspace id (a log of another Mac gets no
+  line yet). With no state, or a state that lacks the row's workspace, the bar is empty,
+  as it is for a row of another Mac whose connection has no state. A row of another
+  Mac is found through the `remote` closure, which is a closure because that answer lives in a live state this function has no
   business knowing about.
 - `NavBarTitle.text(for:)` turns that into the line, which is where the
   `connection / workspace` shape lives.
-`NavBarTitle.line(for:projects:remote:)` is what the view calls. It composes those
+- A workspace's own page is addressed by section and workspace (`WorkspaceAddress`), so
+  its workspace is found through the `workspace` closure, which the view answers from the
+  store of the page's section (`localWorkspaces` for this Mac's, the connection's store
+  for another's, with the connection's name in front, as `Mac B / api settings`).
+  Nil while that store lacks the workspace.
+`NavBarTitle.line(for:local:remote:workspace:)` is what the view calls. It composes those
 two, and answers two selections before them. `Settings` is answered outright, since
 the panel belongs to no workspace, so there is nothing for the lookup to find and an
 empty bar over it would be a worse answer than naming it. A workspace's own page
@@ -107,13 +117,14 @@ still uses the lookup, because it does belong to a workspace, but composes the l
 itself (`<workspace> settings`) so the page does not read as one of that workspace's
 terminals, and stays nil when the workspace is gone.
 
-Nil is a real answer at every branch and never a crash: a session id can outlive
-the row that carried it, a workspace can be removed while its log is on screen, and
-a connection may not have delivered a snapshot yet. The bar is empty in all three
+Nil is a real answer at every branch and never a crash: a selection can outlive
+its row for a moment, a workspace can be removed while its log is on screen, and
+a connection may not have delivered a state yet. The bar is empty in all three
 cases, which is better than a stale name.
 
 The view supplies the remote lookup itself, walking
-`RemoteWorkspacesController.stores[connectionId]` for the workspace whose sessions
-contain that session id. The controller is an `@ObservedObject` rather than read
-once, because a remote workspace's name arrives in a snapshot and can change while
-its session is on screen.
+`WorkspaceStoresController.stores[connectionId]` for the workspace that has the
+row with that id. The controller and its stores are `@Observable`, so the bar is
+drawn again when a remote workspace's name arrives in a state or changes while
+one of its rows is on screen. A restart changes nothing in either lookup: the row
+keeps its id and its workspace.

@@ -1,6 +1,7 @@
-import Testing
 import Foundation
 import SwiftUI
+import Testing
+import WiettyCore
 import WiettyShared
 @testable import Wietty
 
@@ -12,38 +13,64 @@ import WiettyShared
 @Suite struct WorkspacePaneTests {
     private let workspace = UUID()
     private let otherWorkspace = UUID()
+    private let connection = UUID()
 
-    private func project(_ id: UUID, named name: String) -> Project {
-        Project(id: id, url: URL(fileURLWithPath: "/tmp/\(name)"))
-    }
+    private var page: WorkspaceAddress { WorkspaceAddress(section: .local, workspace: workspace) }
 
     @Test func theWorkspacePageCoversTheLocalTerminal() {
-        #expect(PaneSelection.resolve(local: "gt:1", override: .workspaceSettings(workspace))
-            == .workspaceSettings(workspace))
+        #expect(PaneSelection.resolve(local: UUID(), override: .workspaceSettings(page))
+            == .workspaceSettings(page))
+    }
+
+    /// A workspace id is only unique on the Mac that owns it: the same folder cloned
+    /// onto two Macs gives both a workspace with one id, and their pages are two.
+    @Test func twoPagesWithOneWorkspaceIdInDifferentSectionsAreDifferentSelections() {
+        let remote = WorkspaceAddress(section: .connection(connection), workspace: workspace)
+        #expect(PaneSelection.workspaceSettings(page) != .workspaceSettings(remote))
+        #expect(PaneOverride.workspaceSettings(page) != .workspaceSettings(remote))
+        #expect(PaneSelection.resolve(local: nil, override: .workspaceSettings(remote))
+            == .workspaceSettings(remote))
     }
 
     /// Nothing local is shown while it is up, which is what keeps the pane from
     /// trying to draw a surface behind the page.
-    @Test func theWorkspacePageShowsNoLocalSession() {
-        #expect(PaneSelection.workspaceSettings(workspace).localSession == nil)
+    @Test func theWorkspacePageShowsNoLocalRow() {
+        #expect(PaneSelection.workspaceSettings(page).localRow == nil)
     }
 
     /// The bar names the workspace whose page is up. Without it the bar would be
     /// empty over a page that says only "No workspace settings yet", which names
     /// neither the workspace nor what is on screen.
     @Test func theBarNamesTheWorkspaceThePageBelongsTo() {
-        let line = NavBarTitle.line(for: .workspaceSettings(workspace),
-                                    projects: [project(workspace, named: "wietty")],
-                                    remote: { _ in nil })
+        let line = NavBarTitle.line(for: .workspaceSettings(page), local: [], remote: { _ in nil },
+                                    workspace: { $0 == page ? PaneOrigin(workspace: "wietty") : nil })
         #expect(line == "wietty settings")
+    }
+
+    /// A page of another Mac's workspace names the connection first, as a row does.
+    @Test func theBarNamesAnotherMacsWorkspaceWithItsConnection() {
+        let remote = WorkspaceAddress(section: .connection(connection), workspace: workspace)
+        let line = NavBarTitle.line(for: .workspaceSettings(remote), local: [], remote: { _ in nil },
+                                    workspace: { $0 == remote ? PaneOrigin(workspace: "api", connection: "Mac B") : nil })
+        #expect(line == "Mac B / api settings")
+    }
+
+    /// The name comes from the lookup of the page's section and not from this Mac's
+    /// workspaces, which may hold a workspace of that id of their own.
+    @Test func theBarDoesNotTakeAPagesNameFromThisMacsWorkspaces() {
+        let remote = WorkspaceAddress(section: .connection(connection), workspace: workspace)
+        let line = NavBarTitle.line(for: .workspaceSettings(remote),
+                                    local: [Workspace(id: workspace, name: "local-name", terminals: [])],
+                                    remote: { _ in nil }, workspace: { _ in nil })
+        #expect(line == nil)
     }
 
     /// A workspace removed while its page is up can no longer be named, and a stale
     /// name would be worse than none. The same rule every other branch of the lookup
     /// follows.
     @Test func theBarSaysNothingForAWorkspaceThatIsGone() {
-        #expect(NavBarTitle.line(for: .workspaceSettings(workspace), projects: [],
-                                 remote: { _ in nil }) == nil)
+        #expect(NavBarTitle.line(for: .workspaceSettings(page), local: [],
+                                 remote: { _ in nil }, workspace: { _ in nil }) == nil)
     }
 
     /// Removing a workspace takes its page with it. The card and its rows went with
@@ -52,16 +79,54 @@ import WiettyShared
     /// to leave.
     @Test func removingAWorkspaceUncoversItsPage() {
         let router = PaneRouter()
-        router.show(.workspaceSettings(workspace))
-        router.workspacesChanged(to: [otherWorkspace])
+        router.show(.workspaceSettings(page))
+        router.workspacesChanged(to: [.local: [otherWorkspace]])
         #expect(router.override == nil)
+    }
+
+    /// A section that is not listed says nothing: its store may not be connected, and
+    /// that is not a removal. A connection that went takes its page through
+    /// `connectionsChanged`.
+    @Test func aSectionThatIsNotListedKeepsItsPage() {
+        let router = PaneRouter()
+        router.show(.workspaceSettings(page))
+        router.workspacesChanged(to: [.connection(connection): []])
+        #expect(router.override == .workspaceSettings(page))
+        router.workspacesChanged(to: [:])
+        #expect(router.override == .workspaceSettings(page))
+    }
+
+    /// The same id listed for another section is not this page's workspace.
+    @Test func aPageOfAnotherSectionIsNotKeptByThisSectionsIds() {
+        let remote = PaneOverride.workspaceSettings(WorkspaceAddress(section: .connection(connection), workspace: workspace))
+        let router = PaneRouter()
+        router.show(remote)
+        router.workspacesChanged(to: [.local: [workspace], .connection(connection): []])
+        #expect(router.override == nil)
+        router.show(remote)
+        router.workspacesChanged(to: [.local: [], .connection(connection): [workspace]])
+        #expect(router.override == remote)
+    }
+
+    @Test func aRemotePageGoesWithItsConnectionAndALocalOneStays() {
+        let remote = PaneOverride.workspaceSettings(WorkspaceAddress(section: .connection(connection), workspace: workspace))
+        let router = PaneRouter()
+        router.show(remote)
+        router.connectionsChanged(to: [UUID()])
+        #expect(router.override == nil)
+        router.show(remote)
+        router.connectionsChanged(to: [connection])
+        #expect(router.override == remote)
+        router.show(.workspaceSettings(page))
+        router.connectionsChanged(to: [])
+        #expect(router.override == .workspaceSettings(page))
     }
 
     @Test func aWorkspaceStillPresentKeepsItsPage() {
         let router = PaneRouter()
-        router.show(.workspaceSettings(workspace))
-        router.workspacesChanged(to: [otherWorkspace, workspace])
-        #expect(router.override == .workspaceSettings(workspace))
+        router.show(.workspaceSettings(page))
+        router.workspacesChanged(to: [.local: [otherWorkspace, workspace]])
+        #expect(router.override == .workspaceSettings(page))
     }
 
     /// Only the page for the workspace that went. Removing a workspace while the
@@ -70,70 +135,64 @@ import WiettyShared
     @Test func removingAWorkspaceLeavesTheSettingsPanelUp() {
         let router = PaneRouter()
         router.show(.settings)
-        router.workspacesChanged(to: [])
+        router.workspacesChanged(to: [.local: []])
         #expect(router.override == .settings)
     }
 
     /// A log belongs to a workspace too, and it is the pane's own rule that it
-    /// survives: the log is text the app already holds, so it stays readable after
-    /// the workspace is gone.
+    /// survives: the serving Mac says when the job is gone (the feed's `gone`), and
+    /// the pane shows that rather than vanishing.
     @Test func removingAWorkspaceLeavesALogUp() {
-        let log = PaneOverride.log(ProcessLogRef(projectId: workspace, name: "npm"))
+        let log = PaneOverride.log(ProcessLogRef(section: .local, job: JobRef(workspace: workspace, kind: .process, name: "npm")))
         let router = PaneRouter()
         router.show(log)
-        router.workspacesChanged(to: [])
+        router.workspacesChanged(to: [.local: []])
         #expect(router.override == log)
     }
 
     /// A process, a test and a check can share a name within one workspace, so the
-    /// namespace flags are part of a log's identity: a check log and a test log with
-    /// the same name are different refs, and neither is the process log. Without this,
-    /// "Open log" on a check would land on the process's output.
+    /// job's kind is part of a log's identity: a check log and a test log with the same
+    /// name are different refs, and neither is the process log. Without this, "Open
+    /// log" on a check would land on the process's output. The section is part of it
+    /// too: the same folder cloned onto two Macs gives both a workspace with one id.
     @Test func aCheckLogIsADistinctNamespaceFromTestAndProcess() {
-        let process = ProcessLogRef(projectId: workspace, name: "lint")
-        let test = ProcessLogRef(projectId: workspace, name: "lint", isTest: true)
-        let check = ProcessLogRef(projectId: workspace, name: "lint", isCheck: true)
+        let process = ProcessLogRef(section: .local, job: JobRef(workspace: workspace, kind: .process, name: "lint"))
+        let test = ProcessLogRef(section: .local, job: JobRef(workspace: workspace, kind: .test, name: "lint"))
+        let check = ProcessLogRef(section: .local, job: JobRef(workspace: workspace, kind: .check, name: "lint"))
         #expect(process != check)
         #expect(test != check)
+        #expect(process != ProcessLogRef(section: .connection(UUID()), job: process.job))
         #expect(PaneSelection.processLog(check).selects(processLog: check))
         #expect(!PaneSelection.processLog(check).selects(processLog: process))
     }
 
-    /// The page carries a Group section now rather than a placeholder. Asserted rather
-    /// than only visible by opening it, the same reason `SettingsTab` is a pure type.
-    @Test func thePageOffersAGroupSection() {
-        #expect(WorkspaceSettingsView.groupSectionTitle == "Group")
-        #expect(!WorkspaceSettingsView.noGroupTitle.isEmpty)
-        #expect(!WorkspaceSettingsView.systemImage.isEmpty)
-    }
-
-    /// The picker branch itself (a real workspace, a group to choose), so a wiring
-    /// crash in it surfaces here rather than the first time it is opened. The removed
-    /// branch is what `thePaneRendersTheWorkspacePage` reaches, with an id no workspace
-    /// answers to.
-    @Test func theGroupPickerRenders() {
-        let defaults = UserDefaults(suiteName: UUID().uuidString)!
-        let store = ProjectStore(defaults: defaults, service: FakeTerminalService())
-        store.addGroup(WorkspaceGroup(name: "Work"))
-        let view = WorkspaceSettingsView(store: store,
-                                         project: project(workspace, named: "wietty"))
-        #expect(ImageRenderer(content: view.frame(width: 600, height: 400)).nsImage != nil)
-    }
-
-    @Test func thePaneRendersTheWorkspacePage() {
+    /// The pane builds a section's page on the management the window hands it: the
+    /// page reads that section's store, for this Mac and for another alike.
+    @Test func thePaneBuildsTheWorkspacePageOnItsSectionsStore() async {
+        let served = ServedStore()
+        await served.connect([Workspace(id: workspace, name: "demo", terminals: [])])
+        let entry = WorkspaceConfigState(workspace: workspace, sync: false)
+        await served.send(config: [entry])
+        let remote = WorkspaceAddress(section: .connection(connection), workspace: workspace)
         let defaults = UserDefaults(suiteName: UUID().uuidString)!
         let connections = RemoteConnectionsStore(defaults: defaults)
+        let fixture = SettingsFixture(defaults: defaults)
+        let management = WorkspaceManagement(store: served.store, requests: SectionRequests())
         let pane = RightTerminalView(
-            store: ProjectStore(defaults: defaults, service: FakeTerminalService()),
-            stack: GhosttyStack(host: FakeSurfaceHost(), helperPath: "/usr/bin/true"),
+            preferences: fixture.preferences,
+            terminals: TerminalStack.testing(),
             remoteConnections: connections,
-            remoteWorkspaces: RemoteWorkspacesController(connections: connections),
+            remoteWorkspaces: WorkspaceStoresController(connections: connections),
             bells: BellNotifier(sink: FakeNotificationSink()),
             desktopNotifications: .fake(),
             ghosttyColors: GhosttyColorSettings(host: FakeSurfaceHost(), file: .temporary()),
             promptTemplates: PromptTemplateStore(file: .temporary()),
-            selection: .workspaceSettings(workspace),
-            onRestartTerminal: { _ in })
+            selection: .workspaceSettings(remote),
+            onRestartRow: { _ in },
+            workspaceManagement: { $0 == .connection(connection) ? management : nil })
+        #expect(pane.workspaceSettings(remote).page.content == .syncOff)
+        #expect(pane.workspaceSettings(page).page.content == .removed)
         #expect(ImageRenderer(content: pane.frame(width: 600, height: 800)).nsImage != nil)
+        served.store.stop()
     }
 }

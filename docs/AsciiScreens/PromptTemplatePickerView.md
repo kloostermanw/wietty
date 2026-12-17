@@ -45,8 +45,9 @@ Each row is the display name with the description under it in secondary text, or
 argument hint when there is no description, or nothing when there is neither.
 
 With no templates at all the list is replaced by "No prompt templates yet." and a line
-pointing at Settings › Prompts. With templates present but none matching the query, it
-says "No matches."
+pointing at Settings › Prompts. When the directory could not be read it shows the error
+instead, with "Fix it in Settings › Prompts.", so a failed read does not pass for an
+empty folder. With templates present but none matching the query, it says "No matches."
 
 ## Step two: arguments
 
@@ -79,16 +80,17 @@ left blank.
 
 The view knows nothing about terminals: it hands the rendered text to `onInject` and
 lets `ContentView` decide where it goes. `ContentView.injectTemplate` dismisses the
-sheet, then writes the text to the local terminal on screen through
-`GhosttyService.send(sessionId:text:)`, the write path MCP `send_input` and remote
-keystrokes use. No trailing newline is sent, so the cursor is left in the prompt and the
-text can be edited before it is sent to the agent.
+sheet, then sends the text to the row the pane shows (`TemplateTarget.row(in:)`), of this
+Mac or of another, through that section's `sendText` request (`terminal.send`). The
+template files stay this Mac's own, and only the rendered text crosses the wire. No
+trailing newline is sent, so the cursor is left in the prompt and the text can be edited
+before it is sent to the agent. A section that is busy is waited for, and a failure is
+said by the action alert.
 
-The write is gated on the terminal being on screen, not merely selected: the popup is
-reachable from the app menu while the pane shows settings, a remote session, or a log,
-and the local selection still names a terminal underneath that cover. Rather than typing
-into a terminal the user cannot see, `ContentView` reports through `store.lastError` that
-a terminal has to be brought forward first.
+The target is the row on screen, not merely selected: the popup is reachable from the
+app menu while the pane shows settings or a log, and the local selection still names a
+terminal underneath that cover. With no row on screen, `ContentView` reports through
+the window's own sentence (`WindowNotice`) "Select a terminal first, then pick a prompt template."
 
 Legend:
 

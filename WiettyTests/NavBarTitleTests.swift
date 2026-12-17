@@ -1,5 +1,7 @@
-import Testing
 import Foundation
+import Testing
+import WiettyCore
+import WiettyShared
 @testable import Wietty
 
 /// What the bar above the pane says.
@@ -10,64 +12,124 @@ import Foundation
 @Suite struct NavBarTitleTests {
     private let connection = UUID()
 
-    private func project(_ name: String, sessions: [String] = []) -> Project {
-        Project(id: UUID(),
-                url: URL(fileURLWithPath: "/tmp/\(name)"),
-                terminals: sessions.map { TerminalRef(label: "Terminal", sessionId: $0) },
-                terminalSeq: 0,
-                claudeSeq: 0,
-                collapsed: false)
+    /// A workspace of the local store's state, with a row per session.
+    private func workspace(_ name: String, sessions: [String] = []) -> Workspace {
+        Workspace(id: UUID(), name: name, terminals: sessions.map {
+            TerminalRow(id: UUID(), session: $0, label: "Terminal", kind: RowKind.terminal,
+                        running: true, exited: false, needsAttention: false)
+        })
     }
 
     // MARK: - Where the pane's content comes from
 
     @Test func nothingSelectedHasNoOrigin() {
-        #expect(NavBarTitle.origin(for: .none, projects: [], remote: { _ in nil }) == nil)
+        #expect(NavBarTitle.origin(for: .none, local: [], remote: { _ in nil }, workspace: { _ in nil }) == nil)
     }
 
     @Test func aLocalTerminalNamesTheWorkspaceHoldingItsRow() {
-        let projects = [project("api", sessions: ["gt:1"]), project("web", sessions: ["gt:2"])]
-        #expect(NavBarTitle.origin(for: .local("gt:2"), projects: projects, remote: { _ in nil })
+        let workspaces = [workspace("api", sessions: ["gt:1"]), workspace("web", sessions: ["gt:2"])]
+        let row = workspaces[1].terminals[0].id
+        #expect(NavBarTitle.origin(for: .local(row), local: workspaces, remote: { _ in nil }, workspace: { _ in nil })
                 == PaneOrigin(workspace: "web"))
     }
 
-    /// A session id no row carries has no workspace to name. Reachable in the frame
-    /// between a terminal being opened and the row being written, and while a row is
+    /// By the row and not by its session: a row that was restarted, or one that has
+    /// no session at all, is named as before.
+    @Test func aLocalRowIsNamedWhateverItsSessionIs() {
+        var workspaces = [workspace("api", sessions: ["gt:1"])]
+        let row = workspaces[0].terminals[0].id
+        workspaces[0].terminals[0].session = "gt:restarted"
+        #expect(NavBarTitle.line(for: .local(row), local: workspaces, remote: { _ in nil }, workspace: { _ in nil }) == "api")
+        workspaces[0].terminals[0].session = ""
+        #expect(NavBarTitle.line(for: .local(row), local: workspaces, remote: { _ in nil }, workspace: { _ in nil }) == "api")
+    }
+
+    /// A row of this Mac is never asked of the lookup for another Mac's rows, also
+    /// not when a row there has the same id.
+    @Test func aLocalRowIsNotLookedUpOnAnotherMac() {
+        let workspaces = [workspace("api", sessions: ["gt:1"])]
+        let row = workspaces[0].terminals[0].id
+        let origin = NavBarTitle.origin(for: .local(row), local: workspaces, remote: { _ in
+            PaneOrigin(workspace: "web-app", connection: "Office Mac")
+        }, workspace: { _ in nil })
+        #expect(origin == PaneOrigin(workspace: "api"))
+    }
+
+    /// The name is the one the local store's state gives the workspace, which is its
+    /// custom name when it has one, and not its folder's.
+    @Test func aLocalRowIsNamedByTheLocalStoresStateWithItsCustomName() async {
+        let row = TerminalRow(id: UUID(), session: "gt:1", label: "zsh", kind: RowKind.terminal,
+                              running: true, exited: false, needsAttention: false)
+        let served = ServedStore()
+        await served.connect([Workspace(id: UUID(), name: "Backend API", terminals: [row])])
+        defer { served.store.stop() }
+        #expect(NavBarTitle.line(for: .local(row.id), local: served.store.workspaces,
+                                 remote: { _ in nil }, workspace: { _ in nil }) == "Backend API")
+    }
+
+    /// A local store with no state yet, or one whose state lacks the row's workspace,
+    /// names nothing: the bar is empty, as it is for a row of another Mac whose
+    /// connection has no state.
+    @Test func aLocalRowTheLocalStateLacksHasNoTitleAsARemoteRowWithNoStateHasNone() async {
+        let row = RowAddress(source: .local, terminal: UUID())
+        let remote = RowAddress(source: .connection(connection), terminal: row.terminal)
+        let served = ServedStore()
+        #expect(NavBarTitle.line(for: .row(row), local: served.store.workspaces,
+                                 remote: { _ in nil }, workspace: { _ in nil }) == nil)
+        await served.connect([workspace("api", sessions: ["gt:1"])])
+        defer { served.store.stop() }
+        #expect(NavBarTitle.line(for: .row(row), local: served.store.workspaces,
+                                 remote: { _ in nil }, workspace: { _ in nil }) == nil)
+        #expect(NavBarTitle.line(for: .row(remote), local: [], remote: { _ in nil },
+                                 workspace: { _ in nil }) == nil)
+    }
+
+    /// A row no workspace has, has no workspace to name. Reachable while a row is
     /// being removed, so it must not be a crash or a wrong name.
     @Test func aLocalTerminalNoRowHoldsHasNoOrigin() {
-        let projects = [project("api", sessions: ["gt:1"])]
-        #expect(NavBarTitle.origin(for: .local("gt:9"), projects: projects, remote: { _ in nil }) == nil)
+        let workspaces = [workspace("api", sessions: ["gt:1"])]
+        #expect(NavBarTitle.origin(for: .local(UUID()), local: workspaces, remote: { _ in nil }, workspace: { _ in nil }) == nil)
     }
 
     @Test func aProcessLogNamesItsOwnWorkspace() {
-        let projects = [project("api"), project("web")]
-        let log = ProcessLogRef(projectId: projects[1].id, name: "npm")
-        #expect(NavBarTitle.origin(for: .processLog(log), projects: projects, remote: { _ in nil })
+        let workspaces = [workspace("api"), workspace("web")]
+        let log = ProcessLogRef(section: .local, job: JobRef(workspace: workspaces[1].id, kind: .process, name: "npm"))
+        #expect(NavBarTitle.origin(for: .processLog(log), local: workspaces, remote: { _ in nil }, workspace: { _ in nil })
                 == PaneOrigin(workspace: "web"))
     }
 
     @Test func aProcessLogOfARemovedWorkspaceHasNoOrigin() {
-        let log = ProcessLogRef(projectId: UUID(), name: "npm")
-        #expect(NavBarTitle.origin(for: .processLog(log), projects: [project("api")],
-                                   remote: { _ in nil }) == nil)
+        let log = ProcessLogRef(section: .local, job: JobRef(workspace: UUID(), kind: .process, name: "npm"))
+        #expect(NavBarTitle.origin(for: .processLog(log), local: [workspace("api")],
+                                   remote: { _ in nil }, workspace: { _ in nil }) == nil)
     }
 
-    /// A remote session's name lives on the other Mac, so it is looked up rather
+    /// A log of another Mac's job is not named from this Mac's workspaces, even when a
+    /// workspace here has the same id (the same folder cloned onto both Macs).
+    @Test func aLogOfAnotherMacIsNotNamedFromThisMacsWorkspaces() {
+        let workspaces = [workspace("api")]
+        let log = ProcessLogRef(section: .connection(connection),
+                                job: JobRef(workspace: workspaces[0].id, kind: .process, name: "npm"))
+        #expect(NavBarTitle.origin(for: .processLog(log), local: workspaces, remote: { _ in nil }, workspace: { _ in nil }) == nil)
+    }
+
+    /// A remote row's workspace lives on the other Mac, so it is looked up rather
     /// than derived. The lookup is a closure because the answer comes from a live
-    /// snapshot, which this has no business knowing about.
-    @Test func aRemoteSessionIsNamedByItsLookup() {
-        let session = RemoteSessionRef(connectionId: connection, sessionId: "gt:7")
-        let origin = NavBarTitle.origin(for: .remote(session), projects: []) { asked in
-            asked == session ? PaneOrigin(workspace: "web-app", connection: "Office Mac") : nil
-        }
+    /// state, which this has no business knowing about. It is asked by the row's
+    /// address, so the answer is the same before and after a restart of the row.
+    @Test func aRemoteRowIsNamedByItsLookup() {
+        let row = RowAddress(source: .connection(connection), terminal: UUID())
+        let origin = NavBarTitle.origin(for: .row(row), local: [], remote: { asked in
+            asked == row ? PaneOrigin(workspace: "web-app", connection: "Office Mac") : nil
+        }, workspace: { _ in nil })
         #expect(origin == PaneOrigin(workspace: "web-app", connection: "Office Mac"))
     }
 
-    /// A connection that has not delivered a snapshot yet, or a session that has
-    /// left it, answers nothing. The bar is empty rather than showing a stale name.
-    @Test func aRemoteSessionWithNoSnapshotHasNoOrigin() {
-        let session = RemoteSessionRef(connectionId: connection, sessionId: "gt:7")
-        #expect(NavBarTitle.origin(for: .remote(session), projects: [], remote: { _ in nil }) == nil)
+    /// A connection that has not delivered a state yet, or a row that has left it,
+    /// answers nothing. The bar is empty rather than showing a stale name.
+    @Test func aRemoteRowWithNoStateHasNoOrigin() {
+        let row = RowAddress(source: .connection(connection), terminal: UUID())
+        #expect(NavBarTitle.origin(for: .row(row), local: [], remote: { _ in nil }, workspace: { _ in nil }) == nil)
     }
 
     // MARK: - How that reads
@@ -93,35 +155,36 @@ import Foundation
 
     /// Settings belongs to no workspace, so there is nothing for the lookup to find.
     @Test func settingsHasNoWorkspaceToName() {
-        #expect(NavBarTitle.origin(for: .settings, projects: [project("api")],
-                                   remote: { _ in nil }) == nil)
+        #expect(NavBarTitle.origin(for: .settings, local: [workspace("api")],
+                                   remote: { _ in nil }, workspace: { _ in nil }) == nil)
     }
 
     /// Having no workspace must not leave the bar empty: the panel names itself. The
     /// composition lives here rather than in the view so the one line the bar can
     /// say that is not a workspace is still asserted in CI.
     @Test func settingsNamesThePanel() {
-        #expect(NavBarTitle.line(for: .settings, projects: [], remote: { _ in nil }) == "Settings")
+        #expect(NavBarTitle.line(for: .settings, local: [], remote: { _ in nil }, workspace: { _ in nil }) == "Settings")
     }
 
     @Test func aLocalTerminalsLineIsItsWorkspace() {
-        let projects = [project("api", sessions: ["gt:1"])]
-        #expect(NavBarTitle.line(for: .local("gt:1"), projects: projects,
-                                 remote: { _ in nil }) == "api")
+        let workspaces = [workspace("api", sessions: ["gt:1"])]
+        #expect(NavBarTitle.line(for: .local(workspaces[0].terminals[0].id), local: workspaces,
+                                 remote: { _ in nil }, workspace: { _ in nil }) == "api")
     }
 
     @Test func nothingSelectedIsAnEmptyLine() {
-        #expect(NavBarTitle.line(for: .none, projects: [], remote: { _ in nil }) == nil)
+        #expect(NavBarTitle.line(for: .none, local: [], remote: { _ in nil }, workspace: { _ in nil }) == nil)
     }
 
     /// `line` is what the view calls, so it has to forward the remote lookup as well
     /// as the workspace list. A `line` that dropped the closure would empty the bar for
-    /// every session on another Mac, and the local case above would not notice.
-    @Test func aRemoteSessionsLineNamesItsConnection() {
-        let session = RemoteSessionRef(connectionId: connection, sessionId: "gt:7")
-        #expect(NavBarTitle.line(for: .remote(session), projects: [],
+    /// every row of another Mac, and the local case above would not notice.
+    @Test func aRemoteRowsLineNamesItsConnection() {
+        let row = RowAddress(source: .connection(connection), terminal: UUID())
+        #expect(NavBarTitle.line(for: .row(row), local: [],
                                  remote: { _ in PaneOrigin(workspace: "web-app",
-                                                           connection: "Office Mac") })
+                                                           connection: "Office Mac") },
+                                 workspace: { _ in nil })
                 == "Office Mac / web-app")
     }
 }

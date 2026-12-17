@@ -1,5 +1,6 @@
-import Testing
 import Foundation
+import Testing
+import WiettyCore
 @testable import Wietty
 
 @MainActor
@@ -61,17 +62,17 @@ import Foundation
     }
 
     private func makeTempDir() -> URL {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let dir = TestScratch.root.appendingPathComponent(UUID().uuidString)
         try! FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }
 
-    @Test func runDueChecksPopulatesGitInfoOnFirstRun() async {
+    @Test func runDueChecksPopulatesGitInfoOnFirstRun() async throws {
         let provider = RecordingProvider()
         let store = makeStore(provider)
         // The fake provider ignores the URL, but the store still needs a real
         // (bookmarkable) directory to add a project.
-        store.addProject(url: makeTempDir())
+        try store.addProject(url: makeTempDir())
         let project = store.projects[0]
         await store.runDueChecks(now: Date(timeIntervalSince1970: 1000))
         #expect(provider.gitSyncCalls == 1)
@@ -79,10 +80,10 @@ import Foundation
         #expect(store.gitInfo[project.id]?.checks?.passing == 1)
     }
 
-    @Test func branchWithoutPullRequestShowsChecksFromHead() async {
+    @Test func branchWithoutPullRequestShowsChecksFromHead() async throws {
         let provider = BranchChecksProvider()
         let store = makeStore(provider)
-        store.addProject(url: makeTempDir())
+        try store.addProject(url: makeTempDir())
         let project = store.projects[0]
         await store.runDueChecks(now: Date(timeIntervalSince1970: 1000))
         #expect(store.gitInfo[project.id]?.prNumber == nil)
@@ -91,11 +92,11 @@ import Foundation
         #expect(provider.branchCalls == 1)
     }
 
-    @Test func checksNotRerunBeforeTheirIntervalElapses() async {
+    @Test func checksNotRerunBeforeTheirIntervalElapses() async throws {
         let provider = RecordingProvider()
         let store = makeStore(provider)
         store.checkIntervals = CheckIntervals(fast: 10, normal: 20, slow: 30)
-        store.addProject(url: makeTempDir())
+        try store.addProject(url: makeTempDir())
         let t0 = Date(timeIntervalSince1970: 1000)
         await store.runDueChecks(now: t0)                    // expanded project -> Normal (20s)
         await store.runDueChecks(now: t0.addingTimeInterval(5))   // not due yet
@@ -104,11 +105,11 @@ import Foundation
         #expect(provider.gitSyncCalls == 2)
     }
 
-    @Test func gitDirChangePokeForcesGitSyncBeforeInterval() async {
+    @Test func gitDirChangePokeForcesGitSyncBeforeInterval() async throws {
         let provider = RecordingProvider()
         let store = makeStore(provider)
         store.checkIntervals = CheckIntervals(fast: 10, normal: 20, slow: 30)
-        store.addProject(url: makeTempDir())
+        try store.addProject(url: makeTempDir())
         let id = store.projects[0].id
         let t0 = Date(timeIntervalSince1970: 1000)
         await store.runDueChecks(now: t0)                    // gitSync runs once
@@ -120,11 +121,11 @@ import Foundation
         #expect(provider.gitSyncCalls == 2)
     }
 
-    @Test func gitDirChangeForUnknownProjectIsNoOp() async {
+    @Test func gitDirChangeForUnknownProjectIsNoOp() async throws {
         let provider = RecordingProvider()
         let store = makeStore(provider)
         store.checkIntervals = CheckIntervals(fast: 10, normal: 20, slow: 30)
-        store.addProject(url: makeTempDir())
+        try store.addProject(url: makeTempDir())
         let t0 = Date(timeIntervalSince1970: 1000)
         await store.runDueChecks(now: t0)
         let before = provider.gitSyncCalls
@@ -132,11 +133,11 @@ import Foundation
         #expect(provider.gitSyncCalls == before)
     }
 
-    @Test func closedPullRequestClearsStaleCIChecks() async {
+    @Test func closedPullRequestClearsStaleCIChecks() async throws {
         let provider = PRClosingProvider()
         let store = makeStore(provider)
         store.checkIntervals = CheckIntervals(fast: 10, normal: 20, slow: 30)
-        store.addProject(url: makeTempDir())
+        try store.addProject(url: makeTempDir())
         let project = store.projects[0]
         let t0 = Date(timeIntervalSince1970: 1000)
         await store.runDueChecks(now: t0)

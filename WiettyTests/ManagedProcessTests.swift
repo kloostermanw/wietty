@@ -1,5 +1,6 @@
-import Testing
 import Foundation
+import Testing
+import WiettyCore
 @testable import Wietty
 
 @MainActor
@@ -173,6 +174,54 @@ final class FakeProcessLauncher: @preconcurrency ProcessLaunching, @unchecked Se
         launcher.immediateExit["sail ps"] = 1
         p.probeStatus()
         #expect(p.state == .orphaned)
+    }
+
+    /// A probe already running when the daemon is orphaned still reports, and a
+    /// healthy answer sets it running, so later probes run again. A failing one
+    /// must not relaunch the removed start command.
+    @Test func anOrphanedDaemonIsNotRelaunchedAfterAProbeInFlightReported() {
+        let launcher = FakeProcessLauncher()
+        launcher.immediateExit["sail up -d"] = 0
+        let config = ProcessConfig(command: "sail up -d", kind: .daemon, status: "sail ps", autoRestart: true)
+        let p = ManagedProcess(name: "sail", config: config, directory: dir, launcher: launcher)
+        p.start()
+        p.probeStatus() // in flight
+        let probe = launcher.last
+        p.markOrphaned()
+        probe.onExit(0)
+        launcher.immediateExit["sail ps"] = 1
+        p.probeStatus()
+        #expect(launcher.launches.filter { $0.command == "sail up -d" }.count == 1)
+    }
+
+    /// A daemon orphaned while its start command runs is settled running by that
+    /// command's exit, so its probes run again; a failing one must not relaunch it.
+    @Test func aDaemonOrphanedWhileStartingIsNotRelaunchedByAProbe() {
+        let launcher = FakeProcessLauncher()
+        let config = ProcessConfig(command: "sail up -d", kind: .daemon, status: "sail ps", autoRestart: true)
+        let p = ManagedProcess(name: "sail", config: config, directory: dir, launcher: launcher)
+        p.start()
+        #expect(p.state == .starting)
+        p.markOrphaned()
+        launcher.last.onExit(0)
+        #expect(p.state == .running)
+        launcher.immediateExit["sail ps"] = 1
+        p.probeStatus()
+        #expect(launcher.launches.filter { $0.command == "sail up -d" }.count == 1)
+    }
+
+    /// A daemon whose definition came back is an ordinary daemon again.
+    @Test func aDaemonWhoseDefinitionCameBackIsRelaunchedByAProbe() {
+        let launcher = FakeProcessLauncher()
+        launcher.immediateExit["sail up -d"] = 0
+        let config = ProcessConfig(command: "sail up -d", kind: .daemon, status: "sail ps", autoRestart: true)
+        let p = ManagedProcess(name: "sail", config: config, directory: dir, launcher: launcher)
+        p.start()
+        p.markOrphaned()
+        p.unmarkOrphaned()
+        launcher.immediateExit["sail ps"] = 1
+        p.probeStatus()
+        #expect(launcher.launches.filter { $0.command == "sail up -d" }.count == 2)
     }
 
     @Test func daemonStatusProbeSetsRunningOrIdle() {

@@ -6,9 +6,11 @@ agents, and supervised processes. Clicking a row shows its terminal in the pane 
 Per workspace configuration lives in a `wietty.json` file that the app reads (and, for terminals
 and agents, keeps in sync).
 
-Terminals run inside Wietty. Each one is a pseudo terminal the app owns, rendered by Ghostty,
-which needs nothing installed: no iTerm2, no tmux, not even Ghostty.app. They do not survive quitting
-the app, so every row's session is cleared on launch and reopens on the next click. If you have a
+Terminals run inside Wietty. Each one is a pseudo terminal owned by Wietty's server
+(`wietty-server`, which the app launches when none runs), rendered by Ghostty, which needs nothing
+installed: no iTerm2, no tmux, not even Ghostty.app. Quitting the window leaves them running. They do
+not survive the server, so every row's session is cleared when a server starts and reopens on the
+next click. If you have a
 Ghostty configuration file, its font, theme, cursor, and keybindings are used here too. See
 `docs/terminal.md`.
 
@@ -18,6 +20,9 @@ A terminal or agent that rings the bell marks its row with a 🔔 and posts a ma
 saying which workspace and which row rang. Clicking the notification brings Wietty forward and
 shows that terminal, the same as clicking the row. Sessions on a connected Mac notify too, with that
 connection's name in the notification.
+Notifications come from the Wietty window. Your terminals keep running in the server after you
+quit Wietty, but what rings while no window is open posts nothing: the next window shows only
+the row's 🔔 or status marker.
 
 A program can also ask for a notification by name, with the `OSC 9` or `OSC 777` escape sequence,
 and then the banner carries the words it sent instead of "rang the bell". That is how coding agents
@@ -37,6 +42,30 @@ about a terminal already on screen in front of you. Settings → Notifications s
 allows any of this, posts a test notification, and picks the sound.
 See `docs/notifications.md`.
 
+## Remote access
+
+Wietty can be reached over the local network, and can reach another Mac that runs it. Both are off
+until you turn them on in Settings, and both are meant for a trusted network: one shared token
+guards every request, and nothing is encrypted.
+
+With remote access on, this Mac serves its workspaces and terminals. A browser on the same network
+opens a terminal from the URL or QR code Settings shows. Another Mac running Wietty adds this one
+as a remote connection and gets its workspaces as a section of its own sidebar, with the same
+cards, terminals, processes and logs as the local section. The iPad app
+([wietty-ios](https://github.com/kloostermanw/wietty-ios)) is a client of the same protocol.
+See `docs/remote-access.md`.
+
+Your terminals, processes, the MCP endpoint and the LAN server run in Wietty's server
+(`wietty-server`), which the app starts and which keeps running after you quit Wietty. With remote
+access on, the LAN server therefore keeps listening after Wietty is quit with ⌘Q: that quit does not
+turn it off, turning remote access off in Settings does. To stop the server and quit, choose "Quit
+and Stop Server" (⌥⌘Q) in the app menu. Without a window, stop it by hand with
+`pkill -x wietty-server` or quit it in Activity Monitor; see `docs/terminal.md`, "What quitting does".
+A window that loses its server starts it again once when it died, and otherwise shows Start
+Server in the local section.
+A window that finds a server from another build of Wietty (an older one still running after an
+update) asks whether to restart it, which ends its terminals and its processes, or keep it.
+
 ## Build
 
 This project uses [XcodeGen](https://github.com/yonaskolb/XcodeGen). `project.yml` is the source
@@ -54,12 +83,14 @@ xcodebuild -scheme Wietty -destination 'platform=macOS' test
 ## Processes
 
 Processes are named commands, declared in a workspace's `wietty.json`, that Wietty runs and
-supervises in the workspace directory. Unlike terminals and agents (which Wietty only drives,
-wherever they run), a process is owned by Wietty: it starts the command, tracks its state and
-exit code, streams its output into a per process log window, and can stop, restart, or kill it.
+supervises in the workspace directory. Unlike a terminal or an agent row, which is an interactive
+shell you type into, a process is a command Wietty runs for you: it starts the command, tracks
+its state and exit code, streams its output into a log that the pane beside the sidebar shows,
+and can stop, restart, or kill it.
 
-Process definitions are read only in the app. The file is the source of truth. Editing
-`wietty.json` surfaces the change indicator on the workspace card; clicking it applies the
+The file is the source of truth. Edit it on disk, or from "Edit workspace…" in the card's menu,
+which writes the file for you (see `docs/wietty-json.md`). Editing
+`wietty.json` on disk surfaces the change indicator on the workspace card; clicking it applies the
 change (new processes appear, removed ones are dropped, changed commands take effect on the next
 start).
 
@@ -132,6 +163,9 @@ unexpected, and how a crash loop is bounded, depends on the kind:
   count. A daemon the user stopped is not resurrected, because stopping settles it to idle.
 - **short_running**: never auto restarted; the flag is ignored.
 
+A process whose definition is removed from `wietty.json` while it runs (an orphan) is never auto
+restarted, of any kind, until a definition of the same name comes back.
+
 ### Status dot
 
 Each process row shows a status dot with two independent parts. Fill encodes liveness (filled
@@ -174,9 +208,11 @@ or stop; the dot updates on the next refresh.
 
 ### Output
 
-Click a process row to open its log window: a resizable, read only, auto scrolling view of the
-process output. The log is an in memory buffer capped at roughly the last 5000 lines and is
-cleared when the app quits.
+Open log, from the row's `▤` button or its context menu, shows the process output in the pane
+beside the sidebar, read only and auto scrolling. A plain click on the row does nothing, so it
+cannot take the pane from a terminal by accident. The log is an in memory buffer of the server
+capped at roughly the last 5000 lines. Clear log empties it, and it is cleared when the server
+stops.
 
 ### Environment and PATH
 
@@ -192,9 +228,12 @@ resolving tools like `sail`, `composer`, `npm`, and `vendor/bin/...`:
   export into a login sourced file (`~/.zprofile` or `~/.zshenv`), or put it in the workspace's
   `shell_init` (below), which keeps the setup with the project instead of in your dotfiles.
 
-The base environment is the app's own process environment (the minimal launchd environment when
-started from Finder or the Dock, or the inheriting terminal when started from one), which the
-login shell then augments. The definition's `env` map is merged on top before the shell runs.
+The base environment is the server's (`wietty-server`), which is the environment of the Wietty
+that launched it: the minimal launchd environment when Wietty was started from Finder or the
+Dock, or the inheriting terminal's when it was started from one. The server keeps it for as long
+as it runs, so a changed environment reaches processes only after Quit and Stop Server and a new
+launch. The login shell then augments it, and the definition's `env` map is merged on top before
+the shell runs.
 
 ### shell_init
 

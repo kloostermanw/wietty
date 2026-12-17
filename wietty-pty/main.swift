@@ -12,13 +12,24 @@ import Darwin
 // pty Wietty owns is the only line discipline, so anything this program did to
 // the stream would be wrong twice.
 //
-// Window size is deliberately not reported from here. Wietty reads the surface
-// geometry from libghostty and resizes its own pty directly, which keeps this
-// socket a plain byte pipe and this program free of signal handling.
+// Window size is deliberately not reported from here. The grid of the pty Wietty
+// owns is set by the server alone, from a viewer's claim (`PaneStreamHub`), and
+// the own pane claims through its stream connection, not through this socket.
+// That keeps this socket a plain byte pipe and this program free of signal
+// handling.
 //
 // Exit statuses are meaningful, because the surface shows them: 64 for usage, 69
 // for a socket nobody is listening on (the terminal is already gone), 70 for a
 // socket that could not be created at all.
+
+// First of all, every descriptor this process inherited above standard input,
+// output and error is closed. libghostty spawns this helper (through `login` and
+// the shell) and closes nothing on the way, so it arrives holding whatever the app
+// had open without close on exec, the pty masters of the other terminals among
+// them. Nothing here has been opened yet, so nothing of our own can be closed.
+for descriptor in 3..<max(3, getdtablesize()) {
+    close(descriptor)
+}
 
 // A write to either the socket or standard output can land on a peer that is
 // already gone: Wietty closes the socket when the terminal is torn down, and

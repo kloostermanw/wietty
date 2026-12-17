@@ -1,8 +1,9 @@
 # MCP server
 
 Wietty hosts an MCP server so agents (for example Claude Code) can drive
-workspaces and terminal/claude sessions. The server runs inside the app and is
-backed by the live `ProjectStore`, so every result reflects what the UI shows.
+workspaces and terminal/claude sessions. The server runs in Wietty's server process
+(`wietty-server`) and is backed by its live `ProjectStore`, the same state every window of this
+Mac draws, so it answers with no window open.
 
 ## Transport
 
@@ -36,10 +37,15 @@ the port. The MCP tab of Settings shows the same line in full. Running means
 bound: `MCPServerHost` only reports it from Hummingbird's `onServerRunning`, so a
 port somebody else holds never shows green.
 
-Both places carry a Restart, which stops the server, waits for it to let go of its
-port, and starts it again on the same one. A port change in Settings goes through
-the same `MCPServerHost.restart(port:)`. One host lives as long as the window, and
-each start bumps a generation that the server's callbacks are checked against, so a
+Both places read the status from the `settings` part of the window's local section
+(the control channel's local socket, see `docs/remote-access.md`), and both carry a
+Restart, which sends `settings.restart_mcp`: the server is stopped, its port let go,
+and started again on the same one. A port change goes through the same
+`MCPServerHost.restart(port:)`: `CoreServers`, in the core, follows `mcpPort` by
+observation, so the port takes effect whether the Settings page or a client's
+`settings.update` changed it. One host lives as long as the server process, owned
+by `CoreServers` rather than by a view, and each start bumps a generation that the server's
+callbacks are checked against, so a
 server that is shutting down cannot report over the one that replaced it.
 
 ### Handshake
@@ -72,16 +78,44 @@ or
 claude mcp add --scope user --transport http wietty http://127.0.0.1:7433/mcp
 ```
 
-The app must be running for the endpoint to be reachable.
+The endpoint is served by Wietty's server (`wietty-server`), not by the window. The server
+starts with the first Wietty window and keeps running after the window is quit, so the
+endpoint answers with no window open and no Dock icon. It is reachable for as long as the
+server runs; stopping the server takes it away. "Quit and Stop Server" (⌥⌘Q) in the app menu
+stops the server and quits, while ⌘Q only closes the window; without a window, stop it by hand
+(see "What quitting does" in `docs/terminal.md`).
 
 ## Tools
 
 Workspaces: `list_projects`, `get_project`, `create_project`, `delete_project`,
 `select_project`.
 
+`create_project` adds an existing folder (`~` is expanded) and returns the new
+workspace. A folder that already is a workspace, also when named through a
+symlink, answers with that workspace, so calling it twice is harmless. It refuses
+with one sentence per reason, the same ones the control channel's
+`workspace.create` answers with, and none of them repeats the path: "The folder
+does not exist.", "The path is not a folder." (a symlink to a folder is a folder),
+and "The folder could not be added." (no bookmark could be made of it).
+
 Sessions: `list_processes`, `get_process_status`, `spawn_process`,
 `spawn_agent` (claude shorthand), `send_input`, `close_process`,
 `select_process`, `rename_process`, `get_process_output`, `restart_process`.
+
+`get_process_output` answers from the server's own model of the terminal, not
+from the window. It returns the last lines the terminal printed, most recent
+last, up to the number asked for and never more than 200 (`lines`, 50 when
+left out): a line the terminal wrapped is one line, and
+the blank rows below the last line are left off. It reaches into scrollback
+for any terminal, whether or not it is the one on
+screen and whether or not its command has exited. At the default of the `scrollback-lines` setting
+(10,000 lines per terminal, described in terminal.md) the cap of 200 decides how
+far a read reaches, not the setting. With the setting near its floor of 1,000 a
+read of long lines can come back shorter than asked: a wrapped line is one line
+of the read and several of the history. That is a change for a
+terminal that is not displayed: such a read used to return one viewport however
+many lines were asked for, so a consumer that assumed a screenful now gets as
+many lines as it requested.
 
 Managed processes and tests: `list_managed_processes`,
 `get_managed_process_output`, `get_managed_process_status`. These are the
@@ -90,7 +124,7 @@ supervised commands with a captured log rather than interactive terminals. The
 id each carries is the same handle the sidebar's "Copy ID for agent" row action
 copies, so a prompt can point an agent straight at another process's output. A
 managed process is read only here (list, and read its recent output or status by
-id); the app itself starts and supervises it.
+id); the server starts and supervises it, at a click in any window or by `auto_start`.
 
 Tests: `list_tests`, `run_test`, `run_all_tests`. `list_tests` is a tests-only
 view, returning the test rows `list_managed_processes` returns without the
@@ -170,12 +204,13 @@ unless scoped. Send a trailing newline in `send_input` text to submit a command.
 
 Workspace ids are persisted, so they stay stable across app restarts. A session id
 is opaque: a `gt:` id the app mints when it spawns the terminal. It is stable for as
-long as that terminal lives, which is at most as long as the app runs: the terminal
-is a pseudo terminal Wietty owns, so quitting ends it and a session opened in a
-previous launch is gone.
+long as that terminal lives, which is at most as long as the server
+(`wietty-server`) runs: the terminal is a pseudo terminal the server owns, so
+stopping the server ends it and a session opened by an earlier server is gone.
+Quitting the window does not end it.
 
 What invalidates a session id is the terminal going away: the row being closed, the
-command exiting, or Wietty quitting. The id then
+command exiting, or the server stopping. The id then
 resolves to nothing, the app drops or reopens the row, and tools that target it
 report that the session was not found. A client that caches session ids should
 treat "not found" as "re-list", not as a transient error to retry.
@@ -189,4 +224,37 @@ instance and the id is stable across app restarts. A process and a test may shar
 name without colliding. It stops resolving when the workspace is removed, or when the
 definition is dropped from `wietty.json` and the process is not still alive (a
 running process whose definition is dropped is kept as `orphaned` and keeps resolving
-until it stops).
+until it stops; it is dropped as it stops, not at the next read of the file).
+
+## `select_process` and the Mac's pane
+
+`select_process` asks the store for a row and answers whether it is alive and what it
+is running. It also puts that row in the window's pane, which is what the name
+promises.
+
+How it does that changed with issue #84 and is worth knowing, because the old shape is
+the one most people would guess. The service used to select the row as a side effect of
+being asked about it, so the answer and the pane move were one call. `GhosttyService`
+no longer decides what is displayed: `probe` answers, and `ProjectStore.focus` raises
+`StoreEvent.showTerminal`. With no frontend listening nothing moves and the row is still
+answered for, which is what lets the server run without a window in phase 5.
+
+On the control channel that request is the `show_terminal` event (`docs/remote-access.md`,
+"Events"), which names the row. `spawn_process` and `restart_process` move the pane too:
+the store raises the request for the new session once its row has it, never before, and
+the service is never asked to show what it opens. The channel writes the event after the
+state that holds the row, to the Unix socket's connections only, so a client over the
+WebSocket is sent nothing. The window reads it from its local store's events
+(`ControlEventRouter`) and selects the row at once, since its state already has it; a
+selection takes away what covers the terminal (Settings, a log, a row of another Mac),
+since MCP asked for a terminal to be shown. The pane moves when the window reads the
+event, a main actor turn or more after the tool call has answered.
+
+A client of the control channel never moves the window's pane: its open, activate and
+restart ask for nothing. `RemoteServer` has no other route that acts on a terminal, so
+MCP is the only outside caller that moves the pane: a tap on an iPad, in a browser or
+on another Mac leaves this Mac's window where it is. Closing the
+terminal on screen with `close_process` asks for nothing either. The row leaves the
+state, and the window picks the row that takes its place (the nearest running row below
+it in its workspace, then the nearest above, then the first running row of the section,
+then nothing). None of this changes what a tool answers.

@@ -12,15 +12,17 @@ interrupting for, and every place the two answers differ.
 
 ## Where they come from
 
-Nothing here detects either. Both arrive from libghostty's own action callback in
-`GhosttySurfaceHost`: `GHOSTTY_ACTION_RING_BELL` becomes
-`MonitorEvent.bell(sessionId:)` and `GHOSTTY_ACTION_DESKTOP_NOTIFICATION` becomes
-`MonitorEvent.notification(sessionId:title:body:)`. A notification with no body
-becomes a bell there, because a banner with nothing in it says less than no banner,
-but something did happen on that terminal and the row should still be marked for it.
-An empty body counts as no body: libghostty passes an empty string for an `OSC 9;`
-carrying no payload. One with no title is kept, because `OSC 9;text` supplies only a
-body.
+Nothing here detects either. Both are read by the terminal's own model
+(`GhosttyVtTerminal`, libghostty-vt parsing the terminal's output in the server) and
+reported through its effects: a bell becomes `MonitorEvent.bell(sessionId:)` and an
+`OSC 9` or `OSC 777` becomes `MonitorEvent.notification(sessionId:title:body:)`, by
+way of `GhosttyStack`, with one hop to the main actor. The surface's own actions for
+the same two are not listened to, so each is reported once, and a terminal reports
+them whether or not it is on screen. A notification with no body becomes a bell
+there, because a banner with nothing in it says less than no banner, but something
+did happen on that terminal and the row should still be marked for it. An empty body
+counts as no body: an `OSC 9;` carrying no payload has one. One with no title is
+kept, because `OSC 9;text` supplies only a body.
 
 Something has to send one before any of this runs, and what decides that is the environment the
 shell was spawned with. An agent picks between the bell, `OSC 9` and `OSC 777` by recognising its
@@ -34,11 +36,16 @@ sees an unknown terminal and stays silent, though this app would have shown the 
 keys on `TERM_PROGRAM` instead is the same trap left unset, which is why that is set unconditionally
 too.
 
-One thing that decides whether the action arrives at all is libghostty's rather than
-this app's: it gates `OSC 9` and `OSC 777` behind its own `desktop-notifications`
-setting, and `GhosttySurfaceHost` calls `ghostty_config_load_default_files`, so a
-user who turned that off in their own Ghostty config gets no action here and
-therefore no banner. The bell is not gated that way.
+One thing that decides whether a notification is reported at all is libghostty's
+setting rather than this app's: `OSC 9` and `OSC 777` are gated behind
+`desktop-notifications`, and `GhosttySurfaceHost` calls
+`ghostty_config_load_default_files`, so a user who turned that off in their own
+Ghostty config gets no report here and therefore no banner. The core reads no
+configuration: the frontend reads the resolved value from the configuration the
+surface host loads (`GhosttySurfaceHost.terminalProfile`) and hands it to the core in
+the `TerminalProfile` the stack builds its models with, and again after every reload
+of the configuration (`onProfileChanged`), the toggle below's included. The model
+applies the gate from that profile. The bell is not gated that way.
 
 That gate is on the Notifications tab, because it used to be invisible: turned off,
 a program asking for a notification is answered by nothing at all, and the Settings
@@ -58,22 +65,25 @@ It is a file because libghostty has no setter: handing it another file is the on
 way to change a value at all. That also decides how the tab reads. The resolved value
 comes back through `ghostty_config_get` rather than from the file, so the switch shows
 what the terminal is running on, and says so when the two configs disagree. Changing
-it calls `ghostty_app_update_config` and `ghostty_surface_update_config`, so terminals
-that are already open take the new value.
+it calls `ghostty_app_update_config` and `ghostty_surface_update_config`, and the reload
+hands the profile read from the new configuration to the terminals' models
+(`GhosttySurfaceHost.onProfileChanged`), so terminals that are already open take the new
+value.
 
 The default is on, measured against the linked libghostty rather than assumed, so the
 overwhelmingly common case of no config file at all notifies normally.
 
-`PaneStreamHub` also counts `0x07` in a session's byte stream, for the viewers it
-serves, and that is deliberately not the same code: telling a real bell from a
+`PaneStreamHub` can also count `0x07` in a session's byte stream, when its bell
+hook is set (only the tests set it, so the server does not look), and that is deliberately
+not the same code: telling a real bell from a
 `0x07` inside an OSC string needs the escape state only whoever parses the stream
 has. Nothing in the byte stream path parses `OSC 9`. It does parse `OSC 7501`,
 because libghostty does not (see "Program status" below and `terminal.md`).
 
-Remote sessions have bells only. The LAN remote protocol carries `needs_attention`
-and no message that could hold a title, so a notification sent on a connected Mac
-reaches this one as a bell, and giving it words is a `wietty-shared` change. Program
-status does not travel either, for the same reason.
+A terminal of another Mac notifies as one of this Mac does. Its Mac sends the bell, the
+message with its title and body, and the program status as events of the control
+channel, so the banner here has the program's own words (see "One path for every
+section" below).
 
 ## Both raise the flag; only one of them is rationed
 
@@ -153,7 +163,7 @@ sequence banners come from (`NotificationSource`, persisted as `notification-sou
   desktop notifications, so a script using `OSC 9` is not silenced by a choice made for
   agents.
 
-The banner follows the layout of a sent message: the record's title (or else the
+The banner follows the layout of a sent message: the status's title (or else the
 program's name) on top, `workspace / terminal` underneath, and the program's message as
 the body, or the state in words when it sent none. The on screen rule below applies as
 it does to a bell.
@@ -170,8 +180,18 @@ terminal underneath, and its body as the body. With two agents running,
 terminal is still there. `OSC 9;text` sends no title, so in that case the terminal
 moves up into the title and the subtitle is left out rather than blank.
 
-`BellNotification` builds both, so what a banner says is asserted in tests rather
-than only visible when something rings.
+The terminal is named by the row's `label` as the control channel carries it, which is
+the live title a program set when it set one, and the configured name otherwise. A
+banner used to name a row of this Mac by its configured name only. The event names the
+row by its id, and the label is what the state has for it.
+
+A banner about a row of another Mac reads the same, and also says which Mac: the
+subtitle is `workspace / terminal on <Mac>`, or the Mac's name alone when the terminal is
+the title already (a bell, or a message with no title). A connection with no name at
+that instant is called "Remote".
+
+`BellNotification.forEvent` builds every one of them, so what a banner says is asserted
+in tests rather than only visible when something rings.
 
 ## What is suppressed
 
@@ -189,33 +209,48 @@ suppress. That is the `willPresent` delegate callback returning `[.banner, .soun
 and it is deliberate: being frontmost is not the same as watching the terminal that
 rang, and the narrower rule above is applied before anything is posted.
 
-## Local bells and remote bells arrive differently
+## One path for every section
 
-A local bell is an event, so it happens once by construction.
+Every section's `WorkspaceStore`, this Mac's and each connection's, yields the events
+of the control channel it is the client of (`docs/remote-access.md`, "Events"): `bell`,
+`notification`, `program_status`, `attention_cleared` and, on this Mac's Unix socket
+only, `show_terminal`. The serving core raises each where the store decides it (the
+rules above), so what rings and what is dropped is the same for every client.
 
-A remote bell is not. The LAN remote protocol has no bell message: the server
-pushes the complete workspace list on every change and a ringing session is one
-with `needs_attention` set (see `remote-access.md`). `RemoteBellWatcher` therefore
-keeps the set of flagged sessions per connection and reports the difference, and two
-rules in it are load bearing:
+`ControlEventRouter` reads them, one reader per store. `ContentView` hands it this Mac's
+store when its `task` runs, and every connection's store as the controller makes it; a
+store that went, or was replaced because its connection was edited, has its reader
+ended. A store's events are read whether its section is drawn or not, which matters: the
+sidebar is a `LazyVStack`, and notifications are the feature that has to work while
+nobody is looking.
 
-- **The first snapshot from a connection is adopted in silence.** Connecting to a
-  Mac whose agent has been waiting for an hour must not announce it as news, and on
-  launch every connection delivers exactly such a snapshot.
-- **What is known survives a drop.** `RemoteWorkspaceStore` keeps its last snapshot
-  through a disconnect and replaces it on reconnect, so treating a reconnect as a
-  first snapshot would re-announce every waiting agent on every network blip.
-  Keeping the set means a reconnect is silent while a bell that rang while the link
-  was down is still reported once it is back.
+For `bell`, `notification` and `program_status` the router finds the row and its
+workspace in the store's state (the state that has the row was sent before the event)
+and asks `BellAlert` whether to post, with the pane's selection and whether the app is
+frontmost as they are when the event is read. That is a main actor turn or more after
+the core raised it, where the in process path decided synchronously. An event for a
+row no state has posts nothing. `attention_cleared` withdraws the row's banner.
 
-A connection removed and added again is forgotten deliberately, so re-adding a Mac
-does not announce its backlog.
+Events are not state. A connection that is made, or made again after a drop, is sent
+none of the past ones, so a Mac whose agent has been waiting for an hour is not
+announced when it connects, and a bell that rang while the link was down is not
+announced when it is back: what is still open shows as the row's 🔔 and its status.
+The rules a watcher of successive states needed for that (the first state adopted in
+silence, what was known kept through a drop) went with it.
 
-`RemoteBellObserver` is what feeds the watcher, and it subscribes to each store's
-published `workspaces` with Combine rather than from a view. That is a requirement,
-not a preference: the sidebar is a `LazyVStack`, so a remote section scrolled out of
-view is never built, and notifications are precisely the feature that has to work
-while nobody is looking.
+For the same reason nothing is posted while no window is open. The server is a process
+of its own and keeps running after ⌘Q, with its terminals and agents, but it posts
+nothing itself: a notification is posted by a window, from the events its stores read.
+A bell, an OSC 9 or OSC 777 notification or a program status raised while no window is
+open reaches nobody, and the next window, which is sent none of the past events, posts no
+notification for them and shows only the row's 🔔 and its status. That is a limit of the
+server process (phase 5 of issue #84), not a rule of `BellAlert`.
+
+Two Macs that are both the user's each post a banner for one bell, as they did. So
+does an iPad whose app is in the foreground and connected to the Mac that rang: it
+reads the same events, posts its own notification unless its pane shows the row, and
+withdraws it on `attention_cleared`, so visiting the row on any of them takes the
+banner away on all.
 
 ## Tapping one
 
@@ -224,16 +259,38 @@ system hands it back after a relaunch and it has to survive being read by a late
 build. Anything that does not decode is ignored: a wrong guess would activate the
 wrong terminal.
 
+A target is a row's address (`BellTarget.row`, a `RowAddress`): the section the row is
+in, which is this Mac or a connection, and the row's id. One shape for both, and the
+shape the pane's selection has, so a tap selects what the notification names.
+
 A local target is the **row's id**, not its session id. The row id survives a
 restart that mints a new session, so a tap still reaches the right row, and it is
 also the key `attention` uses, so withdrawing a notification needs no lookup that a
-removed row could fail. A remote target is the connection plus the session id, the
-same pair the pane uses, because two Macs routinely hand out the same session id.
+removed row could fail. A remote target is the same thing for a row of another Mac:
+the connection's id plus the row's id. The connection is part of it because a row id
+is only unique on the Mac that owns it. What a notification carries on disk kept its
+two forms (`local` with the row's id, `remote` with the connection and the row), so
+one posted by the build before this still decodes. A notification posted by a build that addressed a remote terminal by its
+session id carries no row id, so it does not decode and its tap is ignored. It is
+also not withdrawn by this build, since its identifier was made from the session, and
+stays in Notification Center until it is dismissed there.
 
-The tap reopens the main window through `openWindow` (so it works even if that
-window was closed), brings the app forward, and then does exactly what clicking the
-row does: `ProjectStore.activate` for a local session, which selects it into the
-pane, and the same pane for a remote one.
+The tap brings the main window forward through `openWindow` (launching the app when it is
+not running, since closing the window quits it), and then does exactly what clicking the
+row does. For a row of this Mac that is the local section's `activate` on the control
+channel, by the rule a click has: a row with a running session is selected at once, any
+other when its activation has answered. A tap can launch the app, and is then handled
+before the local store has received anything, so it first waits for that store's first
+state, or for the store to say it cannot connect (`BellTap.firstState`, which observes the
+store's `state` and does not poll). A tap that comes while another local action is
+awaited then waits for that one to end, and the row is looked up in the local store's
+state after both waits: one that is not there (closed by that action, or by anyone, or a
+store that could not connect) is not activated and nothing is reported, and an activation
+that fails because the row was not found is not put in an alert (`BellTap.local`,
+`BellTap.reports`). The core is not asked. For a remote one it selects the row into the same pane (`BellTap.selection`),
+with whatever session the row has by then, so a row restarted since the bell is shown
+as it is now. A row that is in no workspace of its connection's last state (closed
+since, or its connection removed) selects nothing and the pane stays as it is.
 
 `SystemNotificationSink` holds one tap that arrives before anyone is listening.
 That is required rather than defensive: tapping a notification can launch the app,
@@ -247,17 +304,27 @@ Visiting a row takes its notification back out of Notification Center, so bells
 already dealt with do not pile up. The hook is a `didSet` on `attention` rather than
 a call in `activate`, because a dozen paths clear a flag (activating, stopping, closing,
 restarting, removing a row, removing a workspace, typing into the terminal) and the
-next one added would forget to call it. Remote notifications are withdrawn the same
-way, from the watcher's `cleared` set.
+next one added would forget to call it. The core sends it as `attention_cleared`, so a
+banner of another Mac is withdrawn the same way, when that Mac's row is visited.
 
 Typing is one of those paths, and the one that needs no click. A bell can ring while
 Wietty is in the background for a terminal that is already the one the pane shows, so
-coming back and answering it should clear the 🔔 without first clicking its row. The
-surface reports every keystroke through `TerminalSurfaceHosting.onInput`, which
-`GhosttyStack` forwards and `ContentView` points at `ProjectStore.clearAttention(sessionId:)`.
-It is raised unconditionally and by session id, because the surface knows only the
-session it renders; the store no-ops once the flag is down and for a session it does
-not track, so a keystroke into a paneless or already closed terminal changes nothing.
+coming back and answering it should clear the bell without first clicking its row. Every
+pane reports a typed key through `GhosttySurfaceHost.onUserTyped`, by the id of its
+surface, and the pane that has that surface (`TerminalPanes.pane(ofSurface:)`) says which
+row the key answers: for this Mac's own pane the local row with the pane's session
+(`LocalRows.find`), and for a pane of another Mac's terminal the row of another Mac the
+pane shows (`TypedKeyAttention.typed(inSurface:)`). Every surface is a pane's: the core
+makes none.
+Either way the key goes to `TypedKeyAttention`, which sends `terminal.clear_attention` for the row through the
+section store's `clearAttention(terminal:)`. The server lowers the flag and acknowledges a
+`done` or `error` status. A request is sent when the row has a flag or such a status and
+none is out for it, so ten keys on one bell are one request. It is out until a state of
+the row shows neither, or its send throws. It never goes through `SectionBusy`: a typed
+key is never refused and never makes a section busy. A viewer surface's automatic answers
+(size, focus, colour and status replies) are not keys: they reach the server as stream
+input, where the hub drops the answers among them (`ViewerAnswerFilter`), and never pass
+`keyDown`.
 
 Withdrawing never asks for permission. Asking there would mean the first thing
 someone who has never had a bell sees is a permission prompt caused by clicking a
@@ -301,7 +368,8 @@ that is visible from the outside: the request comes back, nobody was asked, and 
 state is still "not asked yet".
 
 The bundle has to carry a real signature for that not to happen. Ad hoc is enough
-and no developer account or entitlement is involved, but "unsigned" is not enough,
+for this (a Debug build is ad hoc signed; a release is signed with Developer ID,
+see `docs/releasing.md`) and no entitlement is involved, but "unsigned" is not enough,
 and `CODE_SIGNING_ALLOWED: NO` in `project.yml` means unsigned: it leaves the
 Mach-O with a linker signature and the *bundle* with none, so `codesign -dv`
 reports `Identifier=Wietty` rather than the bundle id, `Info.plist=not bound` and
@@ -323,10 +391,10 @@ in words instead.
 
 ## The sound
 
-`ProjectStore.bellSound` is one `BellSound`: silence, the system alert sound
+`UIPreferences.bellSound` is one `BellSound`: silence, the system alert sound
 (`Default`, and what this app played before the setting existed), or one of the
-sounds in `/System/Library/Sounds` by name. It is persisted under
-`wietty.bellSound`, applies to the next notification with no restart, and rides on
+sounds in `/System/Library/Sounds` by name. It is persisted as `bell-sound` in
+`frontend`, the window's own settings file beside `config` (`docs/settings-storage.md`), applies to the next notification with no restart, and rides on
 the `BellNotification` value rather than being read inside the sink, so what a
 banner will play is something a test can see.
 
@@ -338,8 +406,9 @@ the control names what is missing instead of appearing blank.
 
 ## What is not covered by tests
 
-The decisions all are: the target's round trip, the banner's text for both kinds,
-the suppression rule, the watcher's diff including reconnects, the store's two
+The decisions all are: the target's round trip, the banner's text for every event of
+this Mac and of another, the suppression rule, what each event does and which stores
+are read (`ControlEventRouterTests`), the store's two
 different posting rules, the sound preference's round trip and fallback, what the
 settings tab asks of the notifier (and that reading permission never prompts), and
 the delegate selectors existing (that last one guards the async delegate methods

@@ -1,4 +1,6 @@
 import Foundation
+import WiettyCore
+import WiettyShared
 
 /// Where the thing in the pane comes from.
 ///
@@ -22,52 +24,62 @@ enum NavBarTitle {
     /// Settings is answered here rather than by the two steps below because it
     /// belongs to no workspace: there is nothing for the lookup to find, and an
     /// empty bar over the panel would be a worse answer than naming it.
+    ///
+    /// - Parameter local: the local section's store's state, which names a row or a
+    ///   log of this Mac. Empty while that store has no state, which leaves the bar
+    ///   empty, as a row of another Mac whose connection has no state leaves it.
     static func line(for selection: PaneSelection,
-                     projects: [Project],
-                     remote: (RemoteSessionRef) -> PaneOrigin?) -> String? {
+                     local: [Workspace],
+                     remote: (RowAddress) -> PaneOrigin?,
+                     workspace: (WorkspaceAddress) -> PaneOrigin?) -> String? {
         if case .settings = selection { return "Settings" }
         // A workspace's own page is named for the workspace and for what it is, so
         // it does not read as one of that workspace's terminals. Nil when the
-        // workspace is gone, which the lookup below already answers.
+        // workspace is gone, which the lookup below already answers. The connection
+        // comes first for another Mac's, as for a row (`text(for:)`).
         if case .workspaceSettings = selection {
-            guard let origin = origin(for: selection, projects: projects, remote: remote) else {
-                return nil
-            }
-            return "\(origin.workspace) settings"
+            guard let origin = origin(for: selection, local: local, remote: remote,
+                                      workspace: workspace) else { return nil }
+            return text(for: PaneOrigin(workspace: "\(origin.workspace) settings",
+                                        connection: origin.connection))
         }
-        return text(for: origin(for: selection, projects: projects, remote: remote))
+        return text(for: origin(for: selection, local: local, remote: remote, workspace: workspace))
     }
 
     /// The workspace the pane's content belongs to, if it can still be named.
     ///
-    /// Nil is a real answer at every branch and never a crash: a session id can
-    /// outlive the row that carried it, a workspace can be removed while its log is
+    /// Nil is a real answer at every branch and never a crash: a selection can
+    /// outlive its row for a moment, a workspace can be removed while its log is
     /// on screen, and a connection may not have delivered a snapshot yet. An empty
     /// bar is right in all three cases, and a stale name would be worse than none.
     /// Settings answers nil too, for a different reason: it belongs to no workspace,
     /// which is why `line` names it instead of asking here.
     ///
-    /// - Parameter remote: the lookup for a session on another Mac, which lives in
-    ///   a live snapshot this has no business knowing about.
+    /// - Parameter local: the local section's store's state.
+    /// - Parameter remote: the lookup for a row of another Mac, which lives in a
+    ///   live state this has no business knowing about.
+    /// - Parameter workspace: the lookup for a page's workspace, in the store of the
+    ///   page's section.
     static func origin(for selection: PaneSelection,
-                       projects: [Project],
-                       remote: (RemoteSessionRef) -> PaneOrigin?) -> PaneOrigin? {
+                       local: [Workspace],
+                       remote: (RowAddress) -> PaneOrigin?,
+                       workspace: (WorkspaceAddress) -> PaneOrigin?) -> PaneOrigin? {
         switch selection {
         case .none, .settings:
             return nil
-        case let .local(sessionId):
-            let owner = projects.first { project in
-                project.terminals.contains { $0.sessionId == sessionId }
-            }
-            return owner.map { PaneOrigin(workspace: $0.name) }
         case let .processLog(log):
-            return projects.first { $0.id == log.projectId }
+            // Only this Mac's workspaces are known here, and a workspace id is unique
+            // only on the Mac that owns it. A log of another Mac gets no line yet.
+            guard log.section == .local else { return nil }
+            return local.first { $0.id == log.job.workspace }
                 .map { PaneOrigin(workspace: $0.name) }
-        case let .workspaceSettings(project):
-            return projects.first { $0.id == project }
-                .map { PaneOrigin(workspace: $0.name) }
-        case let .remote(session):
-            return remote(session)
+        case let .workspaceSettings(page):
+            return workspace(page)
+        case let .row(row):
+            // A row of this Mac is found by its id, so the bar keeps its line
+            // through a restart, and while the row has no session.
+            guard row.source == .local else { return remote(row) }
+            return SelectedRow.find(row.terminal, in: local).map { PaneOrigin(workspace: $0.workspace.name) }
         }
     }
 

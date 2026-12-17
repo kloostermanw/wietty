@@ -1,6 +1,7 @@
+import AppKit
 import Foundation
 import Observation
-import AppKit
+import WiettyCore
 import os
 
 @MainActor
@@ -31,7 +32,7 @@ final class UpdateService {
 
     init(
         checker: ReleaseChecking = GitHubReleaseService(),
-        defaults: UserDefaults = .standard,
+        defaults: UserDefaults = TestHost.defaults,
         currentVersion: AppVersion = .current,
         throttle: TimeInterval = 2 * 60 * 60,
         now: @escaping () -> Date = Date.init

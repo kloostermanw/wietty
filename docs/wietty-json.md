@@ -6,8 +6,8 @@ agents to lay out, and declares the supervised processes and
 test-processes Wietty runs.
 
 This document covers the file format and how the file is created and maintained.
-For how processes actually behave once declared (kinds, status dots, the log
-window, environment and PATH), see the "Processes" section of the top level
+For how processes actually behave once declared (kinds, status dots, the log,
+environment and PATH), see the "Processes" section of the top level
 `README.md`.
 
 ## The file runs commands, so it is agreed to first
@@ -20,10 +20,24 @@ the process, test, and check commands (not the typed `type`), and a process with
 
 A file the user wrote is not the only kind there is. A `wietty.json` arrives with a
 clone, and nothing in the file says which kind it is, so the first time a workspace's
-file asks to run a line nobody has agreed to, Wietty shows it and asks. Nothing from
-the file is applied until then: not the rows, not the process definitions, and above
-all not an `auto_start`. Declining leaves the workspace in the sidebar with its file
-unapplied, and asks again next time rather than marking the folder refused for good.
+file asks to run a line nobody has agreed to, Wietty shows it and waits to be asked.
+Nothing from the file is applied until then: not the rows, not the process definitions,
+and above all not an `auto_start`.
+
+Who is asked, and when: the window asks, for a workspace of any section (this Mac's or
+another's), when the user presses the marker on the workspace's card (`!` with a shield),
+by itself right after an add whose answer says the new workspace's file needs approval
+(`needs_approval`, once the folder browser has closed), and by itself after a click on the
+card's ⟳ (`config.apply`) or an Enable config sync from the card's menu that succeeded and
+left lines waiting, on the client that clicked. Every other client only shows the marker,
+and is asked on a click on it. Return does not allow: Allow is not the default button, and Escape is Not now. It never opens unasked at launch,
+and nothing else opens it. The Edit workspace page opens no sheet: it shows the waiting
+lines itself, with Allow. Allow sends the lines the sheet shows (`config.approve`), and
+the sheet closes when the workspace's state says nothing waits any more, or shows the lines
+that still do. Not now, or closing the sheet any other way, sends nothing and remembers
+nothing: the workspace stays in the sidebar with its file unapplied, the marker stays on
+its card, and pressing it asks again. A Mac that sends no `config` part (before 2.4.0) is
+never asked about.
 
 The answer is remembered per workspace as the set of lines agreed to, so removing a
 row, renaming the workspace or reordering entries never asks again, and a line nobody
@@ -31,6 +45,28 @@ has seen always does, including one added to a file approved long ago. Turning s
 on from the app writes the file from what the workspace is already running, so it
 agrees to those lines on your behalf. The default agent `type` is not a line the file
 chose, so it is never asked about.
+
+Approval is held per workspace, so several workspaces can wait at the same time (after
+a launch, each one that was never agreed to waits with its own lines), and each of
+them stays on the workspace's state, and the window's one sheet asks about the workspace
+whose marker was pressed. While a workspace waits, a change of its file on disk
+does not apply anything: the lines that wait become the new list, so a line added meanwhile
+is on it. A file changed to hold only lines already agreed to leaves nothing waiting, but
+the change still waits for an apply, like any change on disk. Approving a list that is
+no longer the file's agrees only to those of the lines sent that still wait, and leaves the
+new line waiting. A line that does not wait is never agreed to in advance, so a file that
+brings it later asks again.
+Approving a workspace with nothing waiting does nothing, so two viewers agreeing at once
+is not an error. Turning sync on in a workspace whose file already exists (made outside
+Wietty) never writes over it: the file is adopted and read the same way, so its lines wait
+for approval, and the request succeeds: sync is on, and the lines that wait or a read
+error are the workspace's state.
+
+A file that cannot be read (malformed, or a key missing) is the workspace's own state, with
+the words that name its folder and the key. It is no alert, and it takes the lines that
+waited off the workspace until the file reads again. Deleting the file turns sync off for
+the workspace and drops what waited and the read error; the definitions already applied
+stay, and writing the file again turns sync back on as a change waiting to be applied.
 
 See `AsciiScreens/ConfigApprovalView.md` for the prompt and `ConfigTrust` for the
 rule.
@@ -58,7 +94,7 @@ over unchanged.
 The two cases fail differently, and only one of them says anything. A leftover
 `itermplex.json` is silent, because a workspace with no `wietty.json` is a
 supported state and the app cannot tell the two apart. A `wietty.json` that still
-uses `iterm` raises an alert naming the workspace and the key:
+uses `iterm` is the workspace's own read error, naming the folder and the key, and no alert:
 
 ```
 genotool: wietty.json is missing the required "terminals" key. A workspace
@@ -90,13 +126,38 @@ a change indicator. Clicking it applies the change: new processes appear, remove
 ones are dropped, and changed commands take effect on the next start.
 
 The "Edit workspace…" page (see `AsciiScreens/WorkspaceSettingsView.md`) edits every
-section of the file directly: `shell_init`, agents, terminals, processes, tests and checks.
-It is the reverse of the read path, writing the same pretty-printed, defaults-omitted
-file described below. Because the file runs shell lines, an edit made on the page is
-also agreed to on your behalf (see [The file runs commands](#the-file-runs-commands-so-it-is-agreed-to-first)),
+section of the file: `shell_init`, agents, terminals, processes, tests and checks. It
+does so for a workspace of this Mac and of another Mac alike, because every edit is a
+request on the control channel (the `config.*` methods) to the Mac that serves the
+workspace, which writes the file. That is the reverse of the read path, writing the same
+pretty-printed, defaults-omitted file described below. Because the file runs shell lines,
+an edit made on the page is also agreed to on your behalf (see [The file runs commands](#the-file-runs-commands-so-it-is-agreed-to-first)),
 so it never raises the approval prompt: typing the command here is the consent. The
-page only appears once sync is on; a workspace with no `wietty.json` shows an "Enable
-config sync" button first.
+editors only appear once sync is on and nothing waits: a workspace with no `wietty.json`
+shows an "Enable config sync" button instead, one whose file waits for approval shows
+those lines with Allow, and one whose file cannot be read shows the reason.
+
+The store itself refuses an edit it cannot apply, whoever asks for it (the control
+channel's `config.*` methods, which every section's page sends and which `ControlDispatcher`
+answers with the refusals listed in `remote-access.md`, "Config"), and a refused edit changes nothing in memory or on disk. It is
+refused while sync is off (there is no file to keep in step), while the file's lines
+wait for approval (an edit would approve them unseen) and while the file cannot be
+read (an edit would write over it). Each edit also refuses an empty or taken name or
+slot, an edit of an item or row that was renamed or removed meanwhile, and a position a
+kind has no row at, each with its own reason. An edit takes effect everywhere or
+nowhere: the file is written first, and only when that worked are the lines agreed to,
+the supervisors handed the definitions (an `auto_start` process starts), the workspace
+saved and, for a removed row, its terminal closed. A file that cannot be written is a
+refusal too, and then nothing has changed: the rows and definitions are as they were, so
+the same edit can be tried again. Renaming or moving a row keeps the row, so a running
+session stays with it. The page shows every refusal in the server's words, in the banner
+of the workspace's section and on top of the page, and a refused save keeps its form open.
+
+A row opened, closed or renamed while the file waits for approval or cannot be read is
+not written to the file: that would destroy the lines nobody has decided on, or a file
+you are still fixing. After the file is approved or fixed it is applied as it stands, so
+such a row comes back as the file says (a row closed meanwhile returns as a declared
+row, a renamed terminal row has its slot from the file again).
 
 The app writes the file pretty printed, with sorted keys and a trailing newline, so
 it stays stable and diff friendly. Array order (agents, terminals) is preserved as
@@ -135,7 +196,7 @@ A minimal file:
 ## Top level keys
 
 `agents` and `terminals` have no default: a file missing either is rejected with the
-alert shown above, rather than read as a workspace with none. The rest may be left
+read error shown above, rather than read as a workspace with none. The rest may be left
 out.
 
 | Key | Type | Default | Meaning |
@@ -274,8 +335,14 @@ differently:
   resurrected, because stopping settles it to idle rather than leaving it running.
 - `short_running` processes are never restarted automatically; the flag is ignored.
 
-See the README "Processes" section for how each kind runs, the status dot, the log
-window, and the shell environment.
+A process whose definition is removed from the file while it runs (an orphan) is
+never restarted automatically, of any kind: not on a non zero exit, not by a status
+probe, and not by a restart that was asked for before the definition went. It runs
+until it stops and then leaves. If a definition of the same name comes back while it
+still runs, it is an ordinary process again and `auto_restart` applies as before.
+
+See the README "Processes" section for how each kind runs, the status dot, the log,
+and the shell environment.
 
 ### `tests`
 
@@ -298,7 +365,7 @@ and neutral (gray) when the test has never run or has gone stale. A spinner
 overlays the button while that test is running. Clicking a button runs that
 test; clicking `ALL` runs every test in parallel. Right clicking a button
 opens a context menu with Run, Cancel (while the test is running), and Open
-log, which opens the same log window used for processes.
+log, which shows its log in the pane, as for a process.
 
 A passing (green) test goes stale (back to neutral) when the working tree
 changes, since its result no longer reflects the current code. Staleness is
@@ -331,7 +398,10 @@ code 0 means the workspace is fine, so nothing is shown. A non-zero exit means t
 check needs attention: a red `!` marker appears next to the workspace name on its
 card, and clicking it opens a popover listing every check that tripped, each with
 its `message` (or its name when the message is empty) and, when the command printed
-anything, that output as a secondary line.
+anything, that output as a secondary line. That line is the end of the check's log:
+its last 100 lines, at most 16 KiB, trimmed, with stdout and stderr together, because
+a check runs on a pseudo terminal, and colour codes removed. The check's full log
+(Open log in its Checks submenu) holds the whole output.
 
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -341,9 +411,13 @@ anything, that output as a secondary line.
 
 The command runs in a login shell rooted at the workspace folder, the same way a
 process or test command does, with the workspace-wide `shell_init` prepended, so
-`PATH` and your tooling resolve. Unlike a process or test, a check carries no `env`
+`PATH` and your tooling resolve. Like theirs, it may end in a `#` comment: the launcher
+closes the parenthesis it wraps every command in on a line of its own, so a comment
+cannot swallow it. Unlike a process or test, a check carries no `env`
 or `allow_empty_vars` and has no per-check `shell_init` field of its own: it is a
-single line whose exit code is the whole signal. Because the file runs commands, a
+single line whose exit code is the whole signal. It gets none of the `WIETTY_*`
+variables either (see [Variables](#variables)): a reference expands to nothing, and
+a check is never blocked for one. Because the file runs commands, a
 `checks` command added on disk is agreed to the same way a process or test command
 is (see [The file runs commands](#the-file-runs-commands-so-it-is-agreed-to-first)).
 
@@ -357,12 +431,20 @@ reads `vendor/`, so a deleted or half installed `vendor/` stays hidden while the
 is untouched. When the check passes, the file's hash is remembered, and the command
 is not run again until the hash changes. A failing check is never remembered, so it
 keeps running until it passes, and editing the check's `command` invalidates a
-remembered pass. The remembered pass lives in memory only, so every check runs once
-after the app launches and then settles. Leave `watch` out to run the command on
+remembered pass. The remembered pass lives in the server's memory only, so every check runs once
+after the server starts and then settles. Leave `watch` out to run the command on
 every tick.
 
 Checks are run by the periodic scheduler, tiered like the other per-workspace
-checks (slower while the card is collapsed). See `docs/periodic-checks.md`.
+checks (slower while the card is collapsed), and on demand by Run in the card's
+Checks menu, which runs past a remembered pass. Both are the same run: it starts by
+clearing the check's log, so "Open log" shows the output of the last run, whoever
+started it, and its end is what the marker shows. A check that is running is not
+started again. Because the check runs on a terminal that never gets input, a command
+that opens a pager or asks a question waits: it shows as running, Stop in its Checks
+submenu ends it, and until then that workspace's scheduled checks wait behind it
+(nothing else does). See
+`docs/periodic-checks.md`, "How a Check Runs".
 
 ```json
 "checks": {

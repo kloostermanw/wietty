@@ -1,10 +1,19 @@
 import SwiftUI
+import WiettyCore
 import WiettyShared
 
 struct SettingsView: View {
-    @Bindable var store: ProjectStore
-    @ObservedObject var remoteConnections: RemoteConnectionsStore
-    @ObservedObject var remoteWorkspaces: RemoteWorkspacesController
+    /// This Mac's own section's store: the server's fields draw its `settings` part and
+    /// send `settings.update` on it, and the Agents tab draws its `agents` part and
+    /// sends the `agent.*` requests on it (`ServerSettingsEdits`).
+    let local: WorkspaceStore
+    /// The local section's requests, whose message is the banner drawn on top of the
+    /// page, as on the Edit workspace page.
+    let requests: SectionRequests
+    /// This Mac's own view of the settings. See `UIPreferences`.
+    @Bindable var preferences: UIPreferences
+    let remoteConnections: RemoteConnectionsStore
+    let remoteWorkspaces: WorkspaceStoresController
     /// The app's own notifier, not one built here: the permission the Notifications
     /// tab reports has to be the permission the bells are subject to.
     let bells: BellNotifier
@@ -18,14 +27,17 @@ struct SettingsView: View {
     /// The prompt templates, the app's own store for the same reason the others are:
     /// the popup lists what this page edits, so both must read the one store.
     let promptTemplates: PromptTemplateStore
-    /// The MCP tab's Restart. `ContentView` owns the server, so it is handed down.
-    let onRestartMCPServer: () -> Void
 
     /// View state, not a preference. The panel is destroyed when the pane shows
     /// anything else, so this resets on the way back in, which is what a user who
     /// left through a terminal row expects. Persisting it would reopen settings on
     /// whatever they last touched, months later.
     @State private var tab = SettingsTab.default
+
+    /// The server fields' drafts against the `settings` part (`SettingDraft`).
+    @State private var drafts: ServerFieldDrafts
+    /// The Remote tab's URL, which holds the token: here and nowhere else.
+    @State private var remoteLink: RemoteAccessLink
 
     // Held here rather than inside the tab's own view, so a half typed connection
     // survives a look at another tab. Leaving the panel altogether still discards
@@ -38,37 +50,59 @@ struct SettingsView: View {
     @State private var newAgentName = ""
     @State private var newAgentCommand = ""
     @State private var newAgentArguments = ""
-    // And for the group being added on the General tab.
-    @State private var newGroupName = ""
+    /// True while "Add Agent"'s request is on its way, which disables the button.
+    @State private var addingAgent = false
+    /// See `ReorderableForEach`'s `ends` and `stateMark`, for the agents' list.
+    @State private var agentDragEnds = 0
+    @State private var agentStateMark = 0
     // And for the template being added on the Prompt templates tab.
     @State private var newTemplateName = ""
     @State private var newTemplateSummary = ""
     @State private var newTemplateHint = ""
     @State private var newTemplateBody = ""
 
-    /// - Parameter tab: which tab is up. Defaults to the one the panel opens on;
-    ///   only the tests pass anything else, because only one tab's subtree is built
-    ///   at a time and a render test that could not choose would cover one fifth of
-    ///   the panel while looking like it covered all of it.
-    init(store: ProjectStore,
+    /// - Parameters:
+    ///   - tab: which tab is up. Defaults to the one the panel opens on; only the
+    ///     tests pass anything else, because only one tab's subtree is built at a time
+    ///     and a render test that could not choose would cover one fifth of the panel
+    ///     while looking like it covered all of it.
+    ///   - remoteLink: the Remote tab's URL. A new one by default, which asks when the
+    ///     tab is shown; only the tests pass one that has an answer, because the ask
+    ///     does not run under `ImageRenderer` and the URL and QR block would otherwise
+    ///     never be drawn there.
+    init(local: WorkspaceStore,
+         requests: SectionRequests,
+         preferences: UIPreferences,
          remoteConnections: RemoteConnectionsStore,
-         remoteWorkspaces: RemoteWorkspacesController,
+         remoteWorkspaces: WorkspaceStoresController,
          bells: BellNotifier,
          desktopNotifications: DesktopNotificationSetting,
          ghosttyColors: GhosttyColorSettings,
          promptTemplates: PromptTemplateStore,
-         onRestartMCPServer: @escaping () -> Void = {},
-         tab: SettingsTab = .default) {
-        _store = Bindable(wrappedValue: store)
-        _remoteConnections = ObservedObject(wrappedValue: remoteConnections)
-        _remoteWorkspaces = ObservedObject(wrappedValue: remoteWorkspaces)
+         tab: SettingsTab = .default,
+         remoteLink: RemoteAccessLink = RemoteAccessLink()) {
+        self.local = local
+        self.requests = requests
+        _preferences = Bindable(wrappedValue: preferences)
+        self.remoteConnections = remoteConnections
+        self.remoteWorkspaces = remoteWorkspaces
         self.bells = bells
         self.desktopNotifications = desktopNotifications
         self.ghosttyColors = ghosttyColors
         self.promptTemplates = promptTemplates
-        self.onRestartMCPServer = onRestartMCPServer
         _tab = State(initialValue: tab)
+        _remoteLink = State(initialValue: remoteLink)
+        _drafts = State(initialValue: ServerFieldDrafts(
+            ServerSettingsContent.resolve(of: local).shown))
     }
+
+    /// What the server's fields draw, read from the local store each time the body is.
+    /// Not private, so a test can see what a page over a store resolves to.
+    var server: ServerSettingsContent { .resolve(of: local) }
+
+    /// The agents the Agents tab lists: the local store's `agents` part, and none while
+    /// the server is unreachable. Not private, for the same reason `server` is not.
+    var agents: [Agent] { server.acceptsChanges ? local.agents : [] }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -92,14 +126,17 @@ struct SettingsView: View {
         // beside it. The grouped form scrolls, so the height it is offered is
         // whatever the window has left under the bar and the tab control.
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // State that arrives replaces a draft that was not edited (`SettingDraft`).
+        // Keyed on what is resolved, so a reconnect with the settings the store kept
+        // (a page made while not connected) still brings them.
+        .onChange(of: server) { _, content in drafts.arrive(content) }
     }
 
     @ViewBuilder private var content: some View {
         switch tab {
         case .general:
-            form {
-                badgeSection
-                groupsSection
+            form(notice: server.notice(on: .general)) {
+                scrollbackSection
                 periodicChecksSection
                 colorsSection
                 terminalColorsSection
@@ -111,10 +148,19 @@ struct SettingsView: View {
             // about it.
             .task { ghosttyColors.refresh() }
         case .notifications:
-            form { NotificationSettings(store: store, bells: bells,
-                                        desktopNotifications: desktopNotifications) }
+            form(notice: server.notice(on: .notifications)) {
+                NotificationSettings(local: local, requests: requests, preferences: preferences,
+                                     bells: bells, desktopNotifications: desktopNotifications)
+            }
         case .agents:
-            form { agentsSection }
+            form(notice: server.notice(on: .agents)) { agentsSection }
+                // A row dropped on the tab but on no row: refused, so nothing is sent,
+                // and the dragged order goes. Every state of the list is a mark.
+                .onDrop(of: [.text], isTargeted: nil) { _ in
+                    agentDragEnds += 1
+                    return false
+                }
+                .onChange(of: local.agents) { agentStateMark += 1 }
         case .promptTemplates:
             form { promptTemplatesSection }
                 // Re-read the directory on the way into the tab, the same as the
@@ -122,12 +168,20 @@ struct SettingsView: View {
                 // the user's to add or edit outside the app while the window is open.
                 .task { promptTemplates.reload() }
         case .remote:
-            form {
+            form(notice: server.notice(on: .remote)) {
                 remoteAccessSection
                 remoteConnectionsSection
             }
+            // On the way into the tab, and again when the part's `remote.enabled` or
+            // `remote.port` changes. A newer ask drops an older answer
+            // (`RemoteAccessLink`), a URL answered for the same key stays drawn until the
+            // new answer, and turning remote access off clears the URL.
+            .task(id: remoteLinkKey) {
+                await remoteLink.refresh(on: local, requests: requests, enabled: remoteLinkKey.enabled,
+                                         port: remoteLinkKey.port)
+            }
         case .mcp:
-            form { mcpSection }
+            form(notice: server.notice(on: .mcp)) { mcpSection }
         }
     }
 
@@ -141,20 +195,64 @@ struct SettingsView: View {
     /// label and its value as plain right aligned text, with no border and no
     /// background of its own: nothing said the value was editable, and an empty field
     /// was invisible, indistinguishable from a caption.
-    private func form<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        Form(content: content)
-            .formStyle(.grouped)
-            .textFieldStyle(.roundedBorder)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+    ///
+    /// On top of every tab, the local section's banner, the last refusal in the
+    /// server's words, with a button that dismisses it. Under it the tab's `notice`
+    /// (`ServerSettingsContent.notice(on:)`): on each tab with a server field, while the
+    /// local server is unreachable, the one line that says so; those fields are
+    /// disabled meanwhile.
+    private func form<Content: View>(notice: String? = nil,
+                                     @ViewBuilder _ content: () -> Content) -> some View {
+        Form {
+            if let message = requests.message {
+                Section {
+                    HStack(alignment: .firstTextBaseline) {
+                        Label(message, systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.red)
+                            .textSelection(.enabled)
+                        Spacer(minLength: 4)
+                        Button { [requests] in requests.dismiss() } label: {
+                            Image(systemName: "xmark")
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Dismiss")
+                    }
+                }
+            }
+            if let notice {
+                Section {
+                    Label(notice, systemImage: "bolt.horizontal.circle")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            content()
+        }
+        .formStyle(.grouped)
+        .textFieldStyle(.roundedBorder)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
+    /// The list is the local store's `agents` part, and each change is a request on that
+    /// store (`ServerSettingsEdits`): nothing changes here ahead of the answer, and a
+    /// refusal is the section's banner. A drag sends one `agent.move` on the drop.
     @ViewBuilder private var agentsSection: some View {
-        ListSettingsSection(title: "Agents", isEmpty: store.agents.isEmpty) {
-            ReorderableForEach(items: store.agents,
-                               onMove: { store.moveAgent(fromOffsets: $0, toOffset: $1) }) { agent in
+        let agents = agents
+        ListSettingsSection(title: "Agents", isEmpty: agents.isEmpty) {
+            ReorderableForEach(items: agents, ends: agentDragEnds, stateMark: agentStateMark,
+                               onForeignDrop: { agentDragEnds += 1 },
+                               onDrop: { [local, requests] agent, dropped, _ in
+                                   // Awaited, so the drag's order is drawn until the answer,
+                                   // by which time the state has the move.
+                                   _ = await ServerSettingsEdits.moveAgent(agent, dropped: dropped,
+                                                                           on: local, requests: requests)
+                               }) { agent in
                 AgentRow(agent: agent,
-                         onUpdate: { store.updateAgent($0) },
-                         onDelete: { store.removeAgent(id: agent.id) })
+                         onUpdate: { [local, requests] in
+                             await ServerSettingsEdits.updateAgent($0, on: local, requests: requests)
+                         },
+                         onDelete: { [local, requests] in
+                             ServerSettingsEdits.deleteAgent(agent.id, on: local, requests: requests)
+                         })
             }
         } addForm: { collapse in
             VStack(alignment: .leading, spacing: 6) {
@@ -163,37 +261,16 @@ struct SettingsView: View {
                 TextField("Default Arguments", text: $newAgentArguments)
                 HStack {
                     Spacer()
-                    Button("Add Agent") { if addAgent() { collapse() } }
-                        .disabled(!newAgent.isValid)
+                    Button("Add Agent") { Task { if await addAgent() { collapse() } } }
+                        .disabled(!newAgent.isValid || addingAgent)
                 }
             }
+            .disabled(!server.acceptsChanges)
         } footer: {
             Text("Each agent is one entry in a workspace's \"Add Agent\" menu. Starting "
                  + "one opens a terminal in that workspace and types the command, "
                  + "followed by its arguments. \"Add Agent with args\" asks for other "
                  + "arguments first, starting from the ones here.")
-                .font(.caption).foregroundStyle(.secondary)
-        }
-    }
-
-    @ViewBuilder private var groupsSection: some View {
-        ListSettingsSection(title: "Groups", isEmpty: store.groups.isEmpty) {
-            ReorderableForEach(items: store.groups,
-                               onMove: { store.moveGroup(fromOffsets: $0, toOffset: $1) }) { group in
-                GroupRow(group: group,
-                         onUpdate: { store.updateGroup($0) },
-                         onDelete: { store.removeGroup(id: group.id) })
-            }
-        } addForm: { collapse in
-            HStack {
-                TextField("Name", text: $newGroupName)
-                Button("Add Group") { if addGroup() { collapse() } }
-                    .disabled(!newGroup.isValid)
-            }
-        } footer: {
-            Text("A group is one entry in the app menu's Group submenu. Pick it there to "
-                 + "show only the workspaces filed under it. Assign a workspace to a group "
-                 + "from \"Edit workspace…\" in its menu.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -234,37 +311,46 @@ struct SettingsView: View {
     }
 
     @ViewBuilder private var mcpSection: some View {
+        let status = server.mcpStatus
         Section {
-            portField("MCP server", value: $store.mcpPort)
+            portField("MCP server", value: mcpPortValue)
+                .disabled(!server.acceptsChanges)
             HStack {
-                Label(store.mcpStatus.detail, systemImage: StatusBarView.symbol(for: store.mcpStatus.health))
+                Label(status.detail, systemImage: StatusBarView.symbol(for: status.health))
                     .font(.caption)
-                    .foregroundStyle(StatusBarView.color(for: store.mcpStatus.health))
+                    .foregroundStyle(StatusBarView.color(for: status.health))
                 Spacer()
-                Button("Restart", action: onRestartMCPServer)
+                Button("Restart") { ServerSettingsEdits.restartMCP(on: local, requests: requests) }
+                    .disabled(!server.acceptsChanges)
             }
             Text("The loopback TCP port the MCP server listens on. It restarts on the new port as soon as you change it. See docs/mcp.md.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
 
+    /// The toggle and the port are fields of the `settings` part. The URL and its QR
+    /// code are `remoteLink`'s, asked for when the tab is shown with remote access on
+    /// and again when the part's `remote.enabled` or `remote.port` changes; turning it
+    /// off clears them.
     @ViewBuilder private var remoteAccessSection: some View {
+        let remote = server.shown.remote
         Section("Remote access (experimental)") {
-            Toggle("Enable LAN remote terminal", isOn: $store.remoteEnabled)
-            portField("Port", value: $store.remotePort)
-            if let error = store.remoteStartupError {
+            Toggle("Enable LAN remote terminal", isOn: remoteEnabledValue)
+                .disabled(!server.acceptsChanges)
+            portField("Port", value: remotePortValue)
+                .disabled(!server.acceptsChanges)
+            if let error = remote.error {
                 Label("Server did not start: \(error)", systemImage: "exclamationmark.triangle.fill")
                     .font(.caption).foregroundStyle(.red)
             }
-            if store.remoteEnabled {
-                if let ip = LocalNetwork.primaryIPv4() {
-                    let url = "http://\(ip):\(store.remotePort)/?token=\(store.remoteToken.value)"
+            if remote.enabled {
+                if let url = remoteLink.url {
                     Text(url).font(.caption).textSelection(.enabled)
                     if let qr = QRCode.image(from: url) {
                         Image(nsImage: qr).interpolation(.none).resizable()
                             .frame(width: 140, height: 140)
                     }
-                } else {
+                } else if remoteLink.asked {
                     Text("No active network interface found.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -272,6 +358,18 @@ struct SettingsView: View {
             Text("Serves a browser terminal to other devices on your local network, on the TCP port above. Anyone with this URL can read and type into your sessions. Traffic is unencrypted, so use it only on trusted networks.")
                 .font(.caption).foregroundStyle(.secondary)
         }
+    }
+
+    /// What the Remote tab's URL is asked again for: the part's `remote.enabled` and
+    /// `remote.port`. Not enabled while there is no part, which clears the URL.
+    private struct RemoteLinkKey: Equatable {
+        let enabled: Bool
+        let port: Int
+    }
+
+    private var remoteLinkKey: RemoteLinkKey {
+        let remote = server.shown.remote
+        return RemoteLinkKey(enabled: server.acceptsChanges && remote.enabled, port: remote.port)
     }
 
     @ViewBuilder private var remoteConnectionsSection: some View {
@@ -307,19 +405,35 @@ struct SettingsView: View {
         }
     }
 
-    @ViewBuilder private var badgeSection: some View {
-        Section {
-            Toggle("Show workspace name as terminal badge", isOn: $store.showWorkspaceBadge)
-            Text("Marks each terminal Wietty opens with its workspace's name. Applies to terminals opened after this is turned on. Currently inert: libghostty exposes no way to set a surface's title.")
+    /// How much history the server keeps per terminal for the viewers it sends a
+    /// snapshot to. First in the tab, as its one setting about terminals; it applies
+    /// to terminals opened afterwards. The bounds, the step and the caption are
+    /// `ScrollbackControl`'s.
+    @ViewBuilder private var scrollbackSection: some View {
+        Section("Terminal history") {
+            scrollbackStepper
+                .disabled(!server.acceptsChanges)
+            Text(ScrollbackControl.caption())
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
 
+    /// The section's one control, bound to the field's draft, so a click sends
+    /// `settings.update` with `scrollback_lines` and the server clamps and persists.
+    /// Not private, so a test can click this stepper and see what is sent. That the
+    /// section draws it, and that its arrows call the right method, no test proves.
+    var scrollbackStepper: ScrollbackStepper {
+        ScrollbackStepper(lines: serverField(.scrollbackLines, draft: $drafts.scrollbackLines))
+    }
+
     @ViewBuilder private var periodicChecksSection: some View {
         Section("Periodic checks") {
-            intervalStepper("Fast", value: $store.checkIntervals.fast, range: CheckIntervals.fastRange)
-            intervalStepper("Normal", value: $store.checkIntervals.normal, range: CheckIntervals.normalRange)
-            intervalStepper("Slow", value: $store.checkIntervals.slow, range: CheckIntervals.slowRange)
+            Group {
+                intervalStepper("Fast", value: fastIntervalValue, range: CheckIntervals.fastRange)
+                intervalStepper("Normal", value: normalIntervalValue, range: CheckIntervals.normalRange)
+                intervalStepper("Slow", value: slowIntervalValue, range: CheckIntervals.slowRange)
+            }
+            .disabled(!server.acceptsChanges)
             Text("Seconds between checks for each tier. Which check runs at which tier depends on context (collapsed vs expanded workspace, pending CI, attention). See docs/periodic-checks.md.")
                 .font(.caption).foregroundStyle(.secondary)
         }
@@ -331,21 +445,21 @@ struct SettingsView: View {
     @ViewBuilder private var colorsSection: some View {
         Section("Colors") {
             ColorSettingRow("Background", default: Self.defaultBackground,
-                            color: $store.sidebarColors.background)
+                            color: $preferences.sidebarColors.background)
             ColorSettingRow("Foreground", default: Self.defaultForeground,
-                            color: $store.sidebarColors.foreground)
+                            color: $preferences.sidebarColors.foreground)
             ColorSettingRow("Active workspace background", default: Self.defaultActiveBackground,
-                            color: $store.sidebarColors.activeWorkspaceBackground)
+                            color: $preferences.sidebarColors.activeWorkspaceBackground)
             ColorSettingRow("Active workspace foreground", default: Self.defaultForeground,
-                            color: $store.sidebarColors.activeWorkspaceForeground)
+                            color: $preferences.sidebarColors.activeWorkspaceForeground)
             ColorSettingRow("Active terminal row background", default: Self.defaultActiveRowBackground,
-                            color: $store.sidebarColors.activeTerminalRowBackground)
+                            color: $preferences.sidebarColors.activeTerminalRowBackground)
             ColorSettingRow("Active terminal row foreground", default: Self.defaultForeground,
-                            color: $store.sidebarColors.activeTerminalRowForeground)
+                            color: $preferences.sidebarColors.activeTerminalRowForeground)
             ColorSettingRow("Issue/PR pill background", default: Self.defaultPillBackground,
-                            color: $store.sidebarColors.pillBackground)
+                            color: $preferences.sidebarColors.pillBackground)
             ColorSettingRow("Issue/PR pill foreground", default: Self.defaultPillForeground,
-                            color: $store.sidebarColors.pillForeground)
+                            color: $preferences.sidebarColors.pillForeground)
             Text("Colours for Wietty's own sidebar. A colour left unset keeps the system default; the reset button beside a colour clears it back to that.")
                 .font(.caption).foregroundStyle(.secondary)
         }
@@ -417,25 +531,18 @@ struct SettingsView: View {
                         defaultArguments: newAgentArguments)
     }
 
-    @discardableResult
-    private func addAgent() -> Bool {
-        guard newAgent.isValid else { return false }
-        store.addAgent(newAgent)
+    /// Sends `agent.create`, and clears the form only when the server took it: on a
+    /// refusal the form keeps what was typed under the section's banner.
+    private func addAgent() async -> Bool {
+        guard newAgent.isValid, !addingAgent else { return false }
+        addingAgent = true
+        defer { addingAgent = false }
+        guard await ServerSettingsEdits.createAgent(name: newAgentName, command: newAgentCommand,
+                                                    defaultArguments: newAgentArguments,
+                                                    on: local, requests: requests) else { return false }
         newAgentName = ""
         newAgentCommand = ""
         newAgentArguments = ""
-        return true
-    }
-
-    /// The group the name field currently describes, built rather than stored so "is
-    /// this addable" and "what gets added" cannot disagree.
-    private var newGroup: WorkspaceGroup { WorkspaceGroup(name: newGroupName) }
-
-    @discardableResult
-    private func addGroup() -> Bool {
-        guard newGroup.isValid else { return false }
-        store.addGroup(newGroup)
-        newGroupName = ""
         return true
     }
 
@@ -479,6 +586,21 @@ struct SettingsView: View {
         return true
     }
 
+    // Each server control's binding, one per control, so that which field a control is
+    // on is named once and a test can commit through each and see its one key sent.
+    var fastIntervalValue: Binding<Int> { serverField(.fastInterval, draft: $drafts.fastInterval) }
+    var normalIntervalValue: Binding<Int> { serverField(.normalInterval, draft: $drafts.normalInterval) }
+    var slowIntervalValue: Binding<Int> { serverField(.slowInterval, draft: $drafts.slowInterval) }
+    var remoteEnabledValue: Binding<Bool> { serverField(.remoteEnabled, draft: $drafts.remoteEnabled) }
+    var remotePortValue: Binding<Int> { serverField(.remotePort, draft: $drafts.remotePort) }
+    var mcpPortValue: Binding<Int> { serverField(.mcpPort, draft: $drafts.mcpPort) }
+
+    /// A server field's binding on the local store (`ServerSettingsEdits.field`).
+    private func serverField<Value: Equatable>(_ field: ServerSettingsField<Value>,
+                                               draft: Binding<SettingDraft<Value>>) -> Binding<Value> {
+        ServerSettingsEdits.field(field, draft: draft, on: local, requests: requests)
+    }
+
     private func portField(_ label: String, value: Binding<Int>) -> some View {
         NarrowFieldRow(label) {
             TextField(label, value: value, format: .number.grouping(.never))
@@ -504,7 +626,10 @@ struct SettingsView: View {
 /// verdict on the last test. Both are answers that arrive asynchronously and neither
 /// is a preference, so neither belongs on the store.
 struct NotificationSettings: View {
-    @Bindable var store: ProjectStore
+    /// The local section's store, whose `settings` part holds the notification source.
+    let local: WorkspaceStore
+    let requests: SectionRequests
+    @Bindable var preferences: UIPreferences
     let bells: BellNotifier
     /// The `desktop-notifications` gate. Drawn on this tab because it is where
     /// somebody looks when notifications are not arriving, and being turned off in
@@ -524,6 +649,8 @@ struct NotificationSettings: View {
     /// macOS no longer installs is otherwise a button that does nothing, which reads
     /// as broken rather than as a sound that is gone.
     @State private var soundPreviewFailed = false
+    /// The notification source's draft against the `settings` part (`SettingDraft`).
+    @State private var source: SettingDraft<String>
 
     /// - Parameters:
     ///   - permission: what the tab starts out believing,
@@ -533,17 +660,30 @@ struct NotificationSettings: View {
     ///     `task` below answers; only the tests pass anything else, because these
     ///     decide five of the branches drawn here and a render test that could not
     ///     set them would cover one.
-    init(store: ProjectStore, bells: BellNotifier,
+    init(local: WorkspaceStore, requests: SectionRequests, preferences: UIPreferences, bells: BellNotifier,
          desktopNotifications: DesktopNotificationSetting,
          permission: NotificationPermission? = nil,
          testResult: BellNotifier.TestResult? = nil,
          requestFailure: String? = nil) {
-        _store = Bindable(wrappedValue: store)
+        self.local = local
+        self.requests = requests
+        _preferences = Bindable(wrappedValue: preferences)
         self.bells = bells
         self.desktopNotifications = desktopNotifications
         _permission = State(initialValue: permission)
         _testResult = State(initialValue: testResult)
         _requestFailure = State(initialValue: requestFailure)
+        _source = State(initialValue: SettingDraft(
+            ServerSettingsContent.resolve(of: local).shown.notificationSource))
+    }
+
+    /// The picker's selection: the draft, read as a `NotificationSource` (a value this
+    /// build does not know reads as the default), and a choice sent as its raw value.
+    /// Not private, so a test can choose through it and see what is sent.
+    var sourceSelection: Binding<NotificationSource> {
+        let field = ServerSettingsEdits.field(.notificationSource, draft: $source, on: local, requests: requests)
+        return Binding(get: { NotificationSource(stored: field.wrappedValue) },
+                       set: { field.wrappedValue = $0.rawValue })
     }
 
     var body: some View {
@@ -608,11 +748,12 @@ struct NotificationSettings: View {
         }
 
         Section("Program status (OSC 7501)") {
-            Picker("Program notifications come from", selection: $store.notificationSource) {
+            Picker("Program notifications come from", selection: sourceSelection) {
                 ForEach(NotificationSource.allCases) { source in
                     Text(source.title).tag(source)
                 }
             }
+            .disabled(!ServerSettingsContent.resolve(of: local).acceptsChanges)
             Text("A program can also report what it is doing with OSC 7501: working, waiting on you, finished, or failed. Claude Code does from version 2.1.295. The terminal's row shows it either way, with the program's message when you hover over it.")
                 .font(.caption).foregroundStyle(.secondary)
             Text("Choose OSC 7501 to get a banner when a program starts waiting on you, finishes, or fails. A terminal that reports its status then has its OSC 9 and OSC 777 notifications dropped, because the same agent usually sends both and you would be told twice. A terminal that never reports a status keeps its OSC 9 and OSC 777 banners.")
@@ -623,7 +764,7 @@ struct NotificationSettings: View {
             HStack {
                 Button("Send test notification") {
                     Task {
-                        testResult = await bells.sendTest(sound: store.bellSound)
+                        testResult = await bells.sendTest(sound: preferences.bellSound)
                         // The test is also the one moment permission is decided, if
                         // it had not been asked for yet.
                         permission = await bells.permission()
@@ -646,13 +787,13 @@ struct NotificationSettings: View {
 
         Section("Bell sound") {
             HStack {
-                Picker("Sound", selection: $store.bellSound) {
+                Picker("Sound", selection: $preferences.bellSound) {
                     ForEach(soundChoices) { sound in
                         Text(sound.title).tag(sound)
                     }
                 }
-                Button("Test") { soundPreviewFailed = !store.bellSound.play() }
-                    .disabled(store.bellSound == .silent)
+                Button("Test") { soundPreviewFailed = !preferences.bellSound.play() }
+                    .disabled(preferences.bellSound == .silent)
             }
             if soundPreviewFailed {
                 Label("That sound could not be loaded. macOS may no longer install it.",
@@ -664,7 +805,7 @@ struct NotificationSettings: View {
             }
         }
         // A new selection has not failed yet, so the warning about the old one goes.
-        .onChange(of: store.bellSound) { soundPreviewFailed = false }
+        .onChange(of: preferences.bellSound) { soundPreviewFailed = false }
         // Read on the way in rather than once per app launch: permission can be
         // granted or revoked in System Settings while Wietty runs, and this tab is
         // the one place that would then be wrong about it.
@@ -675,6 +816,9 @@ struct NotificationSettings: View {
             permission = await bells.permission()
             desktopNotifications.refresh()
         }
+        .onChange(of: ServerSettingsContent.resolve(of: local)) { _, content in
+            if let arrived = content.arrived { source.arrive(arrived.notificationSource) }
+        }
     }
 
     /// The installed sounds, plus whatever is stored if it is not among them. A
@@ -683,7 +827,7 @@ struct NotificationSettings: View {
     /// is no longer there.
     private var soundChoices: [BellSound] {
         let offered = BellSound.offered
-        return offered.contains(store.bellSound) ? offered : offered + [store.bellSound]
+        return offered.contains(preferences.bellSound) ? offered : offered + [preferences.bellSound]
     }
 
     private var permissionTitle: String {
@@ -791,121 +935,59 @@ private struct ColorSettingRow: View {
     }
 }
 
-/// One row in the "Groups" section: the group's name with edit and delete buttons,
-/// or (while editing) an inline field to rename it. The single-field sibling of
-/// `AgentRow`.
-struct GroupRow: View {
-    let group: WorkspaceGroup
-    let onUpdate: (WorkspaceGroup) -> Void
-    let onDelete: () -> Void
-
-    @State private var isEditing: Bool
-    @State private var name: String
-
-    init(group: WorkspaceGroup, isEditing: Bool = false,
-         onUpdate: @escaping (WorkspaceGroup) -> Void, onDelete: @escaping () -> Void) {
-        self.group = group
-        self.onUpdate = onUpdate
-        self.onDelete = onDelete
-        _isEditing = State(initialValue: isEditing)
-        _name = State(initialValue: group.name)
-    }
-
-    var body: some View {
-        if isEditing {
-            HStack {
-                TextField("Name", text: $name)
-                Button("Cancel") { cancelEditing() }
-                Button("Save") { save() }.disabled(!edited.isValid)
-            }
-            .settingsFormBox()
-        } else {
-            HStack {
-                Text(group.displayName)
-                Spacer()
-                Button(action: { isEditing = true }) {
-                    Image(systemName: "pencil")
-                }
-                .buttonStyle(.borderless)
-                .help("Edit group")
-                Button(role: .destructive, action: onDelete) {
-                    Image(systemName: "trash")
-                }
-                .buttonStyle(.borderless)
-                .help("Remove group")
-            }
-        }
-    }
-
-    /// The group the field describes, keeping the id: a rename replaces the entry it
-    /// started from rather than adding a second one, and keeps every workspace filed
-    /// under it.
-    private var edited: WorkspaceGroup { WorkspaceGroup(id: group.id, name: name) }
-
-    private func cancelEditing() {
-        name = group.name
-        isEditing = false
-    }
-
-    private func save() {
-        guard edited.isValid else { return }
-        onUpdate(edited)
-        isEditing = false
-    }
-}
-
 /// One row in the "Agents" section: a summary line with edit and delete buttons,
 /// or (while editing) an inline form for name, command and default arguments.
+///
+/// Save hands the three fields to `onUpdate`, which answers whether the server took
+/// them: the row leaves edit mode only then, and on a refusal keeps what was typed.
 ///
 /// Internal rather than private, and its `init` takes the editing state, for the
 /// same reason `NotificationSettings.init` takes a permission: the editing half is
 /// never on screen on the way into the tab, so a render of the tab alone would cover
 /// the reading half and look like it covered both.
 struct AgentRow: View {
-    let agent: AgentDefinition
-    let onUpdate: (AgentDefinition) -> Void
+    let agent: Agent
+    let onUpdate: @MainActor (Agent) async -> Bool
     let onDelete: () -> Void
 
     @State private var isEditing: Bool
-    @State private var name: String
-    @State private var command: String
-    @State private var arguments: String
+    @State private var fields: AgentFields
+    /// True while a Save's request is on its way, which disables Save.
+    @State private var saving = false
 
-    init(agent: AgentDefinition, isEditing: Bool = false,
-         onUpdate: @escaping (AgentDefinition) -> Void, onDelete: @escaping () -> Void) {
+    init(agent: Agent, isEditing: Bool = false,
+         onUpdate: @escaping @MainActor (Agent) async -> Bool, onDelete: @escaping () -> Void) {
         self.agent = agent
         self.onUpdate = onUpdate
         self.onDelete = onDelete
         _isEditing = State(initialValue: isEditing)
-        _name = State(initialValue: agent.name)
-        _command = State(initialValue: agent.command)
-        _arguments = State(initialValue: agent.defaultArguments)
+        _fields = State(initialValue: AgentFields(agent))
     }
 
     var body: some View {
         if isEditing {
             VStack(alignment: .leading, spacing: 6) {
-                TextField("Name", text: $name)
-                TextField("Command", text: $command)
-                TextField("Default Arguments", text: $arguments)
+                TextField("Name", text: $fields.name)
+                TextField("Command", text: $fields.command)
+                TextField("Default Arguments", text: $fields.arguments)
                 HStack {
                     Button("Cancel") { cancelEditing() }
                     Spacer()
-                    Button("Save") { save() }.disabled(!edited.isValid)
+                    Button("Save") { save() }.disabled(!fields.isValid || saving)
                 }
             }
             .settingsFormBox()
         } else {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(agent.displayName)
+                    Text(shown.displayName)
                     // What starting it types, rather than the command and the
                     // arguments as two facts: the line is what actually runs.
-                    Text(agent.launchCommand())
+                    Text(shown.launchCommand())
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button(action: { isEditing = true }) {
+                Button(action: beginEditing) {
                     Image(systemName: "pencil")
                 }
                 .buttonStyle(.borderless)
@@ -919,23 +1001,59 @@ struct AgentRow: View {
         }
     }
 
-    /// The agent the fields currently describe, keeping the id: an edit replaces the
-    /// entry it started from rather than adding a second one.
-    private var edited: AgentDefinition {
-        AgentDefinition(id: agent.id, name: name, command: command, defaultArguments: arguments)
+    /// The agent as the reading half draws it, with the core's rules for its name and
+    /// its line.
+    private var shown: AgentDefinition {
+        AgentDefinition(id: agent.id, name: agent.name, command: agent.command,
+                        defaultArguments: agent.defaultArguments)
+    }
+
+    /// The editor opens on the agent as the state has it now, not on what it held when
+    /// the row was made or last edited: Save sends all three fields, so a stale field
+    /// would overwrite a change made meanwhile.
+    private func beginEditing() {
+        fields = AgentFields(agent)
+        isEditing = true
     }
 
     private func cancelEditing() {
-        name = agent.name
-        command = agent.command
-        arguments = agent.defaultArguments
+        fields = AgentFields(agent)
         isEditing = false
     }
 
     private func save() {
-        guard edited.isValid else { return }
-        onUpdate(edited)
-        isEditing = false
+        guard fields.isValid, !saving else { return }
+        saving = true
+        let sent = fields.agent(id: agent.id)
+        Task {
+            if await onUpdate(sent) { isEditing = false }
+            saving = false
+        }
+    }
+}
+
+/// What an agent's editor holds: the three fields, seeded from an agent. Pure, so the
+/// rule that an editor opens on the current agent is testable without a render.
+struct AgentFields: Equatable {
+    var name: String
+    var command: String
+    var arguments: String
+
+    init(_ agent: Agent) {
+        name = agent.name
+        command = agent.command
+        arguments = agent.defaultArguments
+    }
+
+    /// The same rule as the add form's (`AgentDefinition.isValid`).
+    var isValid: Bool {
+        AgentDefinition(name: name, command: command, defaultArguments: arguments).isValid
+    }
+
+    /// The agent `agent.update` is sent with: the id it started from and every field,
+    /// so an edit replaces that entry rather than adding a second one.
+    func agent(id: UUID) -> Agent {
+        Agent(id: id, name: name, command: command, defaultArguments: arguments)
     }
 }
 

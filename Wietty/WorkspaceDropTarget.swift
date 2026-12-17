@@ -1,13 +1,13 @@
 import SwiftUI
 
 /// Where the insertion indicator sits while a workspace card is being dragged over
-/// the local sidebar.
+/// a section that manages its workspaces.
 ///
-/// The reorder logic never moves in the direction the pointer travels: both writes
-/// insert at a fixed spot. `ProjectStore.move(id:before:)` always inserts before the
-/// card under the pointer, so the indicator is drawn at that card's top edge, and
-/// `ProjectStore.moveToEnd(id:)` always appends, so the trailing drop zone's
-/// indicator sits after the last card. That is the whole of the decision, which is
+/// The reorder logic never moves in the direction the pointer travels: a drop is one
+/// `workspace.move`, which inserts at a fixed spot. Dropped on a card it moves the
+/// dragged one before that card, so the indicator is drawn at that card's top edge,
+/// and dropped on the trailing zone it moves it to the end (`before` nil), so that
+/// zone's indicator sits after the last card. That is the whole of the decision, which is
 /// why it is a value tested on its own rather than three booleans threaded through
 /// the view.
 enum WorkspaceDropTarget: Equatable {
