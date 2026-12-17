@@ -126,45 +126,46 @@ struct ContentView: View {
         // autosave name for the divider. An explicit sidebar width fixes both: the
         // sidebar is rigid, so the pane is the only flexible half and absorbs every
         // resize, and the number is ours to persist.
-        GeometryReader { geometry in
-            HStack(spacing: 0) {
-                sidebar
-                    .frame(width: SidebarWidth.clamped(desired: liveSidebarWidth.wrappedValue,
-                                                       totalWidth: geometry.size.width))
-                SidebarDivider(width: liveSidebarWidth,
-                               dragStart: $dragStartWidth,
-                               totalWidth: geometry.size.width,
-                               onCommit: { preferences.sidebarWidth = $0 })
-                // The bar belongs to the right column, not to the window: only the
-                // divider is to its left, so the sidebar keeps the full height.
-                VStack(spacing: 0) {
-                    NavBarView(remoteWorkspaces: remoteWorkspaces,
-                               selection: paneSelection,
-                               localWorkspaces: localWorkspaces,
-                               onOpenSettings: { router.toggleSettings() })
-                    Divider()
-                    RightTerminalView(preferences: preferences, terminals: terminals,
-                                      remoteConnections: remoteConnections,
-                                      remoteWorkspaces: remoteWorkspaces,
-                                      bells: bells,
-                                      desktopNotifications: terminals.desktopNotifications,
-                                      ghosttyColors: terminals.ghosttyColors,
-                                      promptTemplates: promptTemplates,
-                                      selection: paneSelection,
-                                      localWorkspaces: localWorkspaces,
-                                      localBusy: localBusy,
-                                      onRestartRow: { restartRow($0) },
-                                      remoteBusy: remoteBusy,
-                                      onRemoteRowGone: { router.rowGone($0, replacement: $1) },
-                                      workspaceManagement: { management(for: $0) },
-                                      logOpens: router.logOpens)
+        StatusBarStack {
+            GeometryReader { geometry in
+                HStack(spacing: 0) {
+                    sidebar
+                        .frame(width: SidebarWidth.clamped(desired: liveSidebarWidth.wrappedValue,
+                                                           totalWidth: geometry.size.width))
+                    SidebarDivider(width: liveSidebarWidth,
+                                   dragStart: $dragStartWidth,
+                                   totalWidth: geometry.size.width,
+                                   onCommit: { preferences.sidebarWidth = $0 })
+                    // The bar belongs to the right column, not to the window: only the
+                    // divider is to its left, so the sidebar keeps the full height.
+                    VStack(spacing: 0) {
+                        NavBarView(remoteWorkspaces: remoteWorkspaces,
+                                   selection: paneSelection,
+                                   localWorkspaces: localWorkspaces,
+                                   onOpenSettings: { router.toggleSettings() })
+                        Divider()
+                        RightTerminalView(preferences: preferences, terminals: terminals,
+                                          remoteConnections: remoteConnections,
+                                          remoteWorkspaces: remoteWorkspaces,
+                                          bells: bells,
+                                          desktopNotifications: terminals.desktopNotifications,
+                                          ghosttyColors: terminals.ghosttyColors,
+                                          promptTemplates: promptTemplates,
+                                          selection: paneSelection,
+                                          localWorkspaces: localWorkspaces,
+                                          localBusy: localBusy,
+                                          onRestartRow: { restartRow($0) },
+                                          remoteBusy: remoteBusy,
+                                          onRemoteRowGone: { router.rowGone($0, replacement: $1) },
+                                          workspaceManagement: { management(for: $0) },
+                                          logOpens: router.logOpens)
+                    }
+                    .frame(maxWidth: .infinity)
                 }
-                .frame(maxWidth: .infinity)
             }
-        }
-        // Under both halves rather than the right column, because what it reports
-        // belongs to the app, not to whatever the pane shows.
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+        } statusBar: {
+            // Under both halves rather than the right column, because what it reports
+            // belongs to the app, not to whatever the pane shows.
             StatusBarContainer(local: localWorkspaces, requests: localRequests, memory: memory)
         }
         // Up under the hidden title bar, so the sidebar's buttons and the pane's bar
@@ -720,38 +721,35 @@ struct ContentView: View {
 
     /// The workspace list: the left half of the window, beside the terminal pane.
     private var sidebar: some View {
-        ScrollView {
-            LazyVStack(spacing: 0) {
-                localSection
-                ForEach(remoteConnections.connections) { connection in
-                    // A store of the controller runs: the controller drops the ones it
-                    // stops. A stopped store keeps the state it had, and must not be
-                    // drawn.
-                    if let remoteStore = remoteWorkspaces.stores[connection.id],
-                       let busy = remoteBusy.state(for: connection.id),
-                       let requests = remoteRequests.state(for: connection.id) {
-                        WorkspaceSectionView(
-                            store: remoteStore,
-                            connection: connection,
-                            sections: sections,
-                            actions: remoteActions(on: remoteStore, connection: connection.id, busy: busy),
-                            busy: busy,
-                            requests: requests,
-                            groupActions: groupActions(for: .connection(connection.id),
-                                                       macName: connection.name),
-                            selectedRow: paneSelection.row(in: .connection(connection.id)),
-                            selection: paneSelection,
-                            onRemoveConnection: {
-                                remoteConnections.remove(id: connection.id)
-                                remoteWorkspaces.sync()
-                            }
-                        )
-                    }
+        SidebarList(buttons: localSectionButtons,
+                    background: preferences.sidebarColors.background) {
+            localSection
+            ForEach(remoteConnections.connections) { connection in
+                // A store of the controller runs: the controller drops the ones it
+                // stops. A stopped store keeps the state it had, and must not be
+                // drawn.
+                if let remoteStore = remoteWorkspaces.stores[connection.id],
+                   let busy = remoteBusy.state(for: connection.id),
+                   let requests = remoteRequests.state(for: connection.id) {
+                    WorkspaceSectionView(
+                        store: remoteStore,
+                        connection: connection,
+                        sections: sections,
+                        actions: remoteActions(on: remoteStore, connection: connection.id, busy: busy),
+                        busy: busy,
+                        requests: requests,
+                        groupActions: groupActions(for: .connection(connection.id),
+                                                   macName: connection.name),
+                        selectedRow: paneSelection.row(in: .connection(connection.id)),
+                        selection: paneSelection,
+                        onRemoveConnection: {
+                            remoteConnections.remove(id: connection.id)
+                            remoteWorkspaces.sync()
+                        }
+                    )
                 }
             }
         }
-        .sidebarTopBar(buttons: localSectionButtons,
-                       background: preferences.sidebarColors.background)
         .frame(minWidth: 240)
         // The user's own sidebar colours, set once here and read by every card and
         // row under it (`EnvironmentValues.sidebarColors`). The background fills the

@@ -11,21 +11,27 @@ The window is a row of three: the sidebar at an explicit width, a
 everything the user looks at lives inside this window. That third part is itself
 two rows, `NavBarView` above a `Divider` above `RightTerminalView`, so only the
 divider is to the bar's left. The sidebar has a top bar as well: `SidebarTopBar`
-with the refresh button, over the scrolling workspace list. It is the
-list's top safe area inset (`sidebarTopBar(buttons:)`) rather than a row stacked
-above it, because the scroll view reaches up into the title bar strip whatever is
-stacked above it, and a stacked bar's buttons took no clicks. The list scrolls
-under the bar, so the bar is filled: with the sidebar's own background colour when
-one is set, and with the window's background otherwise. A row scrolled up
-disappears behind it and never shows under the traffic lights or the buttons.
+with the refresh button, over the scrolling workspace list. `SidebarList` draws
+both: the bar is an overlay on the scroll view, and the list starts with an empty
+row of the bar's height. The bar is not a row stacked above the list, because the
+scroll view reaches up into the title bar strip whatever is stacked above it, and
+a stacked bar's buttons took no clicks. It is not the list's top safe area inset
+either. With an inset, and scroll bars that take room (a mouse attached, or "Show
+scroll bars: Always"), a list only a little taller than the room under the bar got
+a scroll bar and was still laid out at the full width, so the right edge of the
+cards was under the scroll bar. The list scrolls under the bar, so the bar is
+filled: with the sidebar's own background colour when one is set, and with the
+window's background otherwise. A row scrolled up disappears behind it and never
+shows under the traffic lights or the buttons.
 
 The window has no title bar (`.hiddenTitleBar`), and the content runs up under
 where one would be (`ignoresSafeArea(.container, edges: .top)`). So `SidebarTopBar`
 and `NavBarView` together are the window's top row, the traffic lights sit at its
 leading edge, and dragging an empty part of it moves the window. See `NavBarView.md`.
 
-Under the whole row runs `StatusBarView`, across both halves, attached as the row's
-bottom safe area inset. It reports on the app itself (whether the MCP server is
+Under the whole row runs `StatusBarView`, across both halves, stacked under the row
+(`StatusBarStack`). It is not the row's bottom safe area inset, for the same reason
+the top bar is not the list's: an inset reaches the sidebar's scroll view. It reports on the app itself (whether the MCP server is
 running, how many terminals, agents, managed processes and tests are running, and
 the app's memory)
 rather than on the pane. See `StatusBarView.md`.

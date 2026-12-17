@@ -189,7 +189,7 @@ is listed with the view that draws it.
 | `PromptTemplatePickerView` | `PromptTemplatePickerView.swift` | `PromptTemplatePickerView.md`. A sheet over the main window, opened by ⌘P and `PromptTemplatesCommand` (in `WiettyApp.swift`), whose flag is `PromptTemplatePresentation.swift`; neither is a view |
 | `WorkspaceSettingsView` | `WorkspaceSettingsView.swift` | `WorkspaceSettingsView.md`. Drawn in the same pane, reached from a card's "Edit workspace…" |
 | `ConfigApprovalView`, `ConfigApprovalSheet`, `ConfigApprovalLines`, `ConfigApprovalPresenter` | `ConfigApprovalView.swift` | `ConfigApprovalView.md`. A sheet over the main window, for a workspace of any section, asked for by its card's marker or by itself after an add, when its `wietty.json` asks to run a line nobody has agreed to. What counts as one is decided by the serving Mac (`ConfigTrust`, in `WiettyCore`), and the sheet draws the lines its `config` part lists as pending |
-| `SidebarTopBar`, `TitleBarButton` | `TitleBarRow.swift` | `NavBarView.md` |
+| `SidebarTopBar`, `SidebarList`, `StatusBarStack`, `TitleBarButton` | `TitleBarRow.swift` | `NavBarView.md`, `ContentView.md` |
 | `FreshnessDetailView` | `FreshnessDetailView.swift` | `WorkspaceCardView.md` |
 | `ListSettingsSection` | `ListSettingsSection.swift` | `SettingsView.md` |
 | `UpdateAlertModifier` | `UpdateAlertModifier.swift` | `UpdateAlertModifier.md` |
